@@ -15,7 +15,6 @@ mod words_of_now;
 pub use asked::{Asked, Came, From, How, Question};
 pub(crate) use bridge::Bridge;
 use bridge::Missed;
-pub use bridge::Toast;
 #[cfg(test)]
 pub(crate) use live::made;
 pub use live::{all, reason, All, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
@@ -26,7 +25,7 @@ use crate::commands::Commands;
 use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::{Desk, Front, Push};
 use crate::link::{AgentLink, AgentRun, Connection};
-use bridge::Waiting;
+use bridge::{Message, Waiting};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alarms::AlarmChange;
 use dyno_core::alerts::Alert;
@@ -221,8 +220,11 @@ impl Link {
         if waiting.missed != Missed::default() {
             self.lost(waiting.missed, cx);
         }
-        for notice in waiting.notices {
-            notices::post(notice, cx);
+        for message in waiting.messages {
+            match message {
+                Message::Says(notice) => notices::post(*notice, cx),
+                Message::Over(cause) => notices::resolve(&cause, cx),
+            }
         }
     }
 

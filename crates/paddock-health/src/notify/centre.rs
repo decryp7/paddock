@@ -4,6 +4,7 @@
 //!
 
 use super::Words;
+use super::os::OsLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -215,6 +216,10 @@ pub struct NewNotice {
     pub once: bool,
     /// Listed without a toast (a warning that needs no action yet).
     pub quiet: bool,
+    /// The toast stays until the cause is over, as that of an error does: something is still going on.
+    pub until_over: bool,
+    /// Which severities the system shows, for this message alone, where the program decides it and not the settings of all messages.
+    pub system: Option<OsLevel>,
 }
 
 impl NewNotice {
@@ -240,7 +245,23 @@ impl NewNotice {
             scope,
             once: false,
             quiet: false,
+            until_over: false,
+            system: None,
         }
+    }
+
+    /// The system shows it at this level, whatever the settings of all messages say.
+    #[must_use]
+    pub fn system(mut self, level: OsLevel) -> NewNotice {
+        self.system = Some(level);
+        self
+    }
+
+    /// The toast stays until the cause is over.
+    #[must_use]
+    pub fn until_over(mut self) -> NewNotice {
+        self.until_over = true;
+        self
     }
 
     /// Listed in the centre without a toast.

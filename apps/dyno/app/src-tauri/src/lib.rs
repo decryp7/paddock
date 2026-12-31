@@ -10,6 +10,7 @@ extern crate paddock_kit as gpui;
 
 pub mod actions;
 pub mod agent_start;
+mod ai_access;
 pub mod app;
 pub mod background;
 pub mod breadcrumb;
@@ -17,6 +18,7 @@ pub mod commands;
 pub mod crash_reports;
 pub mod data;
 pub mod desk;
+pub mod dialogs;
 pub mod dto;
 pub mod engine_settings;
 pub mod first_data;

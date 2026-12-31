@@ -86,7 +86,7 @@ fn a_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them() 
         matches!(outcome, Outcome::Made(..)) && !faulty(&outcome),
         "{outcome:?}"
     );
-    assert!(names.len() == 2 && names[1].ends_with(".deb"), "{names:?}");
+    assert!(names.len() == 2 && names[0].ends_with(".deb"), "{names:?}");
     let app = empty();
     let (outcome, names) = made(Kind::Deb, &app.source("1.2.0"), &programs(&app));
     assert!(faulty(&outcome), "{outcome:?}");

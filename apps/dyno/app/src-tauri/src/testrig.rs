@@ -44,6 +44,8 @@ pub(crate) struct InProcess {
     running: Arc<Mutex<Option<Running>>>,
     /// It was started at least once. One that ended then has an end, as a process has.
     launched: Arc<AtomicBool>,
+    /// It can't be started for now.
+    pub refuses: Arc<AtomicBool>,
     pub log: Log,
     /// The computer that it measures.
     pub fake: Fake,
@@ -59,6 +61,7 @@ impl InProcess {
             dirs,
             running: Arc::default(),
             launched: Arc::default(),
+            refuses: Arc::default(),
             log,
             fake,
             bench: Arc::default(),
@@ -108,6 +111,9 @@ impl Launcher for InProcess {
     fn launch(&self) -> Result<(), String> {
         if self.runs() {
             return Ok(());
+        }
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("The test keeps the agent away.".into());
         }
         note(&self.log, "agent launched");
         let running = Running::start(
@@ -441,11 +447,16 @@ impl paddock_service::login::LoginService for Item {
 
 impl AgentService for Item {
     fn state(&mut self) -> Result<ServiceState, String> {
+        self.did("asked whether it runs");
         self.login.state.lock().unwrap().clone()
     }
     fn repair(&mut self, _: crate::login::AnswerFn) -> Result<bool, String> {
         self.did("repair");
         Ok(true)
+    }
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        self.did("asked how to stop it");
+        self.login.state.lock().unwrap().clone().map(|_| None)
     }
     fn resume(&mut self) -> Result<bool, String> {
         self.did("resume");

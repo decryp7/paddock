@@ -68,6 +68,20 @@ impl Choice {
         cx.notify();
     }
 
+    /// Offers other entries. The chosen one stays when it is among them; else none is chosen. A menu that is open keeps the entries that the
+    /// person is reading.
+    pub fn offer(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        let now = self.now.map(|i| self.entries[i].value.clone());
+        self.entries = entries;
+        self.now = now.and_then(|now| self.entries.iter().position(|e| e.value == now));
+        cx.notify();
+    }
+
+    /// The value that is chosen.
+    pub fn chosen(&self) -> Option<&str> {
+        self.now.map(|i| self.entries[i].value.as_str())
+    }
+
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let this = cx.weak_entity();

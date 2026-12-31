@@ -70,7 +70,17 @@ impl Item for Native {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    fn state(&mut self) -> Result<State, String> {
+        use paddock_service::login::RunState;
+        Ok(match self.entry.as_mut().map_err(|why| why.clone())?.state()? {
+            RunState::On => State::On,
+            RunState::Off => State::Off,
+            RunState::SwitchedOff => State::SwitchedOff,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     fn state(&mut self) -> Result<State, String> {
         let on = self.entry.as_mut().map_err(|why| why.clone())?.is_on()?;
         Ok(if on { State::On } else { State::Off })

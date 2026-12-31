@@ -34,7 +34,7 @@ use dyno_core::disk::volume::{Freshness, NetworkProtocol, Volume, VolumeLocation
 use dyno_core::extras::changes::{Change, ChangeKind};
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
-use dyno_core::history::{point_from, AppMinute, HistoryPoint, Tier};
+use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
 use dyno_core::inventory::{CpuInfo, DiskInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule, SystemInventory};
 use dyno_core::metrics::{CoreKind, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
 use dyno_core::network_traffic::TrafficCounter;
@@ -180,6 +180,20 @@ fn point(at: i64) -> HistoryPoint {
     p
 }
 
+/// Each core over the same while.
+fn cores(at: i64) -> CoreBucket {
+    let at = Timestamp(at);
+    let of = |load: f32| CoreStat {
+        min: load * 0.6,
+        avg: load,
+        max: (load * 1.5).min(100.0),
+    };
+    CoreBucket {
+        at,
+        cores: sample(at).cpu.per_core.into_iter().map(of).collect(),
+    }
+}
+
 /// What the agent has kept from the days before.
 fn past(store: &Store, machine: Machine, now: Timestamp) {
     let end = now.millis() / MINUTE * MINUTE;
@@ -193,7 +207,9 @@ fn past(store: &Store, machine: Machine, now: Timestamp) {
         for n in 0..back / each {
             // The newest ones reach up to now, so that no chart has a gap before the first reading.
             let end = if tier == Tier::Raw { now.millis() } else { end };
-            store.put_point(tier, &point(end - n * each)).unwrap();
+            let at = end - n * each;
+            store.put_point(tier, &point(at)).unwrap();
+            store.put_core_point(tier, &cores(at)).unwrap();
         }
     }
     for minute in 0..DAY / MINUTE {
@@ -679,6 +695,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio)) {
         jobs,
         clock: Arc::new(paddock_jobs::SystemClock),
         paces: Paces::default(),
+        report: |_, _| Vec::new(),
         #[cfg(windows)]
         setup_dir: None,
     };

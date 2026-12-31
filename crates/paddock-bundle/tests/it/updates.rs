@@ -49,6 +49,7 @@ fn the_app_can_update_itself_or_bundle_toml_says_that_it_can_not() {
     for (updates, says, wrong) in [
         (true, good.clone(), None),
         (true, app(None), Some("without the update key")),
+        (true, app(Some("")), Some("without the update key")),
         (true, with(FROM, "none"), Some("updates at \"none\"")),
         (true, with(FROM, ""), Some("updates at \"\"")),
         (true, with("https:", "http:"), Some("updates at \"http:")),
@@ -78,8 +79,9 @@ fn paddock_setup_belongs_to_the_app() {
     let of = |says: &str| of_setup(&with_key, Some(&app(Some(KEY))), says);
     assert_eq!(of(&setup(|_| {})), [""; 0]);
     type Change = fn(&mut Baked);
-    let changes: [(Change, &str); 9] = [
+    let changes: [(Change, &str); 10] = [
         (|b| b.update_key = None, "update key none"),
+        (|b| b.update_key = Some(""), "update key none"),
         (
             |b| b.update_key = Some(OTHER),
             "update key 1807060504030201",

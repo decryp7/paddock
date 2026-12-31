@@ -1,6 +1,6 @@
 //! The folder that goes into Program Files. Nothing here needs Windows: the programs are only read.
 
-use crate::exe::{NUMBERS, numbered, program};
+use crate::exe::{NUMBERS, from_beside, numbered, program};
 use crate::support::{MANIFEST, Try, drawing, ico};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
@@ -44,6 +44,7 @@ fn one_manifest_gives_the_folder_in_program_files() {
     let (app, to) = staged(|_| {});
     let expected = [
         "legal/NOTICES.md",
+        "nsis.txt",
         "packaged-as",
         "paddock-setup.exe",
         "try-agent.exe",
@@ -55,6 +56,47 @@ fn one_manifest_gives_the_folder_in_program_files() {
         "setup\n"
     );
     assert_eq!(folder(&to, &app.source()).unwrap(), []);
+}
+
+/// NSIS puts its own start program and each plug-in that our script calls into the installer.
+#[test]
+fn every_installer_holds_the_licences_of_what_nsis_puts_into_it() {
+    let (_app, to) = staged(|_| {});
+    let licences = std::fs::read_to_string(to.join("nsis.txt")).unwrap();
+    // The one in the package store. Another version comes with another text.
+    let tools = include_str!("../../packing-tools.toml");
+    let version = tools.split("nsis/").nth(1).unwrap();
+    let version = version.split('/').next().unwrap();
+    assert_eq!(
+        licences.matches(&format!("NSIS {version} ")).count(),
+        2,
+        "{version}"
+    );
+    let scripts = [
+        include_str!("../../nsis/installer.nsi"),
+        paddock_setup::INSTALLER_INCLUDE,
+    ];
+    let calls = scripts.iter().flat_map(|script| script.lines());
+    let plugins: std::collections::BTreeSet<_> = calls
+        .filter_map(|line| Some(line.trim().split_once("::")?.0))
+        .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        // Only an installer of Tauri has it.
+        .filter(|name| *name != "nsis_tauri_utils")
+        .collect();
+    assert!(plugins.len() >= 3, "{plugins:?}");
+    let head = licences.split("COPYRIGHT\n").next().unwrap();
+    let missing: Vec<_> = plugins
+        .iter()
+        .filter(|name| !head.contains(**name))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    for licence in [
+        "ZLIB/LIBPNG LICENSE\n",
+        "BZIP2 LICENSE\n",
+        "COMMON PUBLIC LICENSE VERSION 1.0\n",
+    ] {
+        assert!(licences.contains(licence), "{licence}");
+    }
 }
 
 /// Before `makensis` starts, which would say something else about it.
@@ -177,6 +219,22 @@ fn a_library_that_is_not_in_the_folder_is_red() {
     let made = program(&["other.dll"], &[], &[]);
     let found = faults(|app| app.put("NOTICES.md", made));
     assert_eq!(found, [(Fault::Linked, "legal/NOTICES.md".to_string())]);
+}
+
+/// The installer starts `paddock-setup` from a temporary folder. The app's own programs lie in Program Files.
+#[test]
+fn a_setup_that_takes_its_libraries_from_beside_it_is_red() {
+    let made = from_beside(program(&["version.dll"], &[], &[]));
+    for (name, expected) in [
+        ("try-agent", vec![]),
+        (
+            "paddock-setup",
+            vec![(Fault::Linked, "paddock-setup.exe".to_string())],
+        ),
+    ] {
+        let found = faults(|app| std::fs::write(app.built(name), &made).unwrap());
+        assert_eq!(found, expected, "{name}");
+    }
 }
 
 #[test]

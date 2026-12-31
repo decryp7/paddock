@@ -15,10 +15,17 @@ use std::path::PathBuf;
 
 /// The macOS folder of protected helper programs (root:wheel, created by the OS).
 pub const MACOS_HELPER_FOLDER: &str = "/Library/PrivilegedHelperTools";
-/// The Linux folder a package installs the program into.
-pub const LINUX_PROGRAM_FOLDER: &str = "/usr/bin";
 /// The Linux folder a package installs the system unit into (shipped disabled).
 pub const LINUX_UNIT_FOLDER: &str = "/usr/lib/systemd/system";
+
+/// Where the program lies on the systems whose folder has the app's name in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramFolders<'a> {
+    /// Below Program Files: `Dyno Helper`.
+    pub windows: &'a str,
+    /// Into which the package puts it on Linux: `/usr/lib/dyno`.
+    pub linux: &'a str,
+}
 
 /// The folders Windows names (as the OS reports them, never the environment: an elevated process may inherit a user-writable
 /// one; tests pass their own).
@@ -98,7 +105,7 @@ pub struct Layout {
     pub os: Os,
     /// The program the service manager runs (the protected copy, or the packaged program on Linux).
     pub program: PathBuf,
-    /// The protected copy this installer makes (`None` on Linux: the package owns `/usr/bin/<program>`).
+    /// The protected copy this installer makes (`None` on Linux: the package owns the program).
     pub copy: Option<CopyTarget>,
     /// The registration file: the launchd plist, or the packaged systemd unit (none on Windows: the SCM holds it).
     pub registration: Option<PathBuf>,
@@ -111,14 +118,14 @@ fn join_windows(base: &std::path::Path, tail: &str) -> PathBuf {
     ))
 }
 
-/// The layout of `spec` on `os`; `windows_folder` is the folder under Program Files (`Dyno Helper`).
+/// The layout of `spec` on `os`.
 ///
 /// # Errors
 /// [`ServiceError::Unavailable`] when `spec` is not a [`Kind::SystemService`].
 pub fn layout(
     os: Os,
     spec: &ServiceSpec,
-    windows_folder: &str,
+    folders: ProgramFolders<'_>,
     roots: &Roots,
 ) -> Result<Layout, ServiceError> {
     if spec.kind() != Kind::SystemService {
@@ -143,7 +150,7 @@ pub fn layout(
             }
         }
         Os::Windows => {
-            let folder = join_windows(&roots.program_files, windows_folder);
+            let folder = join_windows(&roots.program_files, folders.windows);
             let file = join_windows(&folder, &spec.program_file(true));
             Layout {
                 os,
@@ -160,7 +167,7 @@ pub fn layout(
         }
         Os::Linux => Layout {
             os,
-            program: PathBuf::from(LINUX_PROGRAM_FOLDER).join(spec.program()),
+            program: PathBuf::from(folders.linux).join(spec.program()),
             copy: None,
             registration: Some(PathBuf::from(LINUX_UNIT_FOLDER).join(spec.unit_file_name())),
         },
@@ -226,6 +233,11 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    const FOLDERS: ProgramFolders<'_> = ProgramFolders {
+        windows: "Dyno Helper",
+        linux: "/usr/lib/dyno",
+    };
+
     fn roots() -> Roots {
         Roots {
             program_files: PathBuf::from("C:\\Program Files"),
@@ -235,7 +247,7 @@ pub(crate) mod tests {
     #[test]
     fn every_os_has_its_protected_places() {
         let spec = helper_spec();
-        let mac = layout(Os::MacOs, &spec, "Dyno Helper", &roots()).unwrap();
+        let mac = layout(Os::MacOs, &spec, FOLDERS, &roots()).unwrap();
         assert_eq!(
             mac.program,
             PathBuf::from("/Library/PrivilegedHelperTools/net.decryptology.dyno.helper")
@@ -249,7 +261,7 @@ pub(crate) mod tests {
             mac.registration.unwrap(),
             PathBuf::from("/Library/LaunchDaemons/net.decryptology.dyno.helper.plist")
         );
-        let win = layout(Os::Windows, &spec, "Dyno Helper", &roots()).unwrap();
+        let win = layout(Os::Windows, &spec, FOLDERS, &roots()).unwrap();
         assert_eq!(
             win.program,
             PathBuf::from("C:\\Program Files\\Dyno Helper\\dyno-helper.exe")
@@ -257,8 +269,8 @@ pub(crate) mod tests {
         let copy = win.copy.unwrap();
         assert_eq!(copy.folder, PathBuf::from("C:\\Program Files\\Dyno Helper"));
         assert!(!copy.folder_is_system && win.registration.is_none());
-        let lin = layout(Os::Linux, &spec, "Dyno Helper", &roots()).unwrap();
-        assert_eq!(lin.program, PathBuf::from("/usr/bin/dyno-helper"));
+        let lin = layout(Os::Linux, &spec, FOLDERS, &roots()).unwrap();
+        assert_eq!(lin.program, PathBuf::from("/usr/lib/dyno/dyno-helper"));
         assert!(lin.copy.is_none());
         assert_eq!(
             lin.registration.unwrap(),
@@ -295,7 +307,7 @@ pub(crate) mod tests {
         let agent = ServiceSpec::builder("net.decryptology.dyno.agent", "Dyno", "dyno-agent")
             .build()
             .unwrap();
-        assert!(layout(Os::Linux, &agent, "x", &roots()).is_err());
+        assert!(layout(Os::Linux, &agent, FOLDERS, &roots()).is_err());
     }
 
     #[test]
@@ -308,11 +320,11 @@ pub(crate) mod tests {
             (Os::Windows, Mechanism::WindowsService),
             (Os::Linux, Mechanism::SystemdSystem),
         ] {
-            let l = layout(os, &spec, "Dyno Helper", &roots()).unwrap();
+            let l = layout(os, &spec, FOLDERS, &roots()).unwrap();
             let b = backend_for(&l, &spec, Box::new(FakeSystem::new())).unwrap();
             assert_eq!(b.mechanism(), mechanism);
         }
-        let mut broken = layout(Os::MacOs, &spec, "x", &roots()).unwrap();
+        let mut broken = layout(Os::MacOs, &spec, FOLDERS, &roots()).unwrap();
         broken.registration = None;
         assert!(backend_for(&broken, &spec, Box::new(FakeSystem::new())).is_err());
         broken.os = Os::Linux;

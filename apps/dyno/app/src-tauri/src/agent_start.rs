@@ -35,6 +35,9 @@ impl Default for Paces {
     }
 }
 
+/// Dyno's own part of a problem report, for the agent's folders and what the agent says.
+pub type ReportSections = fn(&Dirs, Arc<dyn crate::report::AgentPort>) -> Vec<Arc<dyn paddock_diag::Section>>;
+
 /// What the start works with. [`Parts::installed`] fills in what belongs to the installed app.
 pub struct Parts {
     /// Dyno's data folder.
@@ -57,6 +60,8 @@ pub struct Parts {
     pub clock: Arc<dyn paddock_jobs::Clock>,
     /// When the work beside the link happens.
     pub paces: Paces,
+    /// What Dyno adds to a problem report.
+    pub report: ReportSections,
     /// The folder with `paddock-setup.exe` (Windows, when Dyno is installed).
     #[cfg(windows)]
     pub setup_dir: Option<std::path::PathBuf>,
@@ -85,6 +90,7 @@ impl Parts {
             jobs,
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: Paces::default(),
+            report: crate::report::sections,
             #[cfg(windows)]
             setup_dir: crate::per_machine::install_dir(),
         }
@@ -104,7 +110,7 @@ pub struct Started {
 }
 
 impl Started {
-    /// What "Quit and stop measuring" works on ([`quit::quit_and_stop`]).
+    /// What "Quit and stop measuring" works on ([`quit::stop_all`]).
     pub fn stop_steps(&self) -> quit::ThisDyno {
         quit::ThisDyno {
             link: self.link.clone(),
@@ -340,6 +346,7 @@ mod tests {
             jobs: jobs(),
             clock: Arc::new(paddock_jobs::SystemClock),
             paces: SOON,
+            report: |_, _| Vec::new(),
             #[cfg(windows)]
             setup_dir: None,
         };

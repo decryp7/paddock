@@ -1,4 +1,4 @@
-//! The rows of every table on the page: words in cells, in one list or in groups that fold.
+//! The rows of a table that is read as a whole: words in cells, in one list or in groups that fold.
 
 use crate::data::{self, Asked, Question};
 use crate::pages::parts::{badge, Tone};
@@ -28,7 +28,7 @@ enum Look {
 
 /// What stands in a cell, and what it is sorted by.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Cell {
+pub(crate) struct Cell {
     words: SharedString,
     /// `None`: words, or no number.
     number: Option<f64>,
@@ -43,7 +43,7 @@ impl Cell {
 }
 
 /// Words, sorted by the alphabet.
-pub(super) fn words(words: impl Into<SharedString>) -> Cell {
+pub(crate) fn words(words: impl Into<SharedString>) -> Cell {
     Cell {
         words: words.into(),
         number: None,
@@ -52,7 +52,7 @@ pub(super) fn words(words: impl Into<SharedString>) -> Cell {
 }
 
 /// A number, as a person reads it.
-pub(super) fn number(value: f64, says: impl FnOnce(f64) -> String) -> Cell {
+pub(crate) fn number(value: f64, says: impl FnOnce(f64) -> String) -> Cell {
     Cell {
         number: Some(value),
         ..words(says(value))
@@ -60,7 +60,7 @@ pub(super) fn number(value: f64, says: impl FnOnce(f64) -> String) -> Cell {
 }
 
 /// Words that need not be there or be known.
-pub(super) fn short(short: Short) -> Cell {
+pub(crate) fn short(short: Short) -> Cell {
     Cell {
         look: Look::Short(short.clone()),
         ..words(short.text())
@@ -68,7 +68,7 @@ pub(super) fn short(short: Short) -> Cell {
 }
 
 /// A number, or why nobody knows it.
-pub(super) fn number_or(value: Option<f64>, why: &'static str, says: impl FnOnce(f64) -> String) -> Cell {
+pub(crate) fn number_or(value: Option<f64>, why: &'static str, says: impl FnOnce(f64) -> String) -> Cell {
     Cell {
         number: value,
         ..short(Short::or(value.map(says), why))
@@ -76,7 +76,7 @@ pub(super) fn number_or(value: Option<f64>, why: &'static str, says: impl FnOnce
 }
 
 /// Words that stand out.
-pub(super) fn marked(said: &'static str, tone: Tone) -> Cell {
+pub(crate) fn marked(said: &'static str, tone: Tone) -> Cell {
     Cell {
         look: Look::Badge(tone),
         ..words(said)
@@ -84,7 +84,7 @@ pub(super) fn marked(said: &'static str, tone: Tone) -> Cell {
 }
 
 /// The path of a file: its name comes first, and the whole path is copied.
-pub(super) fn file(path: &str) -> Cell {
+pub(crate) fn file(path: &str) -> Cell {
     Cell {
         look: Look::File(name_at(path)),
         ..words(path.to_owned())
@@ -97,12 +97,12 @@ fn name_at(path: &str) -> usize {
 }
 
 /// The name at the end of a path.
-pub(super) fn name_of(path: &str) -> &str {
+pub(crate) fn name_of(path: &str) -> &str {
     &path[name_at(path)..]
 }
 
 /// The first and the last part of a long text.
-pub(super) fn middle(text: &str, most: usize) -> String {
+pub(crate) fn middle(text: &str, most: usize) -> String {
     let long = text.chars().count();
     if long <= most {
         return text.into();
@@ -114,18 +114,18 @@ pub(super) fn middle(text: &str, most: usize) -> String {
 }
 
 /// A row: a cell for each column.
-pub(super) type Line = Vec<Cell>;
+pub(crate) type Line = Vec<Cell>;
 
 /// Rows that stand together.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Group {
+pub(crate) struct Group {
     /// The words above them. `None`: the table has no groups.
     pub heading: Option<String>,
     pub lines: Vec<Line>,
 }
 
 /// The rows as the table shows them.
-pub(super) struct Lines {
+pub(crate) struct Lines {
     /// The ids of the columns, in the order of the cells.
     columns: Vec<&'static str>,
     groups: Vec<Group>,
@@ -173,7 +173,7 @@ impl Lines {
 }
 
 /// ", 12 more are not.": how many a cut list leaves out.
-pub(super) fn left_out(more: u32, region: &Region) -> String {
+pub(crate) fn left_out(more: u32, region: &Region) -> String {
     let are = if more == 1 { "is" } else { "are" };
     format!(", {} more {are} not.", region.number(more.into(), 0))
 }
@@ -304,10 +304,10 @@ impl Rows for Lines {
 }
 
 /// A table of the page.
-pub(super) type List = Entity<Table<Lines>>;
+pub(crate) type List = Entity<Table<Lines>>;
 
 /// A table with these columns, without rows yet.
-pub(super) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str, cx: &mut App) -> List {
+pub(crate) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str, cx: &mut App) -> List {
     let lines = Lines {
         columns: columns.iter().map(|c| c.id).collect(),
         groups: Vec::new(),
@@ -326,12 +326,12 @@ pub(super) fn list(columns: Vec<Column>, sort: Option<Sort>, empty: &'static str
 }
 
 /// The last answer, to make the rows of a table from it. How old it is is said by [`Asked::draw`], and the table stands only in that.
-pub(super) fn answered<'a, Q: Question>(asked: &'a Entity<Asked<Q>>, cx: &'a App) -> Option<&'a Q::Answer> {
+pub(crate) fn answered<'a, Q: Question>(asked: &'a Entity<Asked<Q>>, cx: &'a App) -> Option<&'a Q::Answer> {
     data::all(asked.read(cx)).shows(&data::standing(cx)).however_old()
 }
 
 /// What a table does with its rows.
-pub(super) trait Holds {
+pub(crate) trait Holds {
     /// Other rows. Every group is open, and nothing is selected: a place in the old rows says nothing about the new ones.
     fn holds(&self, groups: Vec<Group>, cx: &mut App);
     /// Rows without groups.
@@ -382,12 +382,12 @@ impl Holds for List {
 }
 
 /// A column of this many pixels.
-pub(super) fn fixed(id: &'static str, title: &'static str, pixels: f32) -> Column {
+pub(crate) fn fixed(id: &'static str, title: &'static str, pixels: f32) -> Column {
     Column::new(id, title).width(Width::Fixed(pixels))
 }
 
 /// A column that shares what the others leave.
-pub(super) fn wide(id: &'static str, title: &'static str, share: f32) -> Column {
+pub(crate) fn wide(id: &'static str, title: &'static str, share: f32) -> Column {
     Column::new(id, title).width(Width::Share { share, least: 140.0 })
 }
 

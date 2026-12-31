@@ -627,7 +627,7 @@ fn history(shared: &Shared, range: dyno_core::history::HistoryRange, end: Option
     })
 }
 
-fn why_slow(shared: &Shared) -> dyno_core::diagnosis::Diagnosis {
+fn why_slow(shared: &Shared) -> dyno_core::metrics::Reading<dyno_core::diagnosis::Diagnosis> {
     let core = lock(&shared.core);
     let samples: Vec<SystemSample> = core.recent.iter().rev().take(60).rev().cloned().collect();
     let disk = samples

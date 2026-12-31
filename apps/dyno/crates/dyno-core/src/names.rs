@@ -9,12 +9,16 @@ pub const NAME: &str = "Paddock Dyno";
 pub const ID: &str = "net.decryptology.paddock.dyno";
 /// The short name: the folders on Linux, the log files.
 pub const SHORT: &str = "paddock-dyno";
+/// The folder of the programs on Linux, as the package installs them.
+pub const LINUX_FOLDER: &str = "/usr/lib/paddock-dyno";
 /// The window's program.
 pub const WINDOW: &str = "paddock-dyno";
 /// The agent's program.
 pub const AGENT: &str = "paddock-dyno-agent";
 /// The launchd job that the window loads for its own agent.
 pub const AGENT_JOB: &str = "net.decryptology.paddock.dyno.agent.ondemand";
+/// The variable from which `dyno mcp` takes its key. On a command line other programs could read it.
+pub const MCP_KEY_VARIABLE: &str = "DYNO_MCP_KEY";
 /// The variable that names another folder for the agent.
 pub const DATA_VARIABLE: &str = "PADDOCK_DYNO_DATA_DIR";
 
@@ -109,7 +113,7 @@ pub struct HelperNames {
 impl HelperNames {
     /// The program's file as a package installs it on Linux.
     pub fn linux_program(&self) -> std::path::PathBuf {
-        format!("/usr/bin/{}", self.program).into()
+        std::path::Path::new(LINUX_FOLDER).join(self.program)
     }
 }
 

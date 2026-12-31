@@ -3,9 +3,10 @@
 //! program's socket `SS_DRAINING` (Dyno ADR 0026). Here every process's descriptors are only listed from the table and
 //! information is asked only for file (vnode) descriptors, whose file operations cannot drain (`fo_no_drain`).
 
+use super::libproc::NoFds;
 use crate::unix_proc::started_of;
 use dyno_core::ports::{FileLocks, PlatformError};
-use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::process::{Locker, LockerList, ProcessRef};
 use std::path::Path;
 
 /// Most descriptors looked at in one question (bounded by work, not by a clock: ADR 0031, ER-19). A machine has some
@@ -17,6 +18,10 @@ pub struct LsofLocks;
 
 impl FileLocks for LsofLocks {
     fn lockers(&mut self, path: &Path) -> Result<Vec<Locker>, PlatformError> {
+        self.lockers_with_more(path).map(|found| found.lockers)
+    }
+
+    fn lockers_with_more(&mut self, path: &Path) -> Result<LockerList, PlatformError> {
         use std::os::unix::fs::MetadataExt;
         let meta = path
             .metadata()
@@ -25,10 +30,18 @@ impl FileLocks for LsofLocks {
         let want = (meta.dev() as u32, meta.ino());
         let me = std::process::id();
         let mut looked_at = 0usize;
-        let mut out = Vec::new();
+        let (mut out, mut hidden) = (Vec::new(), 0u32);
         for pid in super::libproc::pids().into_iter().filter(|p| *p != me) {
+            let fds = match super::libproc::fds(pid) {
+                Ok(fds) => fds,
+                Err(NoFds::Exited) => continue,
+                Err(NoFds::Refused(_)) => {
+                    hidden = hidden.saturating_add(1);
+                    continue;
+                }
+            };
             let mut holds = false;
-            for (fd, _) in super::libproc::fds(pid).into_iter().filter(|(_, t)| super::libproc::is_vnode(*t)) {
+            for (fd, _) in fds.into_iter().filter(|(_, t)| super::libproc::is_vnode(*t)) {
                 looked_at += 1;
                 if looked_at > MAX_LOOKED_AT {
                     return Err(PlatformError::Failed("There are too many open files to look through.".into()));
@@ -52,7 +65,7 @@ impl FileLocks for LsofLocks {
                 via: Default::default(),
             });
         }
-        Ok(out)
+        LockerList::seen(out, hidden)
     }
 }
 
@@ -122,7 +135,15 @@ mod tests {
         assert!(again.iter().any(|l| l.process.pid == dummy.0.id()), "{again:?}");
         let free = dir.path().join("free.txt");
         std::fs::write(&free, b"y").unwrap();
-        assert!(LsofLocks.lockers(&free).unwrap().is_empty());
+        // SAFETY: it only asks for a number.
+        if unsafe { libc::geteuid() } == 0 {
+            assert_eq!(LsofLocks.lockers(&free), Ok(vec![]));
+        } else {
+            // What runs as root may hold it, and only root may look there.
+            let nobody = LsofLocks.lockers(&free);
+            assert!(matches!(nobody, Err(PlatformError::AccessDenied(_))), "{nobody:?}");
+            assert!(LsofLocks.lockers_with_more(&held).unwrap().out_of_sight > 0);
+        }
         phase(began, "lookup of the free file done");
         assert!(matches!(
             LsofLocks.lockers(&dir.path().join("missing")),

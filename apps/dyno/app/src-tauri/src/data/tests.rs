@@ -10,6 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::channel;
 
+/// A page that watches no readings.
+const QUIET: &str = "why-slow";
+
 const HANG: Duration = Duration::from_secs(600);
 
 /// A page with one value.
@@ -27,7 +30,7 @@ impl Render for Probe {
 
 /// Opens it beside the main window, whose own page watches nothing any more.
 fn probe(stage: &Stage) -> Page {
-    stage.main().click("processes");
+    stage.main().click(QUIET);
     let shown = stage.cx.update(|cx| {
         windows::show("probe", WindowOptions::default(), cx, |_, cx| {
             cx.new(|cx| {
@@ -155,7 +158,7 @@ fn an_open_link_without_news_is_shown_as_old_and_comes_back(cx: &mut TestAppCont
 #[gpui::test]
 fn a_value_that_stays_away_from_the_readings_is_shown_as_old(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.main().click("processes");
+    stage.main().click(QUIET);
     shut(&stage);
     let shown = stage.cx.update(|cx| {
         windows::show("probe", WindowOptions::default(), cx, |_, cx| {
@@ -211,7 +214,7 @@ fn a_value_that_stays_away_from_the_readings_is_shown_as_old(cx: &mut TestAppCon
 #[gpui::test]
 fn an_agent_that_sends_nothing_at_all_is_told(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.main().click("processes");
+    stage.main().click(QUIET);
     shut(&stage);
     let page = probe(&stage);
     assert!(page.shows("used-waiting"));
@@ -225,7 +228,7 @@ fn an_agent_that_sends_nothing_at_all_is_told(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_opened_after_a_pause_has_its_whole_time(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.main().click("processes");
+    stage.main().click(QUIET);
     shut(&stage);
     pass(&stage, 60);
     let page = probe(&stage);
@@ -301,7 +304,7 @@ fn closing_a_page_ends_what_it_watched(cx: &mut TestAppContext) {
     let front = stage.cx.read(|cx| link(cx).read(cx).front());
     let before = stage.link().wanted_detail();
     assert!(front.window_open());
-    stage.main().click("processes");
+    stage.main().click(QUIET);
     stage.cx.run_until_parked();
     assert!(!front.window_open());
     let nothing = stage.link().wanted_detail();

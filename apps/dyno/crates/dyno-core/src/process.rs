@@ -1,5 +1,6 @@
 //! Processes as the platform reports them, and the actions a user (or a rule) can take on one.
 
+use crate::ports::PlatformError;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -402,6 +403,9 @@ pub struct LockerList {
     /// The search stopped at its limit: more may hold the file.
     #[serde(default)]
     pub truncated: bool,
+    /// How many processes the reader could not look into: they may hold the file too.
+    #[serde(default)]
+    pub out_of_sight: u32,
 }
 
 impl LockerList {
@@ -411,7 +415,27 @@ impl LockerList {
             lockers,
             not_listed: 0,
             truncated: false,
+            out_of_sight: 0,
         }
+    }
+
+    /// What was found, with how many processes could not be looked into. Finding nothing is no answer then.
+    pub fn seen(lockers: Vec<Locker>, out_of_sight: u32) -> Result<LockerList, PlatformError> {
+        if lockers.is_empty() && out_of_sight > 0 {
+            let others = if out_of_sight == 1 {
+                "1 process"
+            } else {
+                &format!("{out_of_sight} processes")
+            };
+            return Err(PlatformError::AccessDenied(format!(
+                "No process that Dyno can look into holds this file, but {others} of other accounts are out of sight. {}",
+                crate::read_via::NEEDS_ADMIN
+            )));
+        }
+        Ok(LockerList {
+            out_of_sight,
+            ..LockerList::of(lockers)
+        })
     }
 }
 
@@ -442,6 +466,20 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::proc;
     use super::*;
+
+    #[test]
+    fn finding_nothing_is_an_answer_only_when_every_process_was_in_sight() {
+        let holds = || vec![Locker::new(ProcessRef { pid: 1, started: None }, "editor".into(), None)];
+        assert_eq!(LockerList::seen(vec![], 0), Ok(LockerList::default()));
+        assert_eq!(LockerList::seen(holds(), 0), Ok(LockerList::of(holds())));
+        assert_eq!(LockerList::seen(holds(), 3).map(|l| l.out_of_sight), Ok(3));
+        for (n, words) in [(1, "1 process of other"), (3, "3 processes of other")] {
+            let Err(PlatformError::AccessDenied(why)) = LockerList::seen(vec![], n) else {
+                panic!("{n} out of sight");
+            };
+            assert!(why.contains(words), "{why}");
+        }
+    }
 
     #[test]
     fn priorities_map_to_nice_and_back() {

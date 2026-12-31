@@ -1841,6 +1841,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "paddock-bundle",
  "paddock-desktop",
  "paddock-diag",
  "paddock-env",
@@ -1853,7 +1854,6 @@ dependencies = [
  "paddock-proc",
  "paddock-service",
  "paddock-setup",
- "paddock-startup",
  "paddock-testkit",
  "paddock-updater",
  "paddock-widgets",
@@ -1991,6 +1991,7 @@ dependencies = [
  "paddock-power",
  "paddock-proc",
  "paddock-secrets",
+ "paddock-service",
  "paddock-testkit",
  "plist",
  "serde",
@@ -2000,6 +2001,7 @@ dependencies = [
  "syn 2.0.119",
  "sysinfo 0.40.1",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "windows 0.62.2",
  "wmi",
 ]
@@ -6181,6 +6183,26 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "paddock-bundle"
+version = "0.1.0"
+dependencies = [
+ "paddock-codesign",
+ "paddock-proc",
+ "paddock-setup",
+ "paddock-updater",
+ "paddock-workspace-hack",
+ "plist",
+ "png 0.18.1",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
 ]
 

@@ -1,7 +1,7 @@
 //! Something that is asked for: the question, its newest answer, and whether one is on its way.
 
 use super::live::{all, Again, Live};
-use super::{job, standing, Answer, Asker, Counts, Outcome};
+use super::{job, standing, Answer, Asker, Counts, Of, Outcome};
 use crate::app;
 use crate::dto::{CommandError, ErrorCode};
 use crate::pages::trouble::trouble;
@@ -196,6 +196,11 @@ impl<Q: Question> Asked<Q> {
     /// The last value, however old. Only for a model's decision, as [`Live::last_known`].
     pub fn last_known(&self) -> Option<&Q::Answer> {
         self.live.last_known()
+    }
+
+    /// The number of something in the answer, with the agent it is from, see [`Live::of`].
+    pub fn of<I>(&self, id: impl FnOnce(&Q::Answer) -> Option<I>) -> Option<Of<I>> {
+        self.live.of(id)
     }
 
     /// The person changed the value: `change` puts in what they got. `None`: that didn't work, or nothing is there to change.

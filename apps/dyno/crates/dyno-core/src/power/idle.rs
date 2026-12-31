@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 pub const MIN_COUNTDOWN_SECS: u32 = 30;
 /// The longest countdown, in seconds.
 pub const MAX_COUNTDOWN_SECS: u32 = 600;
+/// The shortest and longest time without anybody at the computer, in seconds.
+pub const AFTER_SECS: (u32, u32) = (60, 24 * 3600);
+/// The smallest and largest rate of a disk or the network that can be a limit, in bytes per second.
+pub const LIMIT_BYTES: (u64, u64) = (1024, 10 << 30);
+/// At most this many programs keep the computer from acting.
+pub const MAX_PROGRAMS: usize = 16;
 /// How long after asking the agent waits before it says "it did not happen".
 pub const ACT_WAIT_SECS: i64 = 120;
 /// At most this many timed actions.
@@ -111,18 +117,18 @@ impl Default for IdleSettings {
 impl IdleSettings {
     /// Every value in range.
     pub fn normalised(mut self) -> Self {
-        self.after_secs = self.after_secs.clamp(60, 24 * 3600);
+        self.after_secs = self.after_secs.clamp(AFTER_SECS.0, AFTER_SECS.1);
         self.countdown_secs = self.countdown_secs.clamp(MIN_COUNTDOWN_SECS, MAX_COUNTDOWN_SECS);
         let e = &mut self.exceptions;
         e.cpu_pct = e.cpu_pct.filter(|v| v.is_finite()).map(|v| v.clamp(1.0, 100.0));
-        e.disk_bytes_per_s = e.disk_bytes_per_s.map(|v| v.clamp(1024, 10 << 30));
-        e.net_bytes_per_s = e.net_bytes_per_s.map(|v| v.clamp(1024, 10 << 30));
+        e.disk_bytes_per_s = e.disk_bytes_per_s.map(|v| v.clamp(LIMIT_BYTES.0, LIMIT_BYTES.1));
+        e.net_bytes_per_s = e.net_bytes_per_s.map(|v| v.clamp(LIMIT_BYTES.0, LIMIT_BYTES.1));
         e.programs = e
             .programs
             .iter()
             .map(|p| p.trim().chars().take(256).collect::<String>())
             .filter(|p| !p.is_empty())
-            .take(16)
+            .take(MAX_PROGRAMS)
             .collect();
         self
     }
@@ -463,6 +469,13 @@ pub enum IdleEvent {
         /// The countdown, in seconds.
         countdown_secs: u32,
     },
+    /// A timed action's time came, and that it runs could not be noted. It doesn't start: after a restart it would run once more.
+    TimedNotKept {
+        /// What was planned.
+        action: IdleAction,
+        /// Why it could not be noted.
+        why: String,
+    },
     /// The system did not take the request.
     ActFailed {
         /// Why.
@@ -526,6 +539,8 @@ pub struct IdleMachine {
     settings: IdleSettings,
     timed_on: bool,
     state: State,
+    /// Why a timed action that is due has not started.
+    timed_not_kept: Option<String>,
 }
 
 impl Default for IdleMachine {
@@ -534,6 +549,7 @@ impl Default for IdleMachine {
             settings: IdleSettings::default(),
             timed_on: false,
             state: State::Off,
+            timed_not_kept: None,
         }
     }
 }
@@ -564,6 +580,9 @@ impl IdleMachine {
     pub fn view(&self) -> IdleView {
         match &self.state {
             State::Off => IdleView::Disabled,
+            State::Watching { .. } | State::Stopped { .. } if self.timed_not_kept.is_some() => IdleView::Stopped {
+                why: self.timed_not_kept.clone().unwrap_or_default(),
+            },
             // The idle rule is off (only timed actions are on): the card never reports a rule that is off.
             State::Watching { timed_resume: None, .. } if !self.settings.enabled => IdleView::Disabled,
             State::Watching {
@@ -602,6 +621,11 @@ impl IdleMachine {
         }
     }
 
+    /// Whether a timed action that is due can start now. Until then it stays due.
+    pub fn takes_timed(&self) -> bool {
+        matches!(self.state, State::Watching { timed_resume: None, .. } | State::Stopped { .. })
+    }
+
     /// The idle rule as configured.
     pub fn settings(&self) -> &IdleSettings {
         &self.settings
@@ -618,7 +642,16 @@ impl IdleMachine {
     fn transition(&mut self, state: State, event: IdleEvent, now: Timestamp) -> (State, Vec<IdleEffect>) {
         use IdleEffect::{HideCountdown, Log};
         let log = Log;
+        if matches!(event, IdleEvent::Configure { .. } | IdleEvent::Cancel | IdleEvent::TimedDue { .. }) {
+            self.timed_not_kept = None;
+        }
         match (state, event) {
+            (state, IdleEvent::TimedNotKept { action, why }) => {
+                let why = format!("Dyno did not {} at the planned time. {why}", action.verb());
+                let known = self.timed_not_kept.as_ref() == Some(&why);
+                self.timed_not_kept = Some(why.clone());
+                (state, if known { vec![] } else { vec![log(why)] })
+            }
             (state, IdleEvent::Configure { idle, timed_on }) => {
                 self.settings = idle.normalised();
                 self.timed_on = timed_on;

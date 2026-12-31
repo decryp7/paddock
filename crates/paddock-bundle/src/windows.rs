@@ -3,7 +3,7 @@
 use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
 use crate::icon::{IcoPicture, Picture, ico, problems};
-use crate::manifest::{SETUP, inside, wrong};
+use crate::manifest::{SETUP, inside, is_plain, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, unread, unwritten};
 use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_setup::versionres::{VersionInfo, resource, version_res};
@@ -12,12 +12,35 @@ use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// NSIS puts parts of itself into every installer, and they have licences of their own. The text lies beside the app, under this name.
+const LICENCES: &str = include_str!("../licences/nsis.txt");
+const LICENCES_NAME: &str = "nsis.txt";
+
 /// What only Windows needs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Windows {
     /// The `.ico` file of the installer.
     pub icon: String,
+    /// The program that does what needs an administrator, for an app that has one.
+    pub helper: Option<Helper>,
+}
+
+/// A side program that does what needs an administrator. It runs as a service, from a protected copy that it makes of itself in a folder of
+/// its own, so an update of the app's folder doesn't touch it. The app switches it on when the user asks for it, never the installer.
+///
+/// The installer starts the copy in the app's folder in two cases. After an install, while the service is there, with `refresh`: it puts this
+/// version in the place of an older one and starts it again. Before the app goes, with `uninstall`, whether the service is there or not,
+/// because an uninstall before this one may have stopped half way: it removes the service, the protected copy and the helper's data.
+/// `refresh` ends with 0 when this version or a newer one is in place. `uninstall` ends with 0 when the service and the protected copy are
+/// gone, also when there was nothing to remove, and prints what is left of the data.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Helper {
+    /// The program, one of `side_programs`.
+    pub program: String,
+    /// The name of its service.
+    pub service: String,
 }
 
 impl Windows {
@@ -28,6 +51,17 @@ impl Windows {
         if programs.iter().any(|name| name.eq_ignore_ascii_case(taken)) {
             let how = "the installer has a program of this name";
             return Err(wrong("program", taken, how));
+        }
+        if let Some(Helper { program, service }) = &self.helper {
+            // The first one is the app itself.
+            if !programs.iter().skip(1).any(|side| side == program) {
+                let how = "name one of side_programs";
+                return Err(wrong("windows.helper.program", program, how));
+            }
+            if !is_plain(service) {
+                let how = "use letters, digits, - and _";
+                return Err(wrong("windows.helper.service", service, how));
+            }
         }
         Ok(())
     }
@@ -49,6 +83,10 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     items.push(Item {
         to: NOTE.into(),
         content: Content::Bytes(Packaging::Setup.note().into()),
+    });
+    items.push(Item {
+        to: LICENCES_NAME.into(),
+        content: Content::Bytes(LICENCES.into()),
     });
     for file in &source.manifest.files {
         // An install ends only the programs that lie beside the app's own.
@@ -102,6 +140,11 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
                 .into_iter()
                 .map(|what| Finding::new(Fault::Linked, place, what)),
         );
+        // The installer starts it from a temporary folder, as an administrator.
+        if *place == program(SETUP) && !exe.only_system_libraries {
+            let what = "would take its libraries from beside it. Build it with /DEPENDENTLOADFLAG:0x800, as its build.rs does";
+            found.push(Finding::new(Fault::Linked, place, what));
+        }
         // `paddock-setup` asks the main program for the installed version. Its own is that of the tool.
         if *place == program(&source.manifest.program) {
             found.extend(version(&exe, place, source));
