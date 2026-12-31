@@ -323,8 +323,11 @@ pub const LOG_PREDICATE: &str = "(process == \"kernel\" AND (eventMessage CONTAI
 /// The unified log through `/usr/bin/log show`, run at lower priority (reading a day of log is slow and must not slow the user's work).
 pub struct MacLog {
     runner: Box<dyn ToolRunner>,
-    files: PathBuf,
+    files: LogFiles,
 }
+
+/// Says when each file of the log was made.
+type LogFiles = Box<dyn Fn() -> std::io::Result<Vec<SystemTime>> + Send + Sync>;
 
 /// Where the system keeps the messages that `log show` prints, in files of which it removes the oldest when there are too many.
 pub const LOG_FILES: &str = "/var/db/diagnostics/Persist";
@@ -332,30 +335,17 @@ pub const LOG_FILES: &str = "/var/db/diagnostics/Persist";
 impl MacLog {
     /// A reader running `log` through `runner`, of the log that is kept in `files`.
     pub fn new(runner: Box<dyn ToolRunner>, files: PathBuf) -> MacLog {
+        MacLog::with(runner, Box::new(move || super::macos_log_files::made(&files)))
+    }
+
+    fn with(runner: Box<dyn ToolRunner>, files: LogFiles) -> MacLog {
         MacLog { runner, files }
     }
 
     /// The log begins with its oldest file. `log show` doesn't tell: a time that the log doesn't have any more looks like a quiet one. A Mac
     /// under load keeps only some hours (31 December 2026: `log show --last 72h` began at 09:19, as the oldest of 51 files did).
     fn begins(&self) -> Begins {
-        let of = |name: &str| std::fs::metadata(self.files.join(name)).and_then(|about| Ok(about.created()?.min(about.modified()?)));
-        let oldest = std::fs::read_dir(&self.files).and_then(|files| {
-            let mut oldest = None;
-            for file in files {
-                let name = file?.file_name();
-                let Some(name) = name.to_str().filter(|name| name.ends_with(".tracev3")) else {
-                    continue;
-                };
-                match of(name) {
-                    Ok(at) => oldest = Some(oldest.map_or(at, |old: SystemTime| old.min(at))),
-                    // The system has just removed it.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(oldest)
-        });
-        match oldest {
+        match (self.files)().map(|made| made.into_iter().min()) {
             Ok(Some(at)) => Begins::At(time_of(at)),
             Ok(None) => Begins::NotKnown("How far the system log goes back is not known: its folder has no log file.".into()),
             Err(e) => Begins::NotKnown(format!("How far the system log goes back could not be read ({e}).")),
@@ -874,16 +864,13 @@ mod tests {
         assert_eq!(bad.at.millis() % 1000, 123);
     }
 
-    /// The folder of the system log, with a file that was made at each of these times.
-    fn log_files(made: &[Timestamp]) -> paddock_testkit::PrivateTemp {
-        let dir = paddock_testkit::private_tempdir().unwrap();
-        for (n, at) in made.iter().enumerate() {
-            let file = std::fs::File::create(dir.path().join(format!("{n:016x}.tracev3"))).unwrap();
-            // A file is as old as its last change at least, so the reader takes this time on every system.
-            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
-                .unwrap();
-        }
-        dir
+    /// The files of the system log, each made at one of these times.
+    fn made(times: &[Timestamp]) -> LogFiles {
+        let times: Vec<_> = times
+            .iter()
+            .map(|at| SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(at.millis() as u64))
+            .collect();
+        Box::new(move || Ok(times.clone()))
     }
 
     /// 832: `log show` prints what is there, whatever time it was asked for.
@@ -895,7 +882,7 @@ mod tests {
             let at = dyno_core::issues::rfc3339(t.minus(ago));
             format!(r#"{{"processImagePath":"/kernel","eventMessage":"disk3: I/O error.","timestamp":"{at}"}}"#)
         };
-        let read = |files: &Path, answer: String| {
+        let read = |files: LogFiles, answer: String| {
             let runner = std::sync::Arc::new(Scripted::new(vec![Ok(answer)]));
             struct Shared(std::sync::Arc<Scripted>);
             impl ToolRunner for Shared {
@@ -903,21 +890,20 @@ mod tests {
                     self.0.run_tool(tool, t)
                 }
             }
-            let read = MacLog::new(Box::new(Shared(runner.clone())), files.into()).read(t.minus(2 * DAY), t);
+            let read = MacLog::with(Box::new(Shared(runner.clone())), files).read(t.minus(2 * DAY), t);
             let asked = runner.calls.lock().unwrap()[0].1[2].clone();
             (read, asked)
         };
-        let files = log_files(&[t.minus(3 * HOUR), t.minus(5 * HOUR), t.minus(HOUR)]);
-        std::fs::write(files.path().join("other"), "").unwrap();
-        let (now, asked) = read(files.path(), end.clone());
+        let (now, asked) = read(made(&[t.minus(3 * HOUR), t.minus(5 * HOUR), t.minus(HOUR)]), end.clone());
         let now = now.unwrap();
         assert_eq!((now.from, now.missing), (t.minus(5 * HOUR), None));
         assert_eq!(asked, "5h", "nothing is asked for from before it");
         // 835: the system removes the oldest file while the log is read.
-        struct Removes(PathBuf);
+        let there = std::sync::Arc::new(std::sync::Mutex::new(vec![t.minus(5 * HOUR), t.minus(3 * HOUR)]));
+        struct Removes(std::sync::Arc<std::sync::Mutex<Vec<Timestamp>>>);
         impl ToolRunner for Removes {
             fn run_tool(&self, _: &crate::runner::Tool, _: std::time::Duration) -> Result<crate::runner::ToolOutput, PlatformError> {
-                std::fs::remove_file(&self.0).unwrap();
+                self.0.lock().unwrap().remove(0);
                 Ok(crate::runner::ToolOutput {
                     ok: true,
                     stdout: r#"{"count":0,"finished":1}"#.into(),
@@ -925,16 +911,17 @@ mod tests {
                 })
             }
         }
-        let oldest = files.path().join(format!("{:016x}.tracev3", 1));
-        let meanwhile = MacLog::new(Box::new(Removes(oldest)), files.path().into()).read(t.minus(2 * DAY), t);
+        let files = there.clone();
+        let files: LogFiles = Box::new(move || made(&files.lock().unwrap())());
+        let meanwhile = MacLog::with(Box::new(Removes(there)), files).read(t.minus(2 * DAY), t);
         assert_eq!(meanwhile.unwrap().from, t.minus(3 * HOUR));
         // Nobody can say where it begins: with the first event that was found, or nothing was read.
-        let nothing = files.path().join("nope");
-        let (now, asked) = read(&nothing, event(HOUR));
+        let nothing = || -> LogFiles { Box::new(|| crate::issues::macos_log_files::made(Path::new("nope"))) };
+        let (now, asked) = read(nothing(), event(HOUR));
         let now = now.unwrap();
         assert_eq!((now.from, asked.as_str()), (t.minus(HOUR), "48h"));
         assert!(now.missing.unwrap().contains("goes back could not be read"));
-        let (now, _) = read(&nothing, end);
+        let (now, _) = read(nothing(), end);
         assert!(matches!(now, Err(PlatformError::Failed(why)) if why.contains("goes back could not be read")));
     }
 
@@ -949,7 +936,7 @@ mod tests {
         .to_string();
         let t = parse_timestamp("2026-10-22T12:48:57Z").unwrap();
         // An old file, so that all of the time is asked for.
-        let files = log_files(&[t.minus(9 * DAY)]);
+        let files = made(&[t.minus(9 * DAY)]);
         let runner = Scripted::new(vec![
             Ok(format!("{line}\n{line}\ngarbage\n")),
             Err(PlatformError::Timeout("log did not finish within 120 s.".into())),
@@ -963,7 +950,7 @@ mod tests {
                 self.0.run_tool(tool, t)
             }
         }
-        let log = MacLog::new(Box::new(Shared(calls.clone())), files.path().into());
+        let log = MacLog::with(Box::new(Shared(calls.clone())), files);
         let got = log.read(t.minus(3_600_000), t.plus(1_000)).unwrap();
         assert_eq!(got.issues.len(), 1, "the same event twice is one issue");
         assert_eq!(got.missing.as_deref(), Some("1 of 3 records could not be understood."));
@@ -1019,7 +1006,7 @@ mod tests {
             }
         }
         let control = Count(Default::default(), AtomicU64::new(0));
-        let got = MacLog::new(Box::new(One(text)), log_files(&[Timestamp(0)]).path().into())
+        let got = MacLog::with(Box::new(One(text)), made(&[Timestamp(0)]))
             .read_controlled(t.minus(3_600_000), t, &control)
             .unwrap();
         assert!(got.issues.is_empty());
