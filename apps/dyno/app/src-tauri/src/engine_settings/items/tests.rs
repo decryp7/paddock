@@ -110,7 +110,7 @@ fn an_item_moves_with_a_button_and_with_the_keys(cx: &mut TestAppContext) {
     stage.until("it is the first one", || names::<MenuBar>(&stage) == before);
     let revision = || at_the_agent::<MenuBar>(&stage).revision;
     let seen = revision();
-    page.press("up");
+    page.press("down");
     page.press("alt-up");
     page.click(&format!("up-{}", before[0]));
     stage.cx.run_until_parked();
@@ -159,6 +159,16 @@ fn what_is_typed_is_saved_when_the_field_is_left(cx: &mut TestAppContext) {
     // The change of somebody else doesn't take it away.
     another_program::<MenuBar>(&stage, ring(Metric::Memory));
     stage.until("the new one shows", || page.shows("item-ring"));
+    assert!(page.shows(&wrong));
+    // Not even when it is a change of the same field.
+    let mut theirs = at_the_agent::<MenuBar>(&stage).layout.placements.swap_remove(1);
+    if let MenuBarItem::Number { label, .. } = &mut theirs.widget {
+        label.push_str("Theirs");
+    }
+    let (id, widget) = (theirs.id, theirs.widget);
+    another_program::<MenuBar>(&stage, Edit::Replace { id, widget });
+    another_program::<MenuBar>(&stage, ring(Metric::GpuLoad));
+    stage.until("the next one shows", || page.shows("item-ring-2"));
     assert!(page.shows(&wrong));
     // Nor is it lost without a question.
     let window = page.window().window_id();
