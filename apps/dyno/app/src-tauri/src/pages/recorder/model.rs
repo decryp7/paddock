@@ -1,6 +1,6 @@
 //! What a capture says: its lines, its busiest second and the readings of one moment.
 
-use crate::pages::words::{count, memory, percent, rate, NOTHING};
+use crate::pages::words::{count, memory, percent, rate_if_known, NOTHING};
 use dyno_core::recorder::{usual_distance_ms, RecorderSample, RecorderSnapshotInfo};
 use dyno_core::time::Timestamp;
 use gpui::chart::{Line, Reading, Style};
@@ -39,12 +39,12 @@ pub(super) fn lines(of: Of, samples: &[RecorderSample]) -> Vec<Line> {
         Of::Processor => vec![line("Processor", &|s| Some(s.cpu_total.into())).style(Style::Area)],
         Of::Memory => vec![line("In use", &|s| Some(s.memory_used as f64)).style(Style::Area)],
         Of::Disk => vec![
-            line("Read", &|s| Some(s.disk_read_bps)),
-            line("Written", &|s| Some(s.disk_write_bps)).style(Style::Dashed),
+            line("Read", &|s| s.disk_read_bps),
+            line("Written", &|s| s.disk_write_bps).style(Style::Dashed),
         ],
         Of::Network => vec![
-            line("Received", &|s| Some(s.net_rx_bps)),
-            line("Sent", &|s| Some(s.net_tx_bps)).style(Style::Dashed),
+            line("Received", &|s| s.net_rx_bps),
+            line("Sent", &|s| s.net_tx_bps).style(Style::Dashed),
         ],
         Of::Cores => {
             let cores = samples.iter().map(|s| s.cpu_cores.len()).max().unwrap_or(0);
@@ -60,8 +60,16 @@ pub(super) fn read(of: Of, s: &RecorderSample, region: &Region) -> String {
     match of {
         Of::Processor => percent(s.cpu_total.into(), region),
         Of::Memory => format!("{} of {}", memory(s.memory_used, region), memory(s.memory_total, region)),
-        Of::Disk => format!("read {}, written {}", rate(s.disk_read_bps, region), rate(s.disk_write_bps, region)),
-        Of::Network => format!("received {}, sent {}", rate(s.net_rx_bps, region), rate(s.net_tx_bps, region)),
+        Of::Disk => format!(
+            "read {}, written {}",
+            rate_if_known(s.disk_read_bps, region),
+            rate_if_known(s.disk_write_bps, region)
+        ),
+        Of::Network => format!(
+            "received {}, sent {}",
+            rate_if_known(s.net_rx_bps, region),
+            rate_if_known(s.net_tx_bps, region)
+        ),
         Of::Cores => {
             let busiest = s.cpu_cores.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1));
             busiest.map_or_else(

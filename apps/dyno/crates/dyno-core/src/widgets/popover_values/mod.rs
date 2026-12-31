@@ -12,6 +12,7 @@ use crate::counters::{CounterReading, CounterUnit};
 use crate::disk::volume::{Volume, VolumeLocation};
 use crate::health::Severity;
 use crate::issues::Issue;
+use crate::metrics::Reading;
 use crate::protocol::LiveUpdate;
 use crate::time::{Timestamp, DAY, MINUTE};
 use paddock_widgets::{PlacementId, PlacementState, Progress, SurfaceNotice, SurfaceValues, Tone, WidgetAction, WidgetState};
@@ -407,14 +408,16 @@ impl Minute {
         let old = self.at.iter().take_while(|at| now.since(**at) >= MINUTE).count();
         let many = self.at.len().saturating_sub(MINUTE_SAMPLES);
         self.at.drain(..old.max(many));
-        let (rx, tx) = update.system.network_totals();
+        // A rate that is not known has no place in its line, which then is one shorter.
+        let network = update.system.network_totals().value().copied();
         for (q, v) in [
-            (&mut self.cpu, update.system.cpu.total),
-            (&mut self.rx, rx as f32),
-            (&mut self.tx, tx as f32),
+            (&mut self.cpu, Some(update.system.cpu.total)),
+            (&mut self.rx, network.map(|(rx, _)| rx as f32)),
+            (&mut self.tx, network.map(|(_, tx)| tx as f32)),
         ] {
+            q.drain(..(q.len() + usize::from(v.is_some())).saturating_sub(self.at.len()).min(q.len()));
+            let Some(v) = v else { continue };
             q.push_back(if v.is_finite() { v.max(0.0) } else { 0.0 });
-            q.drain(..q.len().saturating_sub(self.at.len()));
         }
     }
 
@@ -538,7 +541,7 @@ pub fn state(widget: &PopoverWidget, id: &PlacementId, inputs: &Inputs<'_>) -> O
         PopoverWidget::ActiveAlarms => alarms(id, inputs),
         PopoverWidget::DiskSpace { volume } => disk_space(volume, id, inputs),
         PopoverWidget::CpuMemory => cpu_memory(inputs),
-        PopoverWidget::Network => network(inputs),
+        PopoverWidget::Network => network(id, inputs),
         PopoverWidget::LastIssue => last_issue(id, inputs),
         PopoverWidget::PinnedCounters => counters(id, inputs),
         PopoverWidget::TopApps => top_apps(inputs),
@@ -697,9 +700,9 @@ fn cpu_memory(inputs: &Inputs<'_>) -> Option<State> {
     )
 }
 
-fn network(inputs: &Inputs<'_>) -> Option<State> {
+fn network(id: &PlacementId, inputs: &Inputs<'_>) -> Option<State> {
     let Source::Ready(live) = inputs.live.as_ref() else { return None };
-    if live.system.network.is_empty() {
+    if live.system.network.value().is_some_and(Vec::is_empty) {
         return Some(WidgetState::Empty {
             title: "See traffic when online".into(),
             calm: false,
@@ -707,7 +710,12 @@ fn network(inputs: &Inputs<'_>) -> Option<State> {
             next: action(WidgetActionId::OpenPage(Page::Network), "Open network"),
         });
     }
-    let (rx_bps, tx_bps) = live.system.network_totals();
+    let (rx_bps, tx_bps) = match live.system.network_totals() {
+        Reading::Available(totals) => totals,
+        // One look is no rate yet: the widget waits for the next one.
+        Reading::Unavailable(_) if inputs.minute.at.len() < 2 => return None,
+        Reading::Unavailable(why) => return error("Couldn't read the network traffic", &why, id),
+    };
     ready(
         PopoverValue::Network {
             rx_bps,

@@ -4,9 +4,11 @@
 
 use super::{clean, clip};
 use crate::metrics::not_understood;
+use crate::per_second::{per_second, Look};
 use crate::process::Pid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Most processes listed.
 pub const MAX_PROCESSES: usize = 30;
@@ -192,21 +194,23 @@ pub fn parse_ioreg_gpu_time(text: &str) -> Vec<(Pid, String, u64)> {
 
 /// A rate from two `ioreg` reads `elapsed_ms` apart: percent of the elapsed wall time each process kept the GPU busy.
 pub fn macos_rates(first: &[(Pid, String, u64)], second: &[(Pid, String, u64)], elapsed_ms: u64) -> Vec<GpuProcess> {
-    if elapsed_ms == 0 {
-        return Vec::new();
-    }
     let before: BTreeMap<Pid, u64> = first.iter().map(|(p, _, t)| (*p, *t)).collect();
-    let wall_ns = elapsed_ms as f64 * 1_000_000.0;
     let mut map = BTreeMap::new();
     for (pid, name, t) in second {
-        let Some(prev) = before.get(pid) else { continue };
-        let used = t.saturating_sub(*prev) as f64;
+        let look = |t: u64| Look {
+            of: pid,
+            counts: [t as f64],
+        };
+        // Without a rate the program is left out; the next look has it.
+        let Ok([busy_ns]) = per_second(before.get(pid).map(|t| look(*t)), look(*t), Duration::from_millis(elapsed_ms)) else {
+            continue;
+        };
         map.insert(
             *pid,
             GpuProcess {
                 pid: *pid,
                 name: name.clone(),
-                gpu_percent: ((used / wall_ns) * 100.0).clamp(0.0, 100.0) as f32,
+                gpu_percent: (busy_ns / 1e9 * 100.0).clamp(0.0, 100.0) as f32,
                 memory_bytes: None,
             },
         );

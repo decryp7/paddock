@@ -2065,10 +2065,10 @@ mod tests {
         let w = Walk::start(Arc::new(fs), r, "vol", c, rec.clone()).unwrap();
         entered_rx.recv().unwrap();
         assert_eq!(live.count(), 1, "one worker, stuck in the read of a");
-        let moved = || *lock(&live.moved);
-        let before = moved();
+        let long = Duration::from_secs(60);
+        live.still_for(long);
         w.cancel();
-        assert!(moved() > before, "from the cancel on, its worker has time to end");
+        assert!(live.quiet_for() < long, "from the cancel on, its worker has time to end");
         assert_eq!(w.outcome(), Some(End::Cancelled), "cancelled while the read is still blocked");
         let frozen = w.snapshot();
         assert_eq!(frozen.progress.bytes, 7, "the root was committed before the block");
@@ -2084,9 +2084,11 @@ mod tests {
     #[test]
     fn a_first_look_counts_until_it_comes_back() {
         let live = Arc::new(LiveWorkers::default());
-        let (answer, waits) = mpsc::channel::<()>();
-        assert!(live.look(Duration::ZERO, move || waits.recv().is_ok()).is_none());
-        assert_eq!(live.count(), 1);
+        let ((began, begins), (answer, waits)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+        let look = move || began.send(()).is_ok() && waits.recv().is_ok();
+        assert!(live.look(Duration::ZERO, look).is_none());
+        begins.recv().unwrap();
+        assert_eq!(live.count(), 1, "while it looks");
         answer.send(()).unwrap();
         live.wait_zero();
     }
@@ -2094,13 +2096,13 @@ mod tests {
     #[test]
     fn a_thread_that_begins_or_ends_is_a_sign_of_life() {
         let live = Arc::new(LiveWorkers::default());
-        let moved = || *lock(&live.moved);
-        let new = moved();
+        let long = Duration::from_secs(60);
+        live.still_for(long);
         let thread = live.enter();
-        let begun = moved();
-        assert!(begun > new);
+        assert!(live.quiet_for() < long);
+        live.still_for(long);
         drop(thread);
-        assert!(moved() > begun);
+        assert!(live.quiet_for() < long);
     }
 
     #[test]

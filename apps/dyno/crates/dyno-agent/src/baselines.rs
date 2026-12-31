@@ -133,9 +133,15 @@ impl BaselineCentre {
         }
         let from = t.minus(LEARN_DAYS * DAY);
         let points = store.points(Tier::QuarterHour, from, t)?;
+        let disks = if cfg!(target_os = "macos") {
+            from_one_count(&points, crate::old_history::reaches_to(store))
+        } else {
+            &points
+        };
+        let of = |m| if m == BaselineMetric::DiskWrite { disks } else { &points[..] };
         let system = BaselineMetric::SYSTEM
             .iter()
-            .map(|m| (*m, learn(&series(&points, *m), zone)))
+            .map(|m| (*m, learn(&series(of(*m), *m), zone)))
             .collect();
         let rows = if apps.is_empty() {
             Vec::new()
@@ -362,6 +368,19 @@ pub fn evaluate_alarms(shared: &Arc<Shared>) {
     shared.baselines.evaluate_alarms(shared);
 }
 
+/// The points whose disk rates can be compared with those of today. On a Mac the Dyno before this one counted the internal drive twice,
+/// and its history reaches to `copied_to`: beside it, today's writes would always be "lower than usual".
+fn from_one_count(points: &[HistoryPoint], copied_to: Result<Option<Timestamp>, String>) -> &[HistoryPoint] {
+    match copied_to {
+        Ok(None) => points,
+        Ok(Some(last)) => &points[points.partition_point(|p| p.at <= last)..],
+        Err(why) => {
+            log::warn!(Why = why.as_str(); "Baselines: disk writes are not learned, because nobody knows which of them an earlier Dyno counted");
+            &[]
+        }
+    }
+}
+
 /// One metric's history as `(time, value)`; points without a reading are skipped.
 fn series(points: &[HistoryPoint], m: BaselineMetric) -> Series {
     points
@@ -370,8 +389,8 @@ fn series(points: &[HistoryPoint], m: BaselineMetric) -> Series {
             let v = match m {
                 BaselineMetric::Cpu => Some(f64::from(p.cpu)),
                 BaselineMetric::Memory => Some(f64::from(p.memory)),
-                BaselineMetric::DiskWrite => Some(p.disk_write_bps),
-                BaselineMetric::Network => Some(p.net_rx_bps + p.net_tx_bps),
+                BaselineMetric::DiskWrite => p.disk_write_bps,
+                BaselineMetric::Network => p.net_rx_bps.zip(p.net_tx_bps).map(|(rx, tx)| rx + tx),
                 BaselineMetric::Temperature => p.temperature.map(f64::from),
                 BaselineMetric::Gpu => p.gpu.map(f64::from),
                 BaselineMetric::AppCpu | BaselineMetric::AppMemory => None,
@@ -391,11 +410,8 @@ fn system_value(recent: &[SystemSample], m: BaselineMetric) -> Option<f64> {
     match m {
         BaselineMetric::Cpu => mean(recent.iter().map(|s| f64::from(s.cpu.total))),
         BaselineMetric::Memory => mean(recent.iter().map(|s| f64::from(s.memory_percent()))),
-        BaselineMetric::DiskWrite => mean(recent.iter().map(|s| s.disk_io.write_bps)),
-        BaselineMetric::Network => mean(recent.iter().map(|s| {
-            let (rx, tx) = s.network_totals();
-            rx + tx
-        })),
+        BaselineMetric::DiskWrite => mean(recent.iter().filter_map(|s| s.disk_io.rates.value().map(|r| r.write_bps))),
+        BaselineMetric::Network => mean(recent.iter().filter_map(|s| s.network_totals().value().map(|(rx, tx)| rx + tx))),
         BaselineMetric::Temperature => mean(recent.iter().filter_map(|s| s.hottest().map(|t| f64::from(t.celsius)))),
         BaselineMetric::Gpu => mean(recent.iter().filter_map(|s| s.gpu.value().map(|g| f64::from(g.utilization)))),
         BaselineMetric::AppCpu | BaselineMetric::AppMemory => None,
@@ -464,6 +480,53 @@ mod tests {
         assert_eq!(item("Chrome", BaselineMetric::AppMemory, 5.0, &j).id, "appMemory:Chrome");
         for m in BaselineMetric::SYSTEM.iter().chain(BaselineMetric::APP.iter()) {
             assert_eq!(serde_json::to_value(m).unwrap(), m.key(), "the key is the wire name");
+        }
+    }
+
+    #[test]
+    fn disk_writes_that_were_counted_twice_are_not_learned() {
+        let points = [point(10, 1.0), point(20, 1.0), point(30, 1.0)];
+        let learned = |copied_to| {
+            let from = from_one_count(&points, copied_to);
+            from.iter().map(|p| p.at.0).collect::<Vec<_>>()
+        };
+        assert_eq!(learned(Ok(None)), [10, 20, 30], "there was no earlier Dyno");
+        assert_eq!(learned(Ok(Some(Timestamp(20)))), [30]);
+        assert_eq!(learned(Ok(Some(Timestamp(40)))), [0; 0]);
+        assert_eq!(learned(Err("junk".into())), [0; 0]);
+    }
+
+    /// The same through the store: a computer that writes as always is not unusual after the change.
+    #[test]
+    fn a_mac_that_writes_as_before_is_not_below_its_usual() {
+        let store = Store::memory().unwrap();
+        let zone = dyno_core::time::FixedZone::UTC;
+        let t = Timestamp(100 * DAY);
+        let counts = |store: &Store, from: i64, to: i64, bps: f64| {
+            for quarter in from..to {
+                let mut p = point(t.0 - quarter * 15 * MINUTE, 5.0);
+                p.disk_write_bps = Some(bps);
+                store.put_point(Tier::QuarterHour, &p).unwrap();
+            }
+        };
+        counts(&store, 1, 20 * 96, 200e6);
+        let judged = |store: &Store| {
+            let centre = BaselineCentre::new();
+            centre.ensure(store, &[], t, &zone).unwrap();
+            let learned = lock(&centre.learned);
+            let system = &learned.as_ref().unwrap().system;
+            let (_, usual) = system.iter().find(|(m, _)| *m == BaselineMetric::DiskWrite).unwrap();
+            judge(usual, BaselineMetric::DiskWrite, 100e6, t, &zone).state
+        };
+        assert!(matches!(judged(&store), State::Lower(_)), "it sees the step: {:?}", judged(&store));
+        let note = serde_json::json!({"at": t.0, "until": t.0 - 15 * MINUTE, "folder": "", "rows": [], "missing": [], "unknown": [],
+            "setAside": [], "wakes": 0, "wolDevices": 0, "files": dyno_core::old_history::TakenFiles::default(), "seen": true});
+        store.set_meta("oldHistory.takenOver", &note.to_string()).unwrap();
+        let state = judged(&store);
+        if cfg!(target_os = "macos") {
+            assert!(matches!(state, State::NoBaseline | State::NotJudged), "{state:?}");
+        } else {
+            assert!(matches!(state, State::Lower(_)), "only a Mac counted twice: {state:?}");
         }
     }
 

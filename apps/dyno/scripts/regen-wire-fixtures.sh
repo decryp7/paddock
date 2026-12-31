@@ -4,7 +4,7 @@
 # (the pre-push hook runs it for such a push). Run from anywhere.
 set -eu
 cd "$(dirname "$0")/.."
-DYNO_UPDATE_WIRE_FIXTURE=1 cargo test --locked -p dyno-core --test wire --quiet
+DYNO_UPDATE_WIRE_FIXTURE=1 cargo nextest run --locked -p dyno-core --test wire --no-tests=fail
 if ! git diff --quiet -- 'contract/*.json'; then
   echo "::error::wire fixtures were stale: $(git diff --name-only -- 'contract/*.json' | tr '\n' ' ')" >&2
   echo "Next step: look at the difference, and commit the regenerated files if the change is deliberate." >&2
