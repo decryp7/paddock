@@ -494,7 +494,10 @@ impl Place<'_> {
             .off(self.off || asking)
             .on_click(move |_, _, cx| again(&source, &[Topic::Diagnosis], cx));
         let evidence = verdict.map(|_| self.leads("evidence", "See the evidence", "why-slow"));
-        let checked = verdict.map(|v| muted(v.checked.clone(), cx));
+        let checked = verdict.map(|v| {
+            let words = v.checked.clone();
+            muted(words.clone(), cx).debug_selector(move || words.clone())
+        });
         let body = match verdict {
             None => div().text_color(t.colors.text_muted).child(
                 "Dyno looks at CPU, memory, disk, heat and background work together and names the likeliest cause, with the evidence. It changes nothing.",

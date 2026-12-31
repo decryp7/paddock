@@ -48,7 +48,7 @@ pub fn parse_diskutil_info(bytes: &[u8]) -> Option<MediaTraits> {
         removable: removable.filter(|_| internal != Some(true)),
         rotational: d.get("SolidState").and_then(plist::Value::as_boolean).map(|ssd| !ssd),
         bus: d.get("BusProtocol").and_then(plist::Value::as_string).map(str::to_string),
-        identity: d.get("VolumeUUID").and_then(plist::Value::as_string).map(str::to_string),
+        identity: None,
     })
 }
 
@@ -82,20 +82,13 @@ pub fn linux_traits(sys_root: &Path, device: &str) -> MediaTraits {
     }
 }
 
-/// Windows: the identity of a volume from its GUID path and its serial number. The GUID path survives a reformat (the partition
-/// keeps it), the serial changes with it, so both together tell a reformatted disk from the one that was scanned. Built here (not
-/// in the Windows module) so every OS tests the composition.
-pub fn compose_windows_identity(guid_path: &str, serial: Option<u32>) -> String {
-    match serial {
-        Some(s) => format!("{guid_path}|{s:08x}"),
-        None => guid_path.to_string(),
-    }
-}
-
-/// Linux: the file system UUID of the device `source` (`/dev/sda1`), from the links in `by_uuid` (`/dev/disk/by-uuid`), each of
-/// which points at the device that holds that UUID. `None` for a device without one (or an unreadable folder).
-pub fn linux_identity(by_uuid: &Path, source: &str) -> Option<String> {
-    let want = std::fs::canonicalize(source).ok()?;
+/// Linux: the UUID of the file system on `mount`'s device, from the links in `by_uuid` (`/dev/disk/by-uuid`), each of which points at the
+/// device that holds that UUID. `None` for a device without one (or an unreadable folder).
+pub fn linux_identity(by_uuid: &Path, mount: &RawMount) -> Option<String> {
+    // The number names the device also where the source is only a word (`/dev/root`); Btrfs has a number of its own, so there the source does.
+    let by_number = mount.device.as_deref().map(|d| format!("/dev/block/{d}"));
+    let want = by_number.and_then(|d| std::fs::canonicalize(d).ok());
+    let want = want.or_else(|| std::fs::canonicalize(&mount.source).ok())?;
     std::fs::read_dir(by_uuid).ok()?.flatten().find_map(|e| {
         let target = std::fs::canonicalize(e.path()).ok()?;
         (target == want).then(|| e.file_name().to_string_lossy().into_owned())
@@ -294,7 +287,7 @@ pub fn mounts() -> Result<Vec<RawMount>, String> {
     }
 }
 
-/// What the OS knows about the medium behind `m`.
+/// What the OS knows about the medium behind `m`, without its identity ([`crate::volume_identity`]).
 pub fn media_traits(m: &RawMount) -> MediaTraits {
     #[cfg(target_os = "macos")]
     {
@@ -314,9 +307,7 @@ pub fn media_traits(m: &RawMount) -> MediaTraits {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut t = m.device.as_deref().map(|d| linux_traits(Path::new("/sys"), d)).unwrap_or_default();
-        t.identity = linux_identity(Path::new("/dev/disk/by-uuid"), &m.source);
-        t
+        m.device.as_deref().map(|d| linux_traits(Path::new("/sys"), d)).unwrap_or_default()
     }
     #[cfg(windows)]
     {
@@ -428,10 +419,12 @@ mod win {
                     return None;
                 }
                 let mut fs = [0u16; 64];
-                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length.
-                let fs_name = unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, Some(&mut fs)) }
-                    .map(|()| text(&fs))
-                    .unwrap_or_default();
+                let mut serial = 0u32;
+                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length and `serial` for the call.
+                let fs_name =
+                    unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, Some(&raw mut serial), None, None, Some(&mut fs)) }
+                        .map(|()| text(&fs))
+                        .unwrap_or_default();
                 let mut source = mount.clone();
                 if kind == DRIVE_REMOTE {
                     let local = wide(mount.trim_end_matches('\\'));
@@ -442,7 +435,15 @@ mod win {
                         source = text(&remote);
                     }
                 }
+                // Windows keeps the GUID itself, and the serial number came with the file system above.
+                let mut guid = [0u16; 64];
+                // SAFETY: `root` is NUL-terminated; the buffer is valid for its length.
+                let guid = unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut guid) }.map(|()| text(&guid));
+                let identity = guid
+                    .ok()
+                    .and_then(|guid| crate::volume_identity::windows_identity(&guid, serial).ok());
                 Some(RawMount {
+                    identity,
                     source,
                     mount,
                     // A mapped drive is a network volume whatever its file system says.
@@ -458,29 +459,6 @@ mod win {
         Ok(mounts)
     }
 
-    /// The volume GUID path (`\\?\Volume{...}\`) of the volume mounted at `mount`: it stays the same for a disk whatever
-    /// drive letter it gets, and differs between disks.
-    pub(super) fn identity(mount: &str) -> Option<String> {
-        let root = wide(mount);
-        let mut buf = [0u16; 64];
-        // SAFETY: `root` is NUL-terminated; the buffer is valid for its length.
-        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut buf) }.ok()?;
-        let guid = Some(text(&buf)).filter(|t| !t.is_empty())?;
-        let mut raw_serial = 0u32;
-        // SAFETY: `root` is NUL-terminated and the serial out pointer is valid for the call.
-        let read = unsafe {
-            GetVolumeInformationW(
-                PCWSTR(root.as_ptr()),
-                None,
-                Some(std::ptr::addr_of_mut!(raw_serial)),
-                None,
-                None,
-                None,
-            )
-        };
-        Some(super::compose_windows_identity(&guid, read.ok().map(|()| raw_serial)))
-    }
-
     pub(super) fn traits(m: &RawMount) -> MediaTraits {
         let root = wide(&m.mount);
         // SAFETY: `root` is NUL-terminated.
@@ -488,7 +466,6 @@ mod win {
         MediaTraits {
             internal: (kind == DRIVE_FIXED).then_some(true),
             removable: (kind == DRIVE_REMOVABLE).then_some(true),
-            identity: if kind == DRIVE_REMOTE { None } else { identity(&m.mount) },
             ..MediaTraits::default()
         }
     }
@@ -497,6 +474,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn on(source: &str) -> RawMount {
+        RawMount {
+            source: source.into(),
+            ..RawMount::default()
+        }
+    }
 
     fn raw(mount: &str, fs: &str) -> RawMount {
         RawMount {
@@ -537,14 +522,12 @@ mod tests {
 <key>RemovableMediaOrExternalDevice</key><true/>
 <key>SolidState</key><true/>
 <key>BusProtocol</key><string>USB</string>
-<key>VolumeUUID</key><string>6F0A1B2C-0000-4A00-8000-000000000001</string>
 </dict></plist>"#;
         let t = parse_diskutil_info(plist).unwrap();
         assert_eq!(t.internal, Some(false));
         assert_eq!(t.removable, Some(true));
         assert_eq!(t.rotational, Some(false));
         assert_eq!(t.bus.as_deref(), Some("USB"));
-        assert_eq!(t.identity.as_deref(), Some("6F0A1B2C-0000-4A00-8000-000000000001"));
         let internal = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 <key>Internal</key><true/><key>RemovableMediaOrExternalDevice</key><true/></dict></plist>"#;
         let t = parse_diskutil_info(internal).unwrap();
@@ -596,44 +579,16 @@ mod tests {
         std::fs::create_dir(&by_uuid).unwrap();
         std::os::unix::fs::symlink(&dev, by_uuid.join("1111-AAAA")).unwrap();
         std::os::unix::fs::symlink(&other, by_uuid.join("2222-BBBB")).unwrap();
-        assert_eq!(linux_identity(&by_uuid, &dev.to_string_lossy()).as_deref(), Some("1111-AAAA"));
-        assert_eq!(linux_identity(&by_uuid, &other.to_string_lossy()).as_deref(), Some("2222-BBBB"));
+        assert_eq!(linux_identity(&by_uuid, &on(&dev.to_string_lossy())).as_deref(), Some("1111-AAAA"));
+        assert_eq!(
+            linux_identity(&by_uuid, &on(&other.to_string_lossy())).as_deref(),
+            Some("2222-BBBB")
+        );
         let lone = t.path().join("sdc1");
         std::fs::write(&lone, b"").unwrap();
-        assert_eq!(linux_identity(&by_uuid, &lone.to_string_lossy()), None, "no link points at it");
-        assert_eq!(linux_identity(&t.path().join("missing"), &dev.to_string_lossy()), None);
-        assert_eq!(linux_identity(&by_uuid, "/no/such/device"), None);
-    }
-
-    #[test]
-    fn a_windows_identity_is_the_guid_path_and_the_serial_so_a_reformat_changes_it() {
-        let guid = "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\";
-        let before = compose_windows_identity(guid, Some(0xCAFE_F00D));
-        assert_eq!(before, format!("{guid}|cafef00d"));
-        assert_ne!(
-            before,
-            compose_windows_identity(guid, Some(0x0000_0001)),
-            "same partition, new serial after a format"
-        );
-        assert_ne!(before, compose_windows_identity("\\\\?\\Volume{other}\\", Some(0xCAFE_F00D)));
-        assert_eq!(compose_windows_identity(guid, None), guid, "no serial: the GUID alone");
-    }
-
-    #[test]
-    fn a_macos_answer_without_a_volume_uuid_has_no_identity() {
-        let p = br#"<?xml version="1.0"?><plist version="1.0"><dict><key>Internal</key><true/></dict></plist>"#;
-        assert_eq!(parse_diskutil_info(p).unwrap().identity, None);
-    }
-
-    /// The Windows CI leg: the drive holding the temp folder has an identity, the same one twice, with the serial in it.
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_drive_has_a_stable_identity_with_its_serial() {
-        let t = paddock_testkit::private_tempdir().unwrap();
-        let root = t.path().ancestors().last().unwrap().to_string_lossy().into_owned();
-        let id = win::identity(&root).expect("the system drive has a volume GUID");
-        assert!(id.starts_with("\\\\?\\Volume{") && id.contains('|'), "{id}");
-        assert_eq!(win::identity(&root), Some(id));
+        assert_eq!(linux_identity(&by_uuid, &on(&lone.to_string_lossy())), None, "no link points at it");
+        assert_eq!(linux_identity(&t.path().join("missing"), &on(&dev.to_string_lossy())), None);
+        assert_eq!(linux_identity(&by_uuid, &on("/no/such/device")), None);
     }
 
     #[test]

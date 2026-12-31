@@ -308,6 +308,62 @@ fn an_alert_rule_is_added_changed_and_deleted_without_touching_the_other_setting
     assert!(gone.custom_alerts.is_empty());
 }
 
+/// The disk refuses the write. Whoever changed something hears that and why, and nothing works by a setting that is gone after a restart.
+#[test]
+fn a_change_that_cannot_be_written_to_disk_is_refused_and_changes_nothing() {
+    use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+    use dyno_core::widgets::SurfaceEdit;
+    use paddock_widgets::Edit;
+    let h = Harness::start();
+    let peer = h.client();
+    let settings = || match ask(&peer, Request::Settings).unwrap() {
+        Reply::Settings(s) => *s,
+        other => panic!("{other:?}"),
+    };
+    let rule = |id: &str| CustomAlertRule {
+        id: id.into(),
+        name: "Busy".into(),
+        metric: CustomMetric::CpuTotal,
+        op: CustomOp::Above,
+        limit: 90.0,
+        for_secs: 30,
+        severity: dyno_core::health::Severity::Warning,
+        enabled: true,
+    };
+    ask(&peer, Request::UpsertAlertRule { rule: rule("kept") }).unwrap();
+    let before = settings();
+    // A folder with something in it stands where the file belongs. No system writes a file over that.
+    let file = h.dirs.settings();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in the way"), "").unwrap();
+    let mut other = before.clone();
+    other.sampling.interval_ms = 700;
+    let id = paddock_widgets::PlacementId::new("cpu-memory").unwrap();
+    let changes = [
+        Request::SaveSettings {
+            settings: Box::new(other),
+            base_revision: None,
+        },
+        Request::UpsertAlertRule { rule: rule("new") },
+        Request::DeleteAlertRule { id: "kept".into() },
+        Request::EditWidgetLayout {
+            edit: SurfaceEdit::Popover(Edit::Remove { id }),
+            base_revision: None,
+        },
+    ];
+    for change in &changes {
+        let why = ask(&peer, change.clone()).unwrap_err();
+        assert!(why.starts_with("Dyno could not save the change, so nothing was changed: "), "{why}");
+        assert_eq!(settings(), before, "{change:?}");
+    }
+    std::fs::remove_dir_all(&file).unwrap();
+    for change in changes {
+        ask(&peer, change).unwrap();
+    }
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"intervalMs\": 700"));
+}
+
 /// Dyno ADR 0034: a window's copy of the settings, taken before an alert rule was added, is refused when it is saved with the revision it
 /// was taken at, and the rule stays. Saving at the current revision works and moves the revision on.
 #[test]

@@ -105,10 +105,26 @@ impl FakeState {
 }
 
 /// A set of fakes sharing one state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Fake {
     state: Arc<Mutex<FakeState>>,
     gate: Arc<Gate>,
+    /// Its counters: `set` changes them at any time.
+    pub counters: Arc<crate::counters::FakeCounters>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let of_memory = |name, value| Entry::new("Memory", None, name, CounterUnit::Bytes, CounterKind::Gauge, value);
+        Self {
+            state: Arc::default(),
+            gate: Arc::default(),
+            counters: Arc::new(crate::counters::FakeCounters::new(vec![
+                of_memory("Free", 5.0),
+                of_memory("Used", 7.0),
+            ])),
+        }
+    }
 }
 
 /// Whether [`SystemSensors::sample`] is held, and whether a caller waits at the hold.
@@ -234,10 +250,7 @@ impl Fake {
             issues: Vec::new(),
             links: Box::new(self.clone()),
             zone: dyno_core::time::FixedZone::shared(0),
-            counters: Arc::new(crate::counters::FakeCounters::new(vec![
-                Entry::new("Memory", None, "Free", CounterUnit::Bytes, CounterKind::Gauge, 5.0),
-                Entry::new("Memory", None, "Used", CounterUnit::Bytes, CounterKind::Gauge, 7.0),
-            ])),
+            counters: self.counters.clone(),
             network: NetworkPorts {
                 sockets: Box::new(self.clone()),
                 dns: Arc::new(self.clone()),

@@ -15,10 +15,9 @@ mod words_of_now;
 pub use asked::{Asked, Came, From, How, Question};
 pub(crate) use bridge::Bridge;
 use bridge::Missed;
-pub use bridge::Toast;
 #[cfg(test)]
 pub(crate) use live::made;
-pub use live::{all, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
+pub use live::{all, reason, All, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
 
 use crate::agent_start::Started;
 use crate::background;
@@ -26,7 +25,7 @@ use crate::commands::Commands;
 use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::{Desk, Front, Push};
 use crate::link::{AgentLink, AgentRun, Connection};
-use bridge::Waiting;
+use bridge::{Message, Waiting};
 use dyno_core::activity::ActivityEntry;
 use dyno_core::alarms::AlarmChange;
 use dyno_core::alerts::Alert;
@@ -37,6 +36,7 @@ use dyno_core::power::PowerView;
 use dyno_core::process::ListOrReason;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
 use dyno_core::read_at::Wants;
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -105,6 +105,7 @@ tells!(
     Answer<DiskScanStatus>,
     Answer<PopoverSurfaceValues>,
     Answer<PowerView>,
+    Answer<Settings>,
     Answer<ListOrReason<Volume>>,
     Answer<WakesView>,
     Answer<WolView>,
@@ -208,6 +209,12 @@ impl Link {
         self.bridge.clone()
     }
 
+    /// Whether the windows have heard that the agent answers.
+    #[cfg(test)]
+    pub(crate) fn knows_the_agent(&self) -> bool {
+        self.known.is_some()
+    }
+
     fn hears(&mut self, waiting: Waiting, cx: &mut Context<Self>) {
         for (push, from) in waiting.newest.into_iter().chain(waiting.in_order) {
             self.hear(push, from, cx);
@@ -215,8 +222,11 @@ impl Link {
         if waiting.missed != Missed::default() {
             self.lost(waiting.missed, cx);
         }
-        for notice in waiting.notices {
-            notices::post(notice, cx);
+        for message in waiting.messages {
+            match message {
+                Message::Says(notice) => notices::post(*notice, cx),
+                Message::Over(cause) => notices::resolve(&cause, cx),
+            }
         }
     }
 
@@ -259,6 +269,7 @@ impl Link {
             Push::Wakes(x) => tell!(*x),
             Push::WidgetLayout(x) => cx.emit(x),
             Push::Navigate(x) => cx.emit(x),
+            Push::Settings(x) => tell!(*x),
             Push::Tray(x) => cx.emit(x),
         }
     }
@@ -601,4 +612,4 @@ pub(crate) fn said<T>(said: Result<T, CommandError>, cx: &App) -> Answer<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

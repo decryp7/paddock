@@ -10,6 +10,7 @@ use dyno_core::disk::volume::Volume;
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -48,6 +49,8 @@ pub enum Push {
     Wol(Box<WolView>),
     /// The scheduled wakes.
     Wakes(Box<WakesView>),
+    /// Somebody saved Dyno's settings in this window or from the tray, and these hold now.
+    Settings(Box<Settings>),
     /// Whether the desktop shows the tray icons.
     Tray(TrayAvailability),
 }
@@ -62,11 +65,8 @@ pub trait Front: Send + Sync {
     fn tell(&self, push: Push);
     /// Puts a message into the app's own list of notices.
     fn post(&self, notice: NewNotice);
-    /// Shows a notification of the system.
-    ///
-    /// # Errors
-    /// The system did not take it, and why.
-    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+    /// What the message with this cause was about is over: the message goes.
+    fn over(&self, cause: String);
 }
 
 /// What the system's save dialog says.
@@ -114,7 +114,7 @@ pub(crate) mod fake {
         pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
-        pub notified: Mutex<Vec<(String, String)>>,
+        pub over: Mutex<Vec<String>>,
     }
 
     impl FakeFront {
@@ -145,9 +145,8 @@ pub(crate) mod fake {
         fn post(&self, notice: NewNotice) {
             self.posted.lock().unwrap().push(notice);
         }
-        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-            self.notified.lock().unwrap().push((title.into(), body.into()));
-            Ok(())
+        fn over(&self, cause: String) {
+            self.over.lock().unwrap().push(cause);
         }
     }
 

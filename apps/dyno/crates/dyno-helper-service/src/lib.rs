@@ -20,7 +20,8 @@ use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
 use paddock_service::privileged::{
     assess as assess_installed, backend_for, layout, run_elevated, start_kind, Assessment, BundledHelper, Cause, ElevationError,
-    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProtectedFiles, Report, Roots, SignatureCheck, SourceVerifier,
+    InstallError, InstalledHelper, Installer, KnownFolders, Layout, Prepare, ProgramFolders, ProtectedFiles, Report, Roots, SignatureCheck,
+    SourceVerifier,
 };
 use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use paddock_service::{Elevator, ServiceError, Start, Switch, System};
@@ -124,7 +125,11 @@ pub fn install_roots(folders: &dyn KnownFolders) -> Result<Roots, ServiceError> 
 /// # Errors
 /// Never for the constant spec; the error type is the layout's.
 pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
-    layout(os, &spec(), HELPER.program_folder, roots)
+    let folders = ProgramFolders {
+        windows: HELPER.program_folder,
+        linux: dyno_core::names::LINUX_FOLDER,
+    };
+    layout(os, &spec(), folders, roots)
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).
@@ -165,7 +170,7 @@ pub fn switch_for(action: HelperAction) -> Switch {
 }
 
 /// Turns the helper on, repairs it or updates it: runs `<bundled helper> install` through the OS's one prompt and waits. `bundled`
-/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: `/usr/bin/dyno-helper`).
+/// is the helper next to the agent (macOS and Windows: the program that is copied; Linux: the package's own, `HELPER.linux_program()`).
 ///
 /// # Errors
 /// What the user did or what went wrong.

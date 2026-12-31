@@ -1,5 +1,4 @@
-//! C06: every workflow step that hands `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_UPDATER_PUBKEY` to a build strips whitespace first (or calls a
-//! script that does). Catches B09 (Pitwall's base64 "Invalid symbol 10").
+//! C06: every workflow step that hands one of [`KEYS`] to a build strips whitespace first (or calls a script that does). Catches B09 (Pitwall's base64 "Invalid symbol 10").
 //!
 //! A step is read through [`super::util::workflows`]; the scripts it names (`*.sh`, `*.mjs` that exist in the tree) count as its text.
 //!
@@ -10,11 +9,12 @@ use super::finding::Finding;
 use super::jsre::rx;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
+use paddock_ci_config::settings::declared::PADDOCK_UPDATE_PUBKEY;
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// The keys a build reads that carry a signing secret.
-pub const KEYS: [&str; 2] = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_UPDATER_PUBKEY"];
+/// The keys a build reads: the one that signs, and the public one under its old name and its new one.
+pub const KEYS: [&str; 3] = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_UPDATER_PUBKEY", PADDOCK_UPDATE_PUBKEY.name];
 
 static STRIP_LINE: LazyLock<Regex> =
     LazyLock::new(|| rx(r#"tr\s+-d\s+['"][^'"]*(?:\\n|\\r|\s)|\.replace\(\s*/\\s|sed\s+[^\n]*\\s|gsub\("#));

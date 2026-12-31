@@ -2,8 +2,8 @@
 //! comes in, targets go out, with the refusal (read-only, network, optical, RAM disk) already decided and worded. Numbers come
 //! back marked with their drive, so a comparison never mixes two drives.
 
-use dyno_core::bench::disk::{drive_slug, refusal};
-use dyno_core::bench::{BenchStatus, RunPlan};
+use dyno_core::bench::disk::{cannot_tell, drive_slug, refusal};
+use dyno_core::bench::{BenchStatus, ChosenDrive, RunPlan};
 use dyno_core::disk::volume::{Volume, VolumeLocation};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Target {
     /// What the person calls it.
     pub name: String,
+    /// The volume's own identity when it was chosen. Nothing is written to a volume with another one.
+    pub identity: Option<String>,
     /// Where it is mounted.
     pub mount: PathBuf,
     /// The system drive: its scratch folder goes to the temp folder, which is on the volume the system itself writes to.
@@ -61,9 +63,10 @@ pub fn is_system_mount(mount: &str) -> bool {
     }
 }
 
-fn target_of(v: &Volume, allow_network: bool, scratch_root: &Path) -> Target {
+fn target_of(v: &Volume, identity: Option<&String>, allow_network: bool, scratch_root: &Path) -> Target {
     Target {
         name: v.name.clone(),
+        identity: identity.cloned(),
         mount: PathBuf::from(&v.mount),
         is_system: is_system_mount(&v.mount),
         scratch_root: scratch_root.to_path_buf(),
@@ -77,7 +80,7 @@ fn target_of(v: &Volume, allow_network: bool, scratch_root: &Path) -> Target {
         capacity: v.capacity,
         free: v.free,
         folder_root: None,
-        refusal: refusal(v, allow_network),
+        refusal: refusal(v, allow_network).or_else(|| identity.is_none().then(|| cannot_tell(&v.name))),
     }
 }
 
@@ -88,7 +91,7 @@ pub fn resolve(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<T
     for t in &mut targets {
         let chosen = plan.folders.iter().find(|f| f.volume == t.mount.to_string_lossy());
         if let (Some(f), None) = (chosen, &t.refusal) {
-            match folder_on_volume(Path::new(&f.folder), &t.mount) {
+            match chosen_folder(Path::new(&f.folder)) {
                 Ok(p) => t.folder_root = Some(p),
                 Err(why) => t.refusal = Some(why),
             }
@@ -97,37 +100,14 @@ pub fn resolve(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<T
     targets
 }
 
-/// The folder the person chose, canonicalised, if it is a folder on the volume mounted at `mount` (the same device) and not a
-/// link out of it.
-pub fn folder_on_volume(folder: &Path, mount: &Path) -> Result<PathBuf, String> {
+/// The folder the person chose, with its links resolved. Whether it is on its drive is asked by the drive's identity before anything is written
+/// (`ScratchFolder::create`): on a Mac no folder of a person has the device number of "/".
+fn chosen_folder(folder: &Path) -> Result<PathBuf, String> {
     let canon = std::fs::canonicalize(folder).map_err(|e| format!("The folder you chose cannot be used ({e})."))?;
-    if !canon.is_dir() {
-        return Err("The folder you chose is not a folder.".into());
-    }
-    if same_device(&canon, mount) {
+    if canon.is_dir() {
         Ok(canon)
     } else {
-        Err(format!(
-            "The folder you chose is not on {}. Choose a folder on that drive.",
-            mount.display()
-        ))
-    }
-}
-
-fn same_device(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev())
-    }
-    #[cfg(windows)]
-    {
-        matches!((dyno_platform::fileid::file_facts(a), dyno_platform::fileid::file_facts(b)), (Ok(x), Ok(y)) if x.volume == y.volume)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (a, b);
-        false
+        Err("The folder you chose is not a folder.".into())
     }
 }
 
@@ -135,14 +115,15 @@ fn same_device(a: &Path, b: &Path) -> bool {
 pub fn not_listed(why: &str, scratch_root: &Path) -> Target {
     Target {
         refusal: Some(format!("The drives are not known. {why}")),
-        ..unlisted("Drives".into(), scratch_root, scratch_root)
+        ..unlisted("Drives".into(), None, scratch_root, scratch_root)
     }
 }
 
 /// A drive of which nothing is known but its place.
-fn unlisted(name: String, mount: &Path, scratch_root: &Path) -> Target {
+fn unlisted(name: String, identity: Option<String>, mount: &Path, scratch_root: &Path) -> Target {
     Target {
         name,
+        identity,
         mount: mount.to_path_buf(),
         is_system: false,
         scratch_root: scratch_root.to_path_buf(),
@@ -160,22 +141,25 @@ fn unlisted(name: String, mount: &Path, scratch_root: &Path) -> Target {
 fn resolve_drives(plan: &RunPlan, volumes: &[Volume], scratch_root: &Path) -> Vec<Target> {
     if plan.drives.is_empty() {
         return vec![match volumes.iter().find(|v| is_system_mount(&v.mount)) {
-            Some(v) => target_of(v, plan.allow_network, scratch_root),
+            Some(v) => target_of(v, v.identity.as_ref(), plan.allow_network, scratch_root),
             None => Target {
                 is_system: true,
-                ..unlisted("System drive".into(), scratch_root, scratch_root)
+                refusal: Some(cannot_tell("The system drive")),
+                ..unlisted("System drive".into(), None, scratch_root, scratch_root)
             },
         }];
     }
     plan.drives
         .iter()
-        .map(|id| match volumes.iter().find(|v| &v.id == id || &v.mount == id) {
-            Some(v) => target_of(v, plan.allow_network, scratch_root),
-            None => Target {
-                refusal: Some(format!("{id} is not connected any more.")),
-                ..unlisted(id.clone(), Path::new(id), scratch_root)
+        .map(
+            |ChosenDrive { volume: id, identity }| match volumes.iter().find(|v| &v.id == id || &v.mount == id) {
+                Some(v) => target_of(v, identity.as_ref(), plan.allow_network, scratch_root),
+                None => Target {
+                    refusal: Some(format!("{id} is not connected any more.")),
+                    ..unlisted(id.clone(), identity.clone(), Path::new(id), scratch_root)
+                },
             },
-        })
+        )
         .collect()
 }
 
@@ -235,6 +219,7 @@ mod tests {
             capacity: Some(500_000_000_000),
             free: Some(200_000_000_000),
             rotational: Some(false),
+            identity: Some("one".into()),
             read_only: false,
             reachable: true,
             whole_volume: true,
@@ -244,7 +229,11 @@ mod tests {
     }
 
     fn plan(drives: &[&str], network: bool) -> RunPlan {
-        let ids: Vec<String> = drives.iter().map(|d| d.to_string()).collect();
+        let chosen = |d: &&str| ChosenDrive {
+            volume: d.to_string(),
+            identity: Some("one".into()),
+        };
+        let ids: Vec<ChosenDrive> = drives.iter().map(chosen).collect();
         plan_with(&[BenchKind::Disk], None, "", None, true)
             .unwrap()
             .with_drives(&ids, network)
@@ -278,9 +267,26 @@ mod tests {
     }
 
     #[test]
-    fn without_a_list_the_scratch_roots_own_volume_is_the_system_drive() {
+    fn without_a_list_the_system_drive_is_not_known_and_not_tested() {
         let t = resolve(&plan(&[], false), &[], Path::new("/tmp"));
         assert_eq!((t[0].name.as_str(), t[0].is_system, t[0].capacity), ("System drive", true, None));
+        assert!(t[0].refusal.as_ref().unwrap().contains("no identity"));
+    }
+
+    #[test]
+    fn a_target_keeps_the_identity_that_was_chosen_and_without_one_it_is_refused() {
+        let mut there = vol("/Volumes/USB", "USB", VolumeLocation::External { bus: None });
+        there.identity = Some("another".into());
+        let mut p = plan(&["/Volumes/USB"], false);
+        let t = resolve(&p, std::slice::from_ref(&there), Path::new("/tmp"));
+        assert_eq!(
+            t[0].identity.as_deref(),
+            Some("one"),
+            "not the one of the drive that is there by now"
+        );
+        p.drives[0].identity = None;
+        let t = resolve(&p, &[there], Path::new("/tmp"));
+        assert!(t[0].refusal.as_ref().unwrap().contains("no identity"));
     }
 
     #[test]
@@ -317,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_folder_is_used_only_when_it_is_on_that_drive() {
+    fn a_chosen_folder_is_used_only_when_it_is_a_folder() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let mount = d.path().join("vol");
         let inside = mount.join("bench");
@@ -365,6 +371,7 @@ mod tests {
     #[test]
     fn a_result_carries_its_drive_in_ids_and_labels() {
         let t = Target {
+            identity: Some("one".into()),
             name: "USB".into(),
             mount: PathBuf::from("/Volumes/USB"),
             is_system: false,

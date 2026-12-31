@@ -202,6 +202,12 @@ const TOOLS: &[Tool] = &[
         ],
         ..PLAIN
     },
+    // Programs that sign take paths and the name of a key or an identity, never the key's text or its password: codesign asks the keychain,
+    // appimagetool reads a passphrase from the environment.
+    Tool {
+        names: &["appimagetool", "codesign"],
+        ..PLAIN
+    },
 ];
 
 /// Subcommands of any tool that are given a secret: nothing after them stays.

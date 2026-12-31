@@ -136,9 +136,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::SaveSettings { settings, base_revision } => save_settings(shared, settings, base_revision, &|| {}),
         Request::UpsertAlertRule { rule } => {
             let mut core = lock(&shared.core);
-            dyno_core::alarms::custom::upsert_rule(&mut core.settings.custom_alerts, rule).map_err(bad)?;
-            core.settings.revision += 1;
-            core.save_settings(&shared.dirs);
+            core.change_settings(&shared.dirs, |settings| {
+                settings.revision += 1;
+                dyno_core::alarms::custom::upsert_rule(&mut settings.custom_alerts, rule).map_err(bad)
+            })?;
             let s = core.settings.clone();
             drop(core);
             shared.wake_sampler();
@@ -146,9 +147,10 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         }
         Request::DeleteAlertRule { id } => {
             let mut core = lock(&shared.core);
-            dyno_core::alarms::custom::delete_rule(&mut core.settings.custom_alerts, &id).map_err(bad)?;
-            core.settings.revision += 1;
-            core.save_settings(&shared.dirs);
+            core.change_settings(&shared.dirs, |settings| {
+                settings.revision += 1;
+                dyno_core::alarms::custom::delete_rule(&mut settings.custom_alerts, &id).map_err(bad)
+            })?;
             let s = core.settings.clone();
             drop(core);
             shared.wake_sampler();
@@ -456,11 +458,12 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
 fn edit_widget_layout(shared: &Arc<Shared>, edit: dyno_core::widgets::SurfaceEdit, base_revision: Option<u64>) -> Answer {
     let surface = edit.surface();
     let mut core = lock(&shared.core);
-    let view = dyno_core::widgets::edit_layout(&mut core.settings, edit, base_revision).map_err(|e| match e {
-        paddock_widgets::WidgetError::Stale => AgentError::new(ErrorCode::Stale, e.to_string()),
-        e => bad(e.to_string()),
+    let view = core.change_settings(&shared.dirs, |settings| {
+        dyno_core::widgets::edit_layout(settings, edit, base_revision).map_err(|e| match e {
+            paddock_widgets::WidgetError::Stale => AgentError::new(ErrorCode::Stale, e.to_string()),
+            e => bad(e.to_string()),
+        })
     })?;
-    core.save_settings(&shared.dirs);
     drop(core);
     shared.broadcast_layout(&surface);
     Ok(Reply::WidgetLayout(Box::new(view)))
@@ -520,13 +523,15 @@ fn save_settings(
             (e.last_day, e.done) = (cur.last_day, cur.done);
         }
     }
-    core.settings = incoming;
+    core.change_settings(&shared.dirs, |settings| {
+        *settings = incoming;
+        Ok(())
+    })?;
     let alarm_config = core.settings.alarms;
     core.alarms.set_config(alarm_config);
     shared.disk.set_limits(core.settings.disk.limits());
     shared.disk.set_read_threads(core.settings.disk.read_threads);
     shared.disk.set_space_refresh(core.settings.disk.space_refresh_secs);
-    core.save_settings(&shared.dirs);
     let s = core.settings.clone();
     drop(core);
     during();

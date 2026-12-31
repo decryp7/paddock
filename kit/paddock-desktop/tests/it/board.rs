@@ -848,7 +848,8 @@ fn an_edit_on_an_old_arrangement_is_tried_once_more_on_the_new_one(cx: &mut Test
 fn whoever_changes_a_widget_hears_what_became_of_it(cx: &mut TestAppContext) {
     let keeper = Away::default();
     let app = keeper.show(cx);
-    let told: Rc<RefCell<Vec<(String, Result<(), SharedString>)>>> = Rc::default();
+    type Told = (String, Result<(), SharedString>);
+    let told: Rc<RefCell<Vec<Told>>> = Rc::default();
     let tries = |name: &str| {
         let (told, widget, name) = (told.clone(), note(name), name.to_owned());
         let edit = Edit::Replace { id: id("note"), widget };

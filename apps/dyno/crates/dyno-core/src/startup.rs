@@ -172,7 +172,11 @@ pub fn is_os_owned(entry: &StartupEntry, os: crate::os::Os) -> bool {
                 || (entry.id.starts_with("task:") && name.starts_with("/microsoft/windows/"))
                 || (entry.id.starts_with("task:") && norm_path(&entry.id).contains(":/microsoft/windows/"))
         }
-        Os::Linux => under(&["/usr/lib/", "/usr/lib64/", "/usr/libexec/", "/usr/sbin/", "/lib/", "/sbin/"]),
+        // Dyno's own programs lie there too, and the person looks for them in this list.
+        Os::Linux => {
+            !std::path::Path::new(&exe).starts_with(crate::names::LINUX_FOLDER)
+                && under(&["/usr/lib/", "/usr/lib64/", "/usr/libexec/", "/usr/sbin/", "/lib/", "/sbin/"])
+        }
     }
 }
 
@@ -433,6 +437,13 @@ mod filter_tests {
             ),
             Os::Windows
         ));
+    }
+
+    #[test]
+    fn dynos_own_programs_are_no_part_of_linux() {
+        let linux = |exe| is_os_owned(&entry("x", exe, ImpactRating::Low), Os::Linux);
+        assert!(!linux("/usr/lib/paddock-dyno/paddock-dyno-agent"));
+        assert!(linux("/usr/lib/paddock-dyno-2/agent") && linux("/usr/lib/systemd/systemd"));
     }
 
     #[test]

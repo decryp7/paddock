@@ -5,7 +5,6 @@ use super::*;
 use crate::source_check::FamilyKey;
 use paddock_service::privileged::{Assessment, UpdateReason};
 use paddock_service::testing::{FakeElevator, FakeFiles, FakeSystem};
-#[cfg(unix)]
 use paddock_service::Output;
 
 fn roots() -> Roots {
@@ -29,7 +28,7 @@ fn the_spec_is_valid_and_carries_the_adrs_hardening() {
         paddock_service::WindowsStart::Auto,
         "the helper starts with the boot, not a delayed minute or two later"
     );
-    let unit = paddock_service::render::systemd_unit(&s, "/usr/bin/paddock-dyno-helper", None);
+    let unit = paddock_service::render::systemd_unit(&s, "/usr/lib/paddock-dyno/paddock-dyno-helper", None);
     for key in [
         "ProtectSystem=strict",
         "IPAddressDeny=any",
@@ -38,7 +37,7 @@ fn the_spec_is_valid_and_carries_the_adrs_hardening() {
         "StateDirectory=paddock-dyno-helper",
         "RuntimeDirectory=paddock-dyno-helper",
         "LogsDirectory=paddock-dyno-helper\nLogsDirectoryMode=0755",
-        "ExecStart=\"/usr/bin/paddock-dyno-helper\" \"serve\"",
+        "ExecStart=\"/usr/lib/paddock-dyno/paddock-dyno-helper\" \"serve\"",
         "Restart=on-failure",
     ] {
         assert!(unit.contains(key), "{key}\n{unit}");
@@ -105,7 +104,9 @@ fn an_os_that_names_no_folder_stops_the_install_but_not_the_path_lookup() {
 fn every_prompt_is_announced_in_the_words_the_user_will_see() {
     assert!(prompt_notice(Os::MacOs).contains("osascript"));
     assert!(prompt_notice(Os::Windows).contains("paddock-dyno-helper.exe"));
-    assert!(prompt_notice(Os::Linux).contains("/usr/bin/paddock-dyno-helper"));
+    // On Windows the path of the Linux package is written with that system's strokes. No Windows computer ever shows it.
+    let linux = prompt_notice(Os::Linux).replace('\\', "/");
+    assert!(linux.contains("/usr/lib/paddock-dyno/paddock-dyno-helper"), "{linux}");
 }
 
 #[test]
@@ -127,8 +128,14 @@ fn turning_on_and_off_asks_once_through_the_os_prompt() {
     assert!(commands[0].ends_with("with administrator privileges"));
     log.clear_calls();
     // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-    turn_off(Os::Linux, Path::new("/usr/bin/paddock-dyno-helper"), &mut sys, &mut elevator).unwrap();
-    assert_eq!(log.commands(), ["pkexec /usr/bin/paddock-dyno-helper uninstall"]);
+    turn_off(
+        Os::Linux,
+        Path::new("/usr/lib/paddock-dyno/paddock-dyno-helper"),
+        &mut sys,
+        &mut elevator,
+    )
+    .unwrap();
+    assert_eq!(log.commands(), ["pkexec /usr/lib/paddock-dyno/paddock-dyno-helper uninstall"]);
     let windows_log = FakeSystem::new();
     let mut elevator = FakeElevator::new(&windows_log);
     let program = Path::new("C:\\Dyno\\paddock-dyno-helper.exe");
@@ -205,10 +212,10 @@ fn make_system(sys: &FakeSystem) -> impl Fn() -> Box<dyn System> + '_ {
 #[test]
 fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
     let (sys, mut files) = (FakeSystem::new(), FakeFiles::new());
-    files.put_file("/usr/bin/paddock-dyno-helper", b"deb", 0, 0o755);
+    files.put_file("/usr/lib/paddock-dyno/paddock-dyno-helper", b"deb", 0, 0o755);
     sys.put_file(
         "/usr/lib/systemd/system/paddock-dyno-helper.service",
-        "[Service]\nExecStart=\"/usr/bin/paddock-dyno-helper\" \"serve\"\n",
+        "[Service]\nExecStart=\"/usr/lib/paddock-dyno/paddock-dyno-helper\" \"serve\"\n",
     );
     // A stateful systemd: the unit runs and is enabled until `disable --now`, and again after `enable --now`.
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -254,7 +261,7 @@ fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
     let report = install_in_place(
         Os::Linux,
         &roots(),
-        Path::new("/usr/bin/paddock-dyno-helper"),
+        Path::new("/usr/lib/paddock-dyno/paddock-dyno-helper"),
         Switch::TurnOn,
         &mut || Ok(()),
         &mut files,
@@ -421,7 +428,11 @@ fn the_helper_of_the_installed_dyno_is_never_touched() {
             "/Volumes/app/paddock-dyno-helper",
             "net.decryptology.paddock.dyno.helper",
         ),
-        (Os::Linux, "/usr/bin/paddock-dyno-helper", "paddock-dyno-helper.service"),
+        (
+            Os::Linux,
+            "/usr/lib/paddock-dyno/paddock-dyno-helper",
+            "paddock-dyno-helper.service",
+        ),
         (Os::Windows, "C:\\app\\paddock-dyno-helper.exe", "PaddockDynoHelper"),
     ] {
         let sys = FakeSystem::new();
@@ -455,6 +466,16 @@ fn the_helper_of_the_installed_dyno_is_never_touched() {
     }
 }
 
+/// The installer for Windows asks for it before every uninstall that finds the service, also after one that was stopped half way.
+#[test]
+fn a_second_uninstall_finds_nothing_to_do_and_is_no_failure() {
+    let (sys, mut files) = (FakeSystem::new(), FakeFiles::new());
+    sys.on("sc", |_, _| Ok(Output::code(1060)));
+    for _ in 0..2 {
+        uninstall_in_place(Os::Windows, &roots(), &mut files, &make_system(&sys)).unwrap();
+    }
+}
+
 // ---- the Linux package files (ADR 0027 section 1, WP-13): shipped as text, checked here against what the spec says ----
 
 const PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/linux");
@@ -474,7 +495,7 @@ fn package_file(name: &str) -> String {
 ///   folder of the service that is running again alone.
 #[test]
 fn the_unit_has_the_empty_state_folder_removed_by_a_unit_that_runs_after_the_stop() {
-    let unit = paddock_service::render::systemd_unit(&spec(), "/usr/bin/paddock-dyno-helper", None);
+    let unit = paddock_service::render::systemd_unit(&spec(), "/usr/lib/paddock-dyno/paddock-dyno-helper", None);
     let line = unit
         .lines()
         .find(|l| l.starts_with("ExecStopPost="))
@@ -490,7 +511,7 @@ fn the_unit_has_the_empty_state_folder_removed_by_a_unit_that_runs_after_the_sto
 
 #[test]
 fn the_shipped_unit_is_exactly_what_the_spec_renders_and_is_not_enabled_by_the_package() {
-    let rendered = paddock_service::render::systemd_unit(&spec(), "/usr/bin/paddock-dyno-helper", None);
+    let rendered = paddock_service::render::systemd_unit(&spec(), "/usr/lib/paddock-dyno/paddock-dyno-helper", None);
     if std::env::var_os("DYNO_UPDATE_PACKAGE_UNIT").is_some() {
         std::fs::write(std::path::Path::new(PACKAGE_DIR).join("paddock-dyno-helper.service"), &rendered).unwrap();
     }
@@ -644,46 +665,6 @@ fn a_deb_upgrade_starts_the_helper_again_only_when_the_user_turned_it_on() {
             assert!(started.is_empty(), "a helper the user did not turn on was started: {calls:?}");
         }
     }
-}
-
-#[test]
-fn the_windows_uninstaller_removes_the_service_with_the_bundled_copy_only_when_not_updating() {
-    let hooks = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../app/src-tauri/windows/installer-hooks.nsh"
-    ))
-    .unwrap();
-    let pre_uninstall = hooks
-        .split("!macro NSIS_HOOK_PREUNINSTALL")
-        .nth(1)
-        .expect("the pre-uninstall hook")
-        .split("!macroend")
-        .next()
-        .unwrap();
-    assert!(
-        pre_uninstall.contains(r"SYSTEM\CurrentControlSet\Services\PaddockDynoHelper"),
-        "only when the service exists"
-    );
-    assert!(
-        pre_uninstall.contains(r#"nsExec::ExecToLog '"$INSTDIR\paddock-dyno-helper.exe" uninstall'"#),
-        "the bundled copy removes the installed one (a running program cannot delete itself)"
-    );
-    assert_eq!(
-        pre_uninstall.matches("runas").count(),
-        0,
-        "the uninstaller is elevated already: no second prompt"
-    );
-    let guard = pre_uninstall
-        .find("$UpdateMode <> 1")
-        .expect("only when not updating (a manual upgrade keeps the helper)");
-    assert!(
-        guard < pre_uninstall.find("paddock-dyno-helper.exe").unwrap(),
-        "the update guard comes first"
-    );
-    assert!(
-        !pre_uninstall.contains("service uninstall"),
-        "the agent has no Windows registration of its own"
-    );
 }
 
 const FX_KEY: &str = KEY;

@@ -164,7 +164,6 @@ fn quiet_hours_and_until_tomorrow_follow_the_local_clock() {
     s.alarms.quiet.enabled = true;
     s.alarms.quiet.start_minute = start;
     s.alarms.quiet.end_minute = end;
-    s.alarms.quiet.critical_bypass = false;
     save(&peer, s);
     ask(
         &peer,
@@ -173,7 +172,10 @@ fn quiet_hours_and_until_tomorrow_follow_the_local_clock() {
         },
     )
     .unwrap();
-    h.fake.push_sample(full_disk_sample());
+    // Low, but not so low that the alarm is a critical one, which the quiet hours let through.
+    let mut low = full_disk_sample();
+    low.disks[0].free = 5 << 30;
+    h.fake.push_sample(low);
     let alarm = wait_for_alarm(&peer);
     let Reply::AlarmChanges(log) = ask(
         &peer,

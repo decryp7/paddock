@@ -397,7 +397,7 @@ struct Resolved {
 /// The disk map engine.
 pub struct DiskCentre {
     source: Arc<dyn DirSource>,
-    lister: Arc<dyn VolumeLister>,
+    lister: Mutex<Arc<dyn VolumeLister>>,
     sink: Arc<dyn StatusSink>,
     clock: Arc<dyn Clock>,
     access: Arc<dyn AccessProbe>,
@@ -492,7 +492,7 @@ impl DiskCentre {
         let keeper = Arc::new(Keeper::new(lister.clone()));
         DiskCentre {
             source,
-            lister,
+            lister: Mutex::new(lister),
             sink,
             clock,
             access,
@@ -518,6 +518,26 @@ impl DiskCentre {
             tick: AtomicU64::new(0),
             saved_on: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    /// Lists the drives of `lister` from now on, and has asked it. Only tests have it: they show no drive of the real computer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_with(&self, lister: Arc<dyn VolumeLister>) {
+        *lock(&self.lister) = lister;
+        if let Err(why) = self.refresh() {
+            log::warn!("dyno-agent: the lister of this test gives no list: {why}");
+        }
+    }
+
+    /// Forgets the drives, as an agent that has listed none yet: whoever asks next waits for `lister`. Only tests have it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_anew_with(&self, lister: Arc<dyn VolumeLister>) {
+        *lock(&self.lister) = lister;
+        *lock(&self.known) = None;
+    }
+
+    fn lister(&self) -> Arc<dyn VolumeLister> {
+        lock(&self.lister).clone()
     }
 
     /// The most nodes kept scans may hold together (tests lower it; the default is [`MAX_KEPT_NODES`]).
@@ -645,7 +665,8 @@ impl DiskCentre {
         let began = std::time::Instant::now();
         let ticket = self.space_ticket.next();
         let Some(Ok(listed)) = lock(&self.known).clone() else { return };
-        let reads: Vec<(String, Option<(u64, u64)>)> = listed.iter().map(|l| (l.volume.id.clone(), self.lister.space_now(l))).collect();
+        let lister = self.lister();
+        let reads: Vec<(String, Option<(u64, u64)>)> = listed.iter().map(|l| (l.volume.id.clone(), lister.space_now(l))).collect();
         let (wall, now) = (self.clock.wall_ms(), self.clock.now_ms());
         let (changed, volumes) = {
             let mut known = lock(&self.known);
@@ -758,6 +779,14 @@ impl DiskCentre {
         self.relist.is_running()
     }
 
+    /// Which volume the opened `folder` is on.
+    ///
+    /// # Errors
+    /// See [`VolumeLister::identity_of`].
+    pub fn identity_of(&self, folder: &Path) -> std::io::Result<String> {
+        self.lister().identity_of(folder)
+    }
+
     fn refresh(&self) -> Result<Vec<ListedVolume>, String> {
         self.refresh_as("ask")
     }
@@ -768,7 +797,7 @@ impl DiskCentre {
     fn refresh_as(&self, trigger: &'static str) -> Result<Vec<ListedVolume>, String> {
         let began = std::time::Instant::now();
         let ticket = self.listing_ticket.next();
-        let mut listed = match self.lister.list() {
+        let mut listed = match self.lister().list() {
             Ok(listed) => listed,
             Err(why) => return self.not_listed(trigger, ticket, why),
         };
@@ -781,7 +810,11 @@ impl DiskCentre {
             if !self.listing_applied.put(ticket, ()) {
                 return Ok(listed);
             }
-            let identity = |l: &Vec<ListedVolume>| l.iter().map(|v| (v.volume.id.clone(), v.volume.reachable)).collect::<Vec<_>>();
+            let identity = |l: &Vec<ListedVolume>| {
+                l.iter()
+                    .map(|v| (v.volume.id.clone(), v.shown(), v.volume.reachable))
+                    .collect::<Vec<_>>()
+            };
             let changed = match known.as_ref() {
                 Some(Ok(old)) => identity(old) != identity(&listed) || old.iter().zip(&listed).any(|(o, n)| moved(&o.volume, &n.volume)),
                 // The apps were told that there is no list.
@@ -874,7 +907,7 @@ impl DiskCentre {
                     return Err(err(ErrorCode::Timeout, format!("{} is not answering.", listed.volume.name)));
                 }
                 // The used space as of now, not as of the last listing, is what the progress is measured against.
-                let used_now = self.lister.capacity_now(&listed).map(|(total, free)| total.saturating_sub(free));
+                let used_now = self.lister().capacity_now(&listed).map(|(total, free)| total.saturating_sub(free));
                 let (volume, root) = (listed.volume.clone(), listed.root.clone());
                 Ok(Resolved {
                     listed: Some(listed),
@@ -1015,7 +1048,7 @@ impl DiskCentre {
     fn begin(&self, target: DiskTarget, r: &Resolved, key: &str, replaces: Option<u64>) -> Result<DiskScanStatus, AgentError> {
         let live = lock(&self.live).entry(r.host.clone()).or_default().clone();
         let scan = self.next.fetch_add(1, Ordering::Relaxed);
-        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(|l| l.identity.clone())));
+        let kept = Arc::new(Kept::live(r.listed.as_ref().and_then(ListedVolume::shown)));
         let meta = Arc::new_cyclic(|this| Meta {
             scan,
             replaces,
@@ -1152,8 +1185,8 @@ impl DiskCentre {
         known
             .as_ref()
             .and_then(|k| k.as_ref().ok()?.iter().find(|l| &l.volume.id == id))
-            .and_then(|l| l.identity.as_ref())
-            .is_some_and(|now| *now != was)
+            .and_then(ListedVolume::shown)
+            .is_some_and(|now| now != was)
     }
 
     /// Whether a finished Rescan of the same target has taken this scan's place.
@@ -1610,6 +1643,7 @@ mod tests {
                 capacity: Some(1000 * MB),
                 free: Some(400 * MB),
                 rotational: Some(false),
+                identity: None,
                 read_only: false,
                 reachable: true,
                 whole_volume: !network,
@@ -1617,7 +1651,7 @@ mod tests {
                 freshness: Default::default(),
             },
             root: root.to_path_buf(),
-            identity: None,
+            folder: None,
         }
     }
 
@@ -1686,6 +1720,31 @@ mod tests {
             access,
             lister,
         }
+    }
+
+    #[test]
+    fn another_volume_at_the_same_place_is_news() {
+        let (dir, tmp) = (Arc::new(FakeFs::new()), paddock_testkit::private_tempdir().unwrap());
+        let mut stick = vol("Work", tmp.path(), VolumeLocation::External { bus: None });
+        stick.volume.identity = Some("one".into());
+        let r = rig(dir, vec![stick.clone()]);
+        let told = || {
+            lock(&r.events.1)
+                .iter()
+                .map(|v| v.items().unwrap()[0].identity.clone())
+                .collect::<Vec<_>>()
+        };
+        r.centre.refresh().unwrap();
+        r.centre.refresh().unwrap();
+        assert!(told().is_empty());
+        stick.volume.identity = Some("another".into());
+        *lock(&r.lister.0) = vec![stick];
+        r.centre.refresh().unwrap();
+        assert_eq!(
+            told(),
+            [Some("another".to_string())],
+            "its place, its name and its size are the same"
+        );
     }
 
     /// The cached list is `None` before the first listing (the request itself never lists), starts one in the background and

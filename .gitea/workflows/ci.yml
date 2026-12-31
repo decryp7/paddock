@@ -659,6 +659,17 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: ../dev ci run kit fmt --kind check
 
+      # The real tools that make packages, for one test of the sample and the bundler's steps below; `./dev bundle tools` knows each by its hash.
+      # Not on macOS: that runner is a computer that somebody works on. While our store lacks a tool, this step ends with 6, not measured, and
+      # the steps after it still run. Before the first build: the key and foreign build scripts never meet.
+      - name: Fetch the packing tools
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'macOS' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
       # Twice: a program of ours is built without the feature `test-support`, the tests with it.
       - name: Clippy, every feature
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
@@ -699,8 +710,10 @@ jobs:
           filter=()
           if [ -n "$FILTER" ]; then echo "::notice::nextest runs only the selected tests (a rerun's failed tests, or the plan's smoke set or affected targets): $FILTER"; filter=(-E "$FILTER" --no-tests=warn)
           elif [ -n "$TEST_FILTER" ]; then echo "::notice::nextest filter (the packages this change reaches): $TEST_FILTER"; filter=(-E "$TEST_FILTER" --no-tests=fail); fi
-          # A test that could not look is no pass (rule 109).
-          ../dev ci step --name "Tests" --kind test --must-look -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${filter[@]+"${filter[@]}"}
+          # A test that could not look is no pass (rule 109). On Windows the pictures can't: GPUI 0.3 draws no window off the screen there
+          # (`current_headless_renderer`). Linux and macOS look at all of them, and the step names each one.
+          must=(--must-look); if [ "$RUNNER_OS" = Windows ]; then must=(); fi
+          ../dev ci step --name "Tests" --kind test ${must[@]+"${must[@]}"} -- cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --no-fail-fast ${filter[@]+"${filter[@]}"}
 
       # The same tests with their line coverage, in the nightly, a release and a tag, as the job `crates` does it: no library below 90 %.
       - name: Coverage (each library >= 90 % lines)
@@ -709,32 +722,22 @@ jobs:
         # A test that could not look is no pass here either.
         run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- bash ../dev ci run kit coverage --kind test
 
-      # The bundler's tests and the packages of the sample, with the real tools that make packages; `./dev bundle tools` fetches those, each
-      # known by its hash. Nothing is signed with a key, published or installed for everybody. Not on macOS: that runner is a computer that
-      # somebody works on. While our store lacks a tool, its step ends with 6, not measured, and the steps after it still run.
-      - name: Fetch the packing tools
-        id: tools
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'macOS' && !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
-
       # Only the tests that need the fetched tools; the job `crate` runs the others and says of these that it could not look. From kit/, so
       # that it builds into this job's folder.
       - name: Tests of the bundler
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'macOS' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        # The report of the kit's own tests is kept first, because every run of nextest writes the same file.
+        # A job with several runs of nextest keeps the report of the one before (a test in tools/paddock-dev/src/ci_runs/results_adapt.rs).
         run: |
           ../dev ci test-results keep --label kit
           ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
 
+      # In the nightly, a release and a tag, because the programs are built as they are given out: 6.4 of 7.3 minutes on Linux (run 14602).
+      # Nothing is signed with a key, published or installed for everybody.
       - name: Packages of the sample
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'macOS' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''

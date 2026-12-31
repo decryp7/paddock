@@ -47,6 +47,20 @@ pub fn keeps() -> Keeps<Machine> {
     Keeps::when(Duration::MAX, |m: &Machine| m.cpu.value().is_some() && m.memory.value().is_some())
 }
 
+/// The computer has this processor and memory from now on, as if they had been read. Only tests have it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn has(shared: &Shared, cpu: CpuInfo, memory: MemoryLayout, via: ReadVia) {
+    shared.machine.belongs_to(lock(&shared.memory).epoch());
+    shared.machine.forget();
+    let made = Machine {
+        cpu: Reading::Available(cpu),
+        memory: Reading::Available(memory),
+        via,
+    };
+    let read = shared.machine.get(Wants::Anew, |_| Ok(made));
+    assert!(read.is_ok(), "nothing was read");
+}
+
 /// The inventory. The disks are those of the newest measurement, so one that was plugged in later is among them. What the helper reads
 /// (the memory slots) is read again when the helper epoch moves: the helper coming up after the first read must not leave "turn it on" on
 /// the page.

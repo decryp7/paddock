@@ -13,8 +13,7 @@
 //! the same token and speaks the same `Request`/`Reply` frames, so a request added for the app is available to the CLI
 //! without new server code, and every handler keeps validating its arguments because it cannot know who is asking.
 //! The CLI must therefore check `protocolVersion` in `agent.json` before connecting and say "update Dyno" when it is
-//! newer than the CLI knows. The optional local web API (`Settings.webApi`) is a separate, opt-in adapter that maps
-//! HTTP onto these same requests; it is not a second protocol.
+//! newer than the CLI knows.
 
 use crate::agent::{lock, JobSlot, Pending, ScanSlot, Shared, Sub, VolumesSlot};
 use crate::discovery::Discovery;
@@ -62,7 +61,7 @@ pub fn serve(shared: &Arc<Shared>, mut host: Host) {
             shared.wake_sampler();
         }
         match host.accept(Duration::from_millis(400)) {
-            Ok(conn) => match connect(shared, conn, answers) {
+            Ok(conn) => match connect(shared, conn, answers, on_a_thread) {
                 Ok((id, peer)) => {
                     log::info!(ConnectionId = id, AgentRun = run.as_str(), SinceStartMs = crate::logging::elapsed_ms(); "Client connected");
                     peers.push((id, peer, std::time::Instant::now()));
@@ -148,11 +147,18 @@ fn answers(shared: Arc<Shared>, conn: Conn) -> impl Fn(Message) -> Result<Messag
     }
 }
 
-/// `answers` makes what answers the app, and the connection is on the list by then.
+type Work = Box<dyn FnOnce() + Send>;
+
+fn on_a_thread(name: String, work: Work) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name).spawn(work).map(drop)
+}
+
+/// `answers` makes what answers the app, and the connection is on the list by then. `begins` runs what sends the news.
 fn connect<H>(
     shared: &Arc<Shared>,
     conn: Connection,
     answers: impl FnOnce(Arc<Shared>, Conn) -> H,
+    begins: impl FnOnce(String, Work) -> std::io::Result<()>,
 ) -> Result<(u64, BodyPeer<Message>), IpcError>
 where
     H: Fn(Message) -> Result<Message, RemoteError> + Send + Sync + 'static,
@@ -164,10 +170,11 @@ where
     let peer = BodyPeer::start(conn, BodyOptions::new("the app").serve(answers).calls(4, 64))?;
     // One thread per connection drains its queue; it ends when the app goes away or its `Sub` is dropped.
     let to = peer.clone();
-    std::thread::Builder::new()
-        .name(format!("dyno-push-{id}"))
-        .spawn(move || listed.sends(&to))
-        .map_err(|e| IpcError::io(e.kind(), format!("could not start the push thread: {e}")))?;
+    begins(format!("dyno-push-{id}"), Box::new(move || listed.sends(&to))).map_err(|e| {
+        // It would go on answering an app that never gets any news.
+        peer.close();
+        IpcError::io(e.kind(), format!("could not start the push thread: {e}"))
+    })?;
     Ok((id, peer))
 }
 
@@ -282,12 +289,32 @@ mod tests {
         let app = std::thread::spawn(move || crate::wire::connect(&endpoint, &token).unwrap());
         let conn = host.accept(paddock_testkit::HANG_GUARD).unwrap();
         let mut was_listed = false;
-        let made = connect(&shared, conn, |shared, conn| {
+        let answers = |shared: Arc<Shared>, conn: Conn| {
             was_listed = lock(&shared.subs).iter().any(|s| Arc::ptr_eq(&s.detail, &conn.detail));
             answers(shared, conn)
-        });
+        };
+        let made = connect(&shared, conn, answers, on_a_thread);
         assert!(made.is_ok() && was_listed, "a job that ends at once would be told to nobody");
         drop(app.join());
+    }
+
+    /// The app hears that its connection is closed, and connects again.
+    #[test]
+    fn a_connection_that_can_get_no_news_is_closed() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let shared = made(tmp.path());
+        let mut host = crate::wire::listen().unwrap();
+        let (endpoint, token) = (host.endpoint().to_string(), host.token().clone());
+        let app = std::thread::spawn(move || {
+            let conn = crate::wire::connect(&endpoint, &token).unwrap();
+            BodyPeer::<Message>::start(conn, BodyOptions::new("the agent")).unwrap()
+        });
+        let conn = host.accept(paddock_testkit::HANG_GUARD).unwrap();
+        let app = app.join().unwrap();
+        let made = connect(&shared, conn, answers, |_, _| Err(std::io::Error::other("no thread is left")));
+        assert!(made.is_err());
+        assert!(app.wait_closed(Some(paddock_testkit::HANG_GUARD)), "the app is told");
+        assert!(lock(&shared.subs).is_empty());
     }
 
     /// Whoever doesn't show the token gets no news either.
@@ -308,7 +335,7 @@ mod tests {
         let conn = crate::wire::connect(&endpoint, &token).unwrap();
         let app = BodyPeer::start(conn, BodyOptions::new("the agent")).unwrap();
         crate::cli::ask(&app, dyno_core::protocol::Request::Jobs).unwrap();
-        assert_eq!(ids().len(), 1, "only the one with the token was ever on the list");
+        assert_eq!(ids(), [1], "the one with the token is the first that was ever on the list");
         app.close();
         shared.request_stop();
         agent.join().unwrap();
@@ -711,6 +738,7 @@ mod tests {
             capacity: None,
             free: None,
             rotational: None,
+            identity: None,
             read_only: false,
             reachable: true,
             whole_volume: true,

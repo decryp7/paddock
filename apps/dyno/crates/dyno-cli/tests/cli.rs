@@ -251,7 +251,13 @@ fn awake_while_busy_uses_the_limits_from_settings_and_a_program_needs_a_running_
     assert!(out.starts_with("Keeping the computer awake while the computer is busy"), "{out}");
     let (code, _, err) = h.dyno("awake on --while-pid 999999");
     assert_eq!(code, 1);
-    assert!(err.contains("not running"), "{err}");
+    assert!(err.contains("No program with the number 999999"), "{err}");
+    let (code, out, err) = h.dyno("awake on --while-pid 100");
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("Keeping the computer awake while the program you chose runs"),
+        "{out}"
+    );
 }
 
 #[test]

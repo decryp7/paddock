@@ -6,6 +6,9 @@ use paddock_testkit::{corpus, never_panics};
 /// Where the one section lies in memory and in the file.
 const MEMORY: usize = 0x1000;
 const FILE: usize = 0x200;
+/// Where the load configuration lies in the section, and in it what says where Windows looks for libraries.
+const CONFIG: usize = 0x700;
+const LIBRARIES_FROM: usize = CONFIG + 78;
 
 fn put(into: &mut Vec<u8>, at: usize, bytes: &[u8]) {
     into.resize(into.len().max(at + bytes.len()), 0);
@@ -42,7 +45,7 @@ fn block(name: &str, text: Option<&str>, value: &[u8], inner: &[Vec<u8>]) -> Vec
 }
 
 /// A program that asks for `now` at its start and for `later` afterwards, and says `texts` in its version resource. With texts it has an icon too.
-/// Its numbers are those of [`NUMBERS`].
+/// Its numbers are those of [`NUMBERS`], and it takes its libraries only from Windows' own folder.
 pub fn program(now: &[&str], later: &[&str], texts: &[(&str, &str)]) -> Vec<u8> {
     numbered(now, later, texts, NUMBERS)
 }
@@ -74,6 +77,10 @@ pub fn numbered(
         put(&mut section, start + list.len() * size, &[0; 32]);
         parts[part] = MEMORY + start;
     }
+    // The load configuration: its size, and where Windows looks for libraries.
+    put(&mut section, CONFIG, &number(0x140));
+    put(&mut section, LIBRARIES_FROM, &[0, 8]);
+    parts[10] = MEMORY + CONFIG;
     if !texts.is_empty() {
         let texts: Vec<_> = texts
             .iter()
@@ -150,7 +157,44 @@ fn a_program_says_its_libraries_and_its_version() {
     assert_eq!(texts, VERSION);
     assert_eq!(said.numbers, Some(semver::Version::new(1, 2, 3)));
     assert!(said.icon);
-    assert_eq!(read(&program(&[], &[], &[])), Ok(Exe::default()));
+    let bare = Exe {
+        only_system_libraries: true,
+        ..Exe::default()
+    };
+    assert_eq!(read(&program(&[], &[], &[])), Ok(bare));
+}
+
+/// A program that also takes its libraries from its own folder.
+pub fn from_beside(mut program: Vec<u8>) -> Vec<u8> {
+    put(&mut program, FILE + LIBRARIES_FROM, &[0, 0]);
+    program
+}
+
+#[test]
+fn a_program_says_where_windows_looks_for_its_libraries() {
+    let good = program(&["kernel32.dll"], &[], &[]);
+    let says = |file: &[u8]| read(file).unwrap().only_system_libraries;
+    let with = |at: usize, bytes: &[u8]| {
+        let mut other = good.clone();
+        put(&mut other, at, bytes);
+        other
+    };
+    assert!(says(&good));
+    assert!(!says(&from_beside(good.clone())));
+    // Its own folder too (0x200), which is 0x800 with one more place.
+    assert!(!says(&with(FILE + LIBRARIES_FROM, &[0, 10])));
+    // The configuration of an older linker ends before that number.
+    assert!(!says(&with(FILE + CONFIG, &number(78))));
+    let place = 0x58 + 112 + 10 * 8;
+    assert!(!says(&with(place, &number(0))), "it has none");
+    assert!(read(&with(place, &number(0x9_0000))).is_err());
+
+    // The form for 32 bits: the parts begin 16 bytes earlier, and the number stands at 54.
+    let mut small = with(0x58, &[0x0b, 0x01]);
+    small.copy_within(0x58 + 108..0x58 + 240, 0x58 + 92);
+    assert!(!says(&small));
+    put(&mut small, FILE + CONFIG + 54, &[0, 8]);
+    assert!(says(&small));
 }
 
 #[test]

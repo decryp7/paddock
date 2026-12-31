@@ -1,10 +1,12 @@
 //! When Dyno's own heavier work may run.
 
-use super::lines::answered;
 use crate::commands::Commands;
 use crate::data::{self, Asked, Came, Counts, From, How, Question};
 use crate::dto::{CommandError, ErrorCode};
+use crate::pages::clock::{clock, days, minute, DAYS};
+use crate::pages::lines::answered;
 use crate::pages::parts::{card, column, note, row, said, text, Tone};
+use crate::pages::saved;
 use crate::pages::trouble;
 use crate::pages::words::moment;
 use dyno_core::extras::maintenance::{MaintenanceSettings, MaintenanceStatus, Weekday, Window as Hours, MAX_WINDOWS};
@@ -22,16 +24,6 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use std::time::Duration;
-
-const DAYS: [(Weekday, &str); 7] = [
-    (Weekday::Mon, "Mon"),
-    (Weekday::Tue, "Tue"),
-    (Weekday::Wed, "Wed"),
-    (Weekday::Thu, "Thu"),
-    (Weekday::Fri, "Fri"),
-    (Weekday::Sat, "Sat"),
-    (Weekday::Sun, "Sun"),
-];
 
 const ABOUT: &str =
     "Limit Dyno's own heavier background work to the hours you choose. It never limits anything you click: a scan or a report \
@@ -115,46 +107,6 @@ impl Draft {
         settings.validate()?;
         Ok(settings)
     }
-}
-
-/// 1320 as "22:00".
-fn clock(minute: u16) -> String {
-    format!("{:02}:{:02}", minute / 60, minute % 60)
-}
-
-/// "22:00" as 1320.
-fn minute(text: &str) -> Option<u16> {
-    let (hour, minute) = text.trim().split_once(':')?;
-    let number = |text: &str, digits: std::ops::RangeInclusive<usize>| {
-        let good = digits.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
-        // conformance: dropped-error — it is no time, and the page says so
-        good.then(|| text.parse::<u16>().ok()).flatten()
-    };
-    let (hour, minute) = (number(hour, 1..=2)?, number(minute, 2..=2)?);
-    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
-}
-
-/// "Mon to Fri", "Sat, Sun", "Every day".
-fn days(days: &[Weekday]) -> String {
-    let mut runs: Vec<Vec<&str>> = vec![Vec::new()];
-    for (day, name) in DAYS {
-        let last = runs.len() - 1;
-        if days.contains(&day) {
-            runs[last].push(name);
-        } else if !runs[last].is_empty() {
-            runs.push(Vec::new());
-        }
-    }
-    let words: Vec<String> = runs
-        .iter()
-        .filter_map(|run| match run.as_slice() {
-            [] => None,
-            all if all.len() == DAYS.len() => Some("Every day".into()),
-            [first, _, .., last] => Some(format!("{first} to {last}")),
-            few => Some(few.join(", ")),
-        })
-        .collect();
-    words.join(", ")
 }
 
 /// "Mon to Fri, 22:00 to 02:00 the next day".
@@ -265,30 +217,16 @@ pub(super) struct Maintenance {
     _hears: [Subscription; 3],
 }
 
-fn settings(commands: &Commands) -> Result<Box<dyno_core::settings::Settings>, CommandError> {
-    match commands.ask(Request::Settings)? {
-        Reply::Settings(settings) => Ok(settings),
-        _ => Err(other_kind()),
-    }
-}
-
-fn other_kind() -> CommandError {
-    CommandError::internal("The agent gave an answer of another kind. Restart Dyno, and if it stays, reinstall it.")
-}
-
 /// Saves the windows into the settings as they are now, so that nothing else in them changes. Windows that are not those that the
 /// person has seen stay as they are (ADR 0034, decision 5).
 fn save(commands: &Commands, seen: &MaintenanceSettings, windows: MaintenanceSettings) -> Result<(), CommandError> {
-    let mut settings = settings(commands)?;
-    if settings.maintenance != *seen {
-        return Err(CommandError::new(
-            ErrorCode::Stale,
-            "The windows were not saved, because they were changed elsewhere.",
-        ));
-    }
-    let base_revision = Some(settings.revision);
-    settings.maintenance = windows;
-    commands.ask(Request::SaveSettings { settings, base_revision }).map(drop)
+    let draft = saved::Draft {
+        part: |settings| &mut settings.maintenance,
+        seen: seen.clone(),
+        wanted: windows,
+        changed_elsewhere: "The windows were not saved, because they were changed elsewhere.",
+    };
+    saved::save_draft_with(commands, &draft).map(drop)
 }
 
 /// Why the windows were not saved. When they were changed elsewhere, the note above says what to do: "Try again" would take back what
@@ -565,28 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn times_are_read_and_written_as_a_clock_shows_them() {
-        let good = [("22:00", 1320), ("2:05", 125), (" 00:00 ", 0), ("23:59", 1439)];
-        for (text, wanted) in good {
-            assert_eq!(minute(text), Some(wanted), "{text:?}");
-        }
-        for text in ["", "22", "24:00", "12:60", "1:5", "+1:00", "12:00:00", "１２:00", "123:00"] {
-            assert_eq!(minute(text), None, "{text:?}");
-        }
-        assert_eq!([0, 125, 1320, 1439].map(clock), ["00:00", "02:05", "22:00", "23:59"]);
-    }
-
-    #[test]
-    fn days_that_follow_each_other_are_one_word() {
-        for (these, wanted) in [
-            (&[][..], ""),
-            (&[Mon, Tue, Wed, Thu, Fri], "Mon to Fri"),
-            (&[Sat, Sun], "Sat, Sun"),
-            (&[Mon, Wed, Thu, Fri, Sun], "Mon, Wed to Fri, Sun"),
-            (&[Mon, Tue, Wed, Thu, Fri, Sat, Sun], "Every day"),
-        ] {
-            assert_eq!(days(these), wanted);
-        }
+    fn a_window_over_midnight_says_so() {
         assert_eq!(summary(&hours(&[Sat], 600, 720)), "Sat, 10:00 to 12:00");
         assert_eq!(summary(&hours(&[Sat], 1320, 120)), "Sat, 22:00 to 02:00 the next day");
     }

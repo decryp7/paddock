@@ -621,7 +621,10 @@ fn request_samples() -> Vec<Request> {
             phase: Some(bench::BenchPhase::Before),
             disk_mib: Some(64),
             allow_battery: true,
-            disk_volumes: vec![s("/")],
+            disk_volumes: vec![bench::ChosenDrive {
+                volume: s("/"),
+                identity: Some(s("one")),
+            }],
             allow_network_drives: true,
             disk_folders: vec![],
             gpu_adapter: Some(1),

@@ -1,6 +1,6 @@
 //! Each dialog over the real agent. Its programs, files and addresses are made up, and nothing opens a browser.
 
-use crate::app::tests::Stage;
+use crate::app::tests::{path, Stage};
 #[cfg(unix)]
 use dyno_core::jobs::JobKind;
 use dyno_core::ports::PlatformError;
@@ -39,17 +39,17 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     let fake = &stage.agent.fake;
     fake.with(|s| {
         let holds = Locker::new(editor(), "editor".into(), None);
-        s.lockers.insert("/made/up".into(), vec![holds]);
+        s.lockers.insert(path("made/up").into(), vec![holds]);
     });
     let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
     page.press("enter");
     assert!(!page.shows("lockers-found") && !page.shows("lockers-none"), "nothing was asked");
-    page.type_text("/made/up").press("enter");
+    page.type_text(&path("made/up")).press("enter");
     stage.until("the program is there", || page.shows("lockers-found"));
     assert!(page.shows("editor (PID 10)"));
-    page.press("secondary-a").type_text("/other");
+    page.press("secondary-a").type_text(&path("other"));
     assert!(
-        page.shows("lockers-found") && page.shows("/made/up"),
+        page.shows("lockers-found") && page.shows(&path("made/up")),
         "the answer says which path it is about"
     );
     page.click("lockers-find");
@@ -74,15 +74,30 @@ fn the_programs_that_hold_a_file_are_listed(cx: &mut TestAppContext) {
     stage.until("it is closed", || dialog(&stage).is_none());
 }
 
+/// The agent refuses a path that isn't a whole one, and the dialog says what to type.
+#[gpui::test]
+fn a_part_of_a_path_is_refused_with_what_to_do(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
+    page.type_text("made/up").press("enter");
+    stage.until("the refusal is there", || page.shows("Give the full path of the file."));
+    assert!(!page.shows("lockers-found") && !page.shows("lockers-none"));
+    page.press("secondary-a").type_text(&path("made/up")).press("enter");
+    stage.until("the whole path is looked for", || page.shows("lockers-none"));
+    assert!(!page.shows("Give the full path of the file."));
+    page.click("lockers-close");
+    stage.until("it is closed", || dialog(&stage).is_none());
+}
+
 #[gpui::test]
 fn who_holds_a_file_is_old_without_the_agent_and_the_next_one_looks_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = open(&stage, |_, _, window, cx| super::find_lockers(window, cx));
-    page.type_text("/made/up").press("enter");
+    page.type_text(&path("made/up")).press("enter");
     stage.until("nothing holds it", || page.shows("lockers-none"));
     stage.agent.fake.with(|s| {
         let holds = Locker::new(editor(), "editor".into(), None);
-        s.lockers.insert("/made/up".into(), vec![holds]);
+        s.lockers.insert(path("made/up").into(), vec![holds]);
     });
     stage.agent_goes();
     assert!(page.shows("lockers-above") && page.shows("lockers-none"));

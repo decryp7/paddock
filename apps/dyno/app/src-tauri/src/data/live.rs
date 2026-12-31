@@ -632,7 +632,8 @@ impl<T> Live<T> {
     }
 }
 
-fn reason(why: &Trouble) -> SharedString {
+/// Why, in the words that came with it.
+pub fn reason(why: &Trouble) -> SharedString {
     let (Trouble::Failed(why) | Trouble::Away(why) | Trouble::Never(why)) = why;
     why.clone()
 }
@@ -720,6 +721,13 @@ impl<'a, P: Parts<'a>> All<P> {
     /// the values, in the worst state of them.
     pub fn shows(self, standing: &Standing) -> Shows<P::Value> {
         self.0.joined(standing).shows
+    }
+
+    /// The values in the kit's own form, for a window of the kit that draws them, with their time and what went wrong.
+    pub fn reading<U>(self, view: impl FnOnce(P::Value) -> U, cx: &App) -> Reading<U> {
+        let standing = super::standing(cx);
+        let shows = self.shows(&standing).map(view);
+        shows.reading(&standing, &TimeZone::system(), Region::get(cx)).0
     }
 
     /// The words for the time of the oldest one, to stand before the values: "Now", "Last known at 09:21", "Read at 09:21".

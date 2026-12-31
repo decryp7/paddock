@@ -21,6 +21,7 @@ use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page};
 use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
 use dyno_core::wol::WolView;
+use paddock_health::notify::os::OsLevel;
 use paddock_jobs::FakeClock;
 use paddock_testkit::wait::wait_until;
 use std::sync::{Arc, Mutex};
@@ -462,21 +463,21 @@ fn an_ai_client_never_gets_an_old_reading_as_the_current_one() {
 // ------------------------------------------------------------------------------------------------------- what the agent pushes
 
 #[test]
-fn an_alarm_is_posted_and_notified_and_the_window_is_told() {
+fn an_alarm_is_posted_and_the_window_is_told() {
     let s = stage();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(s.front.posted.lock().unwrap()[0].title, "CPU is busy");
-    assert_eq!(
-        *s.front.notified.lock().unwrap(),
-        [("CPU is busy".to_string(), "95% for 5 minutes".to_string())]
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert_eq!(
+            (posted[0].title.shown(), posted[0].body.shown()),
+            ("CPU is busy", "95% for 5 minutes")
+        );
+        assert_eq!(posted[0].system, Some(OsLevel::All));
+    }
     assert!(s.front.take().iter().any(|p| matches!(p, Push::Alarm(c) if c.alarm.id == 7)));
     // A change that isn't to be announced only reaches the list of the windows.
     s.shell.alarm(alarm(false, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 1)
-    );
+    assert_eq!(s.front.posted.lock().unwrap().len(), 1);
     assert_eq!(s.front.take().len(), 1);
 }
 
@@ -491,10 +492,8 @@ fn with_notifications_off_an_alarm_is_only_in_dynos_own_list() {
     };
     s.shell.settings_changed(&quiet, &link).unwrap();
     s.shell.alarm(alarm(true, AlarmState::Active));
-    assert_eq!(
-        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
-        (1, 0)
-    );
+    let posted = s.front.posted.lock().unwrap();
+    assert_eq!(posted.iter().map(|n| n.system).collect::<Vec<_>>(), [Some(OsLevel::Off)]);
 }
 
 /// The warning before the computer sleeps comes once, when the countdown begins, and the menu shows how to stop it.
@@ -503,16 +502,93 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
     let s = stage();
     s.shell.power_changed(countdown());
     s.shell.power_changed(countdown());
-    let said = s.front.notified.lock().unwrap().clone();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].0.starts_with("Dyno is about to") && said[0].1.contains("choose Cancel"),
-        "{said:?}"
-    );
+    {
+        let posted = s.front.posted.lock().unwrap();
+        assert!(posted[0].title.shown().starts_with("Dyno is about to") && posted[0].body.shown().contains("choose Cancel"));
+        assert_eq!(posted[0].system, None, "no switch holds it back");
+    }
+    let posted: Vec<_> = s
+        .front
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| (n.severity, n.cause.clone()))
+        .collect();
+    let critical = paddock_health::notify::centre::NoticeSeverity::Critical;
+    let cause = format!("dy.power.countdown.{}", i64::MAX / 2);
+    assert_eq!(posted, [(critical, cause.clone())]);
+    assert!(s.front.over.lock().unwrap().is_empty());
     assert_eq!(s.drew(), ["power menu: countdown only", "power menu: countdown only"]);
     assert_eq!(s.front.take().iter().filter(|p| matches!(p, Push::Power(_))).count(), 2);
     s.shell.power_changed(PowerView::default());
+    assert_eq!(
+        *s.front.over.lock().unwrap(),
+        [cause, format!("dy.power.countdown-may-go-on.{}", i64::MAX / 2)],
+        "and its messages go with it"
+    );
     assert_eq!(s.drew(), ["power menu: none"]);
+}
+
+/// Whoever reads it late must not be told the seconds of its first moment.
+#[test]
+fn the_message_about_a_countdown_says_when_and_not_how_long() {
+    let s = stage();
+    let mut view = countdown();
+    if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+        *deadline = Timestamp(1_760_000_000_000);
+    }
+    s.shell.power_changed(view);
+    let said = s.front.posted.lock().unwrap()[0].body.shown().to_string();
+    assert!(said.contains(" at ") && !said.contains("seconds"), "{said}");
+    let text = |at| crate::shell::countdown_text("sleep", Timestamp(at), &jiff::tz::TimeZone::UTC);
+    assert_eq!(text(1_760_000_000_000), "Dyno will sleep this computer at 08:53:20.");
+    assert_eq!(text(i64::MAX), "Dyno will sleep this computer. The time is not known.");
+}
+
+/// Two actions can be due at the same time: once the first is stopped, the other one counts. The news that the first is over may be missing.
+#[test]
+fn another_countdown_has_a_message_of_its_own() {
+    let s = stage();
+    let ends = |at| {
+        let mut view = countdown();
+        if let IdleView::Countdown { deadline, .. } = &mut view.idle {
+            *deadline = Timestamp(at);
+        }
+        s.shell.power_changed(view);
+    };
+    ends(1000);
+    ends(2000);
+    let posted: Vec<_> = s.front.posted.lock().unwrap().iter().map(|n| n.cause.clone()).collect();
+    assert_eq!(posted, ["dy.power.countdown.1000", "dy.power.countdown.2000"]);
+    let over = s.front.over.lock().unwrap().clone();
+    assert_eq!(over, ["dy.power.countdown.1000", "dy.power.countdown-may-go-on.1000"]);
+}
+
+/// The answer can come after the countdown has ended, and then nothing would take the message away again.
+#[test]
+fn a_countdown_that_is_over_does_not_go_on() {
+    let s = stage();
+    let said = || {
+        s.shell
+            .countdown_not_stopped("It gave no answer.")
+            .map(|n| n.title.shown().to_string())
+    };
+    assert_eq!(said(), None);
+    s.shell.power_changed(countdown());
+    assert_eq!(said().as_deref(), Some("The countdown may go on"));
+    s.shell.power_changed(PowerView::default());
+    assert_eq!(said(), None);
+}
+
+/// Quiet hours and the limits of messages let only critical ones through.
+#[test]
+fn a_critical_alarm_stays_critical() {
+    use dyno_core::health::Severity::{Critical, Info, Warning};
+    use paddock_health::notify::centre::NoticeSeverity as Said;
+    for (alarm, said) in [(Info, Said::Info), (Warning, Said::Warning), (Critical, Said::Critical)] {
+        assert_eq!(crate::shell::notice_severity(alarm), said);
+    }
 }
 
 fn job() -> paddock_jobs::wire::WireSnapshot {

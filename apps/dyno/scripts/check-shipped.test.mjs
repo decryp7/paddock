@@ -11,6 +11,7 @@ import {
   featureTree,
   forbiddenIn,
   installedPrograms,
+  programsOf,
   shipped,
   shippedPrograms,
   startedByAgent,
@@ -23,12 +24,12 @@ const root = new URL('..', import.meta.url).pathname;
 
 const SHIPPED_NOW = ['dyno-app', 'dyno-agent', 'dyno-cli', 'dyno-bench', 'dyno-bench-gpu', 'dyno-helper'];
 
-test('the shipped set is the list of the installer and includes the helper', () => {
+test('the shipped set is what the packages hold and includes the helper', () => {
   assert.deepEqual(shipped(root).sort(), [...SHIPPED_NOW].sort());
 });
 
 test('every program of the workspace stands in exactly one list, and a name that nothing builds fails', () => {
-  const app = { name: 'dyno-app', targets: [{ name: 'dyno_app_lib', kind: ['lib'] }] };
+  const app = { name: 'dyno-app', targets: [{ name: 'paddock-dyno', kind: ['bin'] }] };
   const metadata = { packages: [app, { name: 'a-pkg', targets: [{ name: 'a-bin', kind: ['bin'] }, { name: 'a_lib', kind: ['lib'] }] }] };
   const packages = (installed, notShipped) => [...shippedPrograms(metadata, installed, notShipped).values()];
   assert.deepEqual(packages(['paddock-dyno', 'a-bin'], {}), ['dyno-app', 'a-pkg']);
@@ -38,6 +39,13 @@ test('every program of the workspace stands in exactly one list, and a name that
   assert.throws(() => packages(['a-bin'], {}), /paddock-dyno must be in exactly one list/);
   assert.throws(() => packages(['paddock-dyno', 'a-bin', 'ghost'], {}), /builds ghost/);
   assert.throws(() => packages(['paddock-dyno', 'a-bin'], { a_lib: 'a library' }), /builds a_lib/);
+});
+
+test('the programs of a bundle.toml are read whole or not at all', () => {
+  assert.deepEqual(programsOf('program = "app"\nside_programs = ["a", "b-c"]\n'), ['app', 'a', 'b-c']);
+  for (const strange of ['program = "app"\n', 'side_programs = ["a"]\n', 'program = "app"\nside_programs = [\n  "a",\n]\n', 'program = "app"\nside_programs = ["a", x]\n']) {
+    assert.throws(() => programsOf(strange), /needs one line/, strange);
+  }
 });
 
 test('no shipped binary other than the helper depends on the helper', () => {

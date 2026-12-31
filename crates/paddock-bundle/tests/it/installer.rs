@@ -18,9 +18,10 @@ use std::process::Command;
 
 const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
 /// The files of the installed app.
-const INSTALLED: [&str; 7] = [
+const INSTALLED: [&str; 8] = [
     "installed-files.txt",
     "legal/NOTICES.md",
+    "nsis.txt",
     "packaged-as",
     "paddock-setup.exe",
     "try-agent.exe",
@@ -796,6 +797,171 @@ fn an_older_copy_of_one_user_stops_it_and_runs_on() {
         assert_eq!(guard.ends_with(" --update --restart"), starts, "{guard}");
         assert!(pc.said("note --dir") && pc.said("refused (level 40)"));
         assert_eq!(pc.files(), None);
+    }
+}
+
+/// A user who has the helper switched on: its service is there. The program in the app's folder stands in for the helper, and the app's own
+/// program for Windows' `sc`. No service of this computer is asked for anything.
+fn with_helper() -> Option<Pc> {
+    let mut pc = pc()?;
+    let helper = "[windows.helper]\nprogram = \"try-agent\"\nservice = \"TryHelper\"\n";
+    pc.app
+        .put("bundle.toml", format!("{MANIFEST}{PART}{helper}"));
+    pc.installer = pc.packed("work with a helper");
+    Some(pc)
+}
+
+const SERVICE: &str = r"Services\TryHelper";
+
+fn switched_on(pc: &Pc) {
+    pc.reg("add", SERVICE, &["/v", "ImagePath", "/d", "x", "/f"])
+        .unwrap();
+}
+
+/// The installer never switches a helper on, and updates one that is on when the new files are there.
+#[test]
+fn an_update_takes_the_helper_with_it() {
+    let Some(mut pc) = with_helper() else { return };
+    assert_eq!(pc.install(""), 0);
+    assert!(pc.said("--images try.exe"), "{:?}", pc.log());
+    assert!(!pc.said("--images try.exe,"), "{:?}", pc.log());
+    assert!(!pc.said("refresh"), "{:?}", pc.log());
+
+    switched_on(&pc);
+    assert_eq!(pc.install("/UPDATE /R"), 0);
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("refresh") && at("clean-files") < at("refresh"));
+    assert!(at("refresh") < at("start-as-user"), "{calls:?}");
+    assert!(!pc.said("was not updated"));
+
+    // The app runs with the older helper too, and offers the update again. The reason is kept.
+    for code in [3, 4] {
+        pc.ends("refresh", code);
+        assert_eq!(pc.install("/UPDATE"), 0);
+        let says = format!("was not updated (code {code})");
+        assert!(pc.said(&says), "{:?}", pc.log());
+        pc.is_installed();
+    }
+}
+
+#[test]
+fn an_uninstall_removes_the_helper_first() {
+    let Some(pc) = with_helper() else { return };
+    assert_eq!(pc.install(""), 0);
+    switched_on(&pc);
+    pc.uninstall();
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("uninstall") && at("uninstall") < at("clean-files"));
+    pc.is_gone();
+}
+
+/// The helper's program in the app's folder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Helper {
+    Starts,
+    /// Its file is there, and Windows can't start it.
+    Damaged,
+    Missing,
+    /// It would start, and the folder is one that others can change.
+    InAnOpenFolder,
+}
+
+/// What an uninstall does about the helper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Does {
+    /// It asks the helper, which removes itself.
+    Asks,
+    /// It asks the helper, which could not remove itself, and the app stays.
+    AsksAndStops,
+    /// It takes the service away with Windows' own tool, and says that files may be left.
+    TakesTheService,
+    /// That tool could not either, and the app stays.
+    FailsWithTheService,
+    /// There is no service, and it says that files may be left.
+    SaysIt,
+}
+
+/// Every case of an uninstall with a helper, and the next uninstall after one that stopped. By then the service can be gone, because the
+/// helper takes it away first.
+#[test]
+fn an_uninstall_leaves_no_helper_behind_without_saying_so() {
+    use Does::*;
+    use Helper::*;
+    let Some(mut pc) = with_helper() else { return };
+    // Whether the service is there, the program, the codes of the helper and of `sc delete`, and what comes of it.
+    let table = [
+        (true, Starts, 0, 0, Asks),
+        (false, Starts, 0, 0, Asks),
+        (true, Starts, 1, 0, AsksAndStops),
+        (false, Starts, 1, 0, AsksAndStops),
+        (true, Damaged, 0, 0, TakesTheService),
+        (true, Damaged, 0, 5, FailsWithTheService),
+        (false, Damaged, 0, 0, SaysIt),
+        (true, Missing, 0, 0, TakesTheService),
+        (true, Missing, 0, 5, FailsWithTheService),
+        (false, Missing, 0, 0, SaysIt),
+        (true, InAnOpenFolder, 0, 0, TakesTheService),
+        (true, InAnOpenFolder, 0, 5, FailsWithTheService),
+        (false, InAnOpenFolder, 0, 0, SaysIt),
+    ];
+    for case in table {
+        let (service, helper, answers, sc, does) = case;
+        pc.chosen = not_the_same();
+        assert_eq!(pc.install(""), 0, "{case:?}");
+        let program = pc.folder().join("try-agent.exe");
+        match helper {
+            Starts => {}
+            Damaged => std::fs::write(&program, "damaged").unwrap(),
+            Missing => std::fs::remove_file(&program).unwrap(),
+            InAnOpenFolder => pc.ends("check-dir", 3),
+        }
+        if service {
+            switched_on(&pc);
+        }
+        pc.ends("uninstall", answers);
+        pc.ends("delete", sc);
+        pc.uninstall();
+        assert_eq!(did(&pc), does, "{case:?}: {:?}", pc.log());
+
+        if matches!(does, AsksAndStops | FailsWithTheService) {
+            // The cause is gone, and the service may be.
+            pc.reg("delete", SERVICE, &["/f"]);
+            pc.ends("uninstall", 0);
+            pc.uninstall();
+            let then = match helper {
+                Starts => Asks,
+                Damaged | Missing | InAnOpenFolder => SaysIt,
+            };
+            assert_eq!(did(&pc), then, "again after {case:?}: {:?}", pc.log());
+        }
+        pc.reg("delete", SERVICE, &["/f"]);
+    }
+}
+
+/// What the last uninstall did about the helper. Its app is either whole or gone.
+fn did(pc: &Pc) -> Does {
+    let calls = pc.calls();
+    let asked = calls.contains(&"uninstall".into());
+    let service = pc.said("stop TryHelper") && pc.said("delete TryHelper");
+    assert_eq!(calls.contains(&"delete".into()), service);
+    let says = pc.said("NOTE the helper could not be asked: its files may still be there");
+    let stopped = pc.said("ABORT level 43: Try App is not uninstalled: its helper");
+    if stopped {
+        assert!(pc.said("run the installer of Try App once more"));
+        pc.folder().join("try.exe").metadata().unwrap();
+        assert!(pc.value(UNINSTALL, "DisplayVersion").is_some());
+    } else {
+        pc.is_gone();
+    }
+    match (asked, service, says, stopped) {
+        (true, false, false, false) => Does::Asks,
+        (true, false, false, true) => Does::AsksAndStops,
+        (false, true, true, false) => Does::TakesTheService,
+        (false, true, false, true) => Does::FailsWithTheService,
+        (false, false, true, false) => Does::SaysIt,
+        other => panic!("{other:?}: {:?}", pc.log()),
     }
 }
 

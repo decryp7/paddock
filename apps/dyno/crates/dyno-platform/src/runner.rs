@@ -61,11 +61,16 @@ pub trait ToolRunner: Send + Sync {
             args: args.to_vec(),
             env: Vec::new(),
         };
-        let out = self.run_tool(&t, timeout)?;
+        self.run_text(&t, timeout)
+    }
+
+    /// [`run`](Self::run) for a tool with an environment.
+    fn run_text(&self, tool: &Tool, timeout: Duration) -> Result<String, PlatformError> {
+        let out = self.run_tool(tool, timeout)?;
         if out.ok {
             Ok(out.stdout)
         } else {
-            let name = std::path::Path::new(program)
+            let name = std::path::Path::new(&tool.program)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();

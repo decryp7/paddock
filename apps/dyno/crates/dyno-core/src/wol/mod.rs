@@ -15,6 +15,7 @@ pub mod readiness;
 pub mod wake;
 
 use crate::power::Capability;
+use crate::refused::Refused;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -195,30 +196,51 @@ impl std::fmt::Debug for SecureChange {
     }
 }
 
-/// Checks what the UI sent against `saved` (the agent re-validates whatever a window says). The message says what to fix.
-pub fn validate_input(input: &WolDeviceInput, saved: &[WolDevice]) -> Result<ValidDevice, String> {
+/// The fields of the form of a computer to wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceField {
+    /// Its name.
+    Name,
+    /// Its hardware address.
+    Mac,
+    /// Its network address.
+    Ip,
+    /// The password of its network card.
+    Password,
+}
+
+/// Checks what the UI sent against `saved` (the agent re-validates whatever a window says). The answer names the field and says what to fix.
+pub fn validate_input(input: &WolDeviceInput, saved: &[WolDevice]) -> Result<ValidDevice, Refused<DeviceField>> {
     let name = input.name.trim();
     if name.is_empty() {
-        return Err("Give the computer a name.".into());
+        return Err(Refused::at(DeviceField::Name, "Give the computer a name."));
     }
     if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
-        return Err(format!(
-            "A name is at most {MAX_NAME_CHARS} characters, with no control characters."
+        return Err(Refused::at(
+            DeviceField::Name,
+            format!("A name is at most {MAX_NAME_CHARS} characters, with no control characters."),
         ));
     }
-    let mac = Mac::parse(&input.mac).map_err(|e| e.to_string())?;
+    let mac = Mac::parse(&input.mac).map_err(|e| Refused::at(DeviceField::Mac, e.to_string()))?;
     if let Some(other) = saved.iter().find(|d| d.mac == mac && Some(d.id) != input.id) {
-        return Err(format!("That hardware address is already saved as \"{}\".", other.name));
+        return Err(Refused::at(
+            DeviceField::Mac,
+            format!("That hardware address is already saved as \"{}\".", other.name),
+        ));
     }
     match input.id {
-        Some(id) if !saved.iter().any(|d| d.id == id) => return Err("That computer is no longer in the list.".into()),
-        None if saved.len() >= MAX_DEVICES => return Err(format!("At most {MAX_DEVICES} computers can be saved; remove one first.")),
+        Some(id) if !saved.iter().any(|d| d.id == id) => return Err(Refused::whole("That computer is no longer in the list.")),
+        None if saved.len() >= MAX_DEVICES => {
+            return Err(Refused::whole(format!(
+                "At most {MAX_DEVICES} computers can be saved; remove one first."
+            )))
+        }
         _ => {}
     }
     let last_ip = match input.last_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(ip) => Some(
             ip.parse::<std::net::IpAddr>()
-                .map_err(|_| "The address is not an IP address, like 192.168.1.20.".to_string())?
+                .map_err(|_| Refused::at(DeviceField::Ip, "The address is not an IP address, like 192.168.1.20."))?
                 .to_string(),
         ),
         None => None,
@@ -232,7 +254,9 @@ pub fn validate_input(input: &WolDeviceInput, saved: &[WolDevice]) -> Result<Val
     let secure_on = match &input.secure_on {
         SecureOnEdit::Keep => SecureChange::Keep,
         SecureOnEdit::Clear => SecureChange::Clear,
-        SecureOnEdit::Set { password } => SecureChange::Set(SecureOn::parse(password).map_err(|e| e.to_string())?),
+        SecureOnEdit::Set { password } => {
+            SecureChange::Set(SecureOn::parse(password).map_err(|e| Refused::at(DeviceField::Password, e.to_string()))?)
+        }
     };
     Ok(ValidDevice {
         id: input.id,
@@ -325,21 +349,28 @@ mod tests {
     #[test]
     fn bad_inputs_say_what_to_fix() {
         let saved = [dev(1, "Desk", [2, 0, 0x5e, 0x10, 0, 1])];
-        let msg = |i: &WolDeviceInput| validate_input(i, &saved).unwrap_err();
-        assert!(msg(&input("", "02:00:5e:10:00:09")).contains("name"));
-        assert!(msg(&input(&"n".repeat(65), "02:00:5e:10:00:09")).contains("at most 64"));
-        assert!(msg(&input("a\u{7}b", "02:00:5e:10:00:09")).contains("control"));
-        assert!(msg(&input("x", "nope")).contains("six pairs"));
-        assert!(msg(&input("x", "02:00:5e:10:00:01")).contains("already saved as \"Desk\""));
+        let says = |i: &WolDeviceInput, field: Option<DeviceField>, words: &str| {
+            let refused = validate_input(i, &saved).unwrap_err();
+            assert!(refused.field == field && refused.why.contains(words), "{refused:?}");
+        };
+        says(&input("", "02:00:5e:10:00:09"), Some(DeviceField::Name), "name");
+        says(&input(&"n".repeat(65), "02:00:5e:10:00:09"), Some(DeviceField::Name), "at most 64");
+        says(&input("a\u{7}b", "02:00:5e:10:00:09"), Some(DeviceField::Name), "control");
+        says(&input("x", "nope"), Some(DeviceField::Mac), "six pairs");
+        says(
+            &input("x", "02:00:5e:10:00:01"),
+            Some(DeviceField::Mac),
+            "already saved as \"Desk\"",
+        );
         let mut ip = input("x", "02:00:5e:10:00:09");
         ip.last_ip = Some("not an ip".into());
-        assert!(msg(&ip).contains("not an IP address"));
+        says(&ip, Some(DeviceField::Ip), "not an IP address");
         let mut pw = input("x", "02:00:5e:10:00:09");
         pw.secure_on = SecureOnEdit::Set { password: "12".into() };
-        assert!(msg(&pw).contains("SecureOn"));
+        says(&pw, Some(DeviceField::Password), "SecureOn");
         let mut gone = input("x", "02:00:5e:10:00:09");
         gone.id = Some(9);
-        assert!(msg(&gone).contains("no longer"));
+        says(&gone, None, "no longer");
     }
 
     #[test]
@@ -353,6 +384,7 @@ mod tests {
             .collect();
         assert!(validate_input(&input("x", "02:00:5e:10:00:ff"), &full)
             .unwrap_err()
+            .why
             .contains("At most 64"));
     }
 

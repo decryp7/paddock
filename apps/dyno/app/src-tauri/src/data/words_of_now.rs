@@ -17,19 +17,30 @@ const LOOKS: [&str; 6] = [
     ".last_known()",
 ];
 /// So they are used in these files only. The list only gets shorter.
-const LOOKERS: [&str; 6] = [
+///
+/// Of Benchmarks, Counters, Inventory and Lifespan the files whose models keep tables, choices and buttons by the last answer. What is drawn of an
+/// answer is drawn inside of `draw`.
+const LOOKERS: [&str; 13] = [
+    "pages/benchmarks/view.rs",
+    "pages/counters/asks.rs",
+    "pages/counters/browser.rs",
+    "pages/counters/view.rs",
     // It hands the past to its chart, which stands only where the past is drawn, and the kinds of the cores don't get old.
     "pages/cpu/view.rs",
     "pages/dashboard/charts.rs",
     "pages/dashboard/model.rs",
     "pages/dashboard/view.rs",
+    "pages/inventory/view.rs",
+    "pages/lifespan/view.rs",
     // The rows of a table, which stands only in what `Asked::draw` draws.
-    "pages/extras/lines.rs",
+    "pages/lines.rs",
     // It chooses the map from the last list, and says above it why that is not up to date.
     "pages/disk_map/model.rs",
+    // `last_sent`, whose users say what becomes of the value.
+    "pages/told.rs",
 ];
 /// A plain value of the agent, without its time. On the line before stands what becomes of it at once.
-const PLAIN: &str = ".into_result()";
+const PLAIN: [&str; 2] = [".into_result()", "last_sent(&"];
 const AT_ONCE: &str = "// at once: ";
 
 /// The texts between quotes, also over several lines, with the number of the line where each one begins. Comments have none.
@@ -111,7 +122,7 @@ fn faults(name: &str, source: &str) -> Vec<String> {
         if has(&LOOKS) && !LOOKERS.contains(&name) {
             say(n, "this looks into the state of a value; draw it with `data::all(...)`");
         }
-        if has(&[PLAIN]) && !has_reason(n, AT_ONCE) {
+        if has(&PLAIN) && !has_reason(n, AT_ONCE) {
             say(
                 n,
                 "this takes a value without its time; write above it what becomes of it at once (`// at once: ...`)",

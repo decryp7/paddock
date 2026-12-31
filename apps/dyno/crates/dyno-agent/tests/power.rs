@@ -306,52 +306,28 @@ fn a_clean_stop_of_the_agent_releases_the_hold_and_removes_the_marker() {
     assert!(!marker.exists());
 }
 
+/// The number may belong to another program by the time the request arrives.
 #[test]
-fn a_program_is_followed_by_pid_and_start_time_the_agent_adds_the_start_time() {
+fn a_program_without_its_start_time_is_not_followed() {
     let h = Harness::start();
     let c = h.client();
-    // The fake machine's processes (pids 100..102) are in the table after the sampler's first round; wait on that condition.
-    let spec = |pid| AwakeSpec {
-        scope: AwakeScope::System,
-        until: AwakeUntil::WhileProcess {
-            process: dyno_core::process::ProcessRef { pid, started: None },
-        },
+    let follow = |started| {
+        let process = dyno_core::process::ProcessRef { pid: 100, started };
+        let spec = AwakeSpec {
+            scope: AwakeScope::System,
+            until: AwakeUntil::WhileProcess { process },
+        };
+        ask(&c, Request::PowerKeepAwake { spec })
     };
-    let began = std::time::Instant::now();
-    let view = loop {
-        match ask(&c, Request::PowerKeepAwake { spec: spec(100) }) {
-            Ok(r) => break power(r),
-            Err(e) => {
-                assert!(e.contains("not running"), "{e}");
-                assert!(began.elapsed() < HANG_GUARD, "the process table never filled");
-                std::thread::yield_now();
-            }
-        }
-    };
-    let AwakeView::Holding { spec, .. } = view.awake else {
+    let refused = follow(None).unwrap_err();
+    assert!(refused.contains("Choose the program again"), "{refused}");
+    assert_eq!(h.os.live(), 0);
+
+    let started = Some(dyno_core::time::Timestamp(5));
+    let AwakeView::Holding { spec, .. } = power(follow(started).unwrap()).awake else {
         panic!("not holding")
     };
-    let AwakeUntil::WhileProcess { process } = spec.until else {
-        panic!("not a program hold")
-    };
-    assert_eq!(process.pid, 100);
-    assert!(process.started.is_some(), "the agent filled the start time in");
-    let e = ask(
-        &c,
-        Request::PowerKeepAwake {
-            spec: AwakeSpec {
-                scope: AwakeScope::System,
-                until: AwakeUntil::WhileProcess {
-                    process: dyno_core::process::ProcessRef {
-                        pid: 999_999,
-                        started: None,
-                    },
-                },
-            },
-        },
-    )
-    .unwrap_err();
-    assert!(e.contains("not running"), "{e}");
+    assert!(matches!(spec.until, AwakeUntil::WhileProcess { process } if process.started == started));
 }
 
 fn energy(c: &BodyPeer<Message>, days: u32) -> dyno_core::power::energy::EnergyReport {
@@ -712,6 +688,54 @@ fn a_timed_action_warns_then_asks_once_and_a_once_entry_is_done() {
         panic!()
     };
     assert!(kept.power.timed.entries[0].done);
+}
+
+/// The disk refuses the note that the entry runs. A shutdown that is not noted would come again after every restart.
+#[test]
+fn a_timed_action_that_cannot_be_noted_does_not_start_and_says_why() {
+    let h = Harness::start();
+    h.wait_sampled();
+    let c = h.client();
+    let settings = || match ask(&c, Request::Settings).unwrap() {
+        Reply::Settings(s) => *s,
+        other => panic!("{other:?}"),
+    };
+    // A folder with something in it stands where the file belongs. No system writes a file over that.
+    let file = h.dirs.settings();
+    std::fs::remove_file(&file).ok();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in the way"), "").unwrap();
+    {
+        let shared = h.shared();
+        let mut core = dyno_agent::agent::lock(&shared.core);
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction {
+            id: 7,
+            action: IdleAction::ShutDown,
+            at_minute: 0,
+            repeat: Repeat::Once,
+            last_day: None,
+            done: false,
+        }];
+    }
+    let shared = h.shared();
+    shared.power.configure_idle(&shared);
+    h.fake.with(|s| s.idle_secs = Some(1));
+    for _ in 0..3 {
+        let IdleView::Stopped { why } = h.tick(100_000) else {
+            panic!("it says why")
+        };
+        assert!(
+            why.starts_with("Dyno did not shut down at the planned time. Dyno could not save the change"),
+            "{why}"
+        );
+    }
+    assert!(h.actions.requests().is_empty());
+    assert!(!settings().power.timed.entries[0].done, "it is still due");
+    // The disk works again: the next look starts the countdown, once.
+    std::fs::remove_dir_all(&file).unwrap();
+    assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"done\": true"));
 }
 
 #[test]

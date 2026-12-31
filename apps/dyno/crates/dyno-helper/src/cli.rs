@@ -80,6 +80,15 @@ fn report(done: &str, r: &paddock_service::privileged::Report) {
     }
 }
 
+/// The service and the program are gone, so the removal is done. What is left of the data is said here and in the OS log.
+fn removed(done: &crate::setup::Removed, note: &dyn Fn(&str)) {
+    report("uninstall", &done.report);
+    for what in &done.stays {
+        println!("uninstall: {what}");
+        note(what);
+    }
+}
+
 /// What the helper adds to its self-test: nothing is installed, started or changed. It checks that the program can hash itself, and that
 /// its paths, configuration, policy and log formats work.
 ///
@@ -125,17 +134,18 @@ fn exit_status_of(result: Result<u32, paddock_service::ServiceMainError>) -> i32
     }
 }
 
-/// The exit code of `refresh`: 0 done (or nothing to do), 1 failed, 3 refused (the data folder is not protected). The refusal
-/// has its own non-zero code so the installer's hook notes it in `setup.log` instead of reading it as a clean run.
+/// The exit code of `refresh`: 0 done (or no helper is installed), 1 failed, 3 refused (the data folder is not protected), 4 nobody knows
+/// whose helper it is (its service is there without a configuration). The installer notes any other than 0 in `setup.log`.
 pub fn refresh_exit(result: &Result<paddock_service::privileged::Report, crate::setup::RefreshError>) -> i32 {
     match result {
         Ok(_) => 0,
         Err(crate::setup::RefreshError::Failed(_)) => 1,
         Err(crate::setup::RefreshError::Refused(_)) => 3,
+        Err(crate::setup::RefreshError::NobodyRecorded(_)) => 4,
     }
 }
 
-/// Parses `args`, runs the command and returns the process exit code (0 done, 1 failed, 2 usage, 3 for `refresh`: refused).
+/// Parses `args`, runs the command and returns the process exit code (0 done, 1 failed, 2 usage; `refresh` has more: [`refresh_exit`]).
 pub fn main(args: &[String]) -> i32 {
     match parse(args) {
         Ok(command) => run(command),
@@ -182,7 +192,7 @@ pub fn run(command: Command) -> i32 {
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),
         Command::Install { owner, switch } => crate::setup::install(owner, switch).map(|r| report("install", &r)),
         Command::Refresh => return refreshed(&crate::setup::refresh(), &crate::setup::log_failure),
-        Command::Uninstall => crate::setup::uninstall().map(|r| report("uninstall", &r)),
+        Command::Uninstall => crate::setup::uninstall().map(|r| removed(&r, &crate::setup::log_failure)),
     };
     ended(result, 1, &crate::setup::log_failure)
 }
@@ -208,9 +218,16 @@ mod tests {
         assert_eq!(ended(Err("which one?".into()), 2, &note), 2);
         assert_eq!(refreshed(&Err(RefreshError::Failed("no rights".into())), &note), 1);
         assert_eq!(refreshed(&Err(RefreshError::Refused("open".into())), &note), 3);
+        assert_eq!(refreshed(&Err(RefreshError::NobodyRecorded("no file".into())), &note), 4);
+        let done = crate::setup::Removed {
+            report: Default::default(),
+            stays: vec!["the folder stays".into()],
+        };
+        removed(&done, &note);
         let noted = noted.into_inner();
         assert_eq!(noted[..3], ["the disk is full", "which one?", "no rights"]);
-        assert!(noted[3].contains("open") && noted.len() == 4, "{noted:?}");
+        assert!(noted[3].contains("open") && noted[4].contains("no file"), "{noted:?}");
+        assert_eq!(noted[5..], ["the folder stays"]);
     }
 
     #[test]

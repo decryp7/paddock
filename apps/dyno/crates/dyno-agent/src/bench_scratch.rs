@@ -7,6 +7,7 @@
 use dyno_core::names::BENCHMARK_FOLDER;
 use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// A folder the agent made and has not yet removed.
@@ -72,6 +73,41 @@ pub fn folder_path(mount: &Path, is_system: bool, scratch_root: &Path, run_id: &
     }
 }
 
+/// The one drive that a disk test may write to.
+pub struct OnDrive<'a> {
+    /// The volume's own identity, as it was when the person chose it.
+    pub identity: &'a str,
+    /// Opens a folder and says which volume it is on.
+    pub read: &'a dyn Fn(&Path) -> io::Result<String>,
+}
+
+impl OnDrive<'_> {
+    fn has(&self, folder: &Path) -> Result<(), NoFolder> {
+        match (self.read)(folder) {
+            Ok(identity) if identity == self.identity => Ok(()),
+            Ok(_) => Err(NoFolder::AnotherDrive),
+            Err(e) => Err(NoFolder::DriveNotKnown(e)),
+        }
+    }
+}
+
+/// Why a disk test has no folder to write in.
+#[derive(Debug)]
+pub enum NoFolder {
+    /// Another drive is there than the one that was chosen.
+    AnotherDrive,
+    /// Which drive is there can't be read.
+    DriveNotKnown(io::Error),
+    /// The folder can't be made.
+    Io(io::Error),
+}
+
+impl From<io::Error> for NoFolder {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
 /// A scratch folder that is removed, and forgotten, when it is dropped.
 pub struct ScratchFolder {
     path: PathBuf,
@@ -79,8 +115,14 @@ pub struct ScratchFolder {
 }
 
 impl ScratchFolder {
-    /// Makes the folder (it must not exist) and records its identity before anything is written into it.
-    pub fn create(path: &Path, records: &Path) -> std::io::Result<ScratchFolder> {
+    /// Makes the folder (it must not exist) and records its identity before anything is written into it. A disk test writes only in such a
+    /// folder, so this is where the drive is looked at: before the folder is made, and once more through the folder itself. From then on
+    /// the folder is the proof: the runner makes its file only in a folder that exists, and no other drive has one of this name.
+    ///
+    /// # Errors
+    /// See [`NoFolder`]. Nothing is left on the drive then.
+    pub fn create(path: &Path, records: &Path, on: &OnDrive) -> Result<ScratchFolder, NoFolder> {
+        on.has(path.parent().unwrap_or(path))?;
         std::fs::create_dir(path)?;
         let folder = ScratchFolder {
             path: path.to_path_buf(),
@@ -88,7 +130,7 @@ impl ScratchFolder {
         };
         let Some(identity) = identity_of(path) else {
             // Cannot be recorded, so a crash could not be cleaned up by identity: do not start (the drop removes the folder).
-            return Err(std::io::Error::other("the new scratch folder's identity cannot be read"));
+            return Err(io::Error::other("the new scratch folder's identity cannot be read").into());
         };
         let mut all = read_records(records);
         all.retain(|r| r.path != path.to_string_lossy());
@@ -97,6 +139,7 @@ impl ScratchFolder {
             identity,
         });
         write_records(records, &all)?;
+        on.has(path)?;
         Ok(folder)
     }
 
@@ -175,6 +218,57 @@ fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -
 mod tests {
     use super::*;
 
+    fn made(path: &Path, records: &Path) -> Result<ScratchFolder, NoFolder> {
+        let on = OnDrive {
+            identity: "one",
+            read: &|_| Ok("one".into()),
+        };
+        ScratchFolder::create(path, records, &on)
+    }
+
+    #[test]
+    fn a_folder_is_made_only_on_the_chosen_drive_and_none_stays_when_the_drive_changed_meanwhile() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let rec = d.path().join("rec.json");
+        let p = d.path().join(".paddock-dyno-bench-1");
+        let not_there = || io::Error::other("the drive is gone");
+        // What the drive says before and after the folder is made, and whether the folder was made at all.
+        let cases: [(&[Option<&str>], bool); 4] = [
+            (&[Some("other")], false),
+            (&[None], false),
+            (&[Some("one"), Some("other")], true),
+            (&[Some("one"), None], true),
+        ];
+        for (says, was_made) in cases {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let read = |folder: &Path| {
+                let mut asked = asked.borrow_mut();
+                asked.push((folder.to_path_buf(), p.exists()));
+                says[asked.len() - 1].map(String::from).ok_or_else(not_there)
+            };
+            let on = OnDrive {
+                identity: "one",
+                read: &read,
+            };
+            let refused = ScratchFolder::create(&p, &rec, &on).err().unwrap();
+            let known = says.last().unwrap().is_some();
+            assert_eq!(matches!(refused, NoFolder::AnotherDrive), known, "{refused:?}");
+            assert_eq!(matches!(refused, NoFolder::DriveNotKnown(_)), !known, "{refused:?}");
+            let asked = asked.into_inner();
+            assert_eq!(
+                asked[0],
+                (d.path().to_path_buf(), false),
+                "the first look comes before anything is made"
+            );
+            assert_eq!(
+                asked.get(1),
+                was_made.then(|| (p.clone(), true)).as_ref(),
+                "the second is through the folder"
+            );
+            assert!(!p.exists() && !rec.exists());
+        }
+    }
+
     #[test]
     fn the_system_drive_uses_the_scratch_root_and_another_drive_its_own_top_folder() {
         let root = Path::new("/tmp");
@@ -195,7 +289,7 @@ mod tests {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
         let p = d.path().join(".paddock-dyno-bench-1");
-        let f = ScratchFolder::create(&p, &rec).unwrap();
+        let f = made(&p, &rec).unwrap();
         assert!(p.is_dir());
         assert_eq!(read_records(&rec).len(), 1);
         f.probe().unwrap();
@@ -211,7 +305,7 @@ mod tests {
         let p = d.path().join(".paddock-dyno-bench-1");
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("theirs"), b"x").unwrap();
-        assert!(ScratchFolder::create(&p, &d.path().join("rec.json")).is_err());
+        assert!(made(&p, &d.path().join("rec.json")).is_err());
         assert!(p.join("theirs").exists());
     }
 
@@ -221,7 +315,7 @@ mod tests {
         let rec = d.path().join("rec.json");
         let p = d.path().join(".paddock-dyno-bench-2");
         // The agent died: the folder and its record stay (forget = no drop).
-        std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
+        std::mem::forget(made(&p, &rec).unwrap());
         std::fs::write(p.join("leftover"), b"x").unwrap();
         assert_eq!(cleanup_leftovers(&rec), vec![p.to_string_lossy().into_owned()]);
         assert!(!p.exists());
@@ -234,7 +328,7 @@ mod tests {
         let rec = d.path().join("rec.json");
         let folder = |n: &str| {
             let p = d.path().join(format!("{BENCHMARK_FOLDER}{n}"));
-            std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
+            std::mem::forget(made(&p, &rec).unwrap());
             p
         };
         let (held, free) = (folder("held"), folder("free"));
@@ -253,7 +347,7 @@ mod tests {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
         let p = d.path().join(".paddock-dyno-bench-3");
-        std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
+        std::mem::forget(made(&p, &rec).unwrap());
         // Someone removed it and made another folder under the same name: not ours any more.
         std::fs::remove_dir(&p).unwrap();
         std::fs::create_dir(&p).unwrap();

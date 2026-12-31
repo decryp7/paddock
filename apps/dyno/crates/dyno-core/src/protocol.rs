@@ -85,6 +85,8 @@ use serde::{Deserialize, Serialize};
 /// Also in version 8 (still unreleased, so no further bump; ADR 0033, WP-4): `StartupOverview` gained `coverage`, and
 /// `StartupLocation` gained `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` appended after `LoginItem`. `tests/wire/startup.rs` pins both.
 ///
+/// Also in version 8 (still unreleased, so no further bump): `Settings` lost `web_api`, which nothing ever read.
+///
 /// Also in version 8 (still unreleased, so no further bump): `Reply::Diagnosis` holds a `Reading`, and `LockerList` gained `out_of_sight`.
 ///
 /// Also in version 8 (still unreleased, so no further bump; roadmap 937): fields where nothing had more than one meaning say which. They are
@@ -309,9 +311,9 @@ pub enum Request {
         /// The person agreed to run on battery, for this run only (ADR 0030 D6). Without it a run on battery answers `NeedsConsent`.
         #[serde(default)]
         allow_battery: bool,
-        /// The volumes the disk test measures, by id (their mount points, from the disk map's list); empty means the system drive.
+        /// The volumes the disk test measures, each with its own identity; empty means the system drive.
         #[serde(default)]
-        disk_volumes: Vec<String>,
+        disk_volumes: Vec<crate::bench::ChosenDrive>,
         /// Network drives may be tested in this run (the person ticked it); their results are marked network.
         #[serde(default)]
         allow_network_drives: bool,

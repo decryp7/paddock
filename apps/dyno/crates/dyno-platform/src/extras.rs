@@ -377,6 +377,23 @@ mod tests {
 
     const NOW: Timestamp = Timestamp(1_000);
 
+    /// The real list of the computer that runs the tests. It is only read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dpkg_query_names_who_made_most_packages() {
+        if !matches!(std::fs::exists("/usr/bin/dpkg-query"), Ok(true)) {
+            paddock_testkit::not_measured!("this system has no dpkg-query", "run it on Debian or Ubuntu");
+        }
+        let list = software_list(&crate::runner::SystemRunner, "linux", &|_| Ok(false)).unwrap();
+        let known = |of: fn(&software::SoftwareItem) -> bool| list.items.iter().filter(|i| of(i)).count();
+        let (all, publishers) = (list.items.len(), known(|i| i.publisher.is_some()));
+        assert!(all > 20, "only {all} packages");
+        assert_eq!(known(|i| i.version.is_some()), all, "each has a version");
+        assert!(publishers * 2 > all, "{publishers} of {all} have a publisher");
+        let cut = known(|i| i.publisher.as_deref().is_some_and(|p| p.contains(['<', '\t'])));
+        assert_eq!(cut, 0, "an address or a field too much");
+    }
+
     #[test]
     fn sleep_per_os_and_when_a_tool_refuses() {
         let r = Scripted::new(vec![
