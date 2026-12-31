@@ -233,6 +233,101 @@ fn no_power_action_is_on_by_itself(cx: &mut TestAppContext) {
     assert_eq!(settings(&stage).power.idle.after_secs, 900);
 }
 
+/// Each part of the rule changes what its words say, and nothing beside it. Then the whole of it is what the agent has.
+#[gpui::test]
+fn each_part_of_the_rule_changes_its_own_value(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::{IdleAction, IdleSettings};
+    type Change = fn(&mut IdleSettings);
+    let stage = Stage::new(cx);
+    let (page, tab) = alone(&stage, super::sleep::Sleep::new);
+    stage.until("the rules are known", || page.shows("save-rule"));
+    let form = || stage.cx.read(|cx| tab.read(cx).rule(cx).unwrap());
+    let before = settings(&stage).power.idle;
+
+    let pressed: [(&str, Change); 7] = [
+        ("act-when-idle", |r| r.enabled = true),
+        ("ac-only", |r| r.ac_only = false),
+        ("not-audio", |r| r.exceptions.audio = false),
+        ("not-full-screen", |r| r.exceptions.full_screen = false),
+        ("not-stay-awake", |r| r.exceptions.other_stay_awake = false),
+        ("idle-action-1", |r| r.action = IdleAction::Hibernate),
+        ("idle-action-2", |r| r.action = IdleAction::ShutDown),
+    ];
+    let typed: [(&str, &str, Change); 6] = [
+        ("idle-after", "15", |r| r.after_secs = 900),
+        ("idle-warn", "45", |r| r.countdown_secs = 45),
+        ("not-processor", "20", |r| r.exceptions.cpu_pct = Some(20.0)),
+        ("not-disk", "3", |r| r.exceptions.disk_bytes_per_s = Some(3_145_728)),
+        ("not-network", "70", |r| r.exceptions.net_bytes_per_s = Some(71_680)),
+        ("not-programs", "player.exe", |r| r.exceptions.programs = vec!["player.exe".into()]),
+    ];
+    let changed = |change: Change| {
+        let mut rule = before.clone();
+        change(&mut rule);
+        rule
+    };
+    for (id, change) in pressed {
+        page.click(id);
+        assert_eq!(form(), changed(change), "{id}");
+        page.click("discard-rule");
+        assert_eq!(form(), before, "{id} is taken back");
+    }
+    for (id, text, change) in typed {
+        replaces(&page, id, text);
+        assert_eq!(form(), changed(change), "{id}");
+        page.click("discard-rule");
+        assert_eq!(form(), before, "{id} is taken back");
+    }
+
+    let mut wanted = before.clone();
+    for (id, change) in pressed {
+        page.click(id);
+        change(&mut wanted);
+    }
+    for (id, text, change) in typed {
+        replaces(&page, id, text);
+        change(&mut wanted);
+    }
+    assert_eq!(settings(&stage).power.idle, before, "nothing is sent before it is saved");
+    page.click("save-rule");
+    stage.until("the agent has the rule", || settings(&stage).power.idle == wanted);
+}
+
+/// A timed action is the one that was chosen, as often as it was chosen.
+#[gpui::test]
+fn a_timed_action_is_what_was_chosen(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::Repeat;
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("add-timed"));
+    let cases = [
+        ("timed-action-2", "entry-once", IdleAction::ShutDown, Repeat::Once),
+        ("timed-action-0", "entry-weekend", IdleAction::Sleep, Repeat::Weekdays(0b110_0000)),
+        (
+            "timed-action-1",
+            "entry-weekdays",
+            IdleAction::Hibernate,
+            Repeat::Weekdays(0b001_1111),
+        ),
+        ("timed-action-2", "entry-daily", IdleAction::ShutDown, Repeat::Daily),
+    ];
+    for (n, (action, often, wanted, repeat)) in cases.into_iter().enumerate() {
+        let minute = 1_380 + n as u16;
+        replaces(&main, "timed-at", &format!("23:0{n}"));
+        main.click(action).click("timed-repeat").click(often);
+        let new = || settings(&stage).power.timed.entries.get(n).cloned();
+        stage.until("it is added", || {
+            // The button is off until the one before is saved.
+            if new().is_none() {
+                main.click("add-timed");
+            }
+            new().is_some()
+        });
+        let new = new().unwrap();
+        assert_eq!((new.action, new.at_minute, new.repeat), (wanted, minute, repeat));
+    }
+}
+
 /// Types into a field in the place of what stands there.
 fn replaces(main: &Page, field: &str, text: &str) {
     main.click(field).press("secondary-a").type_text(text);
@@ -798,6 +893,8 @@ fn a_refused_wake_says_why_and_holds_no_other_up(cx: &mut TestAppContext) {
 fn a_test_wake_is_cancelled_with_its_button_and_says_so(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-devices");
     adds_attic(&stage, &main);
+    // Else the wake has ended before the button is there.
+    let _held = stage.agent.fake.hold_wakes();
     main.click("test-wake-1");
     let cancel = || (1..50).map(|id| format!("job-cancel-{id}")).find(|button| main.shows(button));
     stage.until("it runs", || cancel().is_some());

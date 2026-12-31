@@ -6,12 +6,13 @@
 //!
 //! - [`after`]: what a field does because it lost the keyboard waits for the release.
 //! - [`steady`]: a line that comes and goes by itself, such as "Read at 09:21.", stays as it is until the release.
+//! - [`Still`]: a block whose content comes by itself keeps its size until the release, whatever it shows by then.
 //!
 //! Every window hears the button through [`crate::focus::base`]. In a window without it both act at once.
 
 use gpui::{
-    App, Context, DispatchPhase, ElementId, Global, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Styled, Window, WindowId,
-    canvas,
+    AnyElement, App, Bounds, ContentMask, Context, DispatchPhase, Element, ElementId, Entity, Global, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Size, Style, Styled, Window, WindowId, canvas,
 };
 use std::collections::HashMap;
 
@@ -60,6 +61,107 @@ pub fn steady<T: Clone + 'static>(id: impl Into<ElementId>, now: T, window: &mut
         drawn.update(cx, |drawn, _| *drawn = now);
     }
     drawn.read(cx).clone()
+}
+
+/// A block that keeps its size while a mouse button is down, so that what stands below it stays under the pointer. It shows what is so now:
+/// what no longer fits is cut off until the release, and what is less leaves room. One that is new since the press takes no room until then.
+#[derive(IntoElement)]
+pub struct Still {
+    id: ElementId,
+    inside: AnyElement,
+}
+
+impl Still {
+    /// `id` is the block's own in its window: two with one name would take each other's size.
+    pub fn new(id: impl Into<ElementId>, inside: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            inside: inside.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for Still {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let before = window.use_keyed_state(self.id, cx, |_, _| Size::default());
+        let kept = is_down(window, cx).then(|| *before.read(cx));
+        Sized {
+            inside: self.inside,
+            before,
+            kept,
+        }
+    }
+}
+
+/// Without a kept size it is not there for the layout: what is inside stands in its place.
+struct Sized {
+    inside: AnyElement,
+    before: Entity<Size<Pixels>>,
+    kept: Option<Size<Pixels>>,
+}
+
+impl Element for Sized {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let inside = self.inside.request_layout(window, cx);
+        let Some(kept) = self.kept else { return (inside, ()) };
+        let style = Style {
+            display: gpui::Display::Flex,
+            flex_direction: gpui::FlexDirection::Column,
+            flex_grow: 0.0,
+            flex_shrink: 0.0,
+            size: kept.map(Into::into),
+            ..Style::default()
+        };
+        (window.request_layout(style, [inside], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.kept.is_none() {
+            // Nothing is drawn because of it, so nobody has to hear.
+            self.before.update(cx, |before, _| *before = bounds.size);
+        }
+        let mask = self.kept.map(|_| ContentMask { bounds });
+        window.with_content_mask(mask, |window| self.inside.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = self.kept.map(|_| ContentMask { bounds });
+        window.with_content_mask(mask, |window| self.inside.paint(window, cx));
+    }
 }
 
 /// The button is up, or it went up where this window doesn't hear it.

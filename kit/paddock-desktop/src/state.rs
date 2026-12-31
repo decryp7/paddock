@@ -7,6 +7,7 @@ use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
+use gpui::press::Still;
 use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::Theme;
@@ -149,15 +150,17 @@ impl<V> Reading<V> {
             Shows::Again(value, at) => (None, Some(age(id, at, None, Vec::new(), cx)), draw(value).into_any_element()),
             Shows::Old(value, at, why) => (Some(age(id, at, Some(why), buttons(why), cx)), None, draw(value).into_any_element()),
         };
-        div()
+        let apart = Theme::get(cx).space.s2;
+        // Always there, also when it is empty: a line that comes while a button is down has no room until the release.
+        let line = div().flex_none().children(above.map(|above| div().pb(apart).child(above)));
+        let whole = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(Theme::get(cx).space.s2)
-            .children(above)
+            .child(Still::new(format!("{id}-line"), line))
             .child(div().flex_1().min_h(px(0.0)).child(inside))
-            .children(below)
-            .into_any_element()
+            .children(below.map(|below| div().flex_none().pt(apart).child(below)));
+        Still::new(format!("{id}-block"), whole).into_any_element()
     }
 }
 
