@@ -330,14 +330,16 @@ fn a_stop_that_is_not_proven_is_said(cx: &mut TestAppContext) {
     let ends = ends(&stage);
     let known = stage.login.state.lock().unwrap().clone();
     *stage.login.state.lock().unwrap() = Err("The system did not answer.".into());
+    // The second click comes too early and starts no second stop.
+    stage.cx.update(quit_and_stop);
     stage.cx.update(quit_and_stop);
     stage.until("it is said", || stage.main().shows("Dyno may still measure"));
     assert_eq!(*ends.lock().unwrap(), 0, "Dyno stays");
     *stage.login.state.lock().unwrap() = known;
-    // The second click comes too early and starts no second stop.
-    stage.cx.update(quit_and_stop);
     stage.cx.update(quit_and_stop);
     stage.until("Dyno quits", || *ends.lock().unwrap() == 1);
+    let log = crate::testrig::noted(&stage.login.log);
+    assert_eq!(log.iter().filter(|l| l.contains("asked how to stop it")).count(), 2, "{log:?}");
 }
 
 #[test]
