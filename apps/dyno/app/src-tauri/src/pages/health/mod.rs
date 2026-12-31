@@ -15,13 +15,14 @@ use gpui::number::Region;
 use gpui::table::{Order, Sort};
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window,
+    div, px, AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, Task, Window,
 };
 use paddock_desktop::layout;
 use paddock_desktop::state::Instead;
 use std::time::Duration;
 
+mod earlier;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -116,6 +117,7 @@ pub struct Health {
     days: Entity<Asked<LastDays>>,
     startup: Entity<Asked<Startup>>,
     entries: List,
+    earlier: Entity<earlier::Earlier>,
     _asks: [Task<()>; 2],
     _hears: [Subscription; 4],
 }
@@ -129,6 +131,18 @@ fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
             asked.ask(question, cx);
         }
     });
+}
+
+/// Asks this again so often while the page is open.
+fn looks<V: 'static, Q: Question>(each: Duration, of: fn(&V) -> &Entity<Asked<Q>>, cx: &Context<V>) -> Task<()> {
+    cx.spawn(async move |page, cx| loop {
+        cx.background_executor().timer(each).await;
+        let again = |page: &mut V, cx: &mut Context<V>| of(page).clone().update(cx, Asked::again_quietly);
+        if page.update(cx, again).is_err() {
+            // The page is closed.
+            return;
+        }
+    })
 }
 
 impl Health {
@@ -153,7 +167,8 @@ impl Health {
         asks(&startup, Startup(filter), cx);
         let mut page = Self {
             entries: list(columns, Some(by_name), "", cx),
-            _asks: [Self::looks(EACH, |page| &page.now, cx), Self::looks(DAYS, |page| &page.days, cx)],
+            earlier: cx.new(earlier::Earlier::new),
+            _asks: [looks(EACH, |page: &Self| &page.now, cx), looks(DAYS, |page: &Self| &page.days, cx)],
             _hears: [
                 cx.observe(&now, |_, _, cx| cx.notify()),
                 cx.observe(&days, |_, _, cx| cx.notify()),
@@ -166,18 +181,6 @@ impl Health {
         };
         page.sees(cx);
         page
-    }
-
-    /// Asks this again so often while the page is open.
-    fn looks<Q: Question>(each: Duration, of: fn(&Self) -> &Entity<Asked<Q>>, cx: &Context<Self>) -> Task<()> {
-        cx.spawn(async move |page, cx| loop {
-            cx.background_executor().timer(each).await;
-            let again = |page: &mut Self, cx: &mut Context<Self>| of(page).clone().update(cx, Asked::again_quietly);
-            if page.update(cx, again).is_err() {
-                // The page is closed.
-                return;
-            }
-        })
     }
 
     fn sees(&mut self, cx: &mut Context<Self>) {
@@ -269,6 +272,7 @@ impl Render for Health {
             .size_full()
             .p(t.space.s4)
             .child(heading("Health", about, cx).flex_none())
+            .child(self.earlier.clone())
             .child(parts)
     }
 }

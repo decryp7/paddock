@@ -115,12 +115,13 @@ pub enum SwitchedOff {
 }
 
 impl SwitchedOff {
+    /// With the place where it is switched on.
     const fn words(self) -> &'static str {
         match self {
-            SwitchedOff::StartAtLogin => "start at login",
-            SwitchedOff::SleepWhenIdle => "sleep when idle",
-            SwitchedOff::SleepAtATime => "sleep at a time of day",
-            SwitchedOff::PlannedWakes => "planned wakes",
+            SwitchedOff::StartAtLogin => "start at login (Settings > Start at login)",
+            SwitchedOff::SleepWhenIdle => "sleep when idle (Power > Sleep and shut down)",
+            SwitchedOff::SleepAtATime => "sleep at a time of day (Power > Sleep and shut down)",
+            SwitchedOff::PlannedWakes => "planned wakes (Power > Schedule)",
         }
     }
 }
@@ -230,20 +231,20 @@ impl TakenOver {
                 self.folder
             ));
         }
-        let devices = match self.wol_devices {
-            0 => "Wake-on-LAN devices, passwords and keys of AI programs stay with the earlier Dyno. It has no such devices.".into(),
-            1 => "Wake-on-LAN devices, passwords and keys of AI programs stay with the earlier Dyno. It has 1 such device; add it here again."
-                .into(),
-            n => format!(
-                "Wake-on-LAN devices, passwords and keys of AI programs stay with the earlier Dyno. It has {n} such devices; add them here again."
-            ),
-        };
-        tell.push(devices);
+        const STAYS: &str = "Wake-on-LAN devices and their passwords stay with the earlier Dyno.";
+        tell.push(match self.wol_devices {
+            0 => format!("{STAYS} It has no such devices."),
+            1 => format!("{STAYS} It has 1 such device. Add it again under Power > Wake devices."),
+            n => format!("{STAYS} It has {n} such devices. Add them again under Power > Wake devices."),
+        });
+        tell.push(
+            "Keys that AI programs used stay with the earlier Dyno. If you use any, make new ones under Settings > AI access.".into(),
+        );
         match self.wakes {
             0 => {}
-            1 => tell.push("1 planned wake came along, switched off and without the devices it woke. Switch it on if you want it.".into()),
+            1 => tell.push("1 planned wake came along, switched off and without the devices it woke. Switch it on under Power > Schedule if you want it.".into()),
             n => tell.push(format!(
-                "{n} planned wakes came along, switched off and without the devices they woke. Switch on those you want."
+                "{n} planned wakes came along, switched off and without the devices they woke. Switch on those you want under Power > Schedule."
             )),
         }
     }
@@ -260,16 +261,16 @@ impl TakenFiles {
         }
         match self.plugins {
             Some(0) => {}
-            Some(1) => tell.push("The earlier Dyno had 1 plugin, which did not come along. Install it here again if you want it.".into()),
+            Some(1) => tell.push("The earlier Dyno had 1 plugin, which did not come along. Install it again under Settings > Plugins if you want it.".into()),
             Some(n) => tell.push(format!(
-                "The earlier Dyno had {n} plugins, which did not come along. Install them here again if you want them."
+                "The earlier Dyno had {n} plugins, which did not come along. Install them again under Settings > Plugins if you want them."
             )),
-            None => tell.push("Plugins of the earlier Dyno don't come along, and it is not known whether it had any. Install them here again if you want them.".into()),
+            None => tell.push("Plugins of the earlier Dyno don't come along, and it is not known whether it had any. Install them again under Settings > Plugins if you want them.".into()),
         }
         match self.lists_without_key {
             0 => {}
-            1 => tell.push("1 list of addresses is off, because the address to fetch it from may have held a key. Enter that address again.".into()),
-            n => tell.push(format!("{n} lists of addresses are off, because the addresses to fetch them from may have held a key. Enter those addresses again.")),
+            1 => tell.push("1 list of addresses is off, because the address to fetch it from may have held a key. Enter that address again under IP lists.".into()),
+            n => tell.push(format!("{n} lists of addresses are off, because the addresses to fetch them from may have held a key. Enter those addresses again under IP lists.")),
         }
         for file in &self.files {
             if let FileBecame::Unusable(why) = &file.became {
@@ -317,15 +318,16 @@ mod tests {
             change(&mut taken);
             OldHistory::TakenOver(taken).to_tell()
         };
-        let devices = "Wake-on-LAN devices, passwords and keys of AI programs stay with the earlier Dyno. It has";
-        assert_eq!(tell(|_| {}), [format!("{devices} no such devices.")]);
+        let devices = "Wake-on-LAN devices and their passwords stay with the earlier Dyno. It has";
+        let always = tell(|_| {});
+        assert_eq!(always[0], format!("{devices} no such devices."));
+        assert!(always[1].starts_with("Keys that AI programs used") && always[1].ends_with("under Settings > AI access."));
+        assert_eq!(always.len(), 2);
+        let again = "again under Power > Wake devices.";
+        assert_eq!(tell(|t| t.wol_devices = 1)[0], format!("{devices} 1 such device. Add it {again}"));
         assert_eq!(
-            tell(|t| t.wol_devices = 1),
-            [format!("{devices} 1 such device; add it here again.")]
-        );
-        assert_eq!(
-            tell(|t| t.wol_devices = 4),
-            [format!("{devices} 4 such devices; add them here again.")]
+            tell(|t| t.wol_devices = 4)[0],
+            format!("{devices} 4 such devices. Add them {again}")
         );
         assert_eq!(OldHistory::NoOldDyno.to_tell().len(), 0);
         let last = |change| tell(change).pop().unwrap();
@@ -345,7 +347,7 @@ mod tests {
                     SwitchedOff::PlannedWakes,
                 ];
             }),
-            "These were on in the earlier Dyno and are off here until you switch them on: start at login, sleep when idle, sleep at a time of day, planned wakes."
+            "These were on in the earlier Dyno and are off here until you switch them on: start at login (Settings > Start at login), sleep when idle (Power > Sleep and shut down), sleep at a time of day (Power > Sleep and shut down), planned wakes (Power > Schedule)."
         );
         let aside = tell(|t| t.set_aside = vec!["dyno.damaged-7".into()]);
         assert!(
@@ -364,7 +366,7 @@ mod tests {
                 },
             ];
         });
-        assert_eq!(damaged[1..], ["The earlier Dyno's file b.json did not come along: it is damaged"]);
+        assert_eq!(damaged[2..], ["The earlier Dyno's file b.json did not come along: it is damaged"]);
     }
 
     #[test]
@@ -372,7 +374,7 @@ mod tests {
         let mut all = taken();
         all.wakes = 2;
         all.files.plugins = Some(1);
-        assert_eq!(OldHistory::TakenOver(all.clone()).to_tell().len(), 3);
+        assert_eq!(OldHistory::TakenOver(all.clone()).to_tell().len(), 4);
         all.seen = true;
         assert_eq!(OldHistory::TakenOver(all).to_tell().len(), 0);
     }

@@ -1,5 +1,7 @@
 //! The page in a window in memory, with made-up answers and with a real agent on a made-up computer.
 
+use super::earlier::tests::{failed, taken};
+use super::earlier::Before;
 use super::model::tests::{all, starts};
 use super::{LastDays, Now, Startup};
 use crate::app::tests::Stage;
@@ -8,6 +10,7 @@ use crate::dto::CommandError;
 use crate::pages::lines::answered;
 use dyno_core::health::{Grade, HealthReason, HealthReport, NotChecked, NotCheckedKind, Severity};
 use dyno_core::metrics::Reading;
+use dyno_core::old_history::OldHistory;
 use dyno_core::ports::PlatformError;
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
@@ -192,4 +195,70 @@ fn what_could_not_be_read_is_said_once_with_what_helps(cx: &mut TestAppContext) 
     part.btm_via = ReadVia::Helper;
     answers::<Startup>(&stage, Ok(part));
     assert!(main.shows("not-shown") && main.shows("startup-helper") && !main.shows("startup-step"));
+}
+
+/// Lets the agent answer this, as if it had found it at its start, and asks it.
+fn found(stage: &Stage, history: OldHistory) {
+    stage.agent.shared().core.lock().unwrap().old_history = history;
+    reads(stage);
+}
+
+fn reads(stage: &Stage) {
+    stage.cx.update(|cx| Asked::<Before>::kept(cx).update(cx, Asked::again));
+    stage.until("it is read", || !asks::<Before>(stage));
+}
+
+/// Who had planned wakes and devices learns that they are off or stayed behind, once.
+#[gpui::test]
+fn what_came_from_the_earlier_dyno_is_told_until_it_is_closed(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &["Music"]);
+    assert!(!main.shows("earlier-dyno"), "there was none");
+    found(&stage, taken());
+    assert!(main.shows("earlier-dyno"));
+    for line in taken().to_tell() {
+        assert!(main.shows(&format!("• {line}")), "{line}");
+    }
+    main.click("close-earlier");
+    stage.until("it is gone", || !main.shows("earlier-dyno"));
+    // The agent has noted it, also for its next start.
+    assert!(stage.agent.shared().core.lock().unwrap().old_history.to_tell().is_empty());
+    reads(&stage);
+    assert!(!main.shows("earlier-dyno") && main.shows("row-0"));
+}
+
+/// A copy that failed says why and what to do. The agent tries again at each start and keeps no mark, so the program does until it ends.
+#[gpui::test]
+fn a_history_that_was_not_copied_says_why(cx: &mut TestAppContext) {
+    let (stage, main) = page(cx, &[]);
+    found(&stage, failed());
+    let next = "• Start the earlier Dyno once and quit it. Then start this one again.";
+    assert!(main.shows("earlier-dyno") && main.shows(next));
+    main.click("close-earlier");
+    assert!(!main.shows("earlier-dyno"));
+    main.click("dashboard").click("health");
+    stage.until("it is asked again", || !asks::<Before>(&stage));
+    assert!(!main.shows("earlier-dyno"));
+    // Another reason is news.
+    found(
+        &stage,
+        OldHistory::NotKnown {
+            why: "The folder is locked.".into(),
+        },
+    );
+    assert!(main.shows("earlier-dyno"));
+}
+
+#[gpui::test]
+fn what_nobody_knows_of_the_earlier_dyno_is_said(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    let shared = stage.agent.shared();
+    // No answer comes before the test has one of its own.
+    let held = shared.core.lock().unwrap();
+    main.click("health");
+    answers::<Before>(&stage, Err(CommandError::internal("The note is locked.")));
+    assert!(main.shows("earlier-not-known") && !main.shows("earlier-dyno"));
+    drop(held);
+    main.click("earlier-again");
+    stage.until("it is known", || !main.shows("earlier-not-known"));
 }
