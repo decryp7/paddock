@@ -18,7 +18,9 @@ use dyno_core::power::schedule::{
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::time::Timestamp;
 use dyno_core::wake::{WakeEntry, WakeScheduler, WakeTag};
+use paddock_jobs::JobError;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -50,6 +52,15 @@ fn internal(m: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Internal, m)
 }
 
+/// While the helper leaves; however that ends, it is over then.
+struct Leaves<'a>(&'a AtomicBool);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The scheduled wakes.
 pub struct WakeCentre {
     local: Option<Arc<dyn WakeScheduler>>,
@@ -61,6 +72,8 @@ pub struct WakeCentre {
     /// Held by every change of the saved schedules and every sync of the OS wakes, from the first read to the last write: a sync that
     /// listed the OS wakes after a change had been saved, with the schedules it read before, cancelled the changed schedule's wake.
     exclusive: Mutex<()>,
+    /// The helper is on its way out, so nothing is set through it.
+    leaves: AtomicBool,
     wait: (Mutex<bool>, Condvar),
 }
 
@@ -73,6 +86,7 @@ impl WakeCentre {
             failures: Mutex::new(HashMap::new()),
             said: Mutex::new(HashMap::new()),
             exclusive: Mutex::new(()),
+            leaves: AtomicBool::new(false),
             wait: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -142,6 +156,9 @@ impl WakeCentre {
     /// Who sets the wakes now, or why nobody can. That stands in the log.
     fn scheduler(&self) -> Option<(&dyn WakeScheduler, WakeRoute)> {
         let Some(local) = &self.local else {
+            if self.leaves.load(Ordering::SeqCst) {
+                return None;
+            }
             let ready = self.helper.ready().map_err(|need| match need {
                 HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why) => why,
             });
@@ -280,6 +297,57 @@ impl WakeCentre {
                 log::warn!(target: "dyno_agent::wakes", "OS wake of schedule {id} refused through the {route:?} route: {e}");
                 failures.insert(id, e.to_string());
             }
+        }
+    }
+
+    /// Does the `work` that takes the helper away. The wakes that it set would stay in the system, so they go first, and none is set until the
+    /// work is over. The schedules stay.
+    ///
+    /// # Errors
+    /// The work failed, or the helper is gone and a wake may still be set.
+    pub fn without_any<T>(&self, shared: &Shared, work: impl FnOnce() -> Result<T, JobError>) -> Result<T, JobError> {
+        let _leaves = Leaves(&self.leaves);
+        let cleared = {
+            let _one_at_a_time = self.exclusive();
+            let cleared = self.clear(shared);
+            self.leaves.store(true, Ordering::SeqCst);
+            cleared
+        };
+        if let Err(why) = &cleared {
+            log::warn!(target: "dyno_agent::wakes", "the helper goes, and a wake may still be set: {why}");
+        }
+        let done = work()?;
+        cleared.map(|()| done).map_err(|why| {
+            JobError::Failed(format!(
+                "The helper is gone, but a planned wake may still be set in the system: {why} It can wake this computer once, at its time."
+            ))
+        })
+    }
+
+    /// Takes away every wake that the helper set, and looks whether they are gone.
+    fn clear(&self, shared: &Shared) -> Result<(), String> {
+        if self.local.is_some() {
+            // The agent sets them itself.
+            return Ok(());
+        }
+        if let Err(HelperNeed::NotIncluded(why) | HelperNeed::TurnOn(why)) = self.helper.ready() {
+            // It doesn't answer. Where nothing is planned, nothing is set.
+            let planned = self.schedules(shared).map_err(|e| e.message)?;
+            let may_be = |s: &WakeSchedule| s.enabled && s.next_at.is_some_and(|at| at > now());
+            return if Self::enabled(shared) && planned.iter().any(may_be) {
+                Err(why)
+            } else {
+                Ok(())
+            };
+        }
+        let sets = self.helper.wakes();
+        let pending = || sets.list().map_err(|e| e.to_string());
+        for wake in pending()? {
+            sets.cancel(&wake.tag).map_err(|e| e.to_string())?;
+        }
+        match pending()?.len() {
+            0 => Ok(()),
+            left => Err(format!("The system still has {left} of them.")),
         }
     }
 

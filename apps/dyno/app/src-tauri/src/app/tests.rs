@@ -925,21 +925,24 @@ fn start_at_login_is_the_persons_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_ends_when_dyno_quits(cx: &mut TestAppContext) {
     for os in ["macos", "linux"] {
-        let says = super::what_quitting_ends(os);
+        let says = super::what_quitting_ends(os, false);
         assert!(
             says.contains("goes on measuring after you quit it, and planned sleep still comes"),
             "{says}"
         );
         assert!(says.contains("Without it, both stop"), "{says}");
     }
-    let says = super::what_quitting_ends("windows");
-    assert!(
-        says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
-        "{says}"
-    );
+    let says = super::what_quitting_ends("windows", false);
+    let image = super::what_quitting_ends("linux", true);
+    for says in [says, image] {
+        assert!(
+            says.contains("planned sleep doesn't come until you open it again") && !says.contains("goes on"),
+            "{says}"
+        );
+    }
     let stage = Stage::new(cx);
     let page = at_login_settings(&stage);
-    let says = super::what_quitting_ends(std::env::consts::OS);
+    let says = super::what_quitting_ends(std::env::consts::OS, false);
     assert!(page.shows(&format!("{} {says}", gpui::text::t("login-about"))));
 }
 
@@ -1029,4 +1032,43 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
     stage.until("it is read", || page.shows("AI access is off"));
     assert!(page.shows("tool-power_state") && page.shows("action-wake_device"));
     assert!(page.shows("Nothing listens, because AI access is off."));
+}
+
+/// "Prepare removal", up to its end.
+fn prepares_removal(stage: &Stage, page: &Page) {
+    stage.until("it can be pressed", || page.shows("removal-prepare"));
+    page.click("removal-prepare");
+    stage.cx.run_until_parked();
+    let asks = stage
+        .cx
+        .read(|cx| paddock_desktop::dialogs::blocking(page.window().window_id(), cx));
+    Page::new("dialog", asks.expect("a question"), &stage.cx).click("prepare");
+    stage.cx.run_until_parked();
+}
+
+/// Whoever puts Dyno in the Trash finds nothing of it that still starts or runs. The helper goes first, because only the agent can remove it.
+#[gpui::test]
+fn before_dyno_goes_it_takes_away_what_it_set_up(cx: &mut TestAppContext) {
+    use crate::testrig::{Is, MadeUpHelper};
+    let stage = Stage::new(cx);
+    let (helper, answer) = MadeUpHelper::new(Is::On);
+    stage.agent_goes();
+    stage.agent.helper_is(helper.clone());
+    stage.next_agent();
+    let page = at_login_settings(&stage);
+    page.click("login-switch");
+    stage.until("it is on", || stage.login.item.now().state == Ok(paddock_desktop::login::State::On));
+    let before = changes(&stage).len();
+    page.click(paddock_desktop::removal::SECTION);
+    // What the person will say to the system. A test's background work runs on its own thread, so it can't answer in between.
+    answer.send(Err("You chose Cancel, so the helper is still there.".into())).unwrap();
+    prepares_removal(&stage, &page);
+    assert_eq!(changes(&stage)[before..], ["service uninstall", "app item false"]);
+    let agent_waits = format!("The agent: {}", gpui::text::t("removal-waits"));
+    let said = format!("The helper: You chose Cancel, so the helper is still there.\n{agent_waits}");
+    assert!(page.shows(&said) && !page.shows("removal-quit") && stage.agent.runs());
+    answer.send(Ok(())).unwrap();
+    prepares_removal(&stage, &page);
+    assert!(page.shows("removal-quit") && !stage.agent.runs());
+    assert_eq!(helper.prompts.load(Ordering::SeqCst), 2);
 }

@@ -713,6 +713,12 @@ impl Shell {
         }
     }
 
+    /// Whether nothing is asked for the popup, and nothing is wanted.
+    #[cfg(test)]
+    pub(crate) fn popover_is_quiet(&self) -> bool {
+        !self.asking.load(Ordering::SeqCst) && !self.popover_refresh_wanted()
+    }
+
     /// The popup's widgets, in the person's order.
     pub fn popover_placements(&self) -> Vec<paddock_widgets::Placement<dyno_core::widgets::PopoverWidget>> {
         lock(&self.popover).placements().to_vec()
@@ -914,11 +920,11 @@ impl Shell {
         }
         let started = background::run("dyno-popover", move || {
             let answer = popover_values(&*link, ask.ids.clone());
-            me.asking.store(false, Ordering::SeqCst);
             match answer {
                 Ok(values) => me.popover_answered(ask.generation, values),
                 Err(e) => me.popover_failed(&ask, &e.message),
             }
+            me.asking.store(false, Ordering::SeqCst);
         });
         if !started {
             self.asking.store(false, Ordering::SeqCst);

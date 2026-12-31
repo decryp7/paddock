@@ -24,16 +24,28 @@ struct Shown<'a> {
 impl<'a> Shown<'a> {
     fn new(stage: &'a Stage) -> Self {
         let shell = stage.shell();
-        // From now on only the test gives values.
-        *shell.shut.lock().unwrap() = true;
+        // The shell asks at a reading of the agent, so without them an answer may never come.
+        *shell.shut.lock().unwrap() = false;
         let window = stage
             .cx
             .update(|cx| gpui::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|cx| Popup::new(shell, cx))));
         stage.cx.run_until_parked();
         let (window, popup) = window.now_or_never().expect("it is open").unwrap();
         let page = Page::new("popup", window, &stage.cx);
-        let waits = ["active-alarms-waits", "disk-space-waits"];
-        stage.until("its values are there", || waits.iter().all(|w| !page.shows(w)));
+        // The layout comes from the agent too, and before it is there nothing waits.
+        let is_there = |id: &str| page.shows(&format!("popup-{id}")) && !page.shows(&format!("{id}-waits"));
+        stage.until("its values are there", || {
+            if !["active-alarms", "disk-space"].iter().all(|id| is_there(id)) {
+                return false;
+            }
+            // A reading that is on its way ends first.
+            let shell = stage.shell();
+            let mut shut = shell.shut.lock().unwrap();
+            *shut = shell.popover_is_quiet();
+            *shut
+        });
+        // From now on only the test gives values: nothing is on its way, and the last answer is drawn.
+        stage.cx.run_until_parked();
         let this = Self { stage, popup, page };
         this.is_high(720.0);
         this
@@ -146,9 +158,11 @@ fn a_widget_that_failed_is_asked_again(cx: &mut TestAppContext) {
     shown.gives("disk-space", failed("disk-space"));
     assert!(!shown.page.shows("2\u{a0}volumes"));
     assert!(shown.page.shows("Couldn't read this") && shown.page.shows("The agent could not open the file."));
+    let shell = stage.shell();
+    assert!(!shell.popover_refresh_wanted());
     shown.page.click("Try again");
-    stage.until("it has its values", || !shown.page.shows("Couldn't read this"));
-    assert!(shown.page.shows("popup-disk-space") && !shown.page.shows("disk-space-waits"));
+    // The next reading of the agent brings them.
+    stage.until("the values are wanted again", || shell.popover_refresh_wanted());
 }
 
 /// Nothing of the popup that everybody has at first is hidden below its edge, whatever state it is in.

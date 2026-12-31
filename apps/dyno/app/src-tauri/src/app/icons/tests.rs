@@ -351,3 +351,29 @@ fn a_program_in_the_menu_is_known_by_its_start_time(cx: &mut TestAppContext) {
     };
     assert!(process.pid == 100 && process.started.is_some(), "{process:?}");
 }
+
+/// The panel's program can go and come back at any time, and only a desktop on Linux can have none.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
+    use dyno_core::tray_host::NO_HOST_SUMMARY;
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1400.0, 900.0);
+    assert!(!main.shows(NO_HOST_SUMMARY));
+    let view = stage.icon.view.take();
+    assert!(view.is_some());
+    stage.icon.send(tray::Event::Gone);
+    stage.cx.run_until_parked();
+    stage.later(std::time::Duration::from_secs(9));
+    stage.cx.run_until_parked();
+    assert!(!main.shows(NO_HOST_SUMMARY), "a panel that starts anew has a moment for it");
+    stage.later(std::time::Duration::from_secs(1));
+    stage.until("the status bar says it", || main.shows(NO_HOST_SUMMARY));
+    let settings = crate::engine_settings::tests::page(&stage, "menu-bar");
+    stage.until("the settings say it", || settings.shows("no-place"));
+    *stage.icon.view.borrow_mut() = view;
+    stage.icon.send(tray::Event::Back);
+    stage.until("the status bar is quiet again", || !main.shows(NO_HOST_SUMMARY));
+    stage.until("and so are the settings", || !settings.shows("no-place"));
+}
