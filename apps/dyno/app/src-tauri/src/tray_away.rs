@@ -12,7 +12,7 @@ pub const AWAY_DELAY: Duration = Duration::from_secs(3);
 /// Runs a callback once the agent has been away for [`AWAY_DELAY`], unless it came back first.
 pub struct AwayTimer {
     clock: Arc<dyn Clock>,
-    pending: Mutex<Option<CancelToken>>,
+    pending: Arc<Mutex<Option<CancelToken>>>,
 }
 
 impl AwayTimer {
@@ -20,19 +20,25 @@ impl AwayTimer {
     pub fn new(clock: Arc<dyn Clock>) -> AwayTimer {
         AwayTimer {
             clock,
-            pending: Mutex::new(None),
+            pending: Arc::default(),
         }
     }
 
-    /// The agent is away: `then` runs after [`AWAY_DELAY`] on the clock unless [`back`](Self::back) or another `lost` comes first.
+    /// The agent is away: `then` runs after [`AWAY_DELAY`] on the clock unless [`back`](Self::back) or another `lost` comes first. These two
+    /// wait while `then` runs, so what they show comes after it; `then` calls neither of them.
     pub fn lost(&self, then: impl FnOnce() + Send + 'static) {
         let token = CancelToken::new();
         if let Some(old) = self.pending.lock().unwrap_or_else(|e| e.into_inner()).replace(token.clone()) {
             old.cancel();
         }
-        let clock = Arc::clone(&self.clock);
+        let (clock, pending) = (Arc::clone(&self.clock), Arc::clone(&self.pending));
         std::thread::spawn(move || {
-            if clock.wait(AWAY_DELAY, &token).is_ok() {
+            if clock.wait(AWAY_DELAY, &token).is_err() {
+                return;
+            }
+            // Looked at again under the lock: the agent can come back between the end of the time and this line.
+            let _held = pending.lock().unwrap_or_else(|e| e.into_inner());
+            if !token.is_cancelled() {
                 then();
             }
         });
@@ -122,5 +128,43 @@ mod tests {
         assert!(clock.wait_for_pending(1, HANG_GUARD));
         clock.advance_ms(3_000);
         assert!(ran(&n3, 1));
+    }
+
+    /// A clock whose wait ends just as something else happens, as when the thread gets no turn right after it.
+    struct EndsWith(Box<dyn Fn() + Send + Sync>);
+
+    impl Clock for EndsWith {
+        fn monotonic(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn wall(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+        fn wait(&self, _: Duration, _: &CancelToken) -> Result<(), paddock_jobs::Cancelled> {
+            (self.0)();
+            Ok(())
+        }
+    }
+
+    /// Else the items say that the agent is away while it runs.
+    #[test]
+    fn an_agent_that_is_back_when_the_time_is_over_is_not_shown_as_away() {
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let timer = Arc::new_cyclic(|timer: &std::sync::Weak<AwayTimer>| {
+            let timer = timer.clone();
+            AwayTimer::new(Arc::new(EndsWith(Box::new(move || {
+                if let Some(timer) = timer.upgrade() {
+                    timer.back();
+                }
+            }))))
+        });
+        let (n, then) = counter();
+        timer.lost(move || {
+            then();
+            drop(tell);
+        });
+        // The callback is over or was dropped unasked: either way nobody can tell any more.
+        assert_eq!(told.recv_timeout(HANG_GUARD), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(n.load(Ordering::SeqCst), 0);
     }
 }
