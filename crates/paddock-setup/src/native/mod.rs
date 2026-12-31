@@ -93,6 +93,18 @@ impl Sink for Shared<'_> {
     }
 }
 
+/// Looks for libraries that are loaded later only in Windows' own folder. The first call of the program; for those at the start see build.rs.
+pub fn only_system_libraries() -> std::io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: the call takes a documented number and no memory of ours.
+    match unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 /// Runs a command line; returns the process exit code.
 pub fn main(argv: &[String]) -> i32 {
     #[cfg(feature = "test-seams")]
