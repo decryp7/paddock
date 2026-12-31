@@ -1,6 +1,6 @@
 //! The rules: how they behave, which ones are muted, the person's own ones, and when alarms make themselves heard.
 
-use super::active::unread;
+use super::active::{lines, unread};
 use super::asks::{changed, hears, Follows, Stats};
 use super::model::{self, sentence};
 use super::rule_window;
@@ -333,11 +333,11 @@ impl Rules {
 
     fn body(&self, (stats, settings): (&AlarmStats, &Settings), cx: &Context<Self>) -> AnyElement {
         let own = &settings.custom_alerts;
+        let problem = self.rules.problem.clone().map(|why| note("rules-problem", Tone::Danger, why, cx));
+        let lines = lines("rule-lines", [unread(&stats.not_read, cx), problem], cx);
         let inside = column(Theme::get(cx).space.s3)
             .max_w(px(760.0))
-            .children(unread(&stats.not_read, cx))
-            .children(self.rules.problem.clone().map(|why| note("rules-problem", Tone::Danger, why, cx)))
-            .child(self.own(own, cx))
+            .child(column(px(0.0)).child(lines).child(self.own(own, cx)))
             .children(self.muted(stats, own, cx))
             .child(self.behaviour(stats, own, cx))
             .child(Self::suggestions(stats, cx))

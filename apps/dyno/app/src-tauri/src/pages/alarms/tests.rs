@@ -711,7 +711,6 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
     stage.until("the rules are known", || main.shows("add-rule"));
     main.click("add-rule");
     let form = dialog(&stage, &main);
-    assert!(form.shows("cancel") && form.shows("Add rule"));
     form.click("rule-name").type_text("Busy").press("enter");
     is_closed(&stage, &main);
     assert_eq!(settings(&stage).custom_alerts, [own()]);
@@ -719,7 +718,6 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
 
     main.click("edit-rule-busy");
     let form = dialog(&stage, &main);
-    assert!(form.shows("cancel") && form.shows("Save changes"));
     form.click("below");
     replaces(&form, "rule-limit", "75,5");
     form.press("enter");
@@ -1000,7 +998,8 @@ fn the_rules_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContex
     stage.cx.update(|cx| {
         told.update(cx, |told, cx| {
             told.live = crate::data::Live::told();
-            told.live.came(Err(CommandError::internal("The settings are damaged.")));
+            told.live
+                .came(crate::data::said(Err(CommandError::internal("The settings are damaged.")), cx));
             cx.notify();
         });
     });
@@ -1065,10 +1064,19 @@ fn a_change_that_failed_is_said_and_not_shown_as_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_form_of_a_rule_that_is_there_saves_changes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let (form, _) = alone(&stage, |window, cx| rule_window::Form::new(Draft::of(&own()), window, cx));
+    form.resize(480.0, 900.0);
+    assert!(form.shows("Save changes") && !form.shows("Add rule"));
+}
+
+#[gpui::test]
 fn the_form_of_a_rule_stays_inside_its_window(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (form, _) = alone(&stage, |window, cx| rule_window::Form::new(Draft::new(), window, cx));
     form.resize(480.0, 900.0);
+    assert!(form.shows("Add rule") && !form.shows("Save changes"));
     let at = |name: &str| form.bounds(name).unwrap_or_else(|| panic!("{name}"));
     let rows: [&[&str]; 8] = [
         &["rule-name"],
@@ -1344,4 +1352,25 @@ fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
         main.click("row-59").press("home").press("escape");
         stage.cx.run_until_parked();
     }
+}
+
+/// The line about an alarm that is over comes by itself. A click that has begun below it still arrives.
+#[gpui::test]
+fn a_line_that_comes_takes_no_click_away(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    let id = the(&stage, "high").id;
+    main.click(&format!("acknowledge-{id}"));
+    stage.until("it is acknowledged", || main.shows("3 open · 2 not acknowledged"));
+    main.click(HIGH);
+    let at = main.bounds("title-severity");
+    main.hold("title-severity", 0.0, 0.0);
+    let (key, at_now) = ("alert:high".to_owned(), Timestamp(ago(0)));
+    happens(&stage, AlarmEvent::Return { key, at: at_now });
+    stage.until("it is over", || main.shows("2 open · 2 not acknowledged"));
+    assert_eq!(main.bounds("title-severity"), at);
+    main.release();
+    assert_eq!(rows(&main), [MID, LOW], "the most serious first");
+    main.click("title-severity");
+    assert_eq!(rows(&main), [LOW, MID], "the first click counted");
+    assert!(main.shows("alarm-over"));
 }

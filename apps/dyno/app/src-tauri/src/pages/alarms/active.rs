@@ -14,6 +14,7 @@ use dyno_core::settings::Settings;
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::IconName;
 use gpui::number::Region;
+use gpui::press::Still;
 use gpui::table::{Event, Table};
 use gpui::theme::Theme;
 use gpui::{
@@ -305,6 +306,13 @@ impl Active {
 }
 
 /// What of an earlier run could not be read: then the list may lack some alarms.
+/// Lines that come by themselves above things to click: they move nothing while a mouse button is down.
+pub(super) fn lines(id: &'static str, lines: [Option<gpui::Stateful<Div>>; 2], cx: &gpui::App) -> Still {
+    let space = Theme::get(cx).space;
+    let below = if lines.iter().any(Option::is_some) { space.s3 } else { px(0.0) };
+    Still::new(id, column(space.s2).flex_none().pb(below).children(lines.into_iter().flatten()))
+}
+
 pub(super) fn unread(reasons: &[String], cx: &gpui::App) -> Option<gpui::Stateful<Div>> {
     (!reasons.is_empty()).then(|| note("alarms-unread", Tone::Warning, reasons.join(" "), cx))
 }
@@ -312,7 +320,6 @@ pub(super) fn unread(reasons: &[String], cx: &gpui::App) -> Option<gpui::Statefu
 impl Render for Active {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = f32::from(window.viewport_size().width) >= BESIDE;
-        let t = *Theme::get(cx);
         let problem = self.does.problem.clone().map(|why| {
             let gone = cx.listener(|tab: &mut Self, _, _, cx| {
                 tab.does.problem = None;
@@ -326,7 +333,7 @@ impl Render for Active {
             |both| self.body(both, wide, cx),
             cx,
         );
-        column(t.space.s3)
+        column(px(0.0))
             .size_full()
             .on_key_down(cx.listener(|tab, e: &KeyDownEvent, window, cx| {
                 // The first Escape ends the details, and the keyboard goes back to the row.
@@ -335,8 +342,7 @@ impl Render for Active {
                     cx.stop_propagation();
                 }
             }))
-            .children(problem)
-            .children(says)
+            .child(lines("alarm-lines", [problem, says], cx))
             .child(div().flex_1().min_h(px(0.0)).child(drawn))
     }
 }
