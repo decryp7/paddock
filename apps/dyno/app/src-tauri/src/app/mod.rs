@@ -119,12 +119,20 @@ pub(crate) fn start(
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
     start_notices(&faults, toaster.clone(), cx);
     let (bridge, called) = Bridge::new(toast(toaster));
-    // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, is shown nowhere yet: that comes with
-    // its switch in the settings.
+    // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
     let started = agent_start::start(parts(bridge.clone(), hub, own))?;
     let desk = Windows::start(show, cx);
+    let system = started.login.app_item();
     data::start(bridge, called, started, desk, cx);
+    let link = data::link(cx).read(cx);
+    let entry = StartAtLogin {
+        system,
+        commands: link.commands().clone(),
+        shell: link.started().shell.clone(),
+        link: link.started().link.clone(),
+    };
+    paddock_desktop::login::start(names::NAME, entry, cx);
     end_with_the_agent(cx);
     let jobs = start_jobs(cx);
     cx.set_global(Dyno {
@@ -133,6 +141,27 @@ pub(crate) fn start(
         jobs,
     });
     Ok(show(cx))
+}
+
+/// The switch "start at login". What it shows is what the system says; what it changes is Dyno's setting, and with it the agent's service
+/// and the app's own login item.
+struct StartAtLogin {
+    system: Box<dyn paddock_desktop::login::Item>,
+    commands: Arc<crate::commands::Commands>,
+    shell: Arc<crate::shell::Shell>,
+    link: Arc<crate::link::AgentLink>,
+}
+
+impl paddock_desktop::login::Item for StartAtLogin {
+    fn state(&mut self) -> Result<paddock_desktop::login::State, String> {
+        self.system.state()
+    }
+    fn set(&mut self, on: bool) -> Result<(), String> {
+        self.shell.switch_login(on, &self.commands, &self.link)
+    }
+    fn open_system_settings(&mut self) {
+        self.system.open_system_settings();
+    }
 }
 
 /// Shows the main window, also when it was closed.
@@ -152,6 +181,7 @@ pub(crate) fn show(cx: &mut App) -> Showing {
 fn start_settings(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     settings.register(Arc::new(settings::appearance()))?;
+    settings.register(Arc::new(paddock_desktop::login::section()))?;
     settings::start(Arc::new(settings), App::restart, cx);
     Ok(())
 }
