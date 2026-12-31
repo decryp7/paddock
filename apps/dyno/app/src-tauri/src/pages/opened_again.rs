@@ -128,6 +128,10 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
                 let drawn = heard.drawn.borrow().get(question).copied();
                 (heard.counts[question], drawn)
             });
+            // The clock was turned on, and until its next reading the agent counts as silent: then each value is an old one, with the reason.
+            stage.until("the agent sends its readings", || {
+                stage.cx.read(|cx| crate::data::standing(cx).away().is_none())
+            });
             match (counts, drawn) {
                 (Counts::For(long), _) => {
                     asked(&stage);
@@ -148,11 +152,7 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
                 (Counts::Told, _) => {}
                 (Counts::Once, Some((shown, true))) if main.shows(&format!("{shown}-time")) => dated += 1,
                 (Counts::Once, Some((_, false))) => without.push(question),
-                (Counts::Once, drawn) => {
-                    let away = stage.cx.read(|cx| crate::data::standing(cx).away().map(ToString::to_string));
-                    println!("{question}: drawn as {drawn:?}, away: {away:?}");
-                    old.push((id, question));
-                }
+                (Counts::Once, _) => old.push((id, question)),
             }
         }
     });
