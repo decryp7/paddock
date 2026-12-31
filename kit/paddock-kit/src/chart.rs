@@ -368,11 +368,12 @@ impl Chart {
         cx.stop_propagation();
     }
 
-    /// Moves the cursor to the next reading that stands on another pixel, and the part that is seen along with it.
+    /// Moves the cursor to the next reading that stands on another pixel, and the part that is seen along with it. Without a cursor it begins at
+    /// the chosen time.
     fn step(&self, forward: bool, cx: &mut Context<Self>) {
         let axis = self.axis.read(cx);
         let pixel = axis.span() / f64::from(self.width().max(1.0));
-        let from = match (axis.cursor(), forward) {
+        let from = match (axis.cursor().or(axis.chosen()), forward) {
             (Some(at), true) => at.saturating_add(pixel as i64),
             (Some(at), false) => at.saturating_sub(pixel as i64),
             // From outside: the first or the last one that is seen.

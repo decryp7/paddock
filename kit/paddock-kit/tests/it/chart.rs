@@ -507,6 +507,9 @@ fn a_chosen_time_stays_when_the_pointer_leaves(cx: &mut TestAppContext) {
     assert_eq!(chosen(), Some(599 * MINUTE));
     s.page.press("escape");
     assert_eq!((s.cursor(), chosen()), (None, Some(599 * MINUTE)));
+    s.page.press("left");
+    assert_eq!(s.cursor(), Some(598 * MINUTE), "the arrows begin at the chosen time");
+    s.page.press("escape");
     // Moving the time and choosing a part are no choice of a time.
     s.cx.update(|cx| s.axis.update(cx, |axis, _| axis.show(0.0, (300 * MINUTE) as f64)));
     s.page.drag("chart-plot", 100.0, 0.0);
