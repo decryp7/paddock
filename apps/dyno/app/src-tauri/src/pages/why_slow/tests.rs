@@ -112,7 +112,7 @@ fn a_cause_shows_its_numbers_and_leads_on(cx: &mut TestAppContext) {
     assert!(main.shows("page-recorder"));
 }
 
-/// Why something isn't known is a sentence. It stays inside the card.
+/// Why something isn't known is a sentence. It stays inside the card and beside the name.
 #[gpui::test]
 fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -122,7 +122,6 @@ fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
     let kept = stage.cx.read(|cx| cx.global::<checks::Kept>().0.clone());
     stage.until("the first check ended", || stage.cx.read(|cx| kept.read(cx).known().is_some()));
     let long = format!("not known ({})", "This machine does not report it. ".repeat(6));
-    let evidence = |value: &str| Evidence::new("Disk", value);
     let found = Diagnosis {
         at: Timestamp(1),
         window_secs: 55,
@@ -132,7 +131,7 @@ fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
             title: "Found nothing".into(),
             explanation: "CPU has room.".into(),
             confidence: 0.83,
-            evidence: vec![evidence("3%"), evidence(&long)],
+            evidence: vec![Evidence::new("Disk", "3%"), Evidence::new("Graphics card", long.as_str())],
             hints: vec![],
             involved: vec![],
         }],
@@ -142,9 +141,17 @@ fn a_long_reason_takes_more_lines(cx: &mut TestAppContext) {
         kept.update(cx, |checks, cx| checks.came(found, cx));
     });
     stage.cx.run_until_parked();
-    let (short, long) = (main.bounds("Disk: 3%").unwrap(), main.bounds(&format!("Disk: {long}")).unwrap());
+    let (short, long) = (
+        main.bounds("Disk: 3%").unwrap(),
+        main.bounds(&format!("Graphics card: {long}")).unwrap(),
+    );
     assert_eq!((short.left(), short.right()), (long.left(), long.right()));
     assert!(long.size.height > short.size.height * 1.5, "{short:?} {long:?}");
+    let name = main.bounds("Graphics card").unwrap();
+    assert!(
+        name.size.width > long.size.width * 0.25,
+        "the name keeps its room: {name:?} of {long:?}"
+    );
 }
 
 /// An agent that is gone gives a reason, and never "nothing is wrong".

@@ -166,10 +166,18 @@ fn cause(n: usize, c: &Cause, cx: &App) -> Div {
         (!lines.is_empty()).then(|| {
             let lines = lines.into_iter().map(|(name, value)| {
                 let named = SharedString::from(format!("{name}: {value}"));
+                let its_name = name.clone();
                 row(t.space.s3)
                     .debug_selector(move || named.to_string())
                     .items_start()
-                    .child(div().flex_1().min_w(px(0.0)).text_color(muted).child(name))
+                    .child(
+                        div()
+                            .debug_selector(move || its_name)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(muted)
+                            .child(name),
+                    )
                     // A number is short. The reason why there is none is a sentence, which takes more lines instead of leaving the card.
                     .child(div().max_w(relative(0.7)).child(value))
             });
