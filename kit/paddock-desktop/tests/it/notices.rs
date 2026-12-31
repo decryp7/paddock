@@ -588,3 +588,16 @@ fn the_system_gets_a_message_with_its_buttons_and_gives_it_back_when_it_is_over(
     let left = cx.delivered_system_notifications();
     assert!(left.iter().all(|n| n.tag.as_ref() != "2:disk"));
 }
+
+/// A message that has to be seen counts only while a window is on the screen, whatever program the person works with.
+#[gpui::test]
+fn a_program_knows_whether_a_window_can_show_its_messages(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let can = || app.cx.read(notices::in_a_window);
+    assert!(can());
+    app.go_away();
+    assert!(can());
+    app.main().vanish();
+    app.cx.run_until_parked();
+    assert!(!can());
+}

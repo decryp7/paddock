@@ -270,6 +270,7 @@ pub(crate) mod tests {
         assert_eq!(copy.folder, PathBuf::from("C:\\Program Files\\Dyno Helper"));
         assert!(!copy.folder_is_system && win.registration.is_none());
         let lin = layout(Os::Linux, &spec, FOLDERS, &roots()).unwrap();
+        // conformance: abs-path — the fixed place on Linux, which every system names alike; nothing is opened
         assert_eq!(lin.program, PathBuf::from("/usr/lib/dyno/dyno-helper"));
         assert!(lin.copy.is_none());
         assert_eq!(

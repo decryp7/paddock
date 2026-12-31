@@ -24,7 +24,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
 };
 use jiff::tz::TimeZone;
-use paddock_desktop::board::{Board, Tiles};
+use paddock_desktop::board::{moves_first, Board, Tiles};
 use paddock_desktop::layout;
 use paddock_widgets::{PlacementId, WidgetState};
 use std::cell::RefCell;
@@ -232,7 +232,7 @@ fn event(e: &Entry, short: bool, cx: &App) -> Div {
     let words = div()
         .flex_1()
         .min_w(px(0.0))
-        .child(div().truncate().child(e.title.clone()))
+        .child(div().debug_selector(|| e.title.clone()).truncate().child(e.title.clone()))
         .child(if short { detail.truncate() } else { detail })
         .children(e.kind.map(|kind| muted(format!("{kind}, since {}", e.ago), cx)));
     let when = e.kind.is_none().then(|| muted(e.ago.clone(), cx).flex_none());
@@ -574,6 +574,7 @@ impl Place<'_> {
         });
         let other = |c: &dyno_core::diagnosis::Cause| {
             row(t.space.s2)
+                .debug_selector(|| format!("cause-{}", c.title))
                 .child(icon(c.kind).size(px(16.0)))
                 .child(div().flex_1().min_w(px(0.0)).child(c.title.clone()))
                 .child(muted(causes::sure(c, region), cx))
@@ -596,14 +597,14 @@ impl Place<'_> {
             entries[range].iter().map(one).collect::<Vec<_>>()
         });
         let t = Theme::get(cx);
-        let note = full.then(|| muted(format!("The latest {count} events."), cx));
-        let list = div()
-            .relative()
+        let (gap, note) = (t.space.s1, full.then(|| muted(format!("The latest {count} events."), cx)));
+        let moved = place.0.borrow().base_handle.clone();
+        let list = moves_first(self.name("keys"), "Recent events", &moved, window, cx)
             .flex_1()
             .min_h(px(EVENT))
             .child(list.size_full().track_scroll(&place))
             .vertical_scrollbar(&place);
-        column(t.space.s1).size_full().child(list).children(note).into_any_element()
+        column(gap).size_full().child(list).children(note).into_any_element()
     }
 
     /// What needs the history of the chosen range. Around it stand the buttons that also work without it.

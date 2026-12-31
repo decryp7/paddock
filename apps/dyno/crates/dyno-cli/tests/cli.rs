@@ -270,6 +270,29 @@ fn idle_says_the_rules_are_off_and_cancel_is_harmless() {
     assert_eq!(code, 2, "{err}");
 }
 
+/// The agent's power is a stand-in: nothing of this computer is asked.
+#[test]
+fn idle_cancel_stops_a_planned_shutdown() {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd};
+    let h = Harness::start();
+    let shared = h.running.as_ref().unwrap().shared.clone();
+    {
+        let mut core = shared.core.lock().unwrap();
+        core.settings.power.timed.enabled = true;
+        core.settings.power.timed.entries = vec![TimedAction::new(7, IdleAction::ShutDown, 12 * 60, Repeat::Daily)];
+    }
+    shared.power.configure_idle(&shared);
+    let next = shared.power.view().timed.entries[0].next_at.unwrap();
+    shared.power.skew_clock(next.since(dyno_agent::agent::now()));
+    shared.power.idle_tick(&shared);
+    assert!(h.dyno("idle").1.contains("shut down"), "{}", h.dyno("idle").1);
+    let (code, _, err) = h.dyno("idle cancel");
+    assert_eq!(code, 0, "{err}");
+    let ended = shared.power.view().timed.entries[0].last_run.clone().unwrap();
+    assert_eq!(ended.end, TimedEnd::Cancelled);
+}
+
 #[test]
 fn wake_schedule_lists_adds_and_cancels_through_the_agent_and_sets_nothing_real() {
     // The fake platform's wake timer records and sets nothing (ER-14).

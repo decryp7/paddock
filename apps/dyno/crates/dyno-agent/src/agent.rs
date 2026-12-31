@@ -395,6 +395,7 @@ impl Core {
             )
         })?;
         self.settings = settings;
+        self.recorder.turn(self.settings.flight_recorder);
         Ok(done)
     }
 

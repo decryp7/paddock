@@ -1,7 +1,7 @@
 //! What the tests of the tabs share, and the page in a window in memory with a real agent on a made-up computer. Nothing of this computer
 //! is held awake, put to sleep or woken: the agent's power, clock events and network are stand-ins.
 
-use crate::app::tests::Stage;
+use crate::app::tests::{ended, plans, Stage};
 use crate::link::Sink;
 use dyno_core::power::awake::{AwakeScope, AwakeUntil, AwakeView, BusyCond};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
@@ -172,8 +172,11 @@ fn a_refused_start_says_why_and_the_hold_goes_on(cx: &mut TestAppContext) {
     stage.until("it holds", || page.shows("stop-awake"));
     let before = holds(&stage);
     let nothing = super::awake_model::spec(AwakeUntil::For { minutes: 0 }, false);
-    stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing, cx)));
-    stage.until("the reason", || page.shows("problem"));
+    stage.until("the reason", || {
+        // Nothing is asked as long as the start before has not come back.
+        stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing.clone(), cx)));
+        page.shows("problem")
+    });
     assert_eq!(holds(&stage), before);
     assert!(page.shows("stop-awake"));
 }
@@ -228,6 +231,101 @@ fn no_power_action_is_on_by_itself(cx: &mut TestAppContext) {
     main.click("save-rule");
     stage.until("the rule is on", || settings(&stage).power.idle.enabled);
     assert_eq!(settings(&stage).power.idle.after_secs, 900);
+}
+
+/// Each part of the rule changes what its words say, and nothing beside it. Then the whole of it is what the agent has.
+#[gpui::test]
+fn each_part_of_the_rule_changes_its_own_value(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::{IdleAction, IdleSettings};
+    type Change = fn(&mut IdleSettings);
+    let stage = Stage::new(cx);
+    let (page, tab) = alone(&stage, super::sleep::Sleep::new);
+    stage.until("the rules are known", || page.shows("save-rule"));
+    let form = || stage.cx.read(|cx| tab.read(cx).rule(cx).unwrap());
+    let before = settings(&stage).power.idle;
+
+    let pressed: [(&str, Change); 7] = [
+        ("act-when-idle", |r| r.enabled = true),
+        ("ac-only", |r| r.ac_only = false),
+        ("not-audio", |r| r.exceptions.audio = false),
+        ("not-full-screen", |r| r.exceptions.full_screen = false),
+        ("not-stay-awake", |r| r.exceptions.other_stay_awake = false),
+        ("idle-action-1", |r| r.action = IdleAction::Hibernate),
+        ("idle-action-2", |r| r.action = IdleAction::ShutDown),
+    ];
+    let typed: [(&str, &str, Change); 6] = [
+        ("idle-after", "15", |r| r.after_secs = 900),
+        ("idle-warn", "45", |r| r.countdown_secs = 45),
+        ("not-processor", "20", |r| r.exceptions.cpu_pct = Some(20.0)),
+        ("not-disk", "3", |r| r.exceptions.disk_bytes_per_s = Some(3_145_728)),
+        ("not-network", "70", |r| r.exceptions.net_bytes_per_s = Some(71_680)),
+        ("not-programs", "player.exe", |r| r.exceptions.programs = vec!["player.exe".into()]),
+    ];
+    let changed = |change: Change| {
+        let mut rule = before.clone();
+        change(&mut rule);
+        rule
+    };
+    for (id, change) in pressed {
+        page.click(id);
+        assert_eq!(form(), changed(change), "{id}");
+        page.click("discard-rule");
+        assert_eq!(form(), before, "{id} is taken back");
+    }
+    for (id, text, change) in typed {
+        replaces(&page, id, text);
+        assert_eq!(form(), changed(change), "{id}");
+        page.click("discard-rule");
+        assert_eq!(form(), before, "{id} is taken back");
+    }
+
+    let mut wanted = before.clone();
+    for (id, change) in pressed {
+        page.click(id);
+        change(&mut wanted);
+    }
+    for (id, text, change) in typed {
+        replaces(&page, id, text);
+        change(&mut wanted);
+    }
+    assert_eq!(settings(&stage).power.idle, before, "nothing is sent before it is saved");
+    page.click("save-rule");
+    stage.until("the agent has the rule", || settings(&stage).power.idle == wanted);
+}
+
+/// A timed action is the one that was chosen, as often as it was chosen.
+#[gpui::test]
+fn a_timed_action_is_what_was_chosen(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::Repeat;
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("add-timed"));
+    let cases = [
+        ("timed-action-2", "entry-once", IdleAction::ShutDown, Repeat::Once),
+        ("timed-action-0", "entry-weekend", IdleAction::Sleep, Repeat::Weekdays(0b110_0000)),
+        (
+            "timed-action-1",
+            "entry-weekdays",
+            IdleAction::Hibernate,
+            Repeat::Weekdays(0b001_1111),
+        ),
+        ("timed-action-2", "entry-daily", IdleAction::ShutDown, Repeat::Daily),
+    ];
+    for (n, (action, often, wanted, repeat)) in cases.into_iter().enumerate() {
+        let minute = 1_380 + n as u16;
+        replaces(&main, "timed-at", &format!("23:0{n}"));
+        main.click(action).click("timed-repeat").click(often);
+        let new = || settings(&stage).power.timed.entries.get(n).cloned();
+        stage.until("it is added", || {
+            // The button is off until the one before is saved.
+            if new().is_none() {
+                main.click("add-timed");
+            }
+            new().is_some()
+        });
+        let new = new().unwrap();
+        assert_eq!((new.action, new.at_minute, new.repeat), (wanted, minute, repeat));
+    }
 }
 
 /// Types into a field in the place of what stands there.
@@ -289,6 +387,33 @@ fn a_countdown_has_its_buttons_and_the_agent_hears_them(cx: &mut TestAppContext)
     assert!(!main.shows("problem"));
 }
 
+/// "Cancel" stops a planned shutdown in the agent, not only on the page.
+#[gpui::test]
+fn a_planned_shutdown_is_stopped_on_the_page(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let (stage, main) = power(cx, "tab-rules");
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it counts", || main.shows("cancel-idle"));
+    main.click("cancel-idle");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
+}
+
+#[gpui::test]
+fn a_planned_shutdown_that_was_put_off_is_stopped_on_the_page(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::TimedEnd;
+    let (stage, main) = power(cx, "tab-rules");
+    let shared = plans(&stage, IdleAction::ShutDown);
+    stage.until("it counts", || main.shows("snooze"));
+    main.click("snooze");
+    stage.until("it is put off", || main.shows("cancel-snoozed"));
+    assert_eq!(ended(&shared), Some(TimedEnd::Began));
+    main.click("cancel-snoozed");
+    stage.until("the agent has stopped it", || ended(&shared) == Some(TimedEnd::Cancelled));
+    assert_eq!(shared.power.view().timed.snoozed, None);
+}
+
 #[gpui::test]
 fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-rules");
@@ -303,10 +428,68 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
     assert!(!settings(&stage).power.timed.enabled, "it doesn't run yet");
     main.click("run-timed");
     stage.until("it runs", || settings(&stage).power.timed.enabled);
+    // The button is off as long as the switch above is being saved, and gone as soon as the entry is.
     stage.until("it is gone", || {
-        main.click("remove-timed-1");
+        if let Some(button) = main.bounds("remove-timed-1") {
+            main.click_at(button.center());
+        }
         entries().is_empty()
     });
+}
+
+/// A shutdown that was put off for half an hour must not come without a way to stop it.
+#[gpui::test]
+fn a_snoozed_action_and_one_that_cannot_begin_are_said(cx: &mut TestAppContext) {
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedRun, TimedSnooze, TimedView, TimedWait};
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("save-rule"));
+    let soon = Timestamp(jiff::Timestamp::now().as_millisecond() + 600_000);
+    let says = |timed: TimedView| {
+        told(&stage).power_changed(PowerView { timed, ..has(&stage) });
+        stage.cx.run_until_parked();
+    };
+    says(TimedView {
+        snoozed: Some(TimedSnooze {
+            action: IdleAction::ShutDown,
+            until: soon,
+        }),
+        ..TimedView::default()
+    });
+    assert!(main.shows("Cancel shut down"));
+    main.click("cancel-snoozed");
+    stage.until("the agent has it", || !main.shows("problem"));
+
+    says(TimedView {
+        entries: vec![TimedAction {
+            next_at: Some(soon),
+            last_run: Some(TimedRun {
+                at: soon.minus(1_200_000),
+                end: TimedEnd::NotSeen,
+                words: "Nobody could see it.".into(),
+            }),
+            ..TimedAction::new(1, IdleAction::ShutDown, 60, Repeat::Daily)
+        }],
+        waiting: Some(TimedWait {
+            action: IdleAction::ShutDown,
+            why: "The disk is full.".into(),
+            until: soon,
+        }),
+        ..TimedView::default()
+    });
+    assert!(!main.shows("cancel-snoozed") && main.shows("timed-state"));
+    assert!(main.shows("Remove Shut down at 01:00"));
+}
+
+/// Only what can cost open work needs Dyno to be running, and the page says so before.
+#[gpui::test]
+fn a_shutdown_says_that_dyno_has_to_be_running(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-rules");
+    stage.until("the rules are known", || main.shows("add-timed"));
+    let words = super::sleep_model::needs_a_window(dyno_core::power::idle::IdleAction::ShutDown).unwrap();
+    assert!(!main.shows(words));
+    main.click("timed-action-2");
+    assert!(main.shows(words));
 }
 
 /// Turns the log on or off and gives the numbers, as the settings window does.
@@ -339,10 +522,11 @@ fn the_energy_tab_shows_what_dyno_saw_and_other_ranges(cx: &mut TestAppContext) 
     };
     let mut two_days = super::energy_model::tests::two_days(&own);
     two_days.cpu_via = dyno_core::read_via::ReadVia::needs_admin("The helper reads the processor's energy");
-    stage.cx.update(|cx| {
-        let read = crate::data::Asked::<super::energy::Days>::kept(cx);
-        read.update(cx, |read, cx| read.answer(Ok(two_days), cx));
-    });
+    // The real agent's answer would take the place of the made-up one.
+    told(&stage);
+    let read = stage.cx.update(crate::data::Asked::<super::energy::Days>::kept);
+    stage.until("the days are not asked for", || !stage.cx.read(|cx| read.read(cx).is_asking()));
+    stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Ok(two_days), cx)));
     assert!(main.shows("By day") && main.shows("Hours per day") && !main.shows("no-energy"));
     assert!(main.shows("The helper reads the processor's energy.") && main.shows("energy-source-step"));
     main.click("7 days");
@@ -580,7 +764,11 @@ fn a_schedule_is_added_on_chosen_days_changed_and_removed(cx: &mut TestAppContex
     let form = dialog(&stage, &main);
     form.click("schedule-name").press("enter");
     assert!(form.shows("schedule-repeat-wrong"), "no day is chosen");
-    form.click("workdays").click("day-0").click("schedule-name").press("enter");
+    form.click("workdays").click("day-0");
+    form.click("schedule-stays").press("secondary-a backspace enter");
+    assert!(form.shows("schedule-stays-wrong"), "nothing would happen after the wake");
+    replaces(&form, "schedule-stays", "30");
+    form.press("enter");
     closed(&stage, &main);
     assert_eq!(schedules(&stage)[0].repeat, Repeat::Days { mask: 0b001_1110 });
 
@@ -646,4 +834,70 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     };
     sent(agent, RowState::Paused);
     assert!(main.shows("Dyno can't tell about wake timers.") && main.shows("Paused"));
+}
+
+/// What the page asked for didn't come: the reason stands there, and "Try again" asks the real agent.
+#[gpui::test]
+fn what_could_not_be_read_says_why_and_can_be_asked_for_again(cx: &mut TestAppContext) {
+    use crate::data::{Asked, Question};
+    fn fails<Q: Question>(stage: &Stage) {
+        told(stage);
+        let read = stage.cx.update(Asked::<Q>::kept);
+        stage.until("no question is on its way", || !stage.cx.read(|cx| read.read(cx).is_asking()));
+        let why = crate::dto::CommandError::internal("The helper is busy.");
+        stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Err(why), cx)));
+    }
+    let (stage, main) = power(cx, "tab-energy");
+    let asks_again = |button: &str| {
+        stage.until("the reason", || main.shows("The helper is busy."));
+        main.click(button);
+        stage.until("it has answered", || !main.shows("The helper is busy."));
+    };
+    fails::<super::energy::Days>(&stage);
+    asks_again("energy-again");
+    main.click("tab-devices");
+    stage.until("the computers are known", || main.shows("look-near"));
+    fails::<super::devices::ThisOne>(&stage);
+    asks_again("this-computer-again");
+    main.click("look-near");
+    stage.until("nobody is there", || main.shows("nobody-near"));
+    fails::<super::devices::Near>(&stage);
+    asks_again("near-again");
+}
+
+/// A wake that the agent refuses says why, and the next computer can still be woken.
+#[gpui::test]
+fn a_refused_wake_says_why_and_holds_no_other_up(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    let mut known = devices(&stage);
+    known.push(dyno_core::wol::WolDevice {
+        id: 99,
+        name: "Cellar".into(),
+        ..known[0].clone()
+    });
+    told(&stage).wol_changed(dyno_core::wol::WolView {
+        enabled: true,
+        devices: known,
+        can_send: Capability::Known,
+    });
+    stage.until("both are there", || main.shows("wake-99"));
+    main.click("wake-99");
+    stage.until("the reason", || main.shows("wake-result-again"));
+    assert!(devices(&stage)[0].last_wake.is_none());
+    main.click("wake-1");
+    stage.until("what was sent", || main.shows("Through en0 to 192.0.2.255: 3 of 3 sent"));
+}
+
+#[gpui::test]
+fn a_test_wake_is_cancelled_with_its_button_and_says_so(cx: &mut TestAppContext) {
+    let (stage, main) = power(cx, "tab-devices");
+    adds_attic(&stage, &main);
+    // Else the wake has ended before the button is there.
+    let _held = stage.agent.fake.hold_wakes();
+    main.click("test-wake-1");
+    let cancel = || (1..50).map(|id| format!("job-cancel-{id}")).find(|button| main.shows(button));
+    stage.until("it runs", || cancel().is_some());
+    main.click(&cancel().unwrap());
+    stage.until("it says so", || main.shows("Testing Attic: cancelled"));
 }

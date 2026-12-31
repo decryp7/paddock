@@ -58,6 +58,10 @@ pub(crate) fn shut(stage: &Stage) {
 pub(super) fn silence(stage: &Stage) -> SampleHold {
     let hold = stage.agent.fake.hold_samples();
     assert!(hold.wait_parked(HANG), "the agent waits for the sensors");
+    // The last measurement may still be on its way to the windows.
+    stage.until("the last reading has come", || {
+        *stage.newest.lock().unwrap() == stage.agent.fake.with(|f| f.last_sample.as_ref().map(|s| s.at))
+    });
     stage.cx.run_until_parked();
     hold
 }

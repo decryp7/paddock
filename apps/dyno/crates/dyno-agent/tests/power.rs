@@ -9,6 +9,7 @@ use dyno_agent::Running;
 use dyno_core::power::awake::{AwakeScope, AwakeSpec, AwakeUntil, AwakeView};
 use dyno_core::power::{Capability, PowerView};
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
+use dyno_core::time::Timestamp;
 use dyno_platform::fake::Fake;
 use dyno_platform::PowerPorts;
 use paddock_ipc::{BodyOptions, BodyPeer};
@@ -398,7 +399,9 @@ fn nothing_is_noted_when_the_energy_log_is_off() {
 
 // ---- idle and timed actions (D5): fakes only, the clock is moved by the test, nothing sleeps or shuts down a real machine ----
 
-use dyno_core::power::idle::{BlockerKind, Cause, IdleAction, IdleSettings, IdleView, Repeat, TimedAction};
+use dyno_core::power::idle::{BlockerKind, Cause, IdleAction, IdleSettings, IdleView};
+use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedSettings, TimedView};
+use dyno_core::settings::Settings;
 
 impl Harness {
     fn shared(&self) -> Arc<dyno_agent::agent::Shared> {
@@ -427,6 +430,78 @@ impl Harness {
         shared.power.skew_clock(skew_ms);
         shared.power.idle_tick(&shared);
         shared.power.view().idle
+    }
+
+    /// Lets time pass in steps as long as the agent's own, and says how it stands then.
+    fn pass(&self, seconds: i64) -> IdleView {
+        for _ in 0..seconds / 5 {
+            self.tick(5_000);
+        }
+        self.shared().power.view().idle
+    }
+
+    fn settings(&self) -> Settings {
+        match ask(&self.client(), Request::Settings).unwrap() {
+            Reply::Settings(s) => *s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Saves the timed actions as a window does.
+    fn save(&self, change: impl FnOnce(&mut TimedSettings)) -> Result<(), String> {
+        let mut settings = self.settings();
+        change(&mut settings.power.timed);
+        let request = Request::SaveSettings {
+            settings: Box::new(settings),
+            base_revision: None,
+        };
+        ask(&self.client(), request).map(drop)
+    }
+
+    fn timed(&self) -> TimedView {
+        self.shared().power.view().timed
+    }
+
+    fn activity(&self) -> Vec<dyno_core::activity::ActivityEntry> {
+        match ask(&self.client(), Request::Activity { limit: 10 }).unwrap() {
+            Reply::Activities(rows) => rows,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// How the only entry's last turn ended.
+    fn ended(&self) -> Option<TimedEnd> {
+        self.timed().entries[0].last_run.as_ref().map(|run| run.end)
+    }
+
+    /// Plans `action` for a time of day and lets time pass until it is that time. Says what stands there then.
+    fn at_its_time(&self, action: IdleAction, repeat: Repeat) -> IdleView {
+        self.wait_sampled();
+        self.fake.with(|s| s.idle_secs = Some(1));
+        self.save(|timed| {
+            timed.enabled = true;
+            timed.entries = vec![TimedAction::new(7, action, 12 * 60, repeat)];
+        })
+        .unwrap();
+        let next = self.timed().entries[0].next_at.expect("it waits for its time");
+        self.tick(next.since(dyno_agent::agent::now()))
+    }
+
+    /// The system says it, and the agent has heard it.
+    fn system_says(&self, event: PowerEvent) {
+        let (_w, pushed) = self.watcher();
+        assert!(self.events.emit(event));
+        view_where(&pushed, "the end of the warning", |v| {
+            !matches!(v.idle, IdleView::Countdown { .. }) && v.timed.snoozed.is_none()
+        });
+    }
+
+    /// Somebody can see the warning.
+    fn sees_it(&self) {
+        let IdleView::Countdown { deadline, .. } = self.shared().power.view().idle else {
+            panic!("no countdown")
+        };
+        ask(&self.client(), Request::PowerCountdownSeen { deadline }).unwrap();
     }
 
     fn idle_on(&self, f: impl FnOnce(&mut IdleSettings)) {
@@ -472,7 +547,7 @@ fn an_idle_computer_gets_a_countdown_and_is_asked_once_at_zero_after_a_fresh_rea
     view_where(&pushed, "the countdown", |v| matches!(v.idle, IdleView::Countdown { .. }));
     assert!(h.actions.requests().is_empty(), "nothing happens before zero");
     assert!(matches!(h.tick(10_000), IdleView::Countdown { .. }));
-    assert!(matches!(h.tick(25_000), IdleView::Acting { .. }), "zero: re-read, all pass, asked");
+    assert!(matches!(h.pass(25), IdleView::Acting { .. }), "zero: re-read, all pass, asked");
     assert!(matches!(h.tick(5_000), IdleView::Acting { .. }));
     assert_eq!(h.actions.requests(), [IdleAction::Sleep], "one attempt, the normal way");
 }
@@ -606,7 +681,7 @@ fn cancel_and_snooze_stop_the_action_and_a_failed_request_is_not_retried() {
     h.actions
         .fail_with(dyno_core::ports::PlatformError::AccessDenied("polkit refused".into()));
     h.tick(31 * 60_000);
-    h.tick(40_000);
+    h.pass(40);
     let IdleView::Stopped { why } = h.shared().power.view().idle else {
         panic!("not stopped")
     };
@@ -630,225 +705,218 @@ fn an_action_the_system_cannot_do_is_shown_in_the_capabilities() {
 #[test]
 fn a_timed_action_warns_then_asks_once_and_a_once_entry_is_done() {
     let h = Harness::start();
-    h.wait_sampled();
-    let c = h.client();
-    let Reply::Settings(mut s) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    let minute = dyno_core::time::local_minute(dyno_agent::agent::now(), &dyno_core::time::FixedZone(0));
-    s.power.timed.enabled = true;
-    s.power.timed.entries = vec![TimedAction {
-        id: 7,
-        action: IdleAction::Hibernate,
-        at_minute: minute,
-        repeat: Repeat::Once,
-        last_day: None,
-        done: false,
-    }];
-    ask(
-        &c,
-        Request::SaveSettings {
-            settings: s,
-            base_revision: None,
-        },
-    )
-    .unwrap();
-    h.fake.with(|s| s.idle_secs = Some(1));
-    let IdleView::Countdown { action, cause, .. } = h.tick(1_000) else {
+    let IdleView::Countdown { action, cause, .. } = h.at_its_time(IdleAction::Sleep, Repeat::Once) else {
         panic!("no countdown")
     };
-    assert_eq!((action, cause), (IdleAction::Hibernate, Cause::Timed));
+    assert_eq!((action, cause), (IdleAction::Sleep, Cause::Timed));
+    assert_eq!(h.ended(), Some(TimedEnd::Began));
     assert!(h.actions.requests().is_empty());
+    let view = h.pass(10);
     assert!(
-        matches!(h.tick(10_000), IdleView::Countdown { .. }),
+        matches!(view, IdleView::Countdown { .. }),
         "using the computer does not cancel a timed action"
     );
     assert!(
-        matches!(h.tick(61_000), IdleView::Acting { .. }),
+        matches!(h.pass(55), IdleView::Acting { .. }),
         "the countdown is the idle rule's 60 s"
     );
-    assert_eq!(h.actions.requests(), [IdleAction::Hibernate]);
-    let Reply::Settings(after) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
+    assert_eq!(h.actions.requests(), [IdleAction::Sleep]);
+    assert_eq!(h.ended(), Some(TimedEnd::Asked));
+    let after = h.settings();
     assert!(after.power.timed.entries[0].done, "a once entry does not run again");
     // A window's older copy of the settings does not bring it back.
-    let mut stale = (*after).clone();
-    stale.power.timed.entries[0].done = false;
-    stale.power.timed.entries[0].last_day = None;
-    ask(
-        &c,
-        Request::SaveSettings {
-            settings: Box::new(stale),
-            base_revision: None,
-        },
-    )
+    h.save(|timed| {
+        timed.entries[0].done = false;
+        timed.entries[0].next_at = Some(dyno_agent::agent::now());
+    })
     .unwrap();
-    let Reply::Settings(kept) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    assert!(kept.power.timed.entries[0].done);
+    assert_eq!(h.settings().power.timed, after.power.timed);
+}
+
+#[test]
+fn a_time_that_is_over_today_is_not_due() {
+    let h = Harness::start();
+    let now = dyno_agent::agent::now();
+    let zone = dyno_core::time::FixedZone(0);
+    let minute = dyno_core::time::local_minute(now, &zone);
+    h.save(|timed| {
+        timed.enabled = true;
+        timed.entries = vec![TimedAction::new(1, IdleAction::ShutDown, minute, Repeat::Once)];
+    })
+    .unwrap();
+    h.tick(1_000);
+    let next = h.timed().entries[0].next_at.unwrap();
+    assert!(next.since(now) > 23 * dyno_core::time::HOUR, "{next:?}");
+    assert_eq!(h.ended(), None);
+}
+
+/// Open work can be lost by a shutdown, so it needs a warning that somebody could see. Sleep keeps the work.
+#[test]
+fn a_shutdown_needs_somebody_who_can_see_the_warning() {
+    let h = Harness::start();
+    assert!(matches!(
+        h.at_its_time(IdleAction::ShutDown, Repeat::Daily),
+        IdleView::Countdown { .. }
+    ));
+    h.sees_it();
+    h.pass(65);
+    assert_eq!(h.actions.requests(), [IdleAction::ShutDown]);
+
+    let h = Harness::start();
+    h.at_its_time(IdleAction::ShutDown, Repeat::Daily);
+    h.pass(65);
+    assert!(h.actions.requests().is_empty());
+    assert_eq!(h.ended(), Some(TimedEnd::NotSeen));
+    let entry = &h.timed().entries[0];
+    assert!(
+        entry.next_at.unwrap() > entry.last_run.as_ref().unwrap().at,
+        "it waits for its next time"
+    );
+    let rows = h.activity();
+    assert!(
+        rows.iter()
+            .any(|r| r.title == "Shut down at 12:00 was not carried out" && r.detail.contains("Nobody could see")),
+        "{rows:?}"
+    );
+
+    let h = Harness::start();
+    h.idle_on(|rule| rule.action = IdleAction::ShutDown);
+    h.fake.with(|s| s.idle_secs = Some(120));
+    assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
+    assert!(matches!(h.pass(40), IdleView::Stopped { ref why } if why.contains("Nobody could see")));
+    assert!(h.actions.requests().is_empty());
+    assert!(h.activity().iter().any(|r| r.title == "The idle rule did not shut down"));
+}
+
+/// What ends a countdown that somebody sees, before the system is asked.
+#[test]
+fn a_countdown_ends_with_a_sleep_another_clock_and_a_change_of_its_entry() {
+    type Happens = fn(&Harness);
+    let ends: [(&str, Happens); 6] = [
+        ("the computer goes to sleep", |h| h.system_says(PowerEvent::Sleeping)),
+        ("the computer woke", |h| h.system_says(PowerEvent::Woke)),
+        ("the clock is ahead", |h| h.shared().power.set_clock(3_600_000)),
+        ("the clock is back", |h| h.shared().power.set_clock(-3_600_000)),
+        ("switched off", |h| h.save(|timed| timed.enabled = false).unwrap()),
+        ("removed", |h| h.save(|timed| timed.entries.clear()).unwrap()),
+    ];
+    for (what, happens) in ends {
+        for snoozed in [false, true] {
+            let h = Harness::start();
+            h.at_its_time(IdleAction::ShutDown, Repeat::Daily);
+            h.sees_it();
+            if snoozed {
+                ask(&h.client(), Request::PowerIdleSnooze { minutes: 5 }).unwrap();
+                assert!(h.timed().snoozed.is_some(), "{what}");
+            }
+            happens(&h);
+            let view = h.tick(1_000);
+            assert!(!matches!(view, IdleView::Countdown { .. }), "{what}, snoozed {snoozed}: {view:?}");
+            assert_eq!(h.timed().snoozed, None, "{what}");
+            if what != "removed" {
+                assert_eq!(h.ended(), Some(TimedEnd::Missed), "{what}, snoozed {snoozed}");
+            }
+            h.pass(400);
+            assert!(h.actions.requests().is_empty(), "{what}, snoozed {snoozed}");
+        }
+    }
+}
+
+/// The agent starts after the planned time: eleven minutes late it is missed, five minutes late the warning still comes.
+#[test]
+fn an_agent_that_starts_too_late_does_not_make_up_for_a_planned_time() {
+    for (late_minutes, missed) in [(11, true), (5, false)] {
+        let h = Harness::start_with(|dirs| {
+            let planned = dyno_agent::agent::now().minus(late_minutes * dyno_core::time::MINUTE);
+            let minute = dyno_core::time::local_minute(planned, &dyno_core::time::FixedZone(0));
+            let mut settings = Settings::default();
+            settings.power.timed.enabled = true;
+            settings.power.timed.entries = vec![TimedAction {
+                next_at: Some(Timestamp(planned.millis().div_euclid(60_000) * 60_000)),
+                ..TimedAction::new(7, IdleAction::Sleep, minute, Repeat::Daily)
+            }];
+            dyno_agent::files::save(&dirs.settings(), &settings).unwrap();
+        });
+        let view = h.tick(0);
+        assert_eq!(
+            !matches!(view, IdleView::Countdown { .. }),
+            missed,
+            "{late_minutes} minutes: {view:?}"
+        );
+        let expected = if missed { TimedEnd::Missed } else { TimedEnd::Began };
+        assert_eq!(h.ended(), Some(expected), "{late_minutes} minutes");
+        assert!(h.timed().entries[0].next_at.unwrap() > dyno_agent::agent::now());
+    }
 }
 
 /// The disk refuses the note that the entry runs. A shutdown that is not noted would come again after every restart.
 #[test]
 fn a_timed_action_that_cannot_be_noted_does_not_start_and_says_why() {
     let h = Harness::start();
-    h.wait_sampled();
-    let c = h.client();
-    let settings = || match ask(&c, Request::Settings).unwrap() {
-        Reply::Settings(s) => *s,
-        other => panic!("{other:?}"),
-    };
-    // A folder with something in it stands where the file belongs. No system writes a file over that.
     let file = h.dirs.settings();
-    std::fs::remove_file(&file).ok();
+    h.save(|timed| timed.entries = vec![TimedAction::new(7, IdleAction::ShutDown, 12 * 60, Repeat::Once)])
+        .unwrap();
+    // A folder with something in it stands where the file belongs. No system writes a file over that.
+    std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     std::fs::write(file.join("in the way"), "").unwrap();
-    {
-        let shared = h.shared();
-        let mut core = dyno_agent::agent::lock(&shared.core);
-        core.settings.power.timed.enabled = true;
-        core.settings.power.timed.entries = vec![TimedAction {
-            id: 7,
-            action: IdleAction::ShutDown,
-            at_minute: 0,
-            repeat: Repeat::Once,
-            last_day: None,
-            done: false,
-        }];
-    }
     let shared = h.shared();
+    dyno_agent::agent::lock(&shared.core).settings.power.timed.enabled = true;
     shared.power.configure_idle(&shared);
     h.fake.with(|s| s.idle_secs = Some(1));
+    let next = h.timed().entries[0].next_at.unwrap();
+    h.tick(next.since(dyno_agent::agent::now()));
     for _ in 0..3 {
-        let IdleView::Stopped { why } = h.tick(100_000) else {
-            panic!("it says why")
-        };
-        assert!(
-            why.starts_with("Dyno did not shut down at the planned time. Dyno could not save the change"),
-            "{why}"
-        );
+        h.tick(100_000);
+        let waiting = h.timed().waiting.expect("it says why");
+        assert!(waiting.why.starts_with("Dyno could not save the change"), "{waiting:?}");
+        assert_eq!(waiting.until, next.plus(dyno_core::power::planned::GRACE_MS));
     }
-    assert!(h.actions.requests().is_empty());
-    assert!(!settings().power.timed.entries[0].done, "it is still due");
+    assert!(!h.settings().power.timed.entries[0].done, "it is still due");
     // The disk works again: the next look starts the countdown, once.
     std::fs::remove_dir_all(&file).unwrap();
     assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
+    assert_eq!(h.timed().waiting, None);
     assert!(std::fs::read_to_string(&file).unwrap().contains("\"done\": true"));
+    assert!(h.actions.requests().is_empty());
 }
 
 #[test]
 fn snoozing_a_timed_countdown_delays_the_action_and_a_once_entry_still_runs() {
     let h = Harness::start();
-    h.wait_sampled();
-    let c = h.client();
-    let Reply::Settings(mut s) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    let minute = dyno_core::time::local_minute(dyno_agent::agent::now(), &dyno_core::time::FixedZone(0));
-    s.power.timed.enabled = true;
-    s.power.timed.entries = vec![TimedAction {
-        id: 7,
-        action: IdleAction::Hibernate,
-        at_minute: minute,
-        repeat: Repeat::Once,
-        last_day: None,
-        done: false,
-    }];
-    ask(
-        &c,
-        Request::SaveSettings {
-            settings: s,
-            base_revision: None,
-        },
-    )
-    .unwrap();
-    h.fake.with(|s| s.idle_secs = Some(1));
-    assert!(matches!(h.tick(1_000), IdleView::Countdown { cause: Cause::Timed, .. }));
-    let v = power(ask(&c, Request::PowerIdleSnooze { minutes: 30 }).unwrap());
+    h.at_its_time(IdleAction::Sleep, Repeat::Once);
+    let v = power(ask(&h.client(), Request::PowerIdleSnooze { minutes: 5 }).unwrap());
     assert!(!matches!(v.idle, IdleView::Countdown { .. }), "snooze hides the countdown");
-    h.tick(10 * 60_000);
+    assert_eq!(v.timed.snoozed.map(|s| s.action), Some(IdleAction::Sleep));
+    h.pass(290);
     assert!(h.actions.requests().is_empty(), "snoozed: nothing is asked");
-    // The snooze is over: the countdown shows again, and only after it does the action run.
-    let back = h.tick(21 * 60_000);
-    assert!(
-        matches!(
-            back,
-            IdleView::Countdown {
-                action: IdleAction::Hibernate,
-                cause: Cause::Timed,
-                ..
-            }
-        ),
-        "a snoozed timed action comes back after the snooze, got {back:?}"
-    );
+    let back = h.pass(15);
+    let again = matches!(back, IdleView::Countdown { cause: Cause::Timed, .. });
+    assert!(again, "a snoozed timed action comes back after the snooze, got {back:?}");
     assert!(h.actions.requests().is_empty());
-    assert!(matches!(h.tick(61_000), IdleView::Acting { .. }));
-    assert_eq!(h.actions.requests(), [IdleAction::Hibernate]);
-    let Reply::Settings(after) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    assert!(after.power.timed.entries[0].done);
+    assert!(matches!(h.pass(65), IdleView::Acting { .. }));
+    assert_eq!(h.actions.requests(), [IdleAction::Sleep]);
+    assert!(h.settings().power.timed.entries[0].done);
 }
 
 #[test]
 fn cancelling_a_snoozed_timed_action_ends_it_for_today() {
     let h = Harness::start();
-    h.wait_sampled();
     let c = h.client();
-    let Reply::Settings(mut s) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    let minute = dyno_core::time::local_minute(dyno_agent::agent::now(), &dyno_core::time::FixedZone(0));
-    s.power.timed.enabled = true;
-    s.power.timed.entries = vec![TimedAction {
-        id: 7,
-        action: IdleAction::Hibernate,
-        at_minute: minute,
-        repeat: Repeat::Daily,
-        last_day: None,
-        done: false,
-    }];
-    ask(
-        &c,
-        Request::SaveSettings {
-            settings: s,
-            base_revision: None,
-        },
-    )
-    .unwrap();
-    h.fake.with(|s| s.idle_secs = Some(1));
-    assert!(matches!(h.tick(1_000), IdleView::Countdown { .. }));
+    h.at_its_time(IdleAction::Sleep, Repeat::Daily);
     ask(&c, Request::PowerIdleSnooze { minutes: 5 }).unwrap();
     ask(&c, Request::PowerIdleCancel).unwrap();
-    assert!(!matches!(h.tick(10 * 60_000), IdleView::Countdown { .. }), "cancelled for today");
+    assert_eq!(h.ended(), Some(TimedEnd::Cancelled));
+    assert!(!matches!(h.pass(600), IdleView::Countdown { .. }), "cancelled for today");
     assert!(h.actions.requests().is_empty());
 }
 
 #[test]
 fn invalid_timed_settings_are_refused_with_what_to_fix() {
     let h = Harness::start();
-    let c = h.client();
-    let Reply::Settings(mut s) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    s.power.timed.entries = vec![TimedAction {
-        id: 1,
-        action: IdleAction::Sleep,
-        at_minute: 1440,
-        repeat: Repeat::Daily,
-        last_day: None,
-        done: false,
-    }];
-    let e = ask(
-        &c,
-        Request::SaveSettings {
-            settings: s,
-            base_revision: None,
-        },
-    )
-    .unwrap_err();
+    let e = h
+        .save(|timed| timed.entries = vec![TimedAction::new(1, IdleAction::Sleep, 1440, Repeat::Daily)])
+        .unwrap_err();
     assert!(e.contains("00:00"), "{e}");
 }
 
@@ -856,35 +924,22 @@ fn invalid_timed_settings_are_refused_with_what_to_fix() {
 fn the_idle_view_never_reports_a_rule_that_is_switched_off_even_while_timed_actions_are_on() {
     let h = Harness::start();
     h.wait_sampled();
-    let c = h.client();
-    let Reply::Settings(mut s) = ask(&c, Request::Settings).unwrap() else {
-        panic!()
-    };
-    // A timed action that is already done keeps the timed rules on without ever firing; the idle rule stays off.
-    let minute = (dyno_core::time::local_minute(dyno_agent::agent::now(), &dyno_core::time::FixedZone(0)) + 720) % 1440;
-    s.power.idle.enabled = false;
-    s.power.timed.enabled = true;
-    s.power.timed.entries = vec![TimedAction {
-        id: 1,
-        action: IdleAction::Sleep,
-        at_minute: minute,
-        repeat: Repeat::Weekdays(0b111_1111),
-        last_day: None,
-        done: true,
-    }];
-    ask(
-        &c,
-        Request::SaveSettings {
-            settings: s,
-            base_revision: None,
-        },
-    )
+    h.save(|timed| {
+        timed.enabled = true;
+        timed.entries = vec![TimedAction::new(1, IdleAction::Sleep, 12 * 60, Repeat::Daily)];
+    })
     .unwrap();
+    // Half a day before its time, so that it doesn't come during the test.
+    let next = h.timed().entries[0].next_at.unwrap();
+    h.shared()
+        .power
+        .skew_clock(next.since(dyno_agent::agent::now()) - 12 * dyno_core::time::HOUR);
     h.fake.with(|s| s.idle_secs = Some(100_000));
     h.signals.set(|r| r.audio = dyno_core::metrics::Reading::Available(true));
     for ms in [1_000, 120_000] {
         assert_eq!(h.tick(ms), IdleView::Disabled, "the idle rule is off, so the card says so");
     }
     assert!(h.actions.requests().is_empty());
-    assert_eq!(power(ask(&c, Request::PowerState).unwrap()).idle, IdleView::Disabled);
+    let view = power(ask(&h.client(), Request::PowerState).unwrap());
+    assert_eq!(view.idle, IdleView::Disabled);
 }

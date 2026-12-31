@@ -369,18 +369,12 @@ fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
 /// The agent refuses the settings.
 #[gpui::test]
 fn a_save_that_did_not_work_says_why(cx: &mut TestAppContext) {
-    use dyno_core::power::idle::{IdleAction, Repeat, TimedAction};
+    use dyno_core::power::idle::IdleAction;
+    use dyno_core::power::timed::{Repeat, TimedAction};
     let (stage, main) = extras(cx);
     main.click("tab-maintenance");
     stage.until("the windows are read", || main.shows("only-in-windows"));
-    let no_such_time = TimedAction {
-        id: 1,
-        action: IdleAction::Sleep,
-        at_minute: 1500,
-        repeat: Repeat::Daily,
-        last_day: None,
-        done: false,
-    };
+    let no_such_time = TimedAction::new(1, IdleAction::Sleep, 1500, Repeat::Daily);
     let shared = stage.agent.shared();
     shared.core.lock().unwrap().settings.power.timed.entries.push(no_such_time);
     main.click("only-in-windows").click("save-windows");

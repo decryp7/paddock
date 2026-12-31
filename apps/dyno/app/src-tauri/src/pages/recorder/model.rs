@@ -1,7 +1,7 @@
 //! What a capture says: its lines, its busiest second and the readings of one moment.
 
 use crate::pages::words::{count, memory, percent, rate, NOTHING};
-use dyno_core::recorder::{RecorderSample, RecorderSnapshotInfo, RESOLUTION_MS};
+use dyno_core::recorder::{usual_distance_ms, RecorderSample, RecorderSnapshotInfo};
 use dyno_core::time::Timestamp;
 use gpui::chart::{Line, Reading, Style};
 use gpui::number::{Region, Thousand};
@@ -28,15 +28,9 @@ pub(super) const CHARTS: [(Of, &str); 5] = [
 /// So many missing readings are a gap. The recorder slows down on battery and under load, so their usual distance counts.
 const MISSING: i64 = 3;
 
-fn usual_distance(samples: &[RecorderSample]) -> i64 {
-    let mut apart: Vec<i64> = samples.windows(2).map(|two| two[1].at.since(two[0].at)).collect();
-    apart.sort_unstable();
-    apart.get(apart.len() / 2).copied().unwrap_or(0).max(RESOLUTION_MS)
-}
-
 /// The lines of a chart. Two in one chart are told apart by their dashes, too.
 pub(super) fn lines(of: Of, samples: &[RecorderSample]) -> Vec<Line> {
-    let gap = usual_distance(samples) * MISSING;
+    let gap = usual_distance_ms(samples) * MISSING;
     let line = |name: &str, value: &dyn Fn(&RecorderSample) -> Option<f64>| {
         let readings = samples.iter().map(|s| Reading::new(s.at.millis(), value(s)));
         Line::new(name.to_owned(), readings.collect()).gap_after(gap)

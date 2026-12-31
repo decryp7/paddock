@@ -364,6 +364,8 @@ and `dyno wake-schedule`.
   while a program runs, or while the computer is busy (up to 7 days with `dyno awake on --for`). The hold ends if Dyno restarts.
 - **Idle and timed actions:** sleep, hibernate (Windows and Linux) or shut down after the computer has been truly idle for a
   while, or at a time of day, by the OS's normal path and never forced. Off by default; a countdown with Cancel comes first.
+  Shutting down (and hibernating on Linux) needs Dyno to be running, because somebody has to be able to see the countdown; turn on "Start at login"
+  for that. An action whose time passed while the computer slept or was off is not made up for: Dyno waits for its next time and says so.
 - **Scheduled wakes:** wake this computer at a time you choose, keep it awake for a while, wake chosen computers and run one
   fixed task. Off until you turn it on in Settings; on macOS and Linux the administrator helper sets the wake.
 - **Wake-on-LAN:** save other computers and wake them, or test whether one wakes; a check of this computer says whether it can

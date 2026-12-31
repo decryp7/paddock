@@ -835,12 +835,11 @@ fn try_again_on_the_owners_asks_the_helper_for_the_map_now() {
     assert_eq!(asked(), before + 1, "Try again reads the helper's map at once");
 }
 
-/// A due scheduled wake arms the OS wake for its next time first (a helper call the stop does not wait for), and only then runs its
-/// actions and saves, both together: a stop at that point starts no keep-awake and no job, and leaves the schedule as it was, so
-/// the next start still sees it due (or missed) and arms it again. Before, the actions ran and the next time was saved before the
-/// OS wake was armed, so a stop there left a keep-awake started after the stop and a saved wake the OS did not have.
+/// A due scheduled wake is saved with its next time, acts, and sets the OS wake for the next time last (a helper call that the stop does
+/// not wait for). A stop there loses nothing: what is saved is what happened, it is not due again at the next start, and the call that
+/// runs still sets the OS wake; the next start sets every one from what is saved.
 #[test]
-fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule_due() {
+fn a_stop_while_the_next_wake_is_being_set_does_not_wait_and_what_happened_is_saved() {
     use dyno_core::power::awake::AwakeView;
     use dyno_core::power::schedule::{DynoJob, Repeat, WakeSchedule};
     struct OpenOnDrop(std::sync::Arc<helper_rig::Gate>);
@@ -896,14 +895,15 @@ fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule
         let all = shared.core.lock().unwrap().store.wake_schedules().unwrap();
         all.into_iter().find(|s| s.id == id).unwrap()
     };
+    assert!(matches!(shared.power.view().awake, AwakeView::Holding { .. }), "it has acted");
+    let before = saved(&shared);
+    assert!(before.next_at > Some(due), "not due again: {:?}", before.next_at);
     assert!(
-        matches!(shared.power.view().awake, AwakeView::Off),
-        "the actions ran before the OS wake was armed"
-    );
-    assert_eq!(
-        saved(&shared).next_at,
-        Some(due),
-        "the next time was saved before the OS wake was armed"
+        before
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run.summary.contains("staying awake 5 min")),
+        "{before:?}"
     );
     let running = rig.running.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -918,15 +918,7 @@ fn a_stop_while_a_due_wake_is_being_armed_starts_nothing_and_leaves_the_schedule
     paddock_testkit::wait_until("the wake thread left behind to end", || std::sync::Arc::strong_count(&shared) == 1);
     assert!(
         matches!(shared.power.view().awake, AwakeView::Off),
-        "a keep-awake started after the stop"
+        "the stop ends what keeps the computer awake"
     );
-    let jobs = shared.jobs.statuses();
-    // (The match index the agent builds at every start is a job of its own, not the schedule's.)
-    assert!(
-        !jobs.iter().any(|j| j.kind == "software-inventory"),
-        "the schedule's job started after the stop: {jobs:?}"
-    );
-    let after = saved(&shared);
-    assert_eq!(after.next_at, Some(due), "the schedule moved on without its actions");
-    assert_eq!(after.last_run, None);
+    assert_eq!(saved(&shared), before);
 }

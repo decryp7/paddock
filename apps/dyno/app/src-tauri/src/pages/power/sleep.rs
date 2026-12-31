@@ -2,14 +2,16 @@
 
 use super::awake_model::capital;
 use super::sleep_model::{
-    add, cannot, name, put, remove, repeats, state, timed_name, typed, warning, Can, RuleField, ACTIONS, REPEATS, TYPED,
+    add, cannot, comes, name, needs_a_window, put, remove, repeats, state, timed_state, typed, warning, went, Can, RuleField, State,
+    ACTIONS, REPEATS, TYPED,
 };
 use super::{last_sent, switch, ticks, Does, Newer, Told};
 use crate::data;
 use crate::pages::clock::{clock, minute};
 use crate::pages::parts::{card, column, note, row, said, text, title, Tone};
 use crate::pages::saved::{self, Draft};
-use dyno_core::power::idle::{IdleAction, IdleSettings, TimedAction, TimedSettings, MAX_TIMED};
+use dyno_core::power::idle::{IdleAction, IdleSettings};
+use dyno_core::power::timed::{TimedAction, TimedSettings, TimedView, MAX_TIMED};
 use dyno_core::power::{Capability, PowerCaps, PowerView};
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::refused::Refused;
@@ -113,7 +115,7 @@ impl Sleep {
     }
 
     /// The rule as it stands in the form, or everything that is wrong with it.
-    fn rule(&self, cx: &App) -> Result<IdleSettings, Vec<Refused<RuleField>>> {
+    pub(super) fn rule(&self, cx: &App) -> Result<IdleSettings, Vec<Refused<RuleField>>> {
         let mut rule = self.draft.clone();
         let mut wrong = Vec::new();
         for field in TYPED {
@@ -202,32 +204,43 @@ impl Sleep {
         }
     }
 
-    fn state(&self, view: &PowerView, rule: &IdleSettings, cx: &Context<Self>) -> Div {
+    /// How it stands, with what the person can do about it.
+    fn state(&self, id: &'static str, state: State, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
-        let state = state(&view.idle, rule, data::standing(cx).time(), &TimeZone::system(), Region::get(cx));
         let ask = |id: &'static str, kind, words: String, request: Request| {
             Button::new(id, kind, words)
                 .off(self.does.now)
                 .on_click(cx.listener(move |tab, _, _, cx| tab.asks(request.clone(), cx)))
         };
         let cancel = |kind, words: String| ask("cancel-idle", kind, words, Request::PowerIdleCancel);
+        let cancels = |action: IdleAction| format!("Cancel {}", action.verb());
         let buttons = match state.can {
             Can::Nothing => vec![],
             Can::CancelOrSnooze(action) => {
                 let (words, minutes) = (format!("Snooze {SNOOZE_MINUTES} minutes"), SNOOZE_MINUTES);
                 vec![
-                    cancel(Kind::Main, format!("Cancel {}", action.verb())),
+                    cancel(Kind::Main, cancels(action)),
                     ask("snooze", Kind::Ordinary, words, Request::PowerIdleSnooze { minutes }),
                 ]
             }
+            Can::CancelSnoozed(action) => vec![ask("cancel-snoozed", Kind::Ordinary, cancels(action), Request::PowerIdleCancel)],
             Can::Skip => vec![cancel(Kind::Ordinary, "Not this time".into())],
             Can::StopWaiting => vec![cancel(Kind::Ordinary, "Stop waiting".into())],
         };
         card(cx)
-            .child(note("idle-state", state.tone, state.headline, cx))
+            .child(note(id, state.tone, state.headline, cx))
             .children(state.blockers.into_iter().map(|b| said(t.text.body, b)))
             .child(said(t.text.body, state.about).text_color(t.colors.text_muted))
             .children((!buttons.is_empty()).then(|| row(t.space.s2).children(buttons)))
+    }
+
+    /// The rule and, when there is something to say, the timed actions.
+    fn states(&self, view: &PowerView, rule: &IdleSettings, cx: &Context<Self>) -> Div {
+        let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
+        let timed = timed_state(&view.timed, now, &zone, region);
+        column(Theme::get(cx).space.s3)
+            .child(self.state("idle-state", state(&view.idle, rule, now, &zone, region), cx))
+            .children(timed.map(|timed| self.state("timed-state", timed, cx)))
             .children(self.does.problem.clone().map(|why| note("problem", Tone::Danger, why, cx)))
     }
 
@@ -283,6 +296,7 @@ impl Sleep {
             .child(turn("act-when-idle", "Act when idle", "", self.draft.enabled, |r| &mut r.enabled))
             .child(self.actions("idle-action", self.draft.action, caps, |tab, action| tab.draft.action = action, cx))
             .child(said(t.text.label, warning(self.draft.action)).text_color(t.colors.text_muted))
+            .children(needs_a_window(self.draft.action).map(|words| said(t.text.label, words)))
             .child(
                 fields()
                     .child(line(after, "idle-after", "After", "min", "Without keyboard and mouse."))
@@ -343,26 +357,41 @@ impl Sleep {
 
     fn timed_line(&self, entry: &TimedAction, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
+        let (now, zone, region) = (data::standing(cx).time(), TimeZone::system(), Region::get(cx));
         let words = |words: String, wide: f32| said(t.text.body, words).w(px(wide)).flex_none();
         let seen = entry.clone();
         let remove = Button::new(
             ("remove-timed", entry.id as usize),
             Kind::Quiet,
-            format!("Remove {}", timed_name(entry)),
+            format!("Remove {}", entry.title()),
         )
         .off(self.changes.now)
         .on_click(cx.listener(move |tab, _, _, cx| {
             let seen = seen.clone();
             tab.changes(move |timed| remove(timed, &seen), cx);
         }));
-        row(t.space.s3)
+        let line = row(t.space.s3)
             .child(words(clock(entry.at_minute), 60.0))
             .child(words(name(entry.action).into(), 100.0))
-            .child(said(t.text.body, repeats(entry)).flex_1().min_w(px(0.0)))
-            .child(remove)
+            .child(words(repeats(entry), 160.0))
+            .child(
+                said(t.text.body, comes(entry, now, &zone, region).unwrap_or_default())
+                    .flex_1()
+                    .min_w(px(0.0)),
+            )
+            .child(remove);
+        let last = went(entry, now, &zone, region).map(|(tone, words)| {
+            let color = if tone == Tone::Warning {
+                t.colors.text
+            } else {
+                t.colors.text_muted
+            };
+            said(t.text.label, words).text_color(color)
+        });
+        column(px(0.0)).child(line).children(last)
     }
 
-    fn timed(&self, timed: &TimedSettings, caps: &PowerCaps, cx: &Context<Self>) -> Div {
+    fn timed(&self, enabled: bool, timed: &TimedView, caps: &PowerCaps, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let typed = self.at.read(cx).value();
         let at = minute(&typed);
@@ -396,12 +425,13 @@ impl Sleep {
                 "run-timed",
                 "Run timed actions",
                 "The same warning comes first. Nothing here wakes the computer again.",
-                (timed.enabled, self.changes.now),
+                (enabled, self.changes.now),
                 run,
                 cx,
             ))
             .child(lines)
             .child(self.actions("timed-action", self.action, caps, |tab, action| tab.action = action, cx))
+            .children(needs_a_window(self.action).map(|words| said(t.text.label, words)))
             .child(
                 row(t.space.s3)
                     .items_start()
@@ -430,9 +460,9 @@ impl Sleep {
         };
         let inside = column(t.space.s3)
             .max_w(px(760.0))
-            .child(self.state(view, &settings.power.idle, cx))
+            .child(self.states(view, &settings.power.idle, cx))
             .child(self.idle(&view.caps, cx))
-            .child(self.timed(&settings.power.timed, &view.caps, cx))
+            .child(self.timed(settings.power.timed.enabled, &view.timed, &view.caps, cx))
             .child(said(t.text.label, foot).text_color(t.colors.text_muted));
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }

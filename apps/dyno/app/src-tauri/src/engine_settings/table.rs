@@ -4,6 +4,7 @@
 use dyno_core::ip_lookup::{Template, MAX_TEMPLATE, PRESETS};
 use dyno_core::settings::Settings;
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SectionView, SettingField, SettingsSection};
+use paddock_desktop::settings::words;
 use serde_json::{json, Map, Value};
 
 const AUTO: &str = "auto";
@@ -78,6 +79,15 @@ struct Section {
     rows: &'static [Row],
 }
 
+/// Where the system shows the icons.
+const MENU_BAR: &str = if cfg!(target_os = "macos") {
+    "Menu bar"
+} else if cfg!(windows) {
+    "Taskbar icons"
+} else {
+    "Panel icons"
+};
+
 /// Every section, in the order of the window. One without rows is a part of Dyno's own. Other parts of Dyno open a section by its id.
 const SECTIONS: &[Section] = &[
     Section {
@@ -90,6 +100,18 @@ const SECTIONS: &[Section] = &[
         id: "disk-tool",
         title: "Disk health tool",
         help: "For the wear and the health of your drives.",
+        rows: &[],
+    },
+    Section {
+        id: "menu-bar",
+        title: MENU_BAR,
+        help: "What Dyno shows there all the time.",
+        rows: &[],
+    },
+    Section {
+        id: super::POPUP,
+        title: "Popup",
+        help: "What you see when you click the icon.",
         rows: &[],
     },
     Section {
@@ -677,19 +699,60 @@ pub(super) fn sections(settings: &Settings) -> Result<Vec<SectionView>, String> 
     Ok(SECTIONS.iter().map(section).collect())
 }
 
+fn row_of(section: &str, key: &str) -> Option<&'static Row> {
+    SECTIONS.iter().find(|s| s.id == section)?.rows.iter().find(|row| row.key == key)
+}
+
+/// Whether somebody else changed a value since the person `seen` it, in words for the person. `now` in words comes from `words`. What is as
+/// it was wanted already is no reason to stop.
+pub(super) fn is_another<V: PartialEq + ?Sized>(
+    now: &V,
+    seen: Option<&V>,
+    is_so_already: bool,
+    words: impl FnOnce() -> String,
+) -> Option<String> {
+    (seen != Some(now) && !is_so_already).then(|| format!("Another program changed this to {} meanwhile, so yours was not saved.", words()))
+}
+
+/// Whether somebody else changed one of these settings since the window showed `seen`, in words for the person. One that has the wanted value
+/// already is no reason to stop.
+pub(super) fn changed_elsewhere(now: &Settings, section: &str, seen: &Map<String, Value>, wanted: &Map<String, Value>) -> Option<String> {
+    let now = Stored::of(now).ok()?;
+    wanted.iter().find_map(|(key, value)| {
+        let row = row_of(section, key)?;
+        let holds = now.shown(row);
+        let mut after = Stored(now.0.clone());
+        let is_so_already = after.takes(row, value).is_ok() && after.shown(row) == holds;
+        is_another(&holds, seen.get(key), is_so_already, || words(&kind(row, &now), &holds).to_string())
+    })
+}
+
+/// What is asked before history is kept for a shorter time: a title and a message. What is deleted then can't be brought back.
+pub(super) fn loses(section: &str, seen: &Map<String, Value>, wanted: &Map<String, Value>) -> Option<(String, String)> {
+    wanted.iter().find_map(|(key, value)| {
+        let row = row_of(section, key).filter(|_| key.starts_with("retention."))?;
+        let Whole { unit, .. } = row.shape else { return None };
+        let (before, after) = (seen.get(key)?.as_i64()?, value.as_i64()?);
+        let time = |n: i64| format!("{n} {}", if n == 1 { unit.trim_end_matches('s') } else { unit });
+        (after < before).then(|| {
+            let gone = time(before - after);
+            (
+                format!("{} for {}?", row.title, time(after)),
+                format!("Older ones are deleted for good, up to {gone} of them."),
+            )
+        })
+    })
+}
+
 /// Puts these values of a section into the settings.
 ///
 /// # Errors
 /// A value that the agent would not keep, in words for the person. Then the settings may hold a part of the values.
 pub(super) fn change(settings: &mut Settings, section: &str, values: &Map<String, Value>) -> Result<(), String> {
-    let rows = SECTIONS.iter().find(|s| s.id == section).map_or(&[][..], |s| s.rows);
     let mut stored = Stored::of(settings)?;
     let mut wanted = Vec::new();
     for (key, value) in values {
-        let row = rows
-            .iter()
-            .find(|row| row.key == key)
-            .ok_or_else(|| format!("Dyno has no setting {key}."))?;
+        let row = row_of(section, key).ok_or_else(|| format!("Dyno has no setting {key}."))?;
         stored.takes(row, value)?;
         wanted.push(row);
     }

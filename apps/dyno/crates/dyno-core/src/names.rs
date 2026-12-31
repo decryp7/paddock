@@ -113,7 +113,7 @@ pub struct HelperNames {
 impl HelperNames {
     /// The program's file as a package installs it on Linux.
     pub fn linux_program(&self) -> std::path::PathBuf {
-        std::path::Path::new(LINUX_FOLDER).join(self.program)
+        crate::helper_paths::join_unix(std::path::Path::new(LINUX_FOLDER), self.program)
     }
 }
 

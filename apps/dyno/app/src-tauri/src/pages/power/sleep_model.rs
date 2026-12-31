@@ -1,13 +1,13 @@
 //! What the tab "Sleep and shut down" says, and how the idle rule is read from its fields.
 
 use super::awake_model::{capital, length, minutes_seconds};
-use crate::pages::clock::{clock, days, of_mask};
+use crate::pages::clock::{days, of_mask};
 use crate::pages::parts::Tone;
 use crate::pages::words::{moment, NOTHING};
 use dyno_core::power::idle::{
-    IdleAction, IdleSettings, IdleView, Repeat, TimedAction, TimedSettings, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS,
-    MAX_TIMED, MIN_COUNTDOWN_SECS,
+    loses_open_work, IdleAction, IdleSettings, IdleView, AFTER_SECS, LIMIT_BYTES, MAX_COUNTDOWN_SECS, MAX_PROGRAMS, MIN_COUNTDOWN_SECS,
 };
+use dyno_core::power::timed::{Repeat, TimedAction, TimedEnd, TimedSettings, TimedView, MAX_TIMED};
 use dyno_core::power::{Capability, PowerCaps};
 use dyno_core::refused::Refused;
 use dyno_core::time::Timestamp;
@@ -45,6 +45,13 @@ pub(super) fn warning(action: IdleAction) -> &'static str {
     }
 }
 
+/// What an action needs that can cost open work: somebody who can see its warning.
+pub(super) fn needs_a_window(action: IdleAction) -> Option<&'static str> {
+    loses_open_work(action, std::env::consts::OS).then_some(
+        "Dyno has to be running then, because it does this only when its warning could be seen. \"Start at login\" in the settings sees to that.",
+    )
+}
+
 /// Why this computer can't do an action. `None`: it can.
 pub(super) fn cannot(caps: &PowerCaps, action: IdleAction) -> Option<&str> {
     let can = match action {
@@ -78,6 +85,74 @@ pub(super) enum Can {
     /// Not this time.
     Skip,
     StopWaiting,
+    /// A timed action that is snoozed.
+    CancelSnoozed(IdleAction),
+}
+
+/// What is to be said of the timed actions beside their list: one is snoozed, or can't begin.
+pub(super) fn timed_state(view: &TimedView, now: Timestamp, zone: &TimeZone, region: &Region) -> Option<State> {
+    let state = |tone, headline, about, can| State {
+        tone,
+        headline,
+        about,
+        blockers: Vec::new(),
+        can,
+    };
+    if let Some(snoozed) = &view.snoozed {
+        let headline = format!(
+            "{} is snoozed until {}",
+            name(snoozed.action),
+            moment(snoozed.until, now, zone, region)
+        );
+        let about = "The warning comes back then.";
+        return Some(state(Tone::Info, headline, about, Can::CancelSnoozed(snoozed.action)));
+    }
+    view.waiting.as_ref().map(|waiting| {
+        let headline = format!(
+            "{} has not begun. {} Dyno tries again until {}.",
+            name(waiting.action),
+            waiting.why,
+            moment(waiting.until, now, zone, region)
+        );
+        let about = "Nothing happens to your computer before Dyno has noted that it runs. Otherwise it would come again after a restart.";
+        state(Tone::Warning, headline, about, Can::Nothing)
+    })
+}
+
+/// "today at 23:30", "tomorrow at 06:00".
+fn on_day(at: Timestamp, now: Timestamp, zone: &TimeZone, region: &Region) -> String {
+    // conformance: dropped-error — a time beyond all calendars has no day, and `moment` says so
+    let civil = |t: Timestamp| {
+        jiff::Timestamp::from_millisecond(t.millis())
+            .ok()
+            .map(|t| t.to_zoned(zone.clone()).datetime())
+    };
+    match (civil(at), civil(now)) {
+        (Some(at), Some(now)) if at.date() == now.date() => format!("today at {}", region.time(at.time())),
+        // conformance: dropped-error — the last day of all calendars has no tomorrow
+        (Some(at), Some(now)) if Some(at.date()) == now.date().tomorrow().ok() => format!("tomorrow at {}", region.time(at.time())),
+        _ => moment(at, now, zone, region),
+    }
+}
+
+/// When it comes next. `None`: it waits for no time.
+pub(super) fn comes(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region: &Region) -> Option<String> {
+    entry.next_at.map(|at| format!("Next: {}", on_day(at, now, zone, region)))
+}
+
+/// How it went the last time.
+pub(super) fn went(entry: &TimedAction, now: Timestamp, zone: &TimeZone, region: &Region) -> Option<(Tone, String)> {
+    let run = entry.last_run.as_ref()?;
+    let tone = if run.end.is_news() { Tone::Warning } else { Tone::Info };
+    let what = match run.end {
+        TimedEnd::Began => "the warning began",
+        TimedEnd::Asked => "the system was asked",
+        TimedEnd::Failed => "it did not happen",
+        TimedEnd::Cancelled => "cancelled",
+        TimedEnd::Missed | TimedEnd::NotSeen => "not carried out",
+    };
+    let words = format!("Last time: {}, {what}. {}", moment(run.at, now, zone, region), run.words);
+    Some((tone, words.trim_end().to_owned()))
 }
 
 pub(super) fn state(view: &IdleView, rule: &IdleSettings, now: Timestamp, zone: &TimeZone, region: &Region) -> State {
@@ -265,11 +340,6 @@ pub(super) fn repeats(action: &TimedAction) -> String {
     }
 }
 
-/// "Sleep at 23:30".
-pub(super) fn timed_name(action: &TimedAction) -> String {
-    format!("{} at {}", name(action.action), clock(action.at_minute))
-}
-
 /// One more timed action.
 ///
 /// # Errors
@@ -279,14 +349,7 @@ pub(super) fn add(timed: &mut TimedSettings, action: IdleAction, at_minute: u16,
         return Err(format!("There are {MAX_TIMED} timed actions already. Remove one first."));
     }
     let id = timed.entries.iter().map(|e| e.id).max().unwrap_or(0).saturating_add(1);
-    timed.entries.push(TimedAction {
-        id,
-        action,
-        at_minute,
-        repeat,
-        last_day: None,
-        done: false,
-    });
+    timed.entries.push(TimedAction::new(id, action, at_minute, repeat));
     timed.validate()
 }
 
@@ -295,9 +358,8 @@ pub(super) fn add(timed: &mut TimedSettings, action: IdleAction, at_minute: u16,
 /// # Errors
 /// It isn't there any more.
 pub(super) fn remove(timed: &mut TimedSettings, seen: &TimedAction) -> Result<(), String> {
-    let same = |e: &TimedAction| (e.id, e.action, e.at_minute, e.repeat) == (seen.id, seen.action, seen.at_minute, seen.repeat);
     let many = timed.entries.len();
-    timed.entries.retain(|e| !same(e));
+    timed.entries.retain(|e| !e.is_same(seen));
     if timed.entries.len() == many {
         return Err("That timed action is no longer in the list.".into());
     }
@@ -453,7 +515,7 @@ mod tests {
         assert_eq!(said, ["Once", "Every day", "Mon to Fri", "Sat, Sun"]);
         timed.entries[0].done = true;
         assert_eq!(repeats(&timed.entries[0]), "Once (done)");
-        assert_eq!(timed_name(&timed.entries[1]), "Sleep at 23:30");
+        assert_eq!(timed.entries[1].title(), "Sleep at 23:30");
 
         let seen = timed.entries[1].clone();
         timed.entries[1].at_minute = 5;
@@ -471,6 +533,61 @@ mod tests {
     }
 
     #[test]
+    fn what_becomes_of_a_timed_action_is_said_in_words() {
+        use dyno_core::power::timed::{TimedRun, TimedSnooze, TimedWait};
+        let mut entry = TimedAction::new(1, IdleAction::ShutDown, 360, Repeat::Daily);
+        let next = |entry: &TimedAction| comes(entry, NOW, &TimeZone::UTC, &british()).map(|t| plain(&t));
+        let last = |entry: &TimedAction| went(entry, NOW, &TimeZone::UTC, &british()).map(|(tone, t)| (tone, plain(&t)));
+        assert_eq!((next(&entry), last(&entry)), (None, None));
+        // It is 16:00.
+        for (after, words) in [
+            (7 * HOUR, "Next: today at 23:00"),
+            (14 * HOUR, "Next: tomorrow at 06:00"),
+            (38 * HOUR, "Next: 13 Feb 1970, 06:00"),
+        ] {
+            entry.next_at = Some(NOW.plus(after));
+            assert_eq!(next(&entry).as_deref(), Some(words));
+        }
+        for (end, tone, words) in [
+            (TimedEnd::Began, Tone::Info, "Last time: 15:00, the warning began. Why."),
+            (TimedEnd::Asked, Tone::Info, "Last time: 15:00, the system was asked. Why."),
+            (TimedEnd::Failed, Tone::Warning, "Last time: 15:00, it did not happen. Why."),
+            (TimedEnd::Cancelled, Tone::Info, "Last time: 15:00, cancelled. Why."),
+            (TimedEnd::Missed, Tone::Warning, "Last time: 15:00, not carried out. Why."),
+            (TimedEnd::NotSeen, Tone::Warning, "Last time: 15:00, not carried out. Why."),
+        ] {
+            entry.last_run = Some(TimedRun {
+                at: NOW.minus(HOUR),
+                end,
+                words: "Why.".into(),
+            });
+            assert_eq!(last(&entry), Some((tone, words.to_owned())));
+        }
+
+        let state = |view: &TimedView| timed_state(view, NOW, &TimeZone::UTC, &british()).map(|s| (plain(&s.headline), s.can));
+        assert_eq!(state(&TimedView::default()), None);
+        let snoozed = TimedView {
+            snoozed: Some(TimedSnooze {
+                action: IdleAction::ShutDown,
+                until: NOW.plus(30 * MINUTE),
+            }),
+            ..TimedView::default()
+        };
+        let can = Can::CancelSnoozed(IdleAction::ShutDown);
+        assert_eq!(state(&snoozed), Some(("Shut down is snoozed until 16:30".into(), can)));
+        let waiting = TimedView {
+            waiting: Some(TimedWait {
+                action: IdleAction::ShutDown,
+                why: "The disk is full.".into(),
+                until: NOW.plus(10 * MINUTE),
+            }),
+            ..TimedView::default()
+        };
+        let words = "Shut down has not begun. The disk is full. Dyno tries again until 16:10.";
+        assert_eq!(state(&waiting), Some((words.into(), Can::Nothing)));
+    }
+
+    #[test]
     fn an_action_that_the_system_cannot_do_has_its_reason() {
         let caps = PowerCaps {
             hibernate: Capability::CantTell { reason: "no swap".into() },
@@ -479,5 +596,7 @@ mod tests {
         assert_eq!(ACTIONS.map(|(a, _)| cannot(&caps, a)), [None, Some("no swap"), None]);
         assert_eq!(ACTIONS.map(|(a, _)| name(a)), ["Sleep", "Hibernate", "Shut down"]);
         assert!(warning(IdleAction::ShutDown).contains("unsaved work"));
+        assert!(needs_a_window(IdleAction::ShutDown).is_some_and(|t| t.contains("Start at login")));
+        assert_eq!(needs_a_window(IdleAction::Sleep), None);
     }
 }

@@ -14,6 +14,7 @@ mod pointer;
 mod tile;
 mod words;
 
+pub use inside::moves_first;
 pub use keeper::Keeper;
 
 use crate::state::Instead;
@@ -24,6 +25,7 @@ use gpui::component::IconName;
 use gpui::component::scroll::ScrollableElement;
 use gpui::menu;
 use gpui::prelude::FluentBuilder;
+use gpui::press::steady;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
@@ -136,6 +138,7 @@ struct Part {
     spot: Option<Spot>,
 }
 
+#[derive(Clone)]
 struct Said {
     text: SharedString,
     /// Something was refused or went wrong.
@@ -155,6 +158,8 @@ pub struct Board<T: Tiles> {
     asked: u64,
     /// An edit is on its way.
     busy: bool,
+    /// Somebody else changed the arrangement in that time. The answer to the edit may be older than that, so it is asked for again.
+    missed: bool,
     /// Who waits for what becomes of it.
     tells: Option<oneshot::Sender<Result<(), SharedString>>>,
     editing: bool,
@@ -235,6 +240,7 @@ impl<T: Tiles> Board<T> {
             trouble: None,
             asked: 0,
             busy: false,
+            missed: false,
             tells: None,
             editing: false,
             wide: true,
@@ -283,7 +289,7 @@ impl<T: Tiles> Board<T> {
 
     /// Asks the keeper for the arrangement again: call it when somebody else has changed it.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        // The answer to an edit brings the newest arrangement, or says that it is an old one.
+        self.missed = self.busy;
         if !self.busy {
             let read = self.keeper.clone().read(cx);
             self.ask(read, Self::got, cx);
@@ -333,6 +339,9 @@ impl<T: Tiles> Board<T> {
             let told = board.update(cx, |board, cx| {
                 if board.asked == asked {
                     then(board, answer, cx);
+                    if board.missed && !board.busy {
+                        board.reload(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -729,10 +738,14 @@ impl<T: Tiles> Render for Board<T> {
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let bar = self.bar(cx);
-        let said = self.said.as_ref().filter(|_| !self.editing);
-        let said = said.map(|s| self.line("board-said", s.text.clone(), s.bad, cx).flex_none().pb(space.s3));
+        let said = self.said.clone().filter(|_| !self.editing);
         let notes = self.view.iter().flat_map(|v| &v.notes);
-        let notes = notes.map(|n| self.line("board-note", n.message.clone().into(), true, cx).flex_none().pb(space.s3));
+        let notes: Vec<_> = notes.map(|n| SharedString::from(n.message.clone())).collect();
+        let (said, notes) = steady("board-lines", (said, notes), window, cx);
+        let said = said.map(|s| self.line("board-said", s.text, s.bad, cx).flex_none().pb(space.s3));
+        let notes = notes
+            .into_iter()
+            .map(|n| self.line("board-note", n, true, cx).flex_none().pb(space.s3));
         let notes: Vec<_> = notes.collect();
         let empty = self.view.as_ref().is_some_and(|v| v.layout.placements.is_empty());
         let body = match (&self.view, &self.trouble) {
