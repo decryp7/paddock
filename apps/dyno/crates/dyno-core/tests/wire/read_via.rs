@@ -10,11 +10,34 @@
 use dyno_core::extras::sleep::SleepReport;
 use dyno_core::firewall::{FirewallSource, RuleSource};
 use dyno_core::inventory::{MemoryLayout, SystemInventory};
+use dyno_core::metrics::Reading;
 use dyno_core::network::NetworkSnapshot;
-use dyno_core::process::{Locker, ProcessRef};
+use dyno_core::network_traffic::Traffic;
+use dyno_core::process::{ListOrReason, Locker, ProcessRef};
+use dyno_core::read_at::ReadAt;
 use dyno_core::read_via::{sentence, LiveVia, NextStep, ReadVia, NEEDS_ADMIN};
+use dyno_core::time::Timestamp;
 use serde_json::{json, to_value, Value};
 use std::path::PathBuf;
+
+fn traffic() -> Reading<ReadAt<Traffic>> {
+    let traffic = Traffic {
+        rows: Reading::Available(vec![]),
+        via: ReadVia::Helper,
+        others: None,
+    };
+    Reading::Available(ReadAt::new(traffic, Timestamp(1)))
+}
+
+fn inventory() -> SystemInventory {
+    let memory = MemoryLayout::TotalOnly {
+        total: 1,
+        reason: dyno_core::inventory::Unavailable { reason: "x".into() },
+    };
+    let unread = Reading::unavailable("The processor could not be read.");
+    let no_disks = ListOrReason::Unavailable("The disks could not be read.".into());
+    SystemInventory::new("os".into(), None, unread, Reading::Available(memory), no_disks)
+}
 
 fn needs_helper() -> ReadVia {
     ReadVia::needs_admin("Other accounts' processes are not readable without the helper.")
@@ -112,28 +135,19 @@ fn every_reply_type_that_carries_a_reading_has_a_via_that_defaults_to_local_and_
     let fw = FirewallSource::new(RuleSource::Pf);
     assert_eq!(fw.via, ReadVia::Local);
     let fw = fw.with_via(h.clone());
-    let inv = SystemInventory::new(
-        "os".into(),
-        None,
-        Default::default(),
-        MemoryLayout::TotalOnly {
-            total: 1,
-            reason: dyno_core::inventory::Unavailable { reason: "x".into() },
-        },
-        vec![],
-    );
+    let inv = inventory();
     assert_eq!(inv.memory_via, ReadVia::Local);
     let inv = inv.with_memory_via(h.clone());
     let net = NetworkSnapshot {
-        traffic_via: h.clone(),
+        traffic: traffic(),
         owners_via: needs_helper(),
         ..NetworkSnapshot::default()
     };
     let sleep = SleepReport {
         blockers_via: h.clone(),
-        ..SleepReport::default()
+        ..SleepReport::at(Timestamp(1))
     };
-    let startup = dyno_core::startup::overview(vec![], Default::default(), dyno_core::os::Os::Windows).with_btm_via(h.clone());
+    let startup = dyno_core::startup::overview(vec![], Default::default(), dyno_core::os::Os::Windows).with_btm(h.clone(), None);
     assert_eq!(startup.btm_via, h);
     let live_via = LiveVia {
         processes: h.clone(),
@@ -161,14 +175,13 @@ fn sample() -> Value {
     json!({
         "variants": variants().iter().map(|v| to_value(v).unwrap()).collect::<Vec<_>>(),
         "firewall": to_value(FirewallSource::new(RuleSource::Pf).with_via(ReadVia::Helper)).unwrap(),
-        "network": to_value(NetworkSnapshot { traffic_via: ReadVia::Helper, owners_via: needs_helper(), ..NetworkSnapshot::default() }).unwrap(),
-        "sleep": to_value(SleepReport { blockers_via: ReadVia::Helper, ..SleepReport::default() }).unwrap(),
+        "network": to_value(NetworkSnapshot { traffic: traffic(), owners_via: needs_helper(), ..NetworkSnapshot::default() }).unwrap(),
+        "sleep": to_value(SleepReport { blockers_via: ReadVia::Helper, ..SleepReport::at(Timestamp(1)) }).unwrap(),
         "nextSteps": next_steps().iter().map(|n| to_value(n).unwrap()).collect::<Vec<_>>(),
         "inventory": to_value(
-            SystemInventory::new("os".into(), None, Default::default(), MemoryLayout::TotalOnly { total: 1, reason: dyno_core::inventory::Unavailable { reason: "x".into() } }, vec![])
-                .with_memory_via(needs_helper()),
+            inventory().with_memory_via(needs_helper()),
         ).unwrap(),
-        "startup": to_value(dyno_core::startup::overview(vec![], Default::default(), dyno_core::os::Os::Windows).with_btm_via(ReadVia::Helper)).unwrap(),
+        "startup": to_value(dyno_core::startup::overview(vec![], Default::default(), dyno_core::os::Os::Windows).with_btm(ReadVia::Helper, None)).unwrap(),
         "locker": to_value(Locker::new(ProcessRef { pid: 1, started: None }, "x".into(), None).with_via(ReadVia::Helper)).unwrap(),
         "liveVia": to_value(live_via()).unwrap(),
     })

@@ -104,7 +104,7 @@ pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result
             disk::run(&file, run, &SystemClock::new(), progress)
         }
         BenchKind::Gpu => Err(Outcome::Unavailable(
-            "Graphics tests are run by dyno-bench-gpu, not by this program.".into(),
+            "Graphics tests are run by paddock-dyno-bench-gpu, not by this program.".into(),
         )),
     }
 }

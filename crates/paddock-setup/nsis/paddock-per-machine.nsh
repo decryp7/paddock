@@ -54,8 +54,9 @@
 ;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
 ; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
-; update stop then. An uninstall goes on, except that our own template stops while a file of the app is still there: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
-; nobody is left with an app (and its service) that cannot be removed.
+; update stop then. An uninstall goes on: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
+; nobody is left with an app (and its service) that cannot be removed. Our own template stops in two cases, and says what to do: a file
+; of the app is still there, or the app's helper could be started and did not remove itself. A later uninstall goes on from there.
 ; The mechanism: stop-all ends every session's listed programs itself, by handle (graceful first in the caller's own session;
 ; Restart Manager's shutdown does nothing while another session holds a file, measured in S0). Its exit code 11 is the one
 ; answer to "does a listed program still run"; the include does no listing of its own, because Restart Manager also lists

@@ -9,9 +9,10 @@
 use crate::parse::btm::{BtmItem, BtmKind};
 use crate::parse::launchd::{parse_launch_agent, parse_print_disabled, LaunchAgent};
 use dyno_core::btm::LoginItemsLink;
-use dyno_core::ports::{PlatformError, StartupItems};
+use dyno_core::ports::{Missing, PlatformError, StartupItems, Unread};
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
+use dyno_core::time::Timestamp;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -164,7 +165,7 @@ pub struct LaunchAgents {
     /// The time source of the cache's age (a fake in tests: no test waits).
     clock: Arc<dyn Clock>,
     /// What the last `list` could not read.
-    unavailable: Vec<String>,
+    unavailable: Vec<Unread>,
 }
 
 /// How long a good read of the BTM database is reused.
@@ -173,6 +174,8 @@ const BTM_FRESH: Duration = Duration::from_secs(300);
 struct BtmCache {
     /// The clock's monotonic reading when the answer was read.
     at: Duration,
+    /// The same on the calendar, for the page.
+    read_at: Timestamp,
     result: Result<Vec<BtmItem>, PlatformError>,
 }
 
@@ -285,12 +288,6 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
         } else {
             StartupState::Disabled
         },
-        publisher: None,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 
@@ -314,12 +311,6 @@ fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String,
         } else {
             StartupState::Enabled
         },
-        publisher: None,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 
@@ -327,10 +318,16 @@ impl StartupItems for LaunchAgents {
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError> {
         let started = self.clock.monotonic();
         // Without launchctl's answer, the plist's own Disabled key is all we know.
-        let disabled = match self.launchctl.print_disabled() {
-            Ok(t) => parse_print_disabled(&t),
+        let mut unavailable = Vec::new();
+        let asked = self.launchctl.print_disabled();
+        let disabled = match asked.and_then(|t| parse_print_disabled(&t).map_err(PlatformError::Failed)) {
+            Ok(disabled) => disabled,
             Err(e) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; the plists' own Disabled keys are used");
+                unavailable.push(Unread {
+                    missing: Missing::OnOff,
+                    why: format!("An item that was turned off can show as on here: {e}"),
+                });
                 Vec::new()
             }
         };
@@ -346,7 +343,9 @@ impl StartupItems for LaunchAgents {
             log::info!(Source = what, Files = f.files, Skipped = f.skipped, Listed = out.len() - before; "Startup items: launch agent folder read");
             if let Some(why) = f.unreadable {
                 log::warn!(Source = what, Error = why.as_str(); "Startup items: a launch agent folder could not be read");
-                problems.push(PlatformError::Failed(format!("The {what} folder could not be read: {why}")));
+                let why = format!("The {what} folder could not be read: {why}");
+                unavailable.push(Unread::items(what, why.as_str()));
+                problems.push(PlatformError::Failed(why));
             }
             if f.skipped > 0 {
                 log::warn!(Source = what, Skipped = f.skipped; "Startup items: some plist files were unreadable or not launch agents");
@@ -361,12 +360,12 @@ impl StartupItems for LaunchAgents {
             self.btm_cache = None;
         }
         if !self.btm_cache.as_ref().is_some_and(|c| c.usable(now)) {
+            let read_at = Timestamp(self.clock.wall_ms());
             let result = self.btm.items();
-            self.btm_cache = Some(BtmCache { at: now, result });
+            self.btm_cache = Some(BtmCache { at: now, read_at, result });
         } else {
             log::debug!("Startup items: login items taken from the cached read");
         }
-        let mut unavailable = Vec::new();
         match self.btm_cache.as_ref().map(|c| &c.result) {
             Some(Ok(items)) => {
                 out.extend(items.iter().map(btm_entry));
@@ -374,7 +373,7 @@ impl StartupItems for LaunchAgents {
             }
             Some(Err(e)) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: login items could not be read from the Background Task Management database");
-                unavailable.push(e.to_string());
+                unavailable.push(Unread::items("login items", e.to_string()));
                 problems.push(e.clone());
             }
             None => {}
@@ -405,7 +404,11 @@ impl StartupItems for LaunchAgents {
         self.btm.via()
     }
 
-    fn unavailable(&self) -> Vec<String> {
+    fn btm_at(&self) -> Option<Timestamp> {
+        self.btm_cache.as_ref().map(|kept| kept.read_at)
+    }
+
+    fn unavailable(&self) -> Vec<Unread> {
         self.unavailable.clone()
     }
 }
@@ -414,9 +417,16 @@ impl StartupItems for LaunchAgents {
 mod tests {
     use super::*;
 
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     struct Fake {
         disabled_text: String,
+    }
+    impl Default for Fake {
+        fn default() -> Fake {
+            Fake {
+                disabled_text: "disabled services = {\n}".into(),
+            }
+        }
     }
     impl Launchctl for Fake {
         fn print_disabled(&mut self) -> Result<String, PlatformError> {
@@ -576,12 +586,15 @@ mod tests {
         la.btm = Box::new(CountingBtm(calls.clone(), Ok(DUMP.into())));
         let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
         la.list().unwrap();
+        let first = la.btm_at().expect("they are kept");
         clock.advance(Duration::from_secs(299));
         la.list().unwrap();
         assert_eq!(n(), 1, "still fresh");
+        assert_eq!(la.btm_at(), Some(first), "a kept answer keeps the time it was read");
         clock.advance(Duration::from_secs(2));
         la.list().unwrap();
         assert_eq!(n(), 2, "older than five minutes: read again");
+        assert_eq!(la.btm_at(), Some(Timestamp(first.0 + 301_000)));
     }
 
     #[test]
@@ -600,6 +613,16 @@ mod tests {
         drop(d);
     }
 
+    /// 1170: a folder that can't be read is a hole in the list, and the rest is still there. A file where the folder should be can't be listed, by
+    /// an administrator either.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_said() {
+        let (d, mut la) = setup();
+        la.system_dir = Some(d.path().join("user").join("readme.txt"));
+        assert_eq!(la.list().unwrap().len(), 3, "two agents and a login item");
+        assert_eq!(Unread::parts(&la.unavailable()), ["system launch agents".to_string()].into());
+    }
+
     /// The page must say that login items are missing, not present a partial list as everything.
     #[test]
     fn a_partial_list_says_what_is_not_shown() {
@@ -611,7 +634,8 @@ mod tests {
         ))));
         la.refresh();
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec!["Login items need administrator rights".to_string()]);
+        let why = "Login items need administrator rights";
+        assert_eq!(la.unavailable(), [Unread::items("login items", why)]);
     }
 
     /// The real source runs nothing: `sfltool dumpbtm` asks for an administrator password (measured in a VM).
@@ -722,7 +746,7 @@ mod tests {
             via: via.clone(),
         }));
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec![reason.to_string()]);
+        assert_eq!(la.unavailable(), [Unread::items("login items", reason)]);
         assert!(matches!(la.btm_via(), ReadVia::NeedsHelper { .. }));
         // The person turns the helper on: no refresh is asked for, only the epoch moves.
         *answer.lock().unwrap() = Ok(one_login_item());

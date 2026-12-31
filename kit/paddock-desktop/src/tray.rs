@@ -21,15 +21,19 @@ pub use popover::{Popover, close_popover};
 use crate::windows;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{App, DisplayId, Global, QuitMode, Result};
+use gpui::{App, DisplayId, Global, QuitMode, Result, Task};
 use paddock_window::close::{CloseDecision, OnClose, decide_close};
 use paddock_window::tray::{Click, TrayAction, action_of, left_click, validate};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// An icon that is gone may come back this soon: at login the program is often there before the desktop's panel.
 const COMES_BACK: Duration = Duration::from_secs(10);
+
+/// The first look whether the system took the icons. Each later one waits twice as long, up to [`LOOKS_LAST`].
+const LOOKS_FIRST: Duration = Duration::from_secs(2);
+const LOOKS_LAST: Duration = Duration::from_secs(600);
 
 /// What the person or the system did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +46,8 @@ pub enum Event {
     Menu(String),
     /// The system doesn't show the icon any more.
     Gone,
+    /// The system shows the icon again.
+    Back,
 }
 
 impl Event {
@@ -80,6 +86,8 @@ pub trait Icon {
     fn place(&self, item: Option<&str>) -> Option<Place>;
     /// Whether the system shows the item with this id, as far as is known.
     fn shows(&self, item: &str) -> bool;
+    /// Forgets the icons that the system didn't take, so that the next [`Icon::show`] makes them again. Says whether there were any.
+    fn forget_refused(&self) -> bool;
     /// Takes it away.
     fn remove(&self);
     /// Whether the person can see it, as far as is known. An icon that isn't there after all says so with [`Event::Gone`].
@@ -88,6 +96,7 @@ pub trait Icon {
 
 type Step = Box<dyn Fn(&mut App)>;
 type Act = Box<dyn Fn(&str, &mut App)>;
+type Seen = Box<dyn Fn(bool, &mut App)>;
 
 /// What the program does when somebody uses the icon.
 pub struct Program {
@@ -99,6 +108,9 @@ pub struct Program {
     pub act: Act,
     /// What a click on the icon shows. Without it a click opens the menu on macOS and the main window elsewhere.
     pub popover: Option<Popover>,
+    /// Whether the person can see an icon, as far as is known: once soon after the start, and whenever it changes. An icon that is gone has
+    /// a moment to come back before this says no.
+    pub seen: Seen,
 }
 
 struct Tray {
@@ -108,6 +120,10 @@ struct Tray {
     /// What it shows.
     view: RefCell<TrayView>,
     items: RefCell<Vec<Item>>,
+    /// What the program was told last.
+    told: Cell<Option<bool>>,
+    /// Looks whether the system took the icons.
+    looks: RefCell<Option<Task<()>>>,
 }
 
 impl Global for Tray {}
@@ -126,10 +142,13 @@ pub fn start(view: &TrayView, items: Vec<Item>, program: Program, cx: &mut App, 
         popover: popover::State::default(),
         view: RefCell::new(view.clone()),
         items: RefCell::new(items),
+        told: Cell::default(),
+        looks: RefCell::default(),
     });
     if let Err(e) = set(view, cx) {
         log::warn!("there is no tray icon: {e:#}");
     }
+    look_soon(cx);
     cx.set_quit_mode(QuitMode::Explicit);
     cx.on_window_closed(|cx, _| {
         let popover = windows::get(popover::NAME, cx);
@@ -161,6 +180,51 @@ pub fn set(view: &TrayView, cx: &App) -> Result<()> {
     validate(&view.menu).map_err(|e| anyhow::anyhow!("{e}"))?;
     cx.global::<Tray>().view.replace(view.clone());
     now_shown(cx)
+}
+
+/// Looks from now on whether the system took the icons, and gives it those again that it didn't take. At login the taskbar is often late.
+fn look_soon(cx: &App) {
+    let looks = cx.spawn(async move |cx| {
+        let (mut pause, mut waited) = (LOOKS_FIRST, Duration::ZERO);
+        loop {
+            // clock: matter — how often the system is asked
+            cx.background_executor().timer(pause).await;
+            waited += pause;
+            pause = (pause * 2).min(LOOKS_LAST);
+            cx.update(|cx| {
+                give_again(cx);
+                if is_shown(cx) || waited >= COMES_BACK {
+                    now_known(cx);
+                }
+            });
+        }
+    });
+    cx.global::<Tray>().looks.replace(Some(looks));
+}
+
+fn give_again(cx: &App) {
+    let refused = cx.global::<Tray>().icon.forget_refused();
+    if !refused && is_shown(cx) {
+        return;
+    }
+    match now_shown(cx) {
+        Ok(()) if refused => log::info!("the system didn't take a tray icon; it is made again"),
+        Ok(()) => {}
+        Err(e) => log::warn!("the system doesn't take a tray icon: {e:#}"),
+    }
+}
+
+/// Tells the program whether its icon is seen, when that is news. Nothing else leads back to a program without a window and an icon.
+fn now_known(cx: &mut App) {
+    let shown = is_shown(cx);
+    let tray = cx.global::<Tray>();
+    let program = tray.program.clone();
+    if tray.told.replace(Some(shown)) != Some(shown) {
+        (program.seen)(shown, cx);
+    }
+    if !shown && cx.windows().is_empty() {
+        (program.show)(cx);
+    }
 }
 
 /// Gives the icon what it shows now.
@@ -215,14 +279,10 @@ fn happened(event: &Event, cx: &mut App) {
         Event::Gone => cx
             .spawn(async move |cx| {
                 cx.background_executor().timer(COMES_BACK).await;
-                cx.update(|cx| {
-                    // Nothing else leads back to a program without a window.
-                    if cx.windows().is_empty() && !is_shown(cx) {
-                        (program.show)(cx);
-                    }
-                });
+                cx.update(now_known);
             })
             .detach(),
+        Event::Back => now_known(cx),
     }
 }
 
@@ -239,11 +299,14 @@ pub struct Memory {
     /// The drawn icons that it shows.
     pub items: RefCell<Vec<Item>>,
     /// Where it is.
-    pub place: std::cell::Cell<Option<Place>>,
+    pub place: Cell<Option<Place>>,
     /// Where the items are, by their ids.
     pub places: RefCell<std::collections::HashMap<String, Place>>,
     /// The system has no place for icons.
-    pub refused: std::cell::Cell<bool>,
+    pub refused: Cell<bool>,
+    /// The system drops these items without a word when they are made, by their ids.
+    pub dropped: RefCell<Vec<String>>,
+    lost: RefCell<Vec<String>>,
     events: RefCell<Option<Events>>,
 }
 
@@ -291,7 +354,13 @@ impl Icon for Memory {
     fn show(&self, view: &TrayView, items: &[Item], _: bool) -> Result<()> {
         anyhow::ensure!(!self.refused.get(), "this system shows no icons");
         *self.view.borrow_mut() = Some(view.clone());
-        *self.items.borrow_mut() = items.to_vec();
+        let mut lost = self.lost.borrow_mut();
+        lost.retain(|id| items.iter().any(|i| i.id == *id));
+        let there = |id: &String| self.items.borrow().iter().any(|i| i.id == *id);
+        let new = items.iter().map(|i| &i.id).filter(|id| !there(id) && !lost.contains(id));
+        let refused: Vec<_> = new.filter(|id| self.dropped.borrow().contains(id)).cloned().collect();
+        lost.extend(refused);
+        *self.items.borrow_mut() = items.iter().filter(|i| !lost.contains(&i.id)).cloned().collect();
         Ok(())
     }
 
@@ -304,6 +373,10 @@ impl Icon for Memory {
 
     fn shows(&self, item: &str) -> bool {
         self.items.borrow().iter().any(|i| i.id == item)
+    }
+
+    fn forget_refused(&self) -> bool {
+        !self.lost.take().is_empty()
     }
 
     fn remove(&self) {

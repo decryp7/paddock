@@ -20,27 +20,48 @@ fn a_standard_user_reads_profiles_and_rules() {
         Ok(s) => s,
         Err(e) => panic!("the firewall should be readable as a standard user: {e}"),
     };
+    let Some(listed) = source.rules.value() else {
+        panic!("Windows gives the rules: {:?}", source.rules)
+    };
     println!(
-        "profiles={} rules={} listed={} cold_first_read_ms={}",
+        "profiles={} rules={:?} listed={} cold_first_read_ms={}",
         source.states.len(),
         source.rule_count,
-        source.rules.len(),
+        listed.len(),
         started.elapsed().as_millis()
     );
     assert!(!source.states.is_empty(), "no profiles");
-    assert!(source.rule_count > 0 && !source.rules.is_empty(), "no rules");
-    let raw: Vec<_> = source
-        .rules
+    assert!(source.rule_count.value().is_some_and(|n| *n > 0) && !listed.is_empty(), "no rules");
+    let raw: Vec<_> = listed
         .iter()
-        .flat_map(|r| [Some(r.name.as_str()), r.group.as_deref()])
+        .flat_map(|r| [Some(r.name.as_str()), r.group.value().and_then(Option::as_deref)])
         .flatten()
         .filter(|t| t.starts_with('@'))
         .collect();
     assert!(raw.is_empty(), "names or groups still raw: {raw:?}");
+    // On an ordinary computer Windows answers every question, so "not known" is for a real fault and never everyday noise.
+    let text = format!(
+        "{:?} {:?} {:?} {:?}",
+        source.states, source.switches, source.default_in, source.default_out
+    );
+    assert!(
+        !text.contains("Unavailable") && source.left_out.is_empty(),
+        "{text} {:?}",
+        source.left_out
+    );
+    let refused: Vec<String> = listed
+        .iter()
+        .map(|r| format!("{r:?}"))
+        .filter(|r| r.contains("Unavailable"))
+        .collect();
+    println!("rules_with_something_not_known={}", refused.len());
+    assert!(refused.is_empty(), "{} rules, the first: {}", refused.len(), refused[0]);
 }
 
 /// Proves the lookup, not just the fallback: of the raw strings the real firewall holds, how many `@file.dll,-id` and `@{package}`
-/// strings the OS resolved, and that at least one `@FirewallAPI.dll,-n` did.
+/// strings the OS resolved, and that at least one `@FirewallAPI.dll,-n` did. Every string has an allowance of its own: the five seconds
+/// of one read are the app's limit, and on a stalled machine the package names used them up before the first `@file.dll,-id`
+/// (CI run 14470, job 98050).
 #[test]
 fn the_os_resolves_the_firewalls_own_indirect_names() {
     let (_, rules) = match ComFirewall.read() {
@@ -49,16 +70,22 @@ fn the_os_resolves_the_firewalls_own_indirect_names() {
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let names = IndirectNames::new(Box::new(ShellIndirect), clock);
-    let mut budget = names.budget();
     let (mut dll, mut dll_ok, mut pkg, mut pkg_ok, mut shown) = (0, 0, 0, 0, Vec::new());
+    let (mut lookups, mut timed_out, mut first_error) = (0, 0, None);
     for s in rules
         .rules
         .iter()
-        .flat_map(|r| [Some(r.name.as_str()), r.group.as_deref()])
+        .flat_map(|r| [r.name.value(), r.group.value()])
         .flatten()
+        .map(String::as_str)
         .filter(|s| is_indirect(s))
     {
+        let mut budget = names.budget();
         let out = names.name(s, Field::Name, &mut budget);
+        let stats = budget.stats();
+        lookups += stats.lookups;
+        timed_out += stats.timed_out;
+        first_error = first_error.or(stats.first_error.clone());
         let is_pkg = s.trim().starts_with("@{");
         let resolved = out != fallback(s, Field::Name);
         if is_pkg {
@@ -77,8 +104,7 @@ fn the_os_resolves_the_firewalls_own_indirect_names() {
         }
     }
     println!(
-        "dll_strings={dll} dll_resolved={dll_ok} package_strings={pkg} package_resolved={pkg_ok} stats={:?}",
-        budget.stats()
+        "dll_strings={dll} dll_resolved={dll_ok} package_strings={pkg} package_resolved={pkg_ok} lookups={lookups} timed_out={timed_out} first_error={first_error:?}"
     );
     for (raw, out) in &shown {
         println!("  {raw} => {out}");
