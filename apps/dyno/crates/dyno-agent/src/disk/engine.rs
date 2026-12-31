@@ -87,14 +87,30 @@ impl LiveWorkers {
         }
     }
 
-    /// How long no thread has begun, ended or been told to stop.
+    /// How long nothing has moved: no thread has begun, ended or been told to stop.
     pub fn quiet_for(&self) -> Duration {
         lock(&self.moved).elapsed()
+    }
+
+    /// Tests: nothing has moved for this long.
+    #[cfg(test)]
+    pub fn still_for(&self, time: Duration) {
+        *lock(&self.moved) = Instant::now().checked_sub(time).expect("this computer has been on for longer");
     }
 
     /// Threads were told to stop: from now on they have time to end.
     pub fn stopping(&self) {
         *lock(&self.moved) = Instant::now();
+    }
+
+    /// Takes a first look at a folder on a thread of its own and waits for it at most `limit`; `None` when it did not answer in time. The
+    /// thread counts until it ends. Whoever waits is a person: live work (rule 52).
+    pub fn look<T: Send + 'static>(self: &Arc<Self>, limit: Duration, look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let alive = self.enter();
+        super::volumes::within(limit, dyno_platform::priority::ThreadRole::Live, move || {
+            let _alive = alive;
+            look()
+        })
     }
 
     /// Counts one more live thread until the guard is dropped.
@@ -2049,7 +2065,10 @@ mod tests {
         let w = Walk::start(Arc::new(fs), r, "vol", c, rec.clone()).unwrap();
         entered_rx.recv().unwrap();
         assert_eq!(live.count(), 1, "one worker, stuck in the read of a");
+        let moved = || *lock(&live.moved);
+        let before = moved();
         w.cancel();
+        assert!(moved() > before, "from the cancel on, its worker has time to end");
         assert_eq!(w.outcome(), Some(End::Cancelled), "cancelled while the read is still blocked");
         let frozen = w.snapshot();
         assert_eq!(frozen.progress.bytes, 7, "the root was committed before the block");
@@ -2059,6 +2078,29 @@ mod tests {
         assert_eq!(w.snapshot(), frozen, "the late answer was discarded");
         assert_eq!(*lock(&rec.ended), vec![End::Cancelled], "ended once however often cancel is called");
         assert_eq!(live.count(), 0);
+    }
+
+    /// A look at a share that is gone may never come back.
+    #[test]
+    fn a_first_look_counts_until_it_comes_back() {
+        let live = Arc::new(LiveWorkers::default());
+        let (answer, waits) = mpsc::channel::<()>();
+        assert!(live.look(Duration::ZERO, move || waits.recv().is_ok()).is_none());
+        assert_eq!(live.count(), 1);
+        answer.send(()).unwrap();
+        live.wait_zero();
+    }
+
+    #[test]
+    fn a_thread_that_begins_or_ends_is_a_sign_of_life() {
+        let live = Arc::new(LiveWorkers::default());
+        let moved = || *lock(&live.moved);
+        let new = moved();
+        let thread = live.enter();
+        let begun = moved();
+        assert!(begun > new);
+        drop(thread);
+        assert!(moved() > begun);
     }
 
     #[test]

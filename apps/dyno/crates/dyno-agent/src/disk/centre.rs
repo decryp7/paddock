@@ -45,8 +45,8 @@ const MOVED_FRACTION: f64 = 0.01;
 /// Threads of one server still inside calls that never returned before a new scan of it is refused.
 const MAX_ABANDONED_PER_HOST: usize = 4;
 
-/// Threads of stopped scans and searches count as stuck when none of them has ended for this long: as long as Dyno waits for any program
-/// that gives no sign of life. Until then they are only slow, and a new scan or search begins beside them.
+/// Threads of stopped scans and searches count as stuck when nothing has moved on their host for this long (none has begun, ended or been
+/// told to stop): as long as Dyno waits for any program that gives no sign of life. Until then they are only slow, and a new scan or search begins beside them.
 const STUCK_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// The most threads of stopped scans and searches that a new one begins beside.
@@ -935,18 +935,23 @@ impl DiskCentre {
                 })
             }
             DiskTarget::Folder { path } => {
-                // Resolving the path touches the file system (a share that has gone away can hold the call): it gets the same bounded
-                // treatment as the first look at the root. A thread that never returns counts against the host the path lives on (by
-                // the volume list as last asked for), so a share that does not answer cannot hold back scans of this computer's disks.
+                // A share that has gone away can hold the first look at the path. So the host the path lives on (by the volume list as last
+                // asked for) is judged before it, and a look that never returns counts there: it cannot hold back scans of other disks.
                 let host = self.folder_host(path);
-                let (alive, p) = (lock(&self.live).entry(host).or_default().enter(), path.clone());
-                // The start of the scan waits for it within a deadline: live work (rule 52).
-                let root = super::volumes::within(STAT_LIMIT, dyno_platform::priority::ThreadRole::Live, move || {
-                    let _alive = alive;
-                    folder::check(&p)
-                })
-                .ok_or_else(|| err(ErrorCode::Timeout, "That folder did not answer in time."))?
-                .map_err(|m| err(ErrorCode::BadRequest, m))?;
+                {
+                    let scans = lock(&self.scans);
+                    // A scan of the same folder that is running is the answer, whatever else is stuck there.
+                    if !scans.iter().any(|e| e.running() && e.target == *target) {
+                        if let Some(why) = self.refusal(&scans, &host) {
+                            return Err(err(ErrorCode::Busy, why));
+                        }
+                    }
+                }
+                let (live, p) = (self.live_on(&host), path.clone());
+                let root = live
+                    .look(STAT_LIMIT, move || folder::check(&p))
+                    .ok_or_else(|| err(ErrorCode::Timeout, "That folder did not answer in time."))?
+                    .map_err(|m| err(ErrorCode::BadRequest, m))?;
                 let home = self
                     .listed(false)
                     // As in `storage_of`.
@@ -974,7 +979,7 @@ impl DiskCentre {
     }
 
     /// Takes one of the running slots for `key`, or says why not. `Ok(Some(status))` is a scan of the same folder already running.
-    fn reserve(&self, key: &str, host: &str, threads_needed: bool, incoming: u32) -> Result<Option<DiskScanStatus>, AgentError> {
+    fn reserve(&self, key: &str, host: &str, incoming: u32) -> Result<Option<DiskScanStatus>, AgentError> {
         let scans = lock(&self.scans);
         let mut starting = lock(&self.starting);
         if let Some(e) = scans.iter().find(|e| e.key == key && e.running()) {
@@ -1003,29 +1008,30 @@ impl DiskCentre {
                 "There is not room for another scan next to the running ones. Finish or close a scan first.",
             ));
         }
-        if threads_needed {
-            // Threads of this host that are alive although no running scan owns them: stuck in calls that never returned.
-            if let Some(why) = self.refusal(&scans, host) {
-                return Err(err(ErrorCode::Busy, why));
-            }
+        if let Some(why) = self.refusal(&scans, host) {
+            return Err(err(ErrorCode::Busy, why));
         }
         starting.insert(key.to_string());
         Ok(None)
     }
 
+    /// The count of the threads that read on `host`.
+    fn live_on(&self, host: &str) -> Arc<LiveWorkers> {
+        lock(&self.live).entry(host.to_string()).or_default().clone()
+    }
+
     /// Threads of `host` that are alive although no running scan owns them: stuck in calls that never returned (the disk map's walk
     /// and the file finder's cancelled walks both count here).
     fn abandoned_among(&self, scans: &[Arc<Entry>], host: &str) -> usize {
-        let live = lock(&self.live).entry(host.to_string()).or_default().clone();
         let owned: usize = scans.iter().filter(|e| e.running() && e.host == host).map(|e| e.threads).sum();
-        live.count().saturating_sub(owned)
+        self.live_on(host).count().saturating_sub(owned)
     }
 
     /// For the file finder: the host the folder lives on, that host's live-thread count (a cancelled search whose threads are
     /// still inside a call that does not return stays in it until they do) and why it gets no new search, if it gets none.
     pub fn host_threads(&self, path: &Path) -> HostThreads {
         let host = self.folder_host(&path.to_string_lossy());
-        let live = lock(&self.live).entry(host.clone()).or_default().clone();
+        let live = self.live_on(&host);
         let refused = self.refusal(&lock(&self.scans), &host);
         HostThreads { host, live, refused }
     }
@@ -1033,9 +1039,8 @@ impl DiskCentre {
     /// Why `host` gets no new scan and no new search now, for both alike: too many threads of stopped ones are in calls that never
     /// returned, or a great many have not returned yet.
     fn refusal(&self, scans: &[Arc<Entry>], host: &str) -> Option<String> {
-        let live = lock(&self.live).entry(host.to_string()).or_default().clone();
         let stopped = self.abandoned_among(scans, host);
-        if stopped >= MAX_ABANDONED_PER_HOST && live.quiet_for() >= *lock(&self.stuck_after) {
+        if stopped >= MAX_ABANDONED_PER_HOST && self.live_on(host).quiet_for() >= *lock(&self.stuck_after) {
             return Some(format!(
                 "{host} still has {stopped} reads that have not returned, so Dyno will not start another scan or search there. Restarting Dyno clears it."
             ));
@@ -1060,7 +1065,7 @@ impl DiskCentre {
     pub fn start_replacing(&self, target: DiskTarget, replaces: Option<u64>) -> Result<DiskScanStatus, AgentError> {
         let r = self.resolve(&target)?;
         let key = format!("disk-scan:{}", r.root.display());
-        if let Some(running) = self.reserve(&key, &r.host, true, self.limits_now().max_nodes)? {
+        if let Some(running) = self.reserve(&key, &r.host, self.limits_now().max_nodes)? {
             return Ok(running);
         }
         let replaces = replaces.filter(|old| lock(&self.scans).iter().any(|e| e.scan == *old && e.target == target));
@@ -1302,7 +1307,7 @@ impl DiskCentre {
         };
         let key = format!("disk-retry:{scan}");
         // The retry takes a running slot like a start does, so two of them cannot both take the last one.
-        self.reserve(&key, &e.host, false, 0)?;
+        self.reserve(&key, &e.host, 0)?;
         let result = walk.retry();
         self.release(&key);
         result.map_err(|x| match x {
@@ -2366,6 +2371,57 @@ mod tests {
         let why = r.centre.host_threads(&root.join("s1")).refused.unwrap();
         assert!(why.contains("Try again when they have returned"), "{why}");
         drop(many);
+    }
+
+    /// The last movement on `host` lies longer back than Dyno waits.
+    fn nothing_moves_on(r: &Rig, host: &str) {
+        r.centre.live_on(host).still_for(STUCK_AFTER + Duration::from_secs(1));
+    }
+
+    /// The top of a share may answer while reads further down never return.
+    #[test]
+    fn threads_stuck_on_one_server_stop_further_scans_of_a_folder_there() {
+        let t = paddock_testkit::private_tempdir().unwrap();
+        let share = std::fs::canonicalize(t.path()).unwrap();
+        let fs = Arc::new(FakeFs::new());
+        let folder = |name: &str| {
+            std::fs::create_dir(share.join(name)).unwrap();
+            let d = fs.dir(&share, name);
+            for k in 0..2 {
+                fs.file(&fs.dir(&d, format!("sub{k}")), "f", 1);
+            }
+            DiskTarget::Folder {
+                path: d.to_string_lossy().into_owned(),
+            }
+        };
+        let (one, two, three) = (folder("one"), folder("two"), folder("three"));
+        let gate = Gate::new();
+        let g = gate.clone();
+        fs.on_read(move |p| {
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("sub")) {
+                g.pass();
+            }
+        });
+        let r = rig(fs.clone(), vec![vol("share", &share, net("nas.local"))]);
+        let (a, b) = (r.centre.start(one.clone()).unwrap(), r.centre.start(two).unwrap());
+        gate.wait_arrived(4);
+        r.centre.cancel(a.scan).unwrap();
+        // The second scan has run for long when it is stopped. From then on its reads have time to return.
+        nothing_moves_on(&r, "nas.local");
+        r.centre.cancel(b.scan).unwrap();
+        let c = r.centre.start(three.clone()).unwrap();
+        gate.wait_arrived(6);
+        nothing_moves_on(&r, "nas.local");
+        assert_eq!(r.centre.start(three).unwrap().scan, c.scan, "it runs already");
+        nothing_moves_on(&r, "nas.local");
+        for _ in 0..2 {
+            let e = r.centre.start(one.clone()).unwrap_err();
+            assert!(
+                e.message.contains("4 reads that have not returned") && e.message.contains("Restarting Dyno"),
+                "{e:?}"
+            );
+        }
+        gate.open();
     }
 
     #[test]

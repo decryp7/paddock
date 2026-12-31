@@ -51,10 +51,9 @@ pub fn resolve_root(folder: &str) -> Result<PathBuf, String> {
 }
 
 /// [`resolve_root`] that gives up after `limit`: a dead share can hold the look at it for as long as the server is gone.
-fn resolve_within(folder: &str, limit: Duration) -> Result<PathBuf, String> {
+fn resolve_within(live: &Arc<LiveWorkers>, folder: &str, limit: Duration) -> Result<PathBuf, String> {
     let folder = folder.to_string();
-    // The start of the search waits for it within a deadline: live work; the walk is bulk (rule 52).
-    crate::disk::volumes::within(limit, dyno_platform::priority::ThreadRole::Live, move || resolve_root(&folder)).unwrap_or_else(|| {
+    live.look(limit, move || resolve_root(&folder)).unwrap_or_else(|| {
         Err("That folder did not answer in time. Check that the drive or share is reachable, or choose another folder.".into())
     })
 }
@@ -98,9 +97,6 @@ fn abandonable<T: Send + 'static>(
     linger: Linger,
     work: impl FnOnce(&JobContext) -> Result<T, JobError> + Send + 'static,
 ) -> Result<T, JobError> {
-    if let Some(why) = linger.refused {
-        return Err(JobError::Failed(why));
-    }
     enum Wake<T> {
         Done(Result<T, JobError>),
         Cancelled,
@@ -318,7 +314,11 @@ pub fn run(
     linger: Linger,
 ) -> Result<FinderResult, JobError> {
     let query = query.clone().validated().map_err(JobError::Failed)?;
-    let root = resolve_within(&query.folder, STAT_LIMIT).map_err(JobError::Failed)?;
+    // Before the first look at the folder: that can leave a thread behind too.
+    if let Some(why) = linger.refused {
+        return Err(JobError::Failed(why));
+    }
+    let root = resolve_within(&linger.live, &query.folder, STAT_LIMIT).map_err(JobError::Failed)?;
     let scan_id = scan_id.to_string();
     abandonable(ctx, linger, move |ctx| {
         let walked = walk(ctx, &root, query.min_bytes, limits, workers)?;
@@ -740,7 +740,9 @@ mod tests {
             live: Arc::new(LiveWorkers::default()),
             refused: Some("made up".into()),
         };
-        let out = Run::new().job(|ctx| abandonable(ctx, Linger::of(host, 4), |_ctx| Ok(1)));
+        // Not even a look at the folder, which isn't there.
+        let q = query(Path::new("/definitely/not/here"), FinderMode::Large);
+        let out = Run::new().job(|ctx| run(ctx, &q, "s", Limits::default(), w(1), Linger::of(host, 4)));
         assert!(matches!(&out, Err(JobError::Failed(why)) if why == "made up"), "{out:?}");
     }
 
