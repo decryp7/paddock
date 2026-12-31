@@ -4,7 +4,6 @@
 
 use crate::parse::win_facts::{classify_wmi_hresult, format_guid, DiskReadError, OsValues, Overlay, RawDisk};
 use crate::win_facts_source::{PowerRead, RestartKey, WinFacts, WinSystem};
-use std::path::PathBuf;
 use windows::core::{s, w, GUID, HSTRING, PCWSTR};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL, WIN32_ERROR};
@@ -295,10 +294,6 @@ impl WinSystem for OsWinSystem {
             })
             .collect())
     }
-
-    fn home(&self) -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()).map(PathBuf::from)
-    }
 }
 
 #[cfg(test)]
@@ -345,33 +340,7 @@ mod tests {
 
     #[test]
     fn the_real_facts_name_the_os_and_are_never_the_fake() {
-        // The profile folder is a temporary one: the test never walks the real %USERPROFILE% (ER-14).
-        struct InTemp(OsWinSystem, PathBuf);
-        impl WinSystem for InTemp {
-            fn os_values(&mut self) -> Result<OsValues, String> {
-                self.0.os_values()
-            }
-            fn api_build(&mut self) -> Option<u32> {
-                self.0.api_build()
-            }
-            fn restart_key_exists(&mut self, key: RestartKey) -> Result<bool, String> {
-                self.0.restart_key_exists(key)
-            }
-            fn visual_fx_setting(&mut self) -> Result<Option<u32>, String> {
-                self.0.visual_fx_setting()
-            }
-            fn power(&mut self) -> Result<PowerRead, String> {
-                self.0.power()
-            }
-            fn physical_disks(&mut self) -> Result<Vec<RawDisk>, DiskReadError> {
-                self.0.physical_disks()
-            }
-            fn home(&self) -> Option<PathBuf> {
-                Some(self.1.clone())
-            }
-        }
-        let home = paddock_testkit::private_tempdir().unwrap();
-        let f = WinFacts::new(InTemp(OsWinSystem, home.path().to_path_buf())).facts();
+        let f = WinFacts::new(OsWinSystem).facts();
         assert!(f.os.starts_with("Windows"), "{}", f.os);
         assert_ne!(f.os, "Fake OS 1.0");
         assert!(f.restart_pending.value().is_some(), "{:?}", f.restart_pending);

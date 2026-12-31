@@ -1,20 +1,17 @@
-//! Slow-changing facts on macOS: the OS version, Low Power Mode, the startup disk's SMART status and developer
-//! folders. Update checks (`softwareupdate -l`) are slow and phone home, so Dyno does not run them.
+//! Slow-changing facts on macOS: the OS version, Low Power Mode and the startup disk's SMART status.
+//! Update checks (`softwareupdate -l`) are slow and phone home, so Dyno does not run them.
 
-use crate::dev_folders::{scan, ScanLimits};
 use crate::parse::launchd::parse_smart_status;
 use crate::parse::mac_tools::{parse_pmset_low_power, parse_sw_vers};
 use dyno_core::facts::{DiskHealth, DiskHealthStatus, FactKind, PowerPlan, SystemFacts};
 use dyno_core::metrics::Reading;
 use dyno_core::ports::FactsSource;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Facts for macOS.
 pub struct MacFacts {
-    home: Option<PathBuf>,
     run: Tool,
 }
 
@@ -24,16 +21,13 @@ type Tool = fn(&str, &[&str]) -> Option<String>;
 impl MacFacts {
     /// Facts for the current user.
     pub fn new() -> Self {
-        MacFacts {
-            home: std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from),
-            run: tool,
-        }
+        MacFacts { run: tool }
     }
 
-    /// Facts read through `run` and from `home` instead of the real programs and home folder (tests).
+    /// Facts read through `run` instead of the real programs (tests).
     #[cfg(test)]
-    fn with(home: Option<PathBuf>, run: Tool) -> Self {
-        MacFacts { home, run }
+    fn with(run: Tool) -> Self {
+        MacFacts { run }
     }
 }
 
@@ -89,9 +83,6 @@ impl FactsSource for MacFacts {
         };
         f.declare_not_read_yet(FactKind::VisualEffects, "Reduce Motion and Transparency are not read yet");
         f.declare_not_read_here(FactKind::BackgroundApps, "macOS has no per-app background permission to count");
-        if let Some(h) = &self.home {
-            f.dev_folders = scan(h, ScanLimits::default());
-        }
         f.declare_not_read_yet(FactKind::LastBoot, "Boot time is not measured yet");
         f
     }
@@ -109,7 +100,7 @@ mod tests {
         assert_eq!(smart_health("Not Supported"), DiskHealthStatus::Unknown);
     }
 
-    /// Canned answers in the shape of the real programs' output; the test never runs them or reads the real home folder.
+    /// Canned answers in the shape of the real programs' output; the test never runs them.
     fn canned(program: &str, _args: &[&str]) -> Option<String> {
         match program {
             "/usr/bin/sw_vers" => Some("ProductName:\t\tmacOS\nProductVersion:\t\t15.1\nBuildVersion:\t\t24B83\n".into()),
@@ -121,8 +112,7 @@ mod tests {
 
     #[test]
     fn reads_the_facts_from_the_programs_output_without_touching_this_mac() {
-        let home = paddock_testkit::private_tempdir().unwrap();
-        let f = MacFacts::with(Some(home.path().to_path_buf()), canned).facts();
+        let f = MacFacts::with(canned).facts();
         assert!(f.os.starts_with("macOS"), "{}", f.os);
         assert_eq!(f.power_plan.value().map(|p| p.power_saver), Some(false));
         let disks = f.disks.value().unwrap();
@@ -142,7 +132,7 @@ mod tests {
 
     #[test]
     fn missing_programs_degrade_to_unavailable_readings() {
-        let f = MacFacts::with(None, |_, _| None).facts();
+        let f = MacFacts::with(|_, _| None).facts();
         assert_eq!(f.os, "macOS");
         assert!(f.disks.value().is_none() && f.power_plan.value().is_none());
     }

@@ -2,9 +2,8 @@
 //! with the reason: pending updates would need the package manager to refresh its lists, so they are not run. Disk
 //! health (SMART) needs root and `smartctl`: the helper reads it, so without the helper the reading says so.
 
-use super::paths::{home_dir, read_text, read_trim, HostPaths};
+use super::paths::{read_text, read_trim, HostPaths};
 use super::tools::Tools;
-use crate::dev_folders::{scan, ScanLimits};
 use crate::parse::linux_proc::os_pretty_name;
 use crate::parse::linux_tools::{boot_secs, cpufreq_plan, power_profile};
 use dyno_core::facts::{FactKind, SystemFacts};
@@ -25,8 +24,6 @@ pub struct FactPaths {
     pub reboot_marker: PathBuf,
     /// `/var/lib/dpkg`: its presence says the marker's absence means "no restart pending".
     pub dpkg_dir: PathBuf,
-    /// The user's home folder (to find project folders).
-    pub home: Option<PathBuf>,
 }
 
 impl FactPaths {
@@ -36,7 +33,6 @@ impl FactPaths {
             os_release: PathBuf::from("/etc/os-release"),
             reboot_marker: PathBuf::from("/var/run/reboot-required"),
             dpkg_dir: PathBuf::from("/var/lib/dpkg"),
-            home: home_dir(),
         }
     }
 }
@@ -117,9 +113,6 @@ impl FactsSource for LinuxFacts {
         facts.declare_not_read_here(FactKind::VisualEffects, "Desktop effects are set per desktop environment");
         facts.declare_not_read_here(FactKind::BackgroundApps, "Linux has no background-apps list");
         facts.last_boot_secs = self.last_boot();
-        if let Some(home) = &self.files.home {
-            facts.dev_folders = scan(home, ScanLimits::default());
-        }
         facts
     }
 }
@@ -143,7 +136,6 @@ mod tests {
                 os_release: root.join("etc/os-release"),
                 reboot_marker: root.join("var/run/reboot-required"),
                 dpkg_dir: root.join("var/lib/dpkg"),
-                home: Some(root.join("home/me")),
             },
             tools,
         )
@@ -155,7 +147,6 @@ mod tests {
         let r = d.path();
         w(r, "etc/os-release", "NAME=Debian\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n");
         w(r, "var/run/reboot-required", "");
-        w(r, "home/me/code/app/Cargo.toml", "");
         w(r, "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "powersave\n");
         w(r, "sys/devices/system/cpu/cpu0/cpufreq/scaling_driver", "acpi-cpufreq\n");
         let tools = Arc::new(FakeTools::with(
@@ -167,8 +158,6 @@ mod tests {
         assert_eq!(f.restart_pending, Reading::Available(true));
         assert_eq!(f.power_plan.value().map(|p| p.power_saver), Some(true));
         assert_eq!(f.last_boot_secs, Reading::Available(10.0));
-        assert_eq!(f.dev_folders.len(), 1);
-        assert!(f.dev_folders[0].path.ends_with("code/app"));
         for unavailable in [
             &f.disks.value().is_none(),
             &f.pending_updates.value().is_none(),
@@ -203,7 +192,6 @@ mod tests {
             "a distribution without the marker is by design, not a failed read"
         );
         assert!(matches!(&f.last_boot_secs, Reading::Unavailable(m) if m.contains("systemd-analyze")));
-        assert!(f.dev_folders.is_empty());
         std::fs::create_dir_all(d.path().join("var/lib/dpkg")).unwrap();
         assert_eq!(
             facts(d.path(), Arc::new(FakeTools::default())).facts().restart_pending,
