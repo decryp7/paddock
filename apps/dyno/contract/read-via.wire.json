@@ -123,8 +123,9 @@
   ],
   "sleep": {
     "at": 1,
-    "blockers": [],
-    "blockersUnavailable": null,
+    "blockers": {
+      "unavailable": "What keeps the computer awake was not read."
+    },
     "blockersVia": "helper",
     "wakes": {
       "unavailable": "The wakes were not read."

@@ -36,6 +36,12 @@ pub struct Machine {
     via: ReadVia,
 }
 
+impl crate::keeps::Readers for Machine {
+    fn readers(&self) -> Vec<&ReadVia> {
+        vec![&self.via]
+    }
+}
+
 /// Where the machine is kept, as long as the agent runs. What could not be read is read again for the next one who asks.
 pub fn keeps() -> Keeps<Machine> {
     Keeps::when(Duration::MAX, |m: &Machine| m.cpu.value().is_some() && m.memory.value().is_some())
@@ -48,7 +54,7 @@ pub fn get(shared: &Shared, wants: Wants) -> SystemInventory {
     let epoch = lock(&shared.memory).epoch();
     shared.machine.belongs_to(epoch);
     let read = shared.machine.get(wants, |_| {
-        let (memory, via) = read_memory(shared);
+        let (memory, via) = read_memory(shared, wants);
         Ok(Machine {
             cpu: Reading::from_result(cpu_info()),
             memory,
@@ -93,10 +99,14 @@ fn disks(shared: &Shared, tenths: u32) -> ListOrReason<DiskInfo> {
 }
 
 /// The memory layout and who read it: the helper first, then this computer.
-fn read_memory(shared: &Shared) -> (Reading<MemoryLayout>, ReadVia) {
+fn read_memory(shared: &Shared, wants: Wants) -> (Reading<MemoryLayout>, ReadVia) {
     let measured = lock(&shared.core).recent.back().map_or(0, |s| s.memory.total);
     let total = if measured > 0 { Ok(measured) } else { os_total_memory() };
     let mut seam = lock(&shared.memory);
+    // A person wants to know it now, so a helper that was left alone after a failure is asked too.
+    if wants == Wants::Anew {
+        seam.retry_now();
+    }
     seam.reading_mut().set_total(total.as_ref().copied().unwrap_or(0));
     let got = seam.read();
     let layout = match got.value {
@@ -174,6 +184,35 @@ mod tests {
         };
         assert_eq!(named(&["system"]), ["system"]);
         assert_eq!(named(&["system", "stick"]), ["system", "stick"]);
+    }
+
+    /// The helper was busy once. The next one who asks gets another try, not that answer for as long as the agent runs.
+    #[test]
+    fn a_helper_that_was_late_once_is_asked_again() {
+        let machine = |via| Machine {
+            cpu: Reading::Available(CpuInfo {
+                name: "made up".into(),
+                physical_cores: None,
+                logical_cores: 1,
+                frequency_mhz: None,
+            }),
+            memory: Reading::Available(MemoryLayout::TotalOnly {
+                total: 1,
+                reason: Unavailable::failed("late"),
+            }),
+            via,
+        };
+        for (first, wanted) in [(ReadVia::retry("late"), 2), (ReadVia::needs_admin("off"), 1), (ReadVia::Helper, 1)] {
+            let (keeps, mut reads) = (keeps(), 0);
+            for _ in 0..2 {
+                let read = keeps.get(Wants::WhatIsKept, |_| {
+                    reads += 1;
+                    Ok(machine(first.clone()))
+                });
+                assert!(read.is_ok());
+            }
+            assert_eq!(reads, wanted, "{first:?}");
+        }
     }
 
     /// Rule 52 (coordinator re-review, 2026-10-30): the warm-up holds the gate a Hardware page request waits on, so it runs

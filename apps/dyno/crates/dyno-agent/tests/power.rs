@@ -512,6 +512,55 @@ fn activity_during_the_countdown_cancels_it() {
     assert!(h.actions.requests().is_empty());
 }
 
+/// "Only when plugged in" is a condition of the person: a battery that can't be read doesn't fulfil it, and no battery does.
+#[test]
+fn a_battery_that_cannot_be_read_is_not_plugged_in() {
+    use dyno_core::metrics::{BatterySample, PowerSource, Reading};
+    let with = |source| {
+        Reading::Available(Some(BatterySample {
+            charge: 50.0,
+            source,
+            health: 100.0,
+            cycles: None,
+            seconds_to_empty: None,
+        }))
+    };
+    for (battery, blocks) in [
+        (Reading::Available(None), None),
+        (with(PowerSource::Ac), None),
+        (with(PowerSource::Battery), Some(false)),
+        (with(PowerSource::NotKnown), Some(true)),
+        (Reading::unavailable("The battery could not be read: refused."), Some(true)),
+    ] {
+        let h = Harness::start();
+        h.idle_on(|i| i.ac_only = true);
+        h.fake.with(|s| s.idle_secs = Some(500));
+        // The newest measurement is the one that the rule looks at.
+        let shared = h.shared();
+        let has = |battery: &Reading<Option<BatterySample>>| {
+            let core = dyno_agent::agent::lock(&shared.core);
+            core.recent.back().is_some_and(|s| s.battery == *battery)
+        };
+        h.fake.with(|s| {
+            let mut sample = s.last_sample.clone().expect("measured before");
+            sample.battery = battery.clone();
+            s.samples.push_back(sample);
+        });
+        assert!(paddock_testkit::poll_until_within(HANG_GUARD, || has(&battery)), "it is measured");
+        match (h.tick(1_000), blocks) {
+            (IdleView::Countdown { .. }, None) => {}
+            (IdleView::Watching { blockers, .. }, Some(cant_tell)) => {
+                assert_eq!(
+                    blockers.iter().map(|b| (b.kind, b.cant_tell)).collect::<Vec<_>>(),
+                    [(BlockerKind::Battery, cant_tell)]
+                );
+            }
+            (view, _) => panic!("{battery:?}: {view:?}"),
+        }
+        assert!(h.actions.requests().is_empty());
+    }
+}
+
 #[test]
 fn an_exception_that_holds_or_cannot_be_read_blocks_and_says_which() {
     let h = Harness::start();

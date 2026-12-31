@@ -3,7 +3,7 @@
 //! costs the user an error with a Retry, never a frozen agent; only two calls may be in flight at once. Observe-only.
 
 use crate::cache::Cache;
-use crate::keeps::{Keeps, Turn};
+use crate::keeps::{Keeps, Readers, Turn};
 use dyno_core::counters::{
     search, CounterCatalog, CounterHistory, CounterHit, CounterObject, CounterObjectList, CounterPath, CounterReading, CounterRing,
     CounterSeries, CounterUnit, RateTracker, RawCounter, MAX_HITS, MAX_READ,
@@ -89,6 +89,8 @@ impl Drop for Slot {
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+impl Readers for Arc<CounterCatalog> {}
 
 /// The counters browser.
 pub struct CounterCentre {
@@ -255,7 +257,7 @@ impl CounterCentre {
         // One listing at a time: a retry after a timeout waits for the listing still running instead of starting another
         // (on a busy machine a fresh one would time out again, and every retry would add one more).
         let joined = match self.inner.catalog.turn(wants) {
-            Turn::Have(kept) => return Ok(kept),
+            Turn::Have(kept) => return kept,
             Turn::Join(joined) => joined,
             Turn::Read(mine) => {
                 let joined = mine.joined();
@@ -428,7 +430,7 @@ mod tests {
     use dyno_core::ports::PlatformError;
     use dyno_core::read_at::Newer;
     use dyno_platform::counters::{Entry, FakeCounters};
-    use Wants::WhatIsKept;
+    use Wants::{Anew, WhatIsKept};
 
     fn entry(inst: Option<&str>, name: &str, kind: CounterKind, v: f64) -> Entry {
         Entry::new("Network Interface", inst, name, U::Bytes, kind, v)
@@ -690,13 +692,13 @@ mod tests {
         let c = CounterCentre::new(src.clone());
         let first = c.catalog_within(WhatIsKept, Duration::from_millis(50));
         assert_eq!(first.unwrap_err().code, ErrorCode::Timeout);
-        let retry = c.catalog_within(WhatIsKept, Duration::from_millis(50));
+        let retry = c.catalog_within(Anew, Duration::from_millis(50));
         assert_eq!(retry.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "the retry joined the running listing");
         *lock(&src.released) = true;
         src.changed.notify_all();
         // Bounded far above any scheduling delay (a hang guard): the running listing ends and the retry gets it.
-        let listed = c.catalog_within(WhatIsKept, Duration::from_secs(20)).unwrap();
+        let listed = c.catalog_within(Anew, Duration::from_secs(20)).unwrap();
         assert!(listed.value().object("Memory").is_some());
         assert_eq!(src.calls.load(Ordering::SeqCst), 1, "listed once");
     }

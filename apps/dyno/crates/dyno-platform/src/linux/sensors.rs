@@ -294,7 +294,7 @@ mod tests {
             },
             network: vec![],
             gpu: Reading::unavailable("x"),
-            battery: Reading::unavailable("No battery"),
+            battery: Reading::Available(None),
             temperatures: Reading::unavailable("none"),
             fans: Reading::unavailable("none"),
             uptime_secs: 1,

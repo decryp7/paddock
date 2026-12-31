@@ -1,14 +1,15 @@
 //! The one place where the agent keeps a reading for a while. What comes out of it says when it was read, and one that is being read is
-//! joined: whoever asks ten times gets one reading. A failure is not kept.
+//! joined: whoever asks ten times gets one reading. What failed or says "try again" is not kept.
 
 use crate::agent::{lock, now};
 use dyno_core::read_at::{Newer, ReadAt, Wants};
+use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// So long after a reading in the background somebody who waits for it may come and get its result. Later it is somebody else, who
-/// wants to know what is there then.
+/// So long after a reading that nobody waited for to its end somebody may come and get its result. Later it is somebody else, who wants to
+/// know what is there then.
 const FETCHED: Duration = Duration::from_secs(60);
 
 /// A reading that brought no value. The readers of the system have errors of their own, and this one stands for a reader that ended
@@ -18,6 +19,14 @@ pub trait Failure: Clone + Send + 'static {
     fn ended() -> Self;
     /// In words.
     fn words(&self) -> String;
+}
+
+/// What can be kept.
+pub trait Readers {
+    /// Who read its parts, where it says so.
+    fn readers(&self) -> Vec<&ReadVia> {
+        Vec::new()
+    }
 }
 
 const ENDED: &str = "The reading ended without an answer. Try again.";
@@ -42,19 +51,30 @@ impl Failure for dyno_core::protocol::AgentError {
 
 struct Kept<T> {
     value: ReadAt<T>,
-    /// `None`: an earlier run of the agent read it.
+    /// `None`: it is only there while a newer one is read. An earlier run of the agent read it, or it isn't worth keeping.
     since: Option<Instant>,
+}
+
+struct Owed<T, E> {
+    since: Instant,
+    read: Result<ReadAt<T>, E>,
+    /// [`State::gave_up`].
+    gave_up: bool,
 }
 
 struct State<T, E> {
     kept: Option<Kept<T>>,
     /// How the reading ended that one waits for, by its number.
     ended: Option<(u64, Result<ReadAt<T>, E>)>,
-    /// A reading in the background brought nothing, and nobody has heard of it yet.
-    failed: Option<(Instant, String)>,
+    /// A reading that ended while nobody waited for it.
+    owed: Option<Owed<T, E>>,
     /// [`FETCHED`]; a test waits less.
     fetched: Duration,
     reads: bool,
+    /// What is being read was begun for somebody who wanted it anew.
+    anew: bool,
+    /// Somebody waited for what is being read, and it took too long for them. It is still theirs.
+    gave_up: bool,
     turn: u64,
     /// [`Keeps::belongs_to`].
     epoch: Option<u64>,
@@ -97,6 +117,7 @@ impl<T, E> Clone for Keeps<T, E> {
 
 fn forget<T, E>(state: &mut State<T, E>) {
     state.kept = None;
+    state.owed = None;
     if std::mem::take(&mut state.reads) {
         state.turn += 1;
     }
@@ -104,8 +125,8 @@ fn forget<T, E>(state: &mut State<T, E>) {
 
 /// What somebody who asks has to do.
 pub enum Turn<T, E: Failure> {
-    /// Nothing: it was read a short while ago.
-    Have(ReadAt<T>),
+    /// Nothing: it was read a short while ago, or failed and nobody has heard of it.
+    Have(Result<ReadAt<T>, E>),
     /// Read it, and say what came with [`Mine::ends`].
     Read(Mine<T, E>),
     /// Wait: somebody reads it already.
@@ -119,6 +140,8 @@ pub struct Mine<T, E: Failure> {
     turn: u64,
     began: Timestamp,
     said: bool,
+    /// Nobody waits for it: whoever asks next gets what they can't see otherwise.
+    unheard: bool,
 }
 
 /// A reading that somebody else does.
@@ -127,7 +150,7 @@ pub struct Joined<T, E> {
     turn: u64,
 }
 
-impl<T: Clone, E: Failure> Mine<T, E> {
+impl<T: Clone + Readers, E: Failure> Mine<T, E> {
     /// When it began. A reader that saves what it read saves this time with it.
     pub fn began(&self) -> Timestamp {
         self.began
@@ -142,25 +165,26 @@ impl<T: Clone, E: Failure> Mine<T, E> {
     }
 
     /// The reading ended.
-    pub fn ends(self, read: Result<T, E>) -> Result<ReadAt<T>, E> {
-        self.end_with(read, false)
-    }
-
-    /// The same where nobody waits for the answer: `unheard` keeps the reason for whoever asks next.
-    fn end_with(mut self, read: Result<T, E>, unheard: bool) -> Result<ReadAt<T>, E> {
+    pub fn ends(mut self, read: Result<T, E>) -> Result<ReadAt<T>, E> {
         self.said = true;
         let read = read.map(|value| ReadAt::new(value, self.began));
         let mut state = lock(&self.inner.state);
-        let is_newest = state.turn == self.turn;
-        if let Some(value) = read.as_ref().ok().filter(|read| is_newest && (self.is_known)(read.value())) {
-            state.kept = Some(Kept {
-                value: value.clone(),
-                since: Some(Instant::now()),
+        if state.turn == self.turn {
+            let since = Instant::now();
+            // The one rule for all: a value that says "try again" is only there while the next one is read.
+            let counts = |value: &T| (self.is_known)(value) && !value.readers().iter().any(|via| via.asks_to_retry());
+            let gave_up = state.gave_up;
+            state.owed = (gave_up || (self.unheard && read.is_err())).then(|| Owed {
+                since,
+                read: read.clone(),
+                gave_up,
             });
-            state.failed = None;
-        }
-        if let (true, Err(e)) = (unheard && is_newest, &read) {
-            state.failed = Some((Instant::now(), e.words()));
+            if let Ok(value) = &read {
+                state.kept = Some(Kept {
+                    since: counts(value.value()).then_some(since),
+                    value: value.clone(),
+                });
+            }
         }
         state.end_with(self.turn, read.clone());
         drop(state);
@@ -175,7 +199,13 @@ impl<T, E: Failure> Drop for Mine<T, E> {
             return;
         }
         let mut state = lock(&self.inner.state);
-        state.failed = Some((Instant::now(), E::ended().words()));
+        if state.turn == self.turn && (self.unheard || state.gave_up) {
+            state.owed = Some(Owed {
+                since: Instant::now(),
+                read: Err(E::ended()),
+                gave_up: state.gave_up,
+            });
+        }
         state.end_with(self.turn, Err(E::ended()));
         drop(state);
         self.inner.ends.notify_all();
@@ -183,7 +213,7 @@ impl<T, E: Failure> Drop for Mine<T, E> {
 }
 
 impl<T: Clone, E: Failure> Joined<T, E> {
-    /// What that reading brought, or `None` when it took longer than this.
+    /// What that reading brought, or `None` when it took longer than this. Then the next one who asks gets it.
     pub fn waits(self, longest: Duration) -> Option<Result<ReadAt<T>, E>> {
         let mine = |s: &State<T, E>| {
             s.ended
@@ -192,16 +222,20 @@ impl<T: Clone, E: Failure> Joined<T, E> {
                 .map(|(_, read)| read.clone())
         };
         let state = lock(&self.inner.state);
-        let (state, _) = self
+        let (mut state, _) = self
             .inner
             .ends
             .wait_timeout_while(state, longest, |s| mine(s).is_none())
             .unwrap_or_else(PoisonError::into_inner);
-        mine(&state)
+        let found = mine(&state);
+        if found.is_none() && state.turn == self.turn {
+            state.gave_up = true;
+        }
+        found
     }
 }
 
-impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
+impl<T: Clone + Readers + Send + 'static, E: Failure> Keeps<T, E> {
     /// Nothing is read yet. `counts`: so long a reading is good enough for somebody who takes what is kept.
     pub fn new(counts: Duration) -> Self {
         Keeps {
@@ -211,9 +245,11 @@ impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
                 state: Mutex::new(State {
                     kept: None,
                     ended: None,
-                    failed: None,
+                    owed: None,
                     fetched: FETCHED,
                     reads: false,
+                    anew: false,
+                    gave_up: false,
                     turn: 0,
                     epoch: None,
                 }),
@@ -254,18 +290,29 @@ impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
         }
     }
 
-    /// What there is to do for somebody who asks now.
+    /// What there is to do for somebody who asks now. Who wants it anew gets no reading that began before, except the one that somebody
+    /// waited for in vain: "try again" would never end where a reading takes longer than the wait.
     pub fn turn(&self, wants: Wants) -> Turn<T, E> {
         let mut state = lock(&self.inner.state);
+        let longest = state.fetched;
+        if state.owed.as_ref().is_some_and(|owed| owed.gave_up || wants == Wants::WhatIsKept) {
+            // It is said once. Whoever asks after that has it read again.
+            if let Some(owed) = state.owed.take().filter(|owed| owed.since.elapsed() < longest) {
+                return Turn::Have(owed.read);
+            }
+        }
         let counts = |k: &&Kept<T>| k.since.is_some_and(|since| since.elapsed() < self.counts);
         if let (Wants::WhatIsKept, Some(kept)) = (wants, state.kept.as_ref().filter(counts)) {
-            return Turn::Have(kept.value.clone());
+            return Turn::Have(Ok(kept.value.clone()));
         }
         let inner = self.inner.clone();
-        if state.reads {
+        // One that began for somebody else goes on for them, and isn't kept.
+        if state.reads && (wants == Wants::WhatIsKept || state.anew || state.gave_up) {
             return Turn::Join(Joined { inner, turn: state.turn });
         }
         state.reads = true;
+        state.anew = wants == Wants::Anew;
+        state.gave_up = false;
         state.turn += 1;
         Turn::Read(Mine {
             inner,
@@ -273,6 +320,7 @@ impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
             turn: state.turn,
             began: now(),
             said: false,
+            unheard: false,
         })
     }
 
@@ -284,7 +332,7 @@ impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
         // A reader is ended by its own limit, so this wait has an end. The number only keeps it from being one without.
         const LONGEST: Duration = Duration::from_secs(600);
         match self.turn(wants) {
-            Turn::Have(kept) => Ok(kept),
+            Turn::Have(kept) => kept,
             Turn::Read(mine) => {
                 let found = read(mine.began());
                 mine.ends(found)
@@ -298,29 +346,20 @@ impl<T: Clone + Send + 'static, E: Failure> Keeps<T, E> {
     /// # Errors
     /// There is none yet, and what is known of the first.
     pub fn meanwhile(&self, name: &str, read: impl FnOnce(Timestamp) -> Result<T, E> + Send + 'static) -> Result<ReadAt<T>, Newer> {
-        let old = |newer: Newer| {
-            let state = lock(&self.inner.state);
-            let kept = state.kept.as_ref().map(|k| k.value.clone());
-            kept.map(|kept| kept.with_newer(newer.clone())).ok_or(newer)
-        };
-        let failed = {
-            let mut state = lock(&self.inner.state);
-            let longest = state.fetched;
-            state.failed.take().filter(|(since, _)| since.elapsed() < longest)
-        };
-        // It is said once. Whoever asks after that has it read again.
-        if let Some((_, why)) = failed {
-            return old(Newer::Failed(why));
-        }
+        // The new one may be there before this returns, and that isn't an old one.
+        let kept = lock(&self.inner.state).kept.as_ref().map(|k| k.value.clone());
+        let old = |newer: Newer| kept.map(|kept| kept.with_newer(newer.clone())).ok_or(newer);
         match self.turn(Wants::WhatIsKept) {
-            Turn::Have(kept) => return Ok(kept),
+            Turn::Have(Ok(kept)) => return Ok(kept),
+            Turn::Have(Err(e)) => return old(Newer::Failed(e.words())),
             Turn::Join(_) => {}
-            Turn::Read(mine) => {
+            Turn::Read(mut mine) => {
+                mine.unheard = true;
                 // A person waits for it: live work (rule 52).
                 let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
                     dyno_platform::priority::set_current_thread(dyno_platform::priority::ThreadRole::Live);
                     let found = read(mine.began());
-                    drop(mine.end_with(found, true));
+                    drop(mine.ends(found));
                 });
                 if let Err(e) = spawned {
                     // The right to read was dropped with the closure, so everybody who waits has heard of it.
@@ -354,6 +393,18 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use Wants::{Anew, WhatIsKept};
+
+    impl Readers for u32 {}
+
+    /// A value that names its reader.
+    #[derive(Debug, Clone, PartialEq)]
+    struct From(u32, ReadVia);
+
+    impl Readers for From {
+        fn readers(&self) -> Vec<&ReadVia> {
+            vec![&self.1]
+        }
+    }
 
     const LONG: Duration = Duration::from_secs(3_600);
 
@@ -411,6 +462,83 @@ mod tests {
         let keeps: Keeps<u32, String> = Keeps::when(LONG, |n| *n != 0);
         assert_eq!(value(keeps.get(WhatIsKept, |_| Ok(0))), Ok(0));
         assert_eq!(value(keeps.get(WhatIsKept, |_| Ok(1))), Ok(1));
+    }
+
+    #[test]
+    fn what_says_try_again_is_only_there_while_the_next_one_is_read() {
+        let retry = || Ok(From(1, ReadVia::retry("busy")));
+        let good = |via| Ok(From(2, via));
+        let keeps: Keeps<From, String> = Keeps::new(LONG);
+        let ask = |read| keeps.get(WhatIsKept, |_| read).unwrap().into_value().0;
+        assert_eq!(ask(retry()), 1);
+        assert_eq!(ask(good(ReadVia::needs_admin("off"))), 2, "it was read again, and this one is kept");
+        assert_eq!(ask(retry()), 2);
+        let keeps: Keeps<From, String> = Keeps::new(LONG);
+        let ask = |read| {
+            let read = keeps.meanwhile("test-read", move |_| read);
+            assert!(keeps.is_quiet(LONG));
+            read.map(|read| read.into_value().0)
+        };
+        assert_eq!(ask(retry()), Err(Newer::IsRead));
+        assert_eq!(ask(good(ReadVia::Helper)), Ok(1));
+        assert_eq!(ask(retry()), Ok(2), "that one is kept");
+    }
+
+    /// A reading takes longer than anybody waits for it. Whoever tries again gets it, also anew, and only once.
+    #[test]
+    fn a_reading_that_was_waited_for_in_vain_is_for_the_next_who_asks() {
+        for read in [Ok(1), Err("no".to_string())] {
+            for (first, wants) in [(WhatIsKept, Anew), (Anew, Anew), (WhatIsKept, WhatIsKept)] {
+                let keeps = keeps(LONG);
+                let Turn::Read(mine) = keeps.turn(first) else { panic!("mine") };
+                assert!(mine.joined().waits(Duration::ZERO).is_none());
+                assert!(matches!(keeps.turn(Anew), Turn::Join(_)), "it still runs, and it is theirs");
+                drop(mine.ends(read.clone()));
+                let Turn::Have(had) = keeps.turn(wants) else {
+                    panic!("it was read: {first:?} {wants:?}")
+                };
+                assert_eq!(value(had), read);
+                assert!(matches!(keeps.turn(Anew), Turn::Read(_)), "said once");
+            }
+        }
+        // Too late, and what was forgotten.
+        for forgets in [false, true] {
+            let keeps = keeps(LONG);
+            let Turn::Read(mine) = keeps.turn(WhatIsKept) else { panic!("mine") };
+            assert!(mine.joined().waits(Duration::ZERO).is_none());
+            mine.ends(Ok(1)).unwrap();
+            if forgets {
+                keeps.forget();
+            } else {
+                keeps.remembers_failures_for(Duration::ZERO);
+            }
+            assert!(matches!(keeps.turn(Anew), Turn::Read(_)));
+        }
+    }
+
+    /// A program was removed while the list was being read for something else. "Read again" must not bring it back.
+    #[test]
+    fn read_again_takes_no_reading_that_began_before() {
+        let keeps = keeps(LONG);
+        let Turn::Read(before) = keeps.turn(WhatIsKept) else {
+            panic!("mine")
+        };
+        let waits_for_before = before.joined();
+        let Turn::Read(anew) = keeps.turn(Anew) else {
+            panic!("it began before the question")
+        };
+        assert!(matches!(keeps.turn(Anew), Turn::Join(_)), "two who want it anew share one");
+        assert!(matches!(keeps.turn(WhatIsKept), Turn::Join(_)));
+        before.ends(Ok(1)).unwrap();
+        assert_eq!(waits_for_before.waits(LONG).map(value), Some(Ok(1)));
+        assert!(matches!(keeps.turn(WhatIsKept), Turn::Join(_)), "the old one is not kept");
+        anew.ends(Ok(2)).unwrap();
+        assert_eq!(value(keeps.get(WhatIsKept, |_| Ok(3))), Ok(2));
+        // What failed in the background isn't theirs either.
+        let failing = self::keeps(Duration::ZERO);
+        assert!(failing.meanwhile("test-read", |_| Err("no".into())).is_err());
+        assert!(failing.is_quiet(LONG));
+        assert_eq!(value(failing.get(Anew, |_| Ok(4))), Ok(4));
     }
 
     /// "Read again" ten times is one reading, and everybody has its result.

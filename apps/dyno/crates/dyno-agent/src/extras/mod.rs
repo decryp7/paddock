@@ -7,7 +7,7 @@ pub mod finder;
 use crate::agent::{lock, now, Shared};
 use crate::helper_first::HelperPort;
 use crate::helper_readers::extras::HelperExtras;
-use crate::keeps::Keeps;
+use crate::keeps::{Keeps, Readers};
 use dyno_core::extras::boot::{self, BootReport, BootRow, SettleTracker};
 use dyno_core::extras::changes::{diff_software, diff_startup, timeline, Change, ChangesQuery};
 use dyno_core::extras::gpu::GpuReport;
@@ -55,6 +55,8 @@ fn bad(msg: impl Into<String>) -> AgentError {
 fn internal(msg: impl std::fmt::Display) -> AgentError {
     AgentError::new(ErrorCode::Internal, msg.to_string())
 }
+
+impl Readers for SoftwareInventory {}
 
 /// See the module docs.
 pub struct ExtrasCentre {
@@ -180,7 +182,7 @@ const SAVED_FORMAT: u32 = 2;
 fn reads_software(shared: &Shared) -> impl FnOnce(Timestamp) -> Result<SoftwareInventory, String> + Send + 'static {
     let (tools, os, cache) = (shared.extras.tools(), shared.extras.os(), shared.cache.clone());
     move |began| {
-        let list = dyno_platform::extras::software_list(tools.as_ref(), os)
+        let list = dyno_platform::extras::software_list(tools.as_ref(), os, &dyno_platform::extras::registry_has)
             .inspect_err(|why| log::warn!("dyno-agent: the installed software could not be listed: {why}"))?;
         if let Some(cache) = cache {
             match serde_json::to_string(&ReadAt::new(&list, began)) {

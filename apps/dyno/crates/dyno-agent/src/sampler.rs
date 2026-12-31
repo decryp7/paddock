@@ -3,7 +3,7 @@
 
 use crate::agent::{lock, now, Shared, RECENT_SAMPLES};
 use dyno_core::grouping::{group, AppGroup};
-use dyno_core::metrics::{derive_pressure, MemoryPressure, PowerSource, SystemSample};
+use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
 use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
 use dyno_core::process::ProcessSample;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, TimelineEvent, TimelineEventKind};
@@ -80,10 +80,7 @@ impl Sampler {
             (
                 core.settings.sampling,
                 core.settings.flight_recorder,
-                core.recent
-                    .back()
-                    .and_then(|s| s.battery.value())
-                    .is_some_and(|b| b.source == PowerSource::Battery),
+                core.recent.back().is_some_and(|s| s.on_battery().value() == Some(&true)),
             )
         };
         let watching = shared.watching();

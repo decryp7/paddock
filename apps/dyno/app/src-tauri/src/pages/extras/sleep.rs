@@ -8,6 +8,7 @@ use crate::pages::words::{count, duration, moment, Short};
 use dyno_core::extras::sleep::{Prevents, SleepBlocker, SleepReport, WakeEvent, WakeLog};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::metrics::Reading;
+use dyno_core::process::ListOrReason;
 use dyno_core::read_via::ReadVia;
 use dyno_core::time::Timestamp;
 use gpui::component::scroll::ScrollableElement;
@@ -72,7 +73,7 @@ impl Sleep {
 
     fn sees(&mut self, cx: &mut Context<Self>) {
         let report = answered(&self.read, cx);
-        let blockers = report.map(|r| r.blockers.iter().map(blocker).collect());
+        let blockers = report.and_then(|r| r.blockers.items()).map(|all| all.iter().map(blocker).collect());
         let wakes = report.and_then(|r| {
             r.wakes.value().map(|log| {
                 let (zone, region) = (TimeZone::system(), Region::get(cx));
@@ -103,8 +104,8 @@ impl Sleep {
             move |cx| read.update(cx, |read, cx| read.again(cx)),
             cx,
         );
-        let blockers = match &report.blockers_unavailable {
-            Some(why) => {
+        let blockers = match &report.blockers {
+            ListOrReason::Unavailable(why) => {
                 // The line above says the reason, and has the button for it.
                 let why = if matches!(report.blockers_via, ReadVia::NeedsHelper { .. }) {
                     ""
@@ -113,13 +114,17 @@ impl Sleep {
                 };
                 Instead::away("no-blockers", "Could not read what keeps this computer awake", why.to_owned()).into_any_element()
             }
-            None if report.blockers.is_empty() => Instead::nothing(
+            ListOrReason::Items { items, .. } if items.is_empty() => Instead::nothing(
                 "no-blockers",
                 "Nothing is keeping this computer awake",
                 "It can go to sleep when it is idle.",
             )
             .into_any_element(),
-            None => whole(&self.blockers),
+            ListOrReason::Items { truncated: false, .. } => whole(&self.blockers),
+            ListOrReason::Items { .. } => column(t.space.s2)
+                .child(whole(&self.blockers))
+                .child(said(t.text.body, "Only the first entries are shown.").text_color(t.colors.text_muted))
+                .into_any_element(),
         };
         let wakes = match &report.wakes {
             Reading::Unavailable(why) => Instead::away("no-wakes", "Could not read the recent wakes", why.clone()).into_any_element(),
@@ -135,10 +140,7 @@ impl Sleep {
                 .into_any_element(),
         };
         let many = |n: usize, one, more| count(n as u64, one, more, region);
-        let blocking = report
-            .blockers_unavailable
-            .is_none()
-            .then(|| many(report.blockers.len(), "program", "programs"));
+        let blocking = report.blockers.items().map(|all| many(all.len(), "program", "programs"));
         let woken = report.wakes.value().map(|log| many(log.events.len(), "wake", "wakes"));
         let inside = column(t.space.s3)
             .child(

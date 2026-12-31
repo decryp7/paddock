@@ -426,6 +426,7 @@ mod tests {
     use crate::link::ports::Launcher;
     use crate::testrig::Tools;
     use dyno_core::extras::sleep::SleepReport;
+    use dyno_core::process::ListOrReason;
     use gpui::test_support::Page;
     use gpui::{InteractiveElement, Render, TestAppContext, Window, WindowOptions};
     use paddock_desktop::windows;
@@ -478,7 +479,7 @@ mod tests {
         }
         // Nothing at all stands for a list that the agent has only kept.
         fn from(answer: &SleepReport) -> From {
-            if answer.blockers.is_empty() {
+            if answer.blockers.items().is_none() {
                 From::ReadsAnother(Timestamp(1000))
             } else {
                 From::Asked
@@ -787,13 +788,13 @@ mod tests {
         let stage = Stage::new(cx);
         let late = || CommandError::new(ErrorCode::Timeout, "late");
         let report = || SleepReport {
-            blockers: vec![dyno_core::extras::sleep::SleepBlocker {
+            blockers: ListOrReason::capped(vec![dyno_core::extras::sleep::SleepBlocker {
                 name: "film".into(),
                 pid: None,
                 prevents: dyno_core::extras::sleep::Prevents::Sleep,
                 reason: String::new(),
                 held_for: None,
-            }],
+            }]),
             ..SleepReport::at(Timestamp(1))
         };
         type End<'a> = &'a dyn Fn(&mut Asked<Awake>, &mut Context<Asked<Awake>>);
@@ -824,7 +825,7 @@ mod tests {
         struct Shown(Entity<Asked<Awake>>);
         impl Render for Shown {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let draw = |report: &SleepReport| named(format!("{} blockers", report.blockers.len()));
+                let draw = |report: &SleepReport| named(format!("{} blockers", report.blockers.items().map_or(0, <[_]>::len)));
                 div().size_full().child(self.0.read(cx).draw("awake", draw, cx))
             }
         }

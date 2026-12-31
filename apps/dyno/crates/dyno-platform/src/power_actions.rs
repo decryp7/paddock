@@ -12,6 +12,7 @@ use dyno_core::metrics::Reading;
 use dyno_core::names;
 use dyno_core::ports::{IdleSignals, IdleSignalsReading, PlatformError, PowerActions};
 use dyno_core::power::idle::IdleAction;
+use dyno_core::process::ListOrReason;
 use dyno_core::time::Timestamp;
 #[cfg(any(not(windows), test))]
 use std::time::Duration;
@@ -52,12 +53,13 @@ fn is_system_noise(name: &str, reason: &str) -> bool {
 /// The signals a sleep report gives: audio playing and the other programs that asked the computer to stay awake. Dyno's own
 /// hold (by pid or by its names) is left out; `Dyno` is the hold of the one that was installed before, and its wish counts. Whatever the report could not read is "cannot tell" with its reason.
 pub fn signals_from_report(report: &SleepReport, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
-    if let Some(why) = &report.blockers_unavailable {
-        return (Reading::Unavailable(why.clone()), Reading::Unavailable(why.clone()));
-    }
+    let (blockers, truncated) = match &report.blockers {
+        ListOrReason::Items { items, truncated } => (items, *truncated),
+        ListOrReason::Unavailable(why) => return (Reading::Unavailable(why.clone()), Reading::Unavailable(why.clone())),
+    };
     let mut audio = false;
     let mut others: Vec<String> = Vec::new();
-    for b in &report.blockers {
+    for b in blockers {
         if b.pid == Some(own_pid)
             || b.name.eq_ignore_ascii_case(names::NAME)
             || (names::is_own_program(&b.name) && !b.name.eq_ignore_ascii_case(names::COMMAND))
@@ -71,7 +73,19 @@ pub fn signals_from_report(report: &SleepReport, own_pid: u32) -> (Reading<bool>
             others.push(b.name.clone());
         }
     }
-    (Reading::Available(audio), Reading::Available(others))
+    const CUT: &str = "more programs asked for it than Dyno reads";
+    // What was left out may be one of them.
+    let audio = if truncated && !audio {
+        Reading::unavailable(CUT)
+    } else {
+        Reading::Available(audio)
+    };
+    let others = if truncated && others.is_empty() {
+        Reading::unavailable(CUT)
+    } else {
+        Reading::Available(others)
+    };
+    (audio, others)
 }
 
 /// Asks the real OS.
@@ -261,7 +275,7 @@ mod tests {
     #[test]
     fn signals_split_audio_from_other_stay_awake_requests_and_leave_dynos_own_out() {
         let report = SleepReport {
-            blockers: vec![
+            blockers: ListOrReason::capped(vec![
                 blocker(
                     "coreaudiod",
                     Some(11),
@@ -282,23 +296,38 @@ mod tests {
                     "Powerd - Prevent sleep while display is on",
                 ),
                 blocker("x", Some(3), Prevents::Sleep, "Prevent sleep while display is on"),
-            ],
+            ]),
             ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (audio, others) = signals_from_report(&report, 99);
         assert_eq!(audio, Reading::Available(true));
         assert_eq!(others, Reading::Available(vec!["Zoom".to_string()]));
-        let quiet = signals_from_report(&SleepReport::at(dyno_core::time::Timestamp(1)), 1);
+        let holds = |items: Vec<SleepBlocker>, truncated| SleepReport {
+            blockers: ListOrReason::Items { items, truncated },
+            ..SleepReport::at(dyno_core::time::Timestamp(1))
+        };
+        let quiet = signals_from_report(&holds(vec![], false), 1);
         assert_eq!(quiet, (Reading::Available(false), Reading::Available(vec![])));
+        // A list that was cut says what it has, and not that there is nothing else.
+        let (audio, others) = signals_from_report(&holds(vec![], true), 1);
+        assert!(audio.value().is_none() && others.value().is_none());
+        let zoom = blocker("Zoom", Some(12), Prevents::Sleep, "call");
+        let (audio, others) = signals_from_report(&holds(vec![zoom], true), 1);
+        assert_eq!((audio.value(), others.value().map(Vec::len)), (None, Some(1)));
+        // Nor does a report in which nothing was read.
+        let (audio, others) = signals_from_report(&SleepReport::at(dyno_core::time::Timestamp(1)), 1);
+        assert!(audio.value().is_none() && others.value().is_none());
     }
 
     /// Both Dynos may run at the same time. When the older one keeps the computer awake, the idle rules of this one let it.
     #[test]
     fn the_installed_dyno_keeping_the_computer_awake_is_another_program() {
         let report = SleepReport {
-            blockers: ["Dyno", "dyno-agent", "paddock-dyno-agent"]
-                .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
-                .into(),
+            blockers: ListOrReason::capped(
+                ["Dyno", "dyno-agent", "paddock-dyno-agent"]
+                    .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
+                    .into(),
+            ),
             ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (_, others) = signals_from_report(&report, 99);
@@ -308,7 +337,7 @@ mod tests {
     #[test]
     fn an_unreadable_report_makes_both_signals_cannot_tell_with_the_reason() {
         let report = SleepReport {
-            blockers_unavailable: Some("Windows only lets an administrator list what keeps it awake".into()),
+            blockers: ListOrReason::Unavailable("Windows only lets an administrator list what keeps it awake".into()),
             ..SleepReport::at(dyno_core::time::Timestamp(1))
         };
         let (audio, stay) = signals_from_report(&report, 1);

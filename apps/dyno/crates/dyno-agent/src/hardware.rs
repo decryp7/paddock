@@ -644,13 +644,13 @@ mod tests {
         s.cpu.total = load;
         s.cpu.frequency_mhz = mhz;
         s.cpu.base_frequency_mhz = 3_000;
-        s.battery = Reading::Available(BatterySample {
+        s.battery = Reading::Available(Some(BatterySample {
             charge: 80.0,
             source: PowerSource::Ac,
             health: 90.0,
             cycles: None,
             seconds_to_empty: None,
-        });
+        }));
         s.temperatures = Reading::Available(vec![Temperature {
             label: "CPU".into(),
             celsius: 98.0,
