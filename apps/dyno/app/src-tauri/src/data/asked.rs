@@ -34,6 +34,12 @@ pub trait Question: Clone + PartialEq + 'static {
 
     /// From when the answer is.
     fn from(answer: &Self::Answer) -> From;
+
+    /// The number that the agent gives to each state of it, where it has one. An answer with a lower one never takes the place of one with a
+    /// higher one, because answers can overtake each other on their way.
+    fn revision(_: &Self::Answer) -> Option<u64> {
+        None
+    }
 }
 
 /// How something is asked for.
@@ -198,6 +204,17 @@ impl<Q: Question> Asked<Q> {
         self.live.takes(outcome, change)
     }
 
+    /// The person changed the value, and the agent answered with the whole one as it is now.
+    pub fn takes_whole(&mut self, outcome: Outcome<Q::Answer>) -> Option<()> {
+        self.live.takes(outcome, Self::newest)
+    }
+
+    fn newest(kept: &mut Q::Answer, new: Q::Answer) {
+        if Q::revision(&new) >= Q::revision(kept) {
+            *kept = new;
+        }
+    }
+
     fn begins(&mut self, cx: &mut Context<Self>) {
         let Some(chosen) = &self.chosen else { return };
         self.is_job = false;
@@ -306,10 +323,12 @@ impl<Q: Question> Asked<Q> {
 
     fn takes_answer(&mut self, answer: Answer<Q::Answer>, cx: &mut Context<Self>) {
         let from = answer.said().map(Q::from);
+        let is_same = self.answered == self.chosen;
         if from.is_some() {
             self.answered.clone_from(&self.chosen);
         }
         match from {
+            Some(From::Asked) if is_same => self.live.merges(answer, Self::newest),
             None | Some(From::Asked) => self.live.came(answer),
             Some(From::Then(at)) => self.live.came(answer.dated(at)),
             Some(From::ReadsAnother(at)) => {

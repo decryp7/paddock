@@ -468,6 +468,8 @@ mod tests {
                 "asks where",
             ),
             (json!({"widgetLayout": {"surface": "dashboard"}}), "widget commands"),
+            (json!({"editWidgetLayout": {"edit": {"menuBar": "undo"}}}), "widget commands"),
+            (json!({"popoverValues": {"placements": []}}), "widget commands"),
             (json!({"subscribe": {"detail": "processes"}}), "does not subscribe"),
         ] {
             let e = d.commands.ask(parsed(request)).unwrap_err();
@@ -475,8 +477,20 @@ mod tests {
             assert!(e.message.contains(says), "{}", e.message);
         }
         assert!(d.agent.asked().is_empty());
-        d.commands.ask(Request::WhySlow).unwrap();
-        assert_eq!(d.agent.asked(), [Request::WhySlow]);
+        // The settings read these two lists. Only the dashboard's arrangement has previews that need it.
+        let free = [
+            Request::WhySlow,
+            Request::WidgetLayout {
+                surface: DynoSurface::MenuBar,
+            },
+            Request::WidgetLayout {
+                surface: DynoSurface::Popover,
+            },
+        ];
+        for request in &free {
+            d.commands.ask(request.clone()).unwrap();
+        }
+        assert_eq!(d.agent.asked(), free);
     }
 
     /// The finder and the scan of a folder look only where the person pointed in the system's dialog; a volume is one the agent listed.

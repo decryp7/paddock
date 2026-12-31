@@ -18,6 +18,7 @@ use gpui::component::input::{InputEvent, InputState};
 use gpui::component::IconName;
 use gpui::field::{self, Choice, Chosen};
 use gpui::number::Region;
+use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
     div, px, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
@@ -97,6 +98,10 @@ impl<S: Shelf> Question for Arrangement<S> {
     fn from(_: &View<S>) -> From {
         From::Asked
     }
+
+    fn revision(view: &View<S>) -> Option<u64> {
+        Some(view.revision)
+    }
 }
 
 fn view<S: Shelf>(reply: Reply) -> Option<View<S>> {
@@ -131,13 +136,42 @@ fn change_with<S: Shelf>(
 /// A field of a row, as long as its widget has it.
 enum Control {
     Choice(Entity<Choice>, Vec<field::Entry>, Subscription),
-    Text {
-        state: Entity<InputState>,
-        /// What the agent has.
-        holds: String,
-        wrong: Option<SharedString>,
-        _hears: Subscription,
-    },
+    Text(Typed),
+}
+
+/// A field that is typed into.
+struct Typed {
+    state: Entity<InputState>,
+    /// What the agent has.
+    holds: String,
+    /// What is on its way to the agent.
+    sent: Option<String>,
+    wrong: Option<SharedString>,
+    /// Somebody else changed it while the person typed. Only Enter saves over it, because then they have read it.
+    is_another: bool,
+    _hears: Subscription,
+}
+
+impl Typed {
+    fn text(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
+    }
+
+    /// Takes over what the agent has. What the person is typing stays, and they read that it is another one now.
+    fn follows(&mut self, now: String, window: &mut Window, cx: &mut App) {
+        let text = self.text(cx);
+        if text == now {
+            (self.wrong, self.is_another) = (None, false);
+        } else if self.holds != now {
+            if text == self.holds {
+                self.state.update(cx, |state, cx| state.set_value(now.clone(), window, cx));
+            } else if self.sent.as_ref() != Some(&now) {
+                let words = t("settings-changed-meanwhile").replace("{value}", &model::in_words(&now));
+                (self.wrong, self.is_another) = (Some(words.into()), true);
+            }
+        }
+        self.holds = now;
+    }
 }
 
 type Name = (PlacementId, &'static str);
@@ -240,6 +274,14 @@ impl<S: Look> Editor<S> {
     }
 
     fn ended(&mut self, change: &Change<S::Widget>, done: data::Outcome<View<S>>, cx: &mut Context<Self>) {
+        if let Change::Type { id, field, value, .. } = change {
+            if let Some(Control::Text(typed)) = self.controls.get_mut(&(id.clone(), *field)) {
+                typed.sent.take_if(|sent| sent == value);
+                if done.problem().is_none() {
+                    typed.holds.clone_from(value);
+                }
+            }
+        }
         if let Some(e) = done.problem() {
             self.trouble = Some(match e.code {
                 ErrorCode::BadRequest => e.message.clone().into(),
@@ -252,7 +294,7 @@ impl<S: Look> Editor<S> {
             self.was_added = matches!(change, Change::Edit(Edit::Add { .. }));
             let taken = self.asked.update(cx, |asked, cx| {
                 cx.notify();
-                asked.takes(done, |now, new| *now = new)
+                asked.takes_whole(done)
             });
             self.reads_again |= taken.is_none();
             self.reads_once_more(cx);
@@ -274,26 +316,9 @@ impl<S: Look> Editor<S> {
                         Control::Choice(state, had, hears)
                     }
                     (Face::Choice { entries, now }, _) => self.choice(&name, entries, &now, cx),
-                    (
-                        Face::Text(now),
-                        Some(Control::Text {
-                            state,
-                            holds,
-                            mut wrong,
-                            _hears,
-                        }),
-                    ) => {
-                        if holds != now && state.read(cx).value() == holds {
-                            state.update(cx, |state, cx| state.set_value(now.clone(), window, cx));
-                        }
-                        wrong.take_if(|_| state.read(cx).value() == now);
-                        let holds = now;
-                        Control::Text {
-                            state,
-                            holds,
-                            wrong,
-                            _hears,
-                        }
+                    (Face::Text(now), Some(Control::Text(mut typed))) => {
+                        typed.follows(now, window, cx);
+                        Control::Text(typed)
                     }
                     (Face::Text(now), _) => self.text(&name, now, window, cx),
                 };
@@ -320,38 +345,61 @@ impl<S: Look> Editor<S> {
     fn text(&self, name: &Name, holds: String, window: &mut Window, cx: &mut Context<Self>) -> Control {
         let state = cx.new(|cx| InputState::new(window, cx).default_value(holds.clone()));
         let name = name.clone();
-        let hears = cx.subscribe(&state, move |editor, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                editor.stores(&name, cx);
+        let hears = cx.subscribe_in(&state, window, move |editor, _, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { .. } => {
+                if let Some(Control::Text(typed)) = editor.controls.get_mut(&name) {
+                    typed.is_another = false;
+                }
+                editor.stores(&name, window, cx);
             }
+            InputEvent::Blur => editor.stores(&name, window, cx),
+            _ => {}
         });
-        Control::Text {
+        Control::Text(Typed {
             state,
             holds,
+            sent: None,
             wrong: None,
+            is_another: false,
             _hears: hears,
-        }
+        })
     }
 
     /// Saves what was typed, when it may be so. Else the field keeps it and says why.
-    fn stores(&mut self, name: &Name, cx: &mut Context<Self>) {
+    fn stores(&mut self, name: &Name, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.seen(cx);
         let widget = view.and_then(|v| v.layout.placements.into_iter().find(|p| p.id == name.0));
-        let Some((Control::Text { state, holds, wrong, .. }, placement)) = self.controls.get_mut(name).zip(widget) else {
+        let Some((Control::Text(typed), placement)) = self.controls.get_mut(name).zip(widget) else {
             return;
         };
-        let typed = state.read(cx).value().to_string();
-        let set = S::set(&placement.widget, name.1, &typed);
-        *wrong = set.as_ref().err().map(|why| why.clone().into());
-        if typed != *holds && set.is_ok() {
-            self.does(Change::Set(name.0.clone(), name.1, typed), cx);
+        // The agent keeps it without the spaces at its ends.
+        let (text, was) = (typed.text(cx).trim().to_owned(), typed.text(cx));
+        if text != was {
+            typed.state.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        }
+        if typed.is_another && text != typed.holds {
+            return;
+        }
+        let set = S::set(&placement.widget, name.1, &text);
+        (typed.wrong, typed.is_another) = (set.as_ref().err().map(|why| why.clone().into()), false);
+        let seen = typed.sent.as_ref().unwrap_or(&typed.holds).clone();
+        if text != seen && set.is_ok() {
+            typed.sent = Some(text.clone());
+            let (id, field) = name.clone();
+            let change = Change::Type {
+                id,
+                field,
+                seen,
+                value: text,
+            };
+            self.does(change, cx);
         }
         cx.notify();
     }
 
     /// The fields whose text the agent doesn't have.
     fn unsaved(&self, cx: &App) -> Vec<Name> {
-        let is_typed = |control: &Control| matches!(control, Control::Text { state, holds, .. } if state.read(cx).value() != *holds);
+        let is_typed = |control: &Control| matches!(control, Control::Text(typed) if typed.text(cx) != typed.holds);
         let typed = self.controls.iter().filter(|(_, c)| is_typed(c));
         typed.map(|(name, _)| name.clone()).collect()
     }
@@ -468,10 +516,10 @@ impl<S: Look> Editor<S> {
             (Face::Choice { .. }, Some(Control::Choice(state, ..))) if is_on => {
                 place.child(field::Field::choice(name, field.label, state, cx).on(t.colors.surface_1))
             }
-            (Face::Text(_), Some(Control::Text { state, wrong, .. })) if is_on => place.child(
-                field::Field::text(name, field.label, state, cx)
+            (Face::Text(_), Some(Control::Text(typed))) if is_on => place.child(
+                field::Field::text(name, field.label, &typed.state, cx)
                     .on(t.colors.surface_1)
-                    .wrong(wrong.clone()),
+                    .wrong(typed.wrong.clone()),
             ),
             (Face::Choice { entries, now }, _) => {
                 let label = entries.iter().find(|e| e.value == *now).map(|e| e.label.clone());
@@ -596,9 +644,9 @@ impl<S: Look> Part for Editor<S> {
         }))
     }
 
-    fn take_over(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for name in self.unsaved(cx) {
-            self.stores(&name, cx);
+            self.stores(&name, window, cx);
         }
     }
 }

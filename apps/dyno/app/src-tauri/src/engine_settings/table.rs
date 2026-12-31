@@ -703,6 +703,17 @@ fn row_of(section: &str, key: &str) -> Option<&'static Row> {
     SECTIONS.iter().find(|s| s.id == section)?.rows.iter().find(|row| row.key == key)
 }
 
+/// Whether somebody else changed a value since the person `seen` it, in words for the person. `now` in words comes from `words`. What is as
+/// it was wanted already is no reason to stop.
+pub(super) fn is_another<V: PartialEq + ?Sized>(
+    now: &V,
+    seen: Option<&V>,
+    is_so_already: bool,
+    words: impl FnOnce() -> String,
+) -> Option<String> {
+    (seen != Some(now) && !is_so_already).then(|| format!("Another program changed this to {} meanwhile, so yours was not saved.", words()))
+}
+
 /// Whether somebody else changed one of these settings since the window showed `seen`, in words for the person. One that has the wanted value
 /// already is no reason to stop.
 pub(super) fn changed_elsewhere(now: &Settings, section: &str, seen: &Map<String, Value>, wanted: &Map<String, Value>) -> Option<String> {
@@ -712,10 +723,7 @@ pub(super) fn changed_elsewhere(now: &Settings, section: &str, seen: &Map<String
         let holds = now.shown(row);
         let mut after = Stored(now.0.clone());
         let is_so_already = after.takes(row, value).is_ok() && after.shown(row) == holds;
-        (seen.get(key) != Some(&holds) && !is_so_already).then(|| {
-            let words = words(&kind(row, &now), &holds);
-            format!("Another program changed this to {words} meanwhile, so yours was not saved.")
-        })
+        is_another(&holds, seen.get(key), is_so_already, || words(&kind(row, &now), &holds).to_string())
     })
 }
 

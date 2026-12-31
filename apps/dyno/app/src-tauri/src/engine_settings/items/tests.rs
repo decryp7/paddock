@@ -14,7 +14,8 @@ use dyno_core::widgets::{layout_view, MenuBarItem, Metric};
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 use paddock_desktop::windows;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn commands(stage: &Stage) -> Arc<Commands> {
@@ -183,6 +184,101 @@ fn what_is_typed_is_saved_when_the_field_is_left(cx: &mut TestAppContext) {
     assert_eq!(unit, "pct");
 }
 
+/// The answer to an own change was on its way for longer than somebody else's change and the reading of it.
+#[gpui::test]
+fn an_older_answer_does_not_take_the_place_of_a_newer_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main();
+    let made = Rc::new(RefCell::new(None));
+    let keeps = made.clone();
+    let build = move |window: &mut Window, cx: &mut App| {
+        let editor = cx.new(|cx| Editor::<MenuBar>::new(window, cx));
+        *keeps.borrow_mut() = Some(editor.clone());
+        editor
+    };
+    drop(
+        stage
+            .cx
+            .update(|cx| windows::show("list", gpui::WindowOptions::default(), cx, build)),
+    );
+    stage.until("the window is there", || made.borrow().is_some());
+    let editor = made.take().unwrap();
+    let count = || {
+        stage
+            .cx
+            .read(|cx| editor.read(cx).seen(cx).map_or(0, |view| view.layout.placements.len()))
+    };
+    stage.until("the list is there", || count() == 4);
+    let old = at_the_agent::<MenuBar>(&stage);
+    let change = Change::Set(old.layout.placements[0].id.clone(), "label", "Chip".into());
+    let (work, answer) = (change.clone(), Rc::new(RefCell::new(None)));
+    let keeps = answer.clone();
+    stage.cx.update(|cx| {
+        let done = data::command(cx, move |commands| {
+            change_with::<MenuBar>(commands, |now| edit::<MenuBar>(&work, now))
+        });
+        cx.spawn(async move |_| *keeps.borrow_mut() = Some(done.await)).detach();
+    });
+    stage.until("it is answered", || answer.borrow().is_some());
+    another_program::<MenuBar>(&stage, ring(Metric::Memory));
+    stage.until("the new one shows", || count() == 5);
+    let late = answer.take().unwrap();
+    stage
+        .cx
+        .update(|cx| editor.update(cx, |editor, cx| editor.ended(&change, late, cx)));
+    assert_eq!(count(), 5);
+    // Nor does an older answer to the question itself.
+    let asked = stage.cx.read(|cx| editor.read(cx).asked.clone());
+    stage.cx.update(|cx| asked.update(cx, |asked, cx| asked.answer(Ok(old), cx)));
+    assert_eq!(count(), 5);
+}
+
+/// The agent keeps a text without the spaces at its ends.
+#[gpui::test]
+fn a_space_at_the_end_is_no_unsaved_change(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    page.click(&format!("label-{}", names::<MenuBar>(&stage)[0]))
+        .type_text("Chip ")
+        .press("tab");
+    stage.until("it is saved", || label(&stage, 0) == "Chip");
+    let window = page.window().window_id();
+    page.click_close();
+    let is_closed = || stage.cx.read(|cx| windows::get("settings", cx)).is_none();
+    stage.until("it closes or asks", || {
+        is_closed() || stage.cx.read(|cx| dialogs::blocking(window, cx)).is_some()
+    });
+    assert!(is_closed(), "it asks about what is saved");
+}
+
+/// As in the other settings: whoever types reads that another program was faster, and only Enter saves over it.
+#[gpui::test]
+fn what_another_program_wrote_is_not_overwritten_unseen(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let page = list::<MenuBar>(&stage);
+    let id = names::<MenuBar>(&stage).remove(0);
+    page.click(&format!("label-{id}")).type_text("Mine");
+    let mut theirs = at_the_agent::<MenuBar>(&stage).layout.placements.swap_remove(0);
+    if let MenuBarItem::Number { label, .. } = &mut theirs.widget {
+        label.push_str("Theirs");
+    }
+    let (theirs, widget) = (theirs.id, theirs.widget);
+    another_program::<MenuBar>(&stage, Edit::Replace { id: theirs, widget });
+    stage.until("it is said", || page.shows(&format!("label-{id}-wrong")));
+    let revision = at_the_agent::<MenuBar>(&stage).revision;
+    page.press("tab");
+    // A change that comes after it is there, so nothing else is on its way.
+    page.click("add-ring");
+    stage.until("there is a ring", || page.shows("item-ring"));
+    assert_eq!(
+        (label(&stage, 0), at_the_agent::<MenuBar>(&stage).revision),
+        ("Theirs".into(), revision + 1)
+    );
+    page.click(&format!("label-{id}")).press("enter");
+    stage.until("the person's is saved", || label(&stage, 0) == "Mine");
+    stage.until("nothing is said any more", || !page.shows(&format!("label-{id}-wrong")));
+}
+
 #[gpui::test]
 fn closing_the_window_saves_what_was_typed(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -255,6 +351,28 @@ fn a_desktop_without_a_place_for_icons_is_named(cx: &mut TestAppContext) {
     assert!(page.shows("no-place"));
     tell(&stage, Push::Tray(TrayAvailability::Shown));
     assert!(!page.shows("no-place"));
+}
+
+/// The agent has another text than the person saw, also when the window did not hear of it yet.
+#[test]
+fn a_typed_text_replaces_only_what_the_person_saw() {
+    let mut now: View<MenuBar> = MenuBar::view(layout_view(&Default::default(), DynoSurface::MenuBar)).unwrap();
+    if let MenuBarItem::Number { label, .. } = &mut now.layout.placements[0].widget {
+        label.push_str("Theirs");
+    }
+    let first = &now.layout.placements[0];
+    let types = |field, seen: &str, value: &str| {
+        let (id, seen, value) = (first.id.clone(), seen.into(), value.into());
+        edit::<MenuBar>(&Change::Type { id, field, seen, value }, &now)
+    };
+    assert!(matches!(types("label", "Theirs", "Mine"), Ok(Some(Edit::Replace { .. }))));
+    assert_eq!(types("label", "CPU", "Theirs"), Ok(None), "it is so already");
+    let why = types("label", "CPU", "Mine").unwrap_err();
+    assert_eq!(
+        why,
+        "Another program changed this to \u{201c}Theirs\u{201d} meanwhile, so yours was not saved."
+    );
+    assert!(types("unit", "%", "pct").unwrap_err().contains("changed this to nothing"));
 }
 
 #[test]

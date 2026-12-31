@@ -78,6 +78,14 @@ impl Shelf for MenuBar {
             _ => Ok(item.clone()),
         }
     }
+
+    fn typed<'a>(item: &'a MenuBarItem, field: &str) -> Option<&'a str> {
+        match (item, field) {
+            (MenuBarItem::Number { label, .. }, "label") => Some(label),
+            (MenuBarItem::Number { unit, .. }, "unit") => Some(unit),
+            _ => None,
+        }
+    }
 }
 
 fn choices() -> WidgetChoices {

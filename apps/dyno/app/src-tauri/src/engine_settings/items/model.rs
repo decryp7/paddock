@@ -1,5 +1,6 @@
 //! What a change of the person means for the arrangement that the agent has at that moment.
 
+use crate::engine_settings::table::is_another;
 use dyno_core::widgets::{DynoSurface, SurfaceEdit, SurfaceView};
 use gpui::field::Entry;
 use paddock_widgets::{Edit, KindInfo, LayoutView, Placement, PlacementId, Span, Widget};
@@ -31,6 +32,11 @@ pub(super) trait Shelf: Sized + 'static {
     /// # Errors
     /// The value isn't allowed, and why.
     fn set(widget: &Self::Widget, field: &str, value: &str) -> Result<Self::Widget, String>;
+
+    /// What a field holds that is typed.
+    fn typed<'a>(_: &'a Self::Widget, _field: &str) -> Option<&'a str> {
+        None
+    }
 }
 
 /// What the person does.
@@ -40,6 +46,13 @@ pub(super) enum Change<W> {
     /// So many places down, or up when it is less than nothing.
     Move(PlacementId, i32),
     Set(PlacementId, &'static str, String),
+    /// The same for what was typed. When it isn't `seen` any more that it replaces, somebody else changed it, and it stays.
+    Type {
+        id: PlacementId,
+        field: &'static str,
+        seen: String,
+        value: String,
+    },
     /// Takes the last change back, when the person still sees the newest arrangement.
     Undo {
         seen: u64,
@@ -76,11 +89,27 @@ pub(super) fn edit<S: Shelf>(change: &Change<S::Widget>, now: &View<S>) -> Resul
                 Some(Edit::ChangeKind { id, widget: new })
             }
         }
+        Change::Type { id, field, seen, value } => {
+            let holds = S::typed(&now.layout.placements[find(id)?].widget, field);
+            if let Some(why) = holds.and_then(|holds| is_another(holds, Some(seen.as_str()), holds == value, || in_words(holds))) {
+                return Err(why);
+            }
+            return edit::<S>(&Change::Set(id.clone(), field, value.clone()), now);
+        }
         Change::Undo { seen } if *seen == now.revision => Some(Edit::Undo),
         Change::Undo { .. } => {
             return Err("Something else was changed meanwhile, so nothing was undone. Look at it, and undo again.".into())
         }
     })
+}
+
+/// What a typed field holds, for a sentence.
+pub(super) fn in_words(text: &str) -> String {
+    if text.is_empty() {
+        "nothing".into()
+    } else {
+        format!("\u{201c}{text}\u{201d}")
+    }
 }
 
 /// What a row lets the person choose.
