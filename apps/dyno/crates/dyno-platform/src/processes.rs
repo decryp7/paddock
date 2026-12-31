@@ -14,7 +14,9 @@ use crate::readability::{apply_nt, as_not_supported, first_user_uid, measure, Os
 use dyno_core::metrics::Reading;
 use dyno_core::ports::{PlatformError, ProcessSource};
 use dyno_core::process::Owner;
-use dyno_core::process::{ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo};
+use dyno_core::process::{
+    ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo, UnavailableReason,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind, Users};
@@ -155,7 +157,8 @@ pub struct SysinfoProcesses {
     counted: std::collections::HashMap<(Pid, u64), [f64; 3]>,
     /// The same per second until then.
     rates: std::collections::HashMap<(Pid, u64), [f64; 3]>,
-    cores: f32,
+    /// How many processors share what a process uses; `None` when the system doesn't say.
+    cores: Option<f32>,
     own_user: Option<OwnUser>,
     #[cfg_attr(windows, allow(dead_code))]
     first_user: u32,
@@ -179,7 +182,7 @@ impl SysinfoProcesses {
                 sys.refresh_cpu_list(CpuRefreshKind::nothing());
                 sys
             });
-        let cores = sys.as_ref().map_or(0, |s| s.cpus().len()).max(1) as f32;
+        let cores = processors(sys.as_ref().map_or(0, |s| s.cpus().len()), dyno_core::threads::logical_cores);
         let users = Users::new_with_refreshed_list()
             .inspect_err(|why| log::warn!("the user list is unavailable (sysinfo): {why}; owners show only well-known accounts"))
             .ok();
@@ -267,7 +270,9 @@ impl SysinfoProcesses {
         let rates = self.rates.get(&which(p)).copied();
         let mut raw = Raw {
             // 1,000 ms in a second are all of one processor. The library's own number is 0 at its first look at a process.
-            cpu: rates.map(|[_, _, worked]| normalise_cpu((worked / 10.0) as f32, self.cores)),
+            cpu: rates
+                .zip(self.cores)
+                .map(|([_, _, worked], cores)| normalise_cpu((worked / 10.0) as f32, cores)),
             memory: p.memory(),
             disk_read: rates.map(|[read, _, _]| read),
             disk_write: rates.map(|[_, written, _]| written),
@@ -289,6 +294,10 @@ impl SysinfoProcesses {
         let mut m = measure(Os::this(), owner, &raw, started_from_unix_secs);
         if !from_list && matches!(self.nt.as_ref().map(|n| n.tracker.state()), Some(NtState::Disabled(_))) {
             m = as_not_supported(m);
+        }
+        // The next look brings no share of a number that is not known.
+        if self.cores.is_none() && m.cpu.reason() == Some(UnavailableReason::NotYet) {
+            m.cpu = Measured::unavailable(UnavailableReason::NotSupported);
         }
         ProcessSample {
             pid: p.pid().as_u32(),
@@ -529,6 +538,17 @@ pub(crate) fn gone(pid: Pid) -> PlatformError {
     PlatformError::NotFound(format!("Process {pid} has exited."))
 }
 
+/// How many processors the process list counts, else how many the system says when it is asked another way.
+fn processors(listed: usize, asked: impl FnOnce() -> Result<usize, String>) -> Option<f32> {
+    if listed > 0 {
+        return Some(listed as f32);
+    }
+    asked()
+        .inspect_err(|why| log::warn!("{why} What each process uses of the processor is not known then"))
+        .ok()
+        .map(|cores| cores as f32)
+}
+
 /// A percentage of one processor as a percentage of the whole machine.
 pub fn normalise_cpu(per_core_pct: f32, cores: f32) -> f32 {
     if !per_core_pct.is_finite() || cores <= 0.0 {
@@ -649,6 +669,23 @@ mod tests {
         }));
         assert!(!failing.processes().is_empty());
         assert!(matches!(failing.nt.as_ref().unwrap().tracker.state(), NtState::Disabled(_)));
+    }
+
+    /// The list counts no processors, so each program's share would be that of one alone.
+    #[test]
+    fn without_the_number_of_processors_no_program_has_a_load() {
+        assert_eq!(processors(8, || unreachable!("the list says it")), Some(8.0));
+        assert_eq!(processors(0, || Ok(6)), Some(6.0));
+        assert_eq!(processors(0, || Err("The system does not say.".into())), None);
+        let mut list = SysinfoProcesses::new(Box::new(NoDetails));
+        list.cores = None;
+        list.processes();
+        let mine = list.processes().into_iter().find(|p| p.pid == std::process::id()).unwrap();
+        assert_eq!(
+            mine.cpu.reason(),
+            Some(UnavailableReason::NotSupported),
+            "\"not yet\" would promise it for the next look"
+        );
     }
 
     /// Regression (1.1.0): a program that had just begun was shown with a load of 0 %, the library's number at its first look.
