@@ -78,10 +78,10 @@ fn whole(printed: paddock_proc::Printed) -> Result<String, PlatformError> {
     printed.text().map_err(|cut| PlatformError::Failed(cut.to_string()))
 }
 
-/// Why a program of the system was ended, for a person: its bare name reads like a mistake ("log did not finish within 120 s.").
+/// Why a program of the system was ended, for a person; the window adds what to do. Its bare name reads like a mistake ("log did not finish within 120 s.").
 fn too_slow(program: &str, limit: Duration) -> PlatformError {
     PlatformError::Timeout(format!(
-        "The system's program “{program}” took longer than {} seconds, so Dyno stopped it. Try again when the computer is less busy.",
+        "The system's program “{program}” took longer than {} seconds, so Dyno stopped it.",
         limit.as_secs_f32().max(0.1)
     ))
 }
@@ -356,7 +356,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let err = run_with_timeout(shell(hang), Duration::from_millis(300)).unwrap_err();
         assert!(
-            matches!(&err, PlatformError::Timeout(why) if why.contains("took longer than 0.3 seconds, so Dyno stopped it. Try again")),
+            matches!(&err, PlatformError::Timeout(why) if why.contains("took longer than 0.3 seconds, so Dyno stopped it.")),
             "{err:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(15));

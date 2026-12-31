@@ -946,13 +946,42 @@ fn a_damaged_alarm_neither_keeps_a_mark_nor_has_the_list_asked_for_again() {
         alarms: 1,
     });
     wait_until("the mark is gone", || s.shell.alarmed().is_empty());
+    assert!(!s.shell.asks_for_alarms_again(), "written before the mark goes");
     for _ in 0..3 {
         s.shell.live(update(5.0));
     }
-    // One that a reading had begun would have asked by now or be on its way: it says so before it starts.
-    assert!(!s.shell.asks_for_alarms_again());
     let lists = agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
     assert_eq!(lists, 1);
+}
+
+/// 851: the thread that reads the list says whether it has to be read again. It may have ended before whoever started it goes on.
+#[test]
+fn what_a_fast_reading_of_the_alarms_says_is_not_written_over() {
+    use crate::background::in_test::{with, Start};
+    let s = stage();
+    let agent = s.asks(|asked| match asked {
+        Request::Alarms { .. } => Some(Reply::AlarmList(dyno_core::alarms::AlarmList {
+            alarms: vec![],
+            not_read: vec!["The store is locked.".into()],
+            tries_again: true,
+        })),
+        _ => Some(Reply::Ok),
+    });
+    let lists = || agent.asked().iter().filter(|r| matches!(r, Request::Alarms { .. })).count();
+    let lost = LostEvents {
+        activity: 0,
+        alerts: 0,
+        alarms: 1,
+    };
+    with(Start::Never, || s.shell.events_lost(lost));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "the thread didn't start");
+    with(Start::Never, || s.shell.live(update(5.0)));
+    assert!(lists() == 0 && s.shell.asks_for_alarms_again(), "nor did the next one");
+    for n in 1..3 {
+        with(Start::EndsFirst, || s.shell.live(update(5.0)));
+        assert_eq!(lists(), n);
+        assert!(s.shell.asks_for_alarms_again(), "the agent tries again, so another answer can come");
+    }
 }
 
 /// The same with the real agent, whose answer the made-up one above only repeats.

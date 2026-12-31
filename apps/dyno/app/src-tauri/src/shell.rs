@@ -855,9 +855,12 @@ impl Shell {
         drop(tray);
         self.renew_programs(&update);
         if self.alarms_due.swap(false, Ordering::SeqCst) {
+            // Without a link nothing is lost: the next connection reads them.
             if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
-                let begun = background::run("dyno-alarms", move || me.read_alarms(&*link));
-                self.alarms_due.store(!begun, Ordering::SeqCst);
+                // Only what doesn't start is written here. The thread may have ended by now, and said itself that it has to come again.
+                if !background::run("dyno-alarms", move || me.read_alarms(&*link)) {
+                    self.alarms_due.store(true, Ordering::SeqCst);
+                }
             }
         }
         *lock(&self.last_live) = Some(update.clone());
@@ -1093,7 +1096,7 @@ impl Sink for Shell {
         };
         let front = self.front.clone();
         // On its own thread: this runs on the link's push thread, which a request would wait on.
-        background::run("dyno-events-resync", move || {
+        let started = background::run("dyno-events-resync", move || {
             if alarms {
                 me.read_alarms(&*link);
             }
@@ -1119,6 +1122,9 @@ impl Sink for Shell {
                 }
             }
         });
+        if !started && alarms {
+            self.alarms_due.store(true, Ordering::SeqCst);
+        }
     }
 
     fn wakes_changed(&self, view: dyno_core::power::schedule::WakesView) {
