@@ -9,6 +9,7 @@ mod tests;
 
 use crate::pages::parts::{note, row, text, Tone};
 use dyno_core::process::ProcessRef;
+use dyno_core::weblinks::HashSource;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window};
@@ -30,7 +31,16 @@ pub fn search_the_web(about: SharedString, window: &mut Window, cx: &mut App) {
 /// Reads the file of `process` and offers the page of VirusTotal for its hash.
 pub fn search_the_hash(name: SharedString, process: ProcessRef, window: &mut Window, cx: &mut App) {
     let title = "Search the file's hash on VirusTotal".into();
-    open(title, window, cx, move |_, cx| file_hash::FileHash::new(name, process, cx));
+    let source = HashSource::Process(process);
+    open(title, window, cx, move |_, cx| file_hash::FileHash::new(name, source, cx));
+}
+
+/// The same for the file at `path`.
+pub fn search_the_hash_of(name: SharedString, path: String, window: &mut Window, cx: &mut App) {
+    let title = "Search the file's hash on VirusTotal".into();
+    open(title, window, cx, move |_, cx| {
+        file_hash::FileHash::new(name, HashSource::Path(path), cx)
+    });
 }
 
 fn open<V: Render>(title: SharedString, window: &Window, cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) {

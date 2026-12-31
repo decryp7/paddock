@@ -8,6 +8,7 @@ pub mod disk_map;
 pub mod extras;
 pub mod firewall;
 pub(crate) mod lines;
+pub mod network;
 pub(crate) mod parts;
 pub mod processes;
 pub(crate) mod source;
@@ -105,7 +106,13 @@ pub const PLACES: [Place; 21] = [
         inside: None,
         shows: Shows::Page(|window, cx| cx.new(|cx| disk_map::DiskMap::new(window, cx)).into()),
     },
-    later("network", "Network", IconName::Network, "Which programs are connected to what."),
+    Place {
+        id: "network",
+        name: "Network",
+        icon: IconName::Network,
+        inside: None,
+        shows: Shows::Page(|window, cx| cx.new(|cx| network::Network::new(window, cx)).into()),
+    },
     later("map", "Connections map", IconName::Globe, "Where in the world the connections go."),
     later("lists", "IP lists", IconName::Ban, "The lists of addresses that Dyno marks."),
     Place {

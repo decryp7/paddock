@@ -33,6 +33,8 @@ pub enum FakeOp {
     Lockers,
     /// [`StartupItems::list`].
     StartupList,
+    /// [`NetworkSockets::sockets`].
+    Sockets,
 }
 
 /// Everything the fakes read and record. Tests reach it through [`Fake::with`].
@@ -68,6 +70,10 @@ pub struct FakeState {
     pub net: Option<dyno_core::netchange::NetState>,
     /// The sockets the network port shows (default: none).
     pub sockets: Vec<dyno_core::network::SocketRow>,
+    /// What the name server says of an address (default: it knows no name).
+    pub names: HashMap<std::net::IpAddr, Result<Option<String>, String>>,
+    /// The addresses that it was asked for, in that order.
+    pub names_asked: Vec<std::net::IpAddr>,
     /// What each program sent and received (default: nobody can tell).
     pub traffic: Option<Vec<dyno_core::network_traffic::TrafficCounter>>,
     /// Injected failures and how many more calls they affect (`None`: every call).
@@ -279,13 +285,18 @@ impl dyno_core::ports::MemoryLayoutSource for FakeMemory {
 
 impl NetworkSockets for Fake {
     fn sockets(&self) -> Result<Vec<dyno_core::network::SocketRow>, PlatformError> {
-        Ok(self.lock().sockets.clone())
+        let mut state = self.lock();
+        state.failure(FakeOp::Sockets)?;
+        Ok(state.sockets.clone())
     }
 }
 
 impl ReverseDns for Fake {
-    fn lookup(&self, _ip: std::net::IpAddr) -> Result<Option<String>, PlatformError> {
-        Ok(None)
+    fn lookup(&self, ip: std::net::IpAddr) -> Result<Option<String>, PlatformError> {
+        let mut state = self.lock();
+        state.names_asked.push(ip);
+        let said = state.names.get(&ip).cloned();
+        said.unwrap_or(Ok(None)).map_err(PlatformError::Failed)
     }
 }
 

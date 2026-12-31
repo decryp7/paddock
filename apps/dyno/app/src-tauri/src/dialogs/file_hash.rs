@@ -4,7 +4,6 @@ use crate::pages::parts::{column, said};
 use crate::pages::trouble;
 
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::process::ProcessRef;
 use dyno_core::protocol::Request;
 use dyno_core::weblinks::{FileHashInfo, HashSource};
 use gpui::button::{Button, Kind};
@@ -17,16 +16,16 @@ use gpui::{
     Subscription, Task, Window,
 };
 
-/// Which hash has the program of this process?
+/// Which hash has this program?
 #[derive(Debug, Clone, PartialEq)]
-struct HashOf(ProcessRef, SharedString);
+struct HashOf(HashSource, SharedString);
 
 impl Question for HashOf {
     type Answer = FileHashInfo;
     const COUNTS: Counts = Counts::Once;
 
     fn how(&self) -> How<FileHashInfo> {
-        let source = HashSource::Process(self.0);
+        let source = self.0.clone();
         How::Job(JobSpec::FileHash { source }, |output| match output {
             JobOutput::FileHash(info) => Some(info),
             _ => None,
@@ -54,10 +53,10 @@ pub(super) struct FileHash {
 }
 
 impl FileHash {
-    pub fn new(name: SharedString, process: ProcessRef, cx: &mut App) -> Entity<Self> {
+    pub fn new(name: SharedString, source: HashSource, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             let hash = cx.new(Asked::new);
-            hash.update(cx, |hash, cx| hash.ask(HashOf(process, name.clone()), cx));
+            hash.update(cx, |hash, cx| hash.ask(HashOf(source, name.clone()), cx));
             Self {
                 name,
                 refused: None,
