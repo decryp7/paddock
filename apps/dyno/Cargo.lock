@@ -6627,6 +6627,7 @@ dependencies = [
  "paddock-proc",
  "paddock-workspace-hack",
  "plist",
+ "ring",
  "semver",
  "serde",
  "serde_json",

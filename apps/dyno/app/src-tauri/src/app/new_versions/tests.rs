@@ -14,7 +14,8 @@ use paddock_desktop::settings;
 use paddock_desktop::updates::{Error, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::{Ended, LastWork};
 use paddock_download::{Config as Fetching, Get, Response, Transport, TransportError};
-use paddock_updater::{Package, Target};
+use paddock_updater::signing::{self, SigningKey};
+use paddock_updater::{release, Package, Target};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -30,12 +31,19 @@ fn text(name: &str) -> String {
 
 /// A shelf with one release, which notes every address that it is asked for.
 #[derive(Clone, Default)]
-struct Shelf(Arc<Mutex<Vec<String>>>);
+struct Shelf {
+    asked: Arc<Mutex<Vec<String>>>,
+    /// The end of each address and what lies there, instead of the fixtures.
+    holds: Arc<Vec<(String, Vec<u8>)>>,
+}
 
 impl Transport for Shelf {
     fn get(&self, asked: &Get<'_>) -> Result<Response, TransportError> {
-        self.0.lock().unwrap().push(asked.url.to_owned());
-        let body = if asked.url.ends_with("latest.json") {
+        self.asked.lock().unwrap().push(asked.url.to_owned());
+        let held = self.holds.iter().find(|(end, _)| asked.url.ends_with(end));
+        let body = if let Some((_, body)) = held {
+            body.clone()
+        } else if asked.url.ends_with("latest.json") {
             let target = Target::current(None).keys().pop().unwrap();
             let package = serde_json::json!({ "url": "https://updates.test/package", "signature": text("update.bin.sig") });
             serde_json::json!({ "version": "9.9.9", "notes": "Faster.", "platforms": { target: package } })
@@ -56,7 +64,7 @@ impl Transport for Shelf {
 
 impl Shelf {
     fn asked(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
+        self.asked.lock().unwrap().clone()
     }
 
     fn downloader(&self) -> Arc<Downloader> {
@@ -135,12 +143,24 @@ fn ready(cx: &TestAppContext, folder: &Path) -> (Stage, Page, Arc<Mutex<Vec<bool
 }
 
 fn ready_in(cx: &TestAppContext, folder: &Path, make: fn(&TestAppContext, NewVersions) -> Stage) -> (Stage, Page, Arc<Mutex<Vec<bool>>>) {
-    let shelf = Shelf::default();
-    let channels = vec![Channel::new("stable", "Stable", UPDATE_FEED)];
-    let key = UpdateKey::parse(&text("key.pub")).unwrap();
     // The package is signed for a program of this name.
-    let product = Product::new("Demo").unwrap();
-    let config = UpdaterConfig::new(product, VERSION, Some(key), channels.clone(), folder.join("updates"));
+    ready_from(cx, folder, make, &Shelf::default(), "Demo", &text("key.pub"), Target::current(None))
+}
+
+fn ready_from(
+    cx: &TestAppContext,
+    folder: &Path,
+    make: fn(&TestAppContext, NewVersions) -> Stage,
+    shelf: &Shelf,
+    product: &str,
+    key: &str,
+    target: Target,
+) -> (Stage, Page, Arc<Mutex<Vec<bool>>>) {
+    let channels = vec![Channel::new("stable", "Stable", UPDATE_FEED)];
+    let key = UpdateKey::parse(key).unwrap();
+    let product = Product::new(product).unwrap();
+    let mut config = UpdaterConfig::new(product, VERSION, Some(key), channels.clone(), folder.join("updates"));
+    config.target = target;
     let ran = Arc::<Mutex<Vec<bool>>>::default();
     let notes = Arc::new(Notes {
         agent: Mutex::default(),
@@ -162,6 +182,53 @@ fn ready_in(cx: &TestAppContext, folder: &Path, make: fn(&TestAppContext, NewVer
         }
     }
     (stage, page, ran)
+}
+
+/// The release's workflow writes `latest.json`. Each installed copy finds its own package there, under Dyno's name, and may install it.
+#[gpui::test]
+fn each_installed_copy_reads_the_list_that_a_release_writes(cx: &mut TestAppContext) {
+    let version = "9.9.9".parse().unwrap();
+    let key = SigningKey::generate().unwrap();
+    let files = release::UPDATES.map(|(_, kind)| (kind, kind.file_name(names::NAME, &version)));
+    let packages = files.clone().map(|(kind, file)| {
+        let signature = key.sign(file.as_bytes(), &signing::comment(&file, "9.9.9"));
+        release::Package {
+            kind,
+            size: file.len() as u64,
+            signature,
+        }
+    });
+    let from = "https://updates.test/dyno-v9.9.9";
+    let list = release::latest(names::NAME, &version, "- Faster.", "2027-01-31T12:00:00Z", from, &packages).unwrap();
+    let mut holds = vec![("latest.json".to_owned(), list.into_bytes())];
+    holds.extend(files.into_iter().map(|(_, file)| (file.replace(' ', "%20"), file.into_bytes())));
+    let shelf = Shelf {
+        holds: Arc::new(holds),
+        ..Shelf::default()
+    };
+    for (name, _) in release::UPDATES {
+        let [os, arch, installer] = name.split('-').collect::<Vec<_>>()[..] else {
+            panic!("{name}")
+        };
+        let target = Target {
+            os: os.into(),
+            arch: arch.into(),
+            installer: Some(installer.into()),
+        };
+        let folder = paddock_testkit::tempdir();
+        let public = key.public_text();
+        let (stage, page, ran) = ready_from(cx, folder.path(), Stage::that_updates, &shelf, names::NAME, &public, target);
+        assert!(
+            page.shows("updates-restart") && ran.lock().unwrap().is_empty(),
+            "{name}: ready, and it waits"
+        );
+        stage.cx.quit();
+    }
+    assert_eq!(
+        shelf.asked().len(),
+        2 * release::UPDATES.len(),
+        "the list and one package for each copy"
+    );
 }
 
 /// On Windows no file of a program that runs can be replaced, and an old agent beside a new window would measure for nobody.
