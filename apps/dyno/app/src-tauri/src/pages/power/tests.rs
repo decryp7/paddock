@@ -496,35 +496,47 @@ fn energy_numbers(stage: &Stage, enabled: bool, watts: Option<f32>) {
     saved.unwrap();
 }
 
+/// What the agent of the test has recorded depends on how long it runs: after a second it has seen the computer. So these look for the
+/// button that both reports have.
 #[gpui::test]
 fn the_energy_tab_follows_the_settings(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-energy");
-    stage.until("nothing is recorded yet", || main.shows("no-energy"));
+    let on = || main.shows("read-energy") && !main.shows("off-in-settings");
+    stage.until("the report is there", on);
     energy_numbers(&stage, false, None);
-    stage.until("it is off", || main.shows("off-in-settings"));
+    stage.until("it is off", || main.shows("off-in-settings") && !main.shows("read-energy"));
     energy_numbers(&stage, true, Some(66.0));
-    stage.until("it is on again", || main.shows("no-energy"));
+    stage.until("it is on again", on);
 }
 
 #[gpui::test]
 fn the_energy_tab_shows_what_dyno_saw_and_other_ranges(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-energy");
-    stage.until("nothing is recorded yet", || main.shows("no-energy"));
+    stage.until("the report is there", || main.shows("read-energy"));
     let own = dyno_core::power::energy::EnergySettings {
         watts_on: Some(66.0),
         ..Default::default()
     };
     let mut two_days = super::energy_model::tests::two_days(&own);
-    two_days.cpu_via = dyno_core::read_via::ReadVia::needs_admin("The helper reads the processor's energy");
+    let via = "The helper reads the processor's energy";
+    two_days.cpu_via = dyno_core::read_via::ReadVia::needs_admin(via);
+    let mut nothing = two_days.clone();
+    nothing.tracking_since = None;
     // The real agent's answer would take the place of the made-up one.
     told(&stage);
     let read = stage.cx.update(crate::data::Asked::<super::energy::Days>::kept);
-    stage.until("the days are not asked for", || !stage.cx.read(|cx| read.read(cx).is_asking()));
-    stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Ok(two_days), cx)));
+    let comes = |report| {
+        stage.until("the days are not asked for", || !stage.cx.read(|cx| read.read(cx).is_asking()));
+        stage.cx.update(|cx| read.update(cx, |read, cx| read.answer(Ok(report), cx)));
+    };
+    comes(nothing);
+    assert!(main.shows("no-energy") && !main.shows("By day"));
+    comes(two_days);
     assert!(main.shows("By day") && main.shows("Hours per day") && !main.shows("no-energy"));
-    assert!(main.shows("The helper reads the processor's energy.") && main.shows("energy-source-step"));
+    let via = format!("{via}.");
+    assert!(main.shows(&via) && main.shows("energy-source-step"));
     main.click("7 days");
-    stage.until("the other range is asked for", || main.shows("no-energy"));
+    stage.until("the other range is asked for", || !main.shows(&via));
 }
 
 /// The dialog that the main window waits for.
@@ -852,6 +864,9 @@ fn an_action_that_the_system_cannot_do_is_off_and_says_why(cx: &mut TestAppConte
     let stage = Stage::new(cx);
     let (page, tab) = alone(&stage, super::sleep::Sleep::new);
     stage.until("the rules are known", || page.shows("save-rule"));
+    // One is chosen while the system still can.
+    page.click("timed-action-1");
+    replaces(&page, "timed-at", "23:00");
     let view = has(&stage);
     let caps = PowerCaps {
         hibernate: Capability::CantTell {
@@ -862,8 +877,11 @@ fn an_action_that_the_system_cannot_do_is_off_and_says_why(cx: &mut TestAppConte
     told(&stage).power_changed(PowerView { caps, ..view });
     let why = "Hibernate is not available here: the disk has no room for it";
     stage.until("it says why", || page.shows(why));
+    page.click("add-timed");
+    stage.until("nothing is on its way", || stage.cx.read(crate::pages::told::at_rest));
+    assert!(settings(&stage).power.timed.entries.is_empty(), "it can't be added");
     let chosen = || stage.cx.read(|cx| tab.read(cx).chosen());
-    page.click("idle-action-1").click("timed-action-1");
+    page.click("timed-action-0").click("idle-action-1").click("timed-action-1");
     assert_eq!(chosen(), [IdleAction::Sleep; 2], "it can't be chosen");
     page.click("idle-action-2").click("timed-action-2");
     assert_eq!(chosen(), [IdleAction::ShutDown; 2]);
