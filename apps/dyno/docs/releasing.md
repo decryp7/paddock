@@ -14,7 +14,8 @@ Started by hand, the same workflow is a rehearsal: it goes the same way with a t
 
 Each job names its files by their SHA-256 for the next one, and a file that was changed on the way is refused.
 
-**When a job of a release is red:** repair the cause outside it and run the failed jobs of that same run again. A release starts from its tag alone; started by hand on a tag, the workflow
+**When a job of a release is red:** if the cause is a machine, a secret or the server, repair that and run the failed jobs of that same run again. If it is in the code, this version isn't published: a tag
+never moves, so repair the code and release a higher number. A release starts from its tag alone; started by hand on a tag, the workflow
 refuses. A page that people have seen is never changed: a run that built other files ends red and says so. Then release a higher number.
 
 **The Mac:** one run at a time seals there. The job locks the keychain again and closes its disk images however it ended. When the runner itself was killed, do it by hand; the two commands
@@ -101,7 +102,9 @@ In this order. What people look at comes first, because every later change is a 
    - `./dev ci dispatch ci.yml --ref <branch> --input os_full=true --max 30m`: every test on every system. The run that `./dev land` starts by itself tests only what the branch changes, and the tag refuses it.
    - the rehearsal of step 3 once more.
 
-   A test that passed only at its second try (FLAKY) counts as red for the tag. For `ci.yml` run the failed tests first (`--input since_run=<run>`), then the whole run again. A rehearsal starts again, whole.
+   A test that passed only at its second try (FLAKY) counts as red for the tag. When the landing accepts the run all the same (`./dev ci verdict --landing --workflow ci.yml --sha <commit>`), land first
+   (step 7), because the landing waits for every unfinished run of its commit. Then run the failed tests (`--input since_run=<run>`), and after them the whole run again. A rehearsal starts again, whole.
+   Never "Run failed jobs again" in these two runs: a run with a second try can't count for the tag.
 7. When the run of `ci.yml` is green, land with `./dev land <branch>@<commit>`. It takes that run and adds no commit.
 8. With the packages of the second rehearsal: the commit, one start and one quit on each system. The checks of step 4 still count when only texts and `docs/gates.toml` changed since; after a change of a program, those that it can touch are due again.
 9. Ask for the tag on that same commit ("Releasing from a tag" below).
