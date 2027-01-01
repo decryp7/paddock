@@ -174,13 +174,14 @@ impl SegmentWriter {
         let promotion = match self.writer {
             Some((w, promotion)) => {
                 let f = w.into_inner().context("finishing a segment")?;
-                f.sync_all().ok();
+                f.sync_all().context("flushing a segment")?;
                 promotion
             }
             None => {
                 // Nothing written: an empty segment with the plain schema.
                 let f = File::create(&tmp)?;
-                ArrowWriter::try_new(f, self.schema.arrow().clone(), Some(props()))?.close()?;
+                let w = ArrowWriter::try_new(f, self.schema.arrow().clone(), Some(props()))?;
+                w.into_inner()?.sync_all().context("flushing a segment")?;
                 Promotion::default()
             }
         };

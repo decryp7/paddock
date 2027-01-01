@@ -658,6 +658,7 @@ impl Sink {
         let start = tail.iter().position(|b| *b == b'\n').map(|p| p + 1).unwrap_or(tail.len());
         let mut data = format!("{note}\n").into_bytes();
         data.extend_from_slice(&tail[start..]);
+        // conformance: write-atomic — our own log, cut to its newest half
         let reopened = std::fs::write(&path, &data)
             .and_then(|_| std::fs::OpenOptions::new().append(true).open(&path))
             .ok();

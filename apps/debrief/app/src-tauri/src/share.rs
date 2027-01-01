@@ -309,9 +309,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
             None
         };
         let resolved = debrief_core::report::resolve::resolve_in(store, &report, redactor.as_ref()).map_err(err)?;
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&target).map_err(err)?);
-        renderer.render(&resolved, theme, &mut out).map_err(err)?;
-        drop(out);
+        paddock_env::write_atomic_with(&target, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
         let bytes = std::fs::metadata(&target).map_err(err)?.len();
         log::info!(Format = renderer.id(), Bytes = bytes, Redacted = redact; "Report exported");
         written(
@@ -393,7 +391,7 @@ pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest)
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
         let bytes = visual_bytes(&request.kind, &request.data).map_err(err)?;
-        std::fs::write(&target, &bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        paddock_env::write_atomic(&target, &bytes, false).map_err(err)?;
         log::info!(Kind = request.kind.as_str(), Bytes = bytes.len() as u64; "Image exported");
         written(
             op.as_deref(),
@@ -718,7 +716,9 @@ mod tests {
             again(false).unwrap_err(),
             crate::error::file_exists(format!("{png} already exists; confirm to replace it"))
         );
+        let older = crate::test_support::Older::of(Path::new(&png));
         assert_eq!(again(true).unwrap().bytes, 21);
+        older.is_whole();
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         let svg = d.0.join("a.svg").to_string_lossy().into_owned();
@@ -901,10 +901,12 @@ mod tests {
         ))
         .unwrap_err();
         assert!(again.message.ends_with("r.pdf already exists; confirm to replace it"), "{again}");
+        let older = crate::test_support::Older::of(&d.0.join("r.pdf"));
         let mut confirmed = req("pdf", "r.pdf", false);
         confirmed.overwrite = true;
         let replaced = block(export_report(app.handle().clone(), st(), OpId::default(), confirmed)).unwrap();
         job_done(&app, replaced);
+        older.is_whole();
         assert!(block(export_report(
             app.handle().clone(),
             st(),

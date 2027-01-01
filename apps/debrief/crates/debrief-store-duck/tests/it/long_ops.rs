@@ -5,7 +5,7 @@ use crate::common;
 
 use common::{samples, store_with, TempDir};
 use debrief_core::package::{part_path, ProjectManifest};
-use debrief_core::ports::{Maintain, MaintenanceAction, Query, Search, StoreError};
+use debrief_core::ports::{Ingest, Maintain, MaintenanceAction, Query, Search, StoreError};
 use debrief_core::ql::QueryControl;
 use debrief_core::Profile;
 use std::time::Duration;
@@ -78,4 +78,54 @@ fn a_rebuild_reports_progress_until_the_index_covers_every_event() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(last as usize <= events);
+}
+
+/// Writes the first event, and then the user cancels.
+struct CancelledHalfway;
+impl debrief_core::export::Exporter for CancelledHalfway {
+    fn id(&self) -> &'static str {
+        "halfway"
+    }
+    fn name(&self) -> &'static str {
+        "Cancelled halfway"
+    }
+    fn extension(&self) -> &'static str {
+        "txt"
+    }
+    fn export(
+        &self,
+        rows: &mut dyn Iterator<Item = debrief_core::export::ExportRow<'_>>,
+        out: &mut dyn std::io::Write,
+    ) -> anyhow::Result<usize> {
+        out.write_all(rows.next().unwrap().record.message.repeat(10_000).as_bytes())?;
+        QueryControl::current().unwrap().cancel();
+        Ok(1 + rows.count())
+    }
+}
+
+#[test]
+fn a_cancelled_export_leaves_the_older_file_as_it_is() {
+    let logs = TempDir::new("export-cancel-logs");
+    let line = "2026-10-14 10:00:00 INFO a request was handled\n";
+    std::fs::write(logs.0.join("app.log"), line.repeat(5_000)).unwrap();
+    let dir = TempDir::new("export-cancel-store");
+    let mut registry = debrief_core::PluginRegistry::new();
+    registry.add_exporter(std::sync::Arc::new(CancelledHalfway)).unwrap();
+    let store = debrief_store_duck::DuckStore::create(&dir.0, Profile::default_profile(), registry).unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    let out_dir = TempDir::new("export-cancel-out");
+    let out = out_dir.0.join("events.txt");
+    std::fs::write(&out, "older").unwrap();
+    let request = debrief_core::api::ExportRequest {
+        query: Default::default(),
+        format: "halfway".into(),
+        path: out.to_string_lossy().into_owned(),
+        descending: false,
+        redact: false,
+        overwrite: true,
+    };
+    let stopped = QueryControl::new().scope(|| store.export(&request));
+    assert!(stopped.is_err(), "{stopped:?}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"older");
+    assert_eq!(std::fs::read_dir(&out_dir.0).unwrap().count(), 1);
 }

@@ -126,29 +126,33 @@ impl<'a> Collector<'a> {
         // Refused before any work, and again before the move (the file may appear meanwhile).
         check_overwrite(&final_path, self.overwrite)?;
         std::fs::create_dir_all(out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
-        let part = final_path.with_extension("debriefz.part");
         let budget = self.plan.max_bundle_mb.saturating_mul(1 << 20);
         let scratch = tempfile::tempdir().context("cannot create a scratch folder")?;
-        let mut run = Run {
-            c: self,
-            bundle: Bundle::create(&part, budget)?,
-            redactor,
-            scratch: scratch.path().to_path_buf(),
-            manifest: self.new_manifest(budget),
-            names: HashSet::new(),
-            done: 0,
-            total: self.total_steps(),
-            started: Instant::now(),
-        };
-        let finished = run.execute().and_then(|_| self.seal(run, &part, &final_path));
-        if finished.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        finished
+        let manifest = paddock_env::write_atomic_with(&final_path, |new| {
+            let mut run = Run {
+                c: self,
+                bundle: Bundle::new(new, budget),
+                redactor,
+                scratch: scratch.path().to_path_buf(),
+                manifest: self.new_manifest(budget),
+                names: HashSet::new(),
+                done: 0,
+                total: self.total_steps(),
+                started: Instant::now(),
+            };
+            run.execute()?;
+            let manifest = self.seal(run)?;
+            check_overwrite(&final_path, self.overwrite)?;
+            anyhow::Ok(manifest)
+        })?;
+        Ok(CollectResult {
+            bundle: final_path,
+            manifest,
+        })
     }
 
-    /// Writes the project file and manifest, then moves the bundle into place.
-    fn seal(&self, run: Run, part: &Path, final_path: &Path) -> Result<CollectResult> {
+    /// Adds the project file and the manifest, the last entries of the bundle.
+    fn seal(&self, run: Run) -> Result<Manifest> {
         let Run {
             mut bundle,
             mut manifest,
@@ -160,12 +164,7 @@ impl<'a> Collector<'a> {
         bundle.add_meta("project.debriefproj", self.project_json(top_folders(&manifest))?.as_bytes())?;
         bundle.add_meta("manifest.json", serde_json::to_string_pretty(&manifest)?.as_bytes())?;
         bundle.finish()?;
-        check_overwrite(final_path, self.overwrite)?;
-        std::fs::rename(part, final_path).with_context(|| format!("cannot move the bundle to {}", final_path.display()))?;
-        Ok(CollectResult {
-            bundle: final_path.to_path_buf(),
-            manifest,
-        })
+        Ok(manifest)
     }
 
     fn new_manifest(&self, budget: u64) -> Manifest {
@@ -249,7 +248,7 @@ struct Stored<'p> {
 
 struct Run<'a, 'b> {
     c: &'b Collector<'a>,
-    bundle: Bundle,
+    bundle: Bundle<'b>,
     redactor: Redactor,
     scratch: PathBuf,
     manifest: Manifest,

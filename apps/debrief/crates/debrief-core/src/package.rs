@@ -437,6 +437,7 @@ fn extract_project<R: Read + Seek>(path: &Path, zip: &mut zip::ZipArchive<R>, de
         let entry = zip.by_index(i).context("invalid zip entry")?;
         let target = dir.join(&rel);
         std::fs::create_dir_all(target.parent().unwrap_or(&dir))?;
+        // conformance: write-atomic — the folder was made anew above
         let mut out = std::fs::File::create(&target).with_context(|| format!("cannot write {}", target.display()))?;
         // Streamed to disk; the declared size may lie, so what is read is capped too.
         let n = std::io::copy(&mut entry.take(MAX_PROJECT_ENTRY + 1), &mut out).with_context(|| format!("cannot extract {name}"))?;

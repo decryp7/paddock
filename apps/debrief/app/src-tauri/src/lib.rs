@@ -117,6 +117,33 @@ pub(crate) mod test_support {
     use crate::app::App;
     use std::path::PathBuf;
 
+    /// An older file that is about to be replaced. A second name keeps hold of it, so a program that writes over it, instead of putting
+    /// a whole new file in its place, is seen: a crash halfway would leave neither.
+    pub struct Older {
+        beside: PathBuf,
+        held: Vec<u8>,
+    }
+
+    impl Older {
+        pub fn of(path: &std::path::Path) -> Older {
+            let beside = path.with_extension("older");
+            std::fs::hard_link(path, &beside).unwrap();
+            Older {
+                held: std::fs::read(path).unwrap(),
+                beside,
+            }
+        }
+
+        pub fn is_whole(self) {
+            assert!(
+                std::fs::read(&self.beside).unwrap() == self.held,
+                "the new bytes went into the older file {}",
+                self.beside.display()
+            );
+            std::fs::remove_file(self.beside).unwrap();
+        }
+    }
+
     pub fn samples() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
     }

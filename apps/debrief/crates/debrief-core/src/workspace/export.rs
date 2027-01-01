@@ -4,9 +4,8 @@
 use super::Workspace;
 use crate::api::{ExportRequest, ExportResult};
 use crate::export::ExportRow;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use std::borrow::Cow;
-use std::io::BufWriter;
 
 impl Workspace {
     /// Settings of the installed plugins, sharing the workspace registry's
@@ -26,8 +25,6 @@ impl Workspace {
         let ids = self.matching(&req.query)?;
         let cq = self.compile(&req.query)?;
         crate::overwrite::check_overwrite(std::path::Path::new(&req.path), req.overwrite)?;
-        let file = std::fs::File::create(&req.path).with_context(|| format!("cannot create {}", req.path))?;
-        let mut out = BufWriter::new(file);
         let order: Box<dyn Iterator<Item = &u32>> = if req.descending {
             Box::new(ids.iter().rev())
         } else {
@@ -48,7 +45,7 @@ impl Workspace {
                 group,
             }
         });
-        let events = exporter.export(&mut rows, &mut out)?;
+        let events = paddock_env::write_atomic_with(std::path::Path::new(&req.path), |out| exporter.export(&mut rows, out))?;
         drop(rows);
         Ok(ExportResult {
             format: exporter.id().into(),

@@ -83,7 +83,7 @@ impl Tool for TemplatesTool {
                 if let Some(dir) = Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()) {
                     if dir.exists() {
                         check_overwrite(Path::new(&path), args.get("overwrite").and_then(Value::as_bool).unwrap_or(false))?;
-                        std::fs::write(&path, &xml)?;
+                        paddock_env::write_atomic(Path::new(&path), xml.as_bytes(), false)?;
                     }
                 }
                 Ok(json!({ "xml": xml, "path": path, "commands": template.logman_commands(&path) }))
@@ -160,6 +160,7 @@ impl Tool for SetsTool {
                     // folder inherits the owner-only access of the per-user %TEMP% (not a mode 0700 folder).
                     let scratch = tempfile::Builder::new().prefix("debrief-perfmon-").tempdir()?;
                     let file = scratch.path().join("template.xml");
+                    // conformance: write-atomic — a fresh private folder
                     std::fs::write(&file, xml)?;
                     c.import(&template.name, &file, true)?;
                     self.status(&c, &template.name)
@@ -297,7 +298,10 @@ mod tests {
             assert_eq!(format!("{e:#}"), format!("{}{FILE_EXISTS_SUFFIX}", path.display()));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
         }
+        let older = dir.join("older.xml");
+        std::fs::hard_link(&path, &older).unwrap();
         let out = t.invoke("generate", args(Some(true)), &ctx()).unwrap();
+        assert_eq!(std::fs::read(older).unwrap(), b"keep me", "replaced, never written over");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), out["xml"].as_str().unwrap());
         assert!(t.describe().ops[1]
             .args

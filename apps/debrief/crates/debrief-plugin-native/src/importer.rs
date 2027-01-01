@@ -80,6 +80,7 @@ mod windows_impl {
         let scratch = tempfile::Builder::new().prefix("debrief-etl-").tempdir().map_err(io)?;
         let etl_path = scratch.path().join("input.etl");
         let out = scratch.path().join("output.nettrace");
+        // conformance: write-atomic — a fresh private folder
         std::fs::write(&etl_path, bytes).map_err(io)?;
         let cancel = AtomicBool::new(false);
         let procs = etl::scan(&etl_path, Order::DotnetFirst, &cancel).map_err(|e| ProfileError::invalid(e.to_string()))?;

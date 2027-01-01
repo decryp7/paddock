@@ -1867,6 +1867,7 @@ dependencies = [
  "debrief-monitor",
  "debrief-plugin-api",
  "debrief-plugin-windows",
+ "paddock-env",
  "paddock-testkit",
  "quick-xml",
  "serde",

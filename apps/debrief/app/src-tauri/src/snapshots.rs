@@ -326,11 +326,11 @@ impl SnapshotStore {
             breadcrumbs: last_breadcrumbs(&ctx.breadcrumbs),
         };
         let image_path = self.image_path(&id, format);
-        std::fs::write(&image_path, image)?;
+        paddock_env::write_atomic(&image_path, image, false).map_err(std::io::Error::from)?;
         let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| SnapshotError::Io(e.to_string()))?;
-        if let Err(e) = std::fs::write(self.sidecar_path(&id), json) {
+        if let Err(e) = paddock_env::write_atomic(&self.sidecar_path(&id), &json, false) {
             let _ = std::fs::remove_file(&image_path);
-            return Err(e.into());
+            return Err(std::io::Error::from(e).into());
         }
         self.prune();
         Ok(id)
@@ -373,17 +373,16 @@ impl SnapshotStore {
     pub fn export(&self, ids: &[String], dest: &Path) -> Result<usize, SnapshotError> {
         let chosen: Vec<(Sidecar, ImageFormat)> = ids.iter().map(|id| self.find(id)).collect::<Result<_, _>>()?;
         let dest = checked_destination(dest)?;
-        let result = self.write_zip(&chosen, &dest);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&dest);
-        }
-        result
+        self.export_to(&chosen, &dest)
     }
 
-    fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], dest: &Path) -> Result<usize, SnapshotError> {
+    fn export_to(&self, chosen: &[(Sidecar, ImageFormat)], dest: &Path) -> Result<usize, SnapshotError> {
+        paddock_env::write_atomic_with(dest, |new| self.write_zip(chosen, new))
+    }
+
+    fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], new: &mut paddock_env::NewFile) -> Result<usize, SnapshotError> {
         let zerr = |e: zip::result::ZipError| SnapshotError::Io(e.to_string());
-        let file = std::fs::File::create(dest)?;
-        let mut zip = zip::ZipWriter::new(file);
+        let mut zip = zip::ZipWriter::new(new);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut count = 0;
         for (sidecar, format) in chosen {
@@ -451,6 +450,7 @@ impl SnapshotStore {
         let marker = self.dir.join(NOTICE_MARKER);
         let first = !marker.exists();
         if first {
+            // conformance: write-atomic — an empty file; only its name counts
             let _ = std::fs::write(marker, "");
         }
         first
@@ -1069,11 +1069,16 @@ mod tests {
             Err(SnapshotError::NotFound("20200101T000000000-deadbeef".into()))
         );
         assert!(!d.join("o.zip").exists());
-        // The image vanished between listing and zipping: no partial archive is left behind.
+        // The image can't be read while zipping: the older archive stays, and nothing beside it.
         let gone = store.save(ImageFormat::Png, &png(2), &ctx("y"), &env()).unwrap();
         let chosen = vec![store.find(&gone).unwrap()];
         std::fs::remove_file(store.image_path(&gone, ImageFormat::Png)).unwrap();
-        assert!(store.write_zip(&chosen, &d.join("p.zip")).is_err());
+        let out = tempfile::tempdir().unwrap();
+        let zip = out.path().join("p.zip");
+        std::fs::write(&zip, "older").unwrap();
+        assert!(store.export_to(&chosen, &zip).is_err());
+        assert_eq!(std::fs::read(&zip).unwrap(), b"older");
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
         std::fs::remove_dir_all(d).unwrap();
     }
 

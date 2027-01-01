@@ -69,7 +69,7 @@ impl VideoState {
         h.record(frames, secs);
         let saved = serde_json::to_string(&h)
             .map_err(|e| e.to_string())
-            .and_then(|t| std::fs::write(&self.rate_file, t).map_err(|e| e.to_string()));
+            .and_then(|t| paddock_env::write_atomic(&self.rate_file, t.as_bytes(), false).map_err(|e| e.to_string()));
         if let Err(e) = saved {
             log::warn!("video: could not keep the describe rate: {e}");
         }

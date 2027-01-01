@@ -138,7 +138,7 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
             .ok_or("the download does not contain a browser for this system")?;
         mark_runnable(&exe.path);
         chromium_driver::install::self_test(&exe.path).map_err(|e| e.to_string())?;
-        std::fs::write(root.join("current.txt"), PINNED_VERSION).map_err(|e| e.to_string())
+        paddock_env::write_atomic(&root.join("current.txt"), PINNED_VERSION.as_bytes(), false).map_err(|e| e.to_string())
     })();
     let _ = std::fs::remove_file(&zip);
     match result {
@@ -188,6 +188,7 @@ fn download(url: &str, to: &Path, report: &mut dyn FnMut(u64, u64) -> bool) -> R
 
 /// Copies `body` to `to`, hashing while writing and reporting bytes; refuses more than [`MAX_DOWNLOAD`].
 fn copy_hashed(mut body: impl Read, to: &Path, total: u64, report: &mut dyn FnMut(u64, u64) -> bool) -> Result<String, String> {
+    // conformance: write-atomic — a download in our own folder, used only when its hash is right
     let mut out = chromium_driver::install::HashingWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;

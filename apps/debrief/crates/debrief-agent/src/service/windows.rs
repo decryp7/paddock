@@ -121,6 +121,7 @@ fn service_main(_args: Vec<OsString>) {
             Ok(()) => 0,
             Err(e) => {
                 // No console here: leave the reason next to the config.
+                // conformance: write-atomic — the last error at a start; the older one is no longer wanted
                 let _ = std::fs::write(config.with_extension("startup-error.txt"), e);
                 1
             }

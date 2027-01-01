@@ -226,6 +226,7 @@ pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot prepare {} ({e})", parent.display()))?;
         }
+        // conformance: write-atomic — the folder was made anew above
         std::fs::write(&target, &data).map_err(|e| format!("cannot write {} ({e})", target.display()))?;
         copied += 1;
     }
@@ -234,6 +235,7 @@ pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result
         return Err("it contains no logs".into());
     }
     let source = serde_json::json!({ "zip": zip_path.canonicalize().unwrap_or_else(|_| zip_path.to_path_buf()) });
+    // conformance: write-atomic — the folder was made anew above
     let _ = std::fs::write(root.join(SOURCE_FILE), source.to_string());
     prune(reports_dir, &root);
     Ok(logs)

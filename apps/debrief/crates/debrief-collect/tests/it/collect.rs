@@ -537,11 +537,13 @@ fn run_rejects_invalid_plan_and_unwritable_output() {
     let c = collector(CollectPlan::default(), &fake, &NoProgress, Platform::Linux);
     assert!(c.run(&file).unwrap_err().to_string().contains("cannot create"));
 
-    // Output folder cannot hold the bundle.
-    let c = collector(CollectPlan::default(), &fake, &NoProgress, Platform::Linux);
-    let clash = out.path().join(c.bundle_file_name().replace(".debriefz", ".debriefz.part"));
-    fs::create_dir(&clash).unwrap();
-    assert!(c.run(out.path()).unwrap_err().to_string().contains("cannot create"));
+    // A folder has the bundle's name.
+    let out = tempfile::tempdir().unwrap();
+    let mut c = collector(CollectPlan::default(), &fake, &NoProgress, Platform::Linux);
+    c.overwrite = true;
+    fs::create_dir(out.path().join(c.bundle_file_name())).unwrap();
+    assert!(c.run(out.path()).unwrap_err().to_string().contains("could not replace"));
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
 }
 
 /// Creates the bundle file while the collection runs (another process, a second run).
@@ -580,7 +582,7 @@ fn an_existing_bundle_is_never_replaced_without_confirmation() {
     let c = collector(plan_for(d.path(), ""), &fake, &racer, Platform::Linux);
     assert!(c.run(out.path()).unwrap_err().downcast_ref::<FileExists>().is_some());
     assert_eq!(fs::read(&target).unwrap(), b"late");
-    assert!(!target.with_extension("debriefz.part").exists());
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
 }
 
 #[test]
