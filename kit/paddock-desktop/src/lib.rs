@@ -28,6 +28,7 @@ pub mod menus;
 mod not_opened;
 pub mod notices;
 pub mod palette;
+mod pick;
 pub mod removal;
 pub mod report;
 pub mod safe_mode;

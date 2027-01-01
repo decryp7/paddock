@@ -571,7 +571,7 @@ fn come_by_source(app: &App) {
     let list = app.cx.update(|cx| {
         cx.new(|cx| {
             let sources = [("job", "Jobs"), ("update", "Updates")].map(|(source, words)| (source.into(), words.into()));
-            List::new(cx).in_zone(TimeZone::UTC).by_source(sources, cx)
+            List::new(cx).in_zone(TimeZone::UTC).by_source(sources)
         })
     });
     app.set(Some(list));
@@ -591,7 +591,13 @@ fn messages_stand_in_groups_and_the_person_chooses_which(cx: &mut TestAppContext
     app.page.click("list-unread");
     assert_eq!(app.listed(), [3, 1, 2]);
     assert!(app.page.shows("Jobs (1)"));
-    app.page.click("list-source").click("entry-job");
+    // Several sources together, each with its number; the one that the program didn't name is there too.
+    app.page.click("list-source").click("list-source-job");
+    assert_eq!(app.listed(), [3]);
+    app.page.click("list-source-ai");
+    assert_eq!(app.listed(), [3, 2]);
+    assert!(app.page.shows("ai, Jobs"), "the button says what was chosen");
+    app.page.click("list-source-ai").press("escape");
     assert_eq!(app.listed(), [3]);
     // "Remove" takes only what stands there, and it comes back.
     assert!(app.page.shows("Remove these"));
@@ -600,7 +606,8 @@ fn messages_stand_in_groups_and_the_person_chooses_which(cx: &mut TestAppContext
     app.page
         .click("list-undo")
         .click("list-source")
-        .click("entry-")
+        .click("list-source-all")
+        .press("escape")
         .click("list-unread");
     assert_eq!(app.listed(), [4, 3, 1, 2]);
     assert!(app.page.shows("Remove all"));
@@ -620,7 +627,7 @@ fn only_what_the_person_chose_to_see_is_read(cx: &mut TestAppContext) {
     app.post(from("job", "a"));
     app.post(from("update", "b"));
     come_by_source(&app);
-    app.page.click("list-source").click("entry-job");
+    app.page.click("list-source").click("list-source-job").press("escape");
     app.set(None);
     assert_eq!(app.unread(), 1);
 }
@@ -656,7 +663,7 @@ fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestA
     // What was chosen before hides it no longer, it is in sight and the keyboard is on it.
     come_by_source(&app);
     assert!(app.page.shows("list-marked-16"));
-    app.page.click("list-source").click("entry-update");
+    app.page.click("list-source").click("list-source-update").press("escape");
     let click = |id| {
         assert!(app.system.click(Click {
             notice: NoticeId(id),

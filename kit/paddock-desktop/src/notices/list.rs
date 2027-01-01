@@ -1,9 +1,10 @@
 //! The list of past messages, for a place in the program's window.
 
+use crate::pick::{Offer, Pick};
+
 use super::{Notices, act, cross, face, listed, name_here, settle, title};
 use gpui::button::{Button, Kind, own_focus};
 use gpui::component::Icon;
-use gpui::field::{Choice, Chosen, Entry};
 use gpui::menu::chosen;
 use gpui::number::Region;
 use gpui::select::selectable;
@@ -11,8 +12,8 @@ use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::toggle::Checkbox;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
+    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -33,8 +34,8 @@ pub struct List {
     seen: Vec<(NoticeId, u32)>,
     /// The sources that the program names, each with its words. Empty: the messages stand in one row, and nothing can be chosen.
     sources: Vec<(SharedString, SharedString)>,
-    /// Which source the person chose.
-    source: Option<Entity<Choice>>,
+    /// Which sources the person chose.
+    source: Pick,
     unread_only: bool,
     /// The message that the person was led to.
     marked: Option<NoticeId>,
@@ -59,7 +60,7 @@ impl List {
             window: SharedString::default(),
             seen: Vec::new(),
             sources: Vec::new(),
-            source: None,
+            source: Pick::new("list-source", cx),
             unread_only: false,
             marked: None,
             gone: 0,
@@ -82,27 +83,36 @@ impl List {
         self
     }
 
-    /// In groups, one for each source, in this order: what a message says in its `source`, and the words for it. The person can choose one of
+    /// In groups, one for each source, in this order: what a message says in its `source`, and the words for it. The person can choose some of
     /// them, or only what is unread, and can select the text of a message.
-    pub fn by_source(mut self, sources: impl IntoIterator<Item = (SharedString, SharedString)>, cx: &mut Context<Self>) -> Self {
+    pub fn by_source(mut self, sources: impl IntoIterator<Item = (SharedString, SharedString)>) -> Self {
         self.sources = sources.into_iter().collect();
-        let entry = |(value, label): &(SharedString, SharedString)| Entry {
-            value: value.to_string(),
-            label: label.clone(),
-        };
-        let all = (SharedString::default(), t("notice-list-sources"));
-        let entries = [&all].into_iter().chain(&self.sources).map(entry).collect();
-        let choice = cx.new(|cx| Choice::new(entries, "", cx));
-        cx.subscribe(&choice, |_, _, _: &Chosen, cx| cx.notify()).detach();
-        self.source = Some(choice);
         self
     }
 
     /// Whether the person wants to see this message now.
-    fn is_chosen(&self, notice: &Notice, cx: &App) -> bool {
-        let source = self.source.as_ref().and_then(|s| s.read(cx).chosen()).filter(|s| !s.is_empty());
-        let unread = !self.unread_only || !notice.read;
-        unread && source.is_none_or(|source| source == notice.source.as_str())
+    fn is_chosen(&self, notice: &Notice) -> bool {
+        (!self.unread_only || !notice.read) && self.source.has(notice.source.as_str())
+    }
+
+    /// The sources to choose from: those of the program, then others that a message names.
+    fn offers(&self, all: &[Notice]) -> Vec<Offer> {
+        let named = self.sources.iter().map(|(value, words)| (value.clone(), words.clone()));
+        let mut offers: Vec<Offer> = named.map(|(value, words)| Offer { value, words, count: 0 }).collect();
+        for notice in all {
+            let source = notice.source.as_str();
+            if let Some(offer) = offers.iter_mut().find(|o| o.value.as_ref() == source) {
+                offer.count += 1;
+            } else {
+                let value = SharedString::from(source.to_owned());
+                offers.push(Offer {
+                    words: value.clone(),
+                    value,
+                    count: 1,
+                });
+            }
+        }
+        offers
     }
 
     /// Brings the message that the person was led to, if this is the list for it: what they chose before must not hide it.
@@ -111,11 +121,9 @@ impl List {
         let (_, id) = wanted.filter(|(name, _)| *name == self.window || name.is_empty() && window.is_window_active())?;
         cx.global_mut::<Notices>().wanted = None;
         let notice = all.iter().find(|n| n.id == id)?;
-        if !self.is_chosen(notice, cx) {
+        if !self.is_chosen(notice) {
             self.unread_only = false;
-            if let Some(source) = &self.source {
-                source.update(cx, |source, cx| source.set("", cx));
-            }
+            self.source.clear();
         }
         self.marked = Some(id);
         Some(id)
@@ -256,6 +264,8 @@ impl List {
             .items_start()
             .gap(space.s2)
             .py(space.s2)
+            // Room for the line that marks one.
+            .pl(space.s2)
             .border_b_1()
             .border_color(c.hairline)
             .when(self.marked == Some(id), |d| {
@@ -299,7 +309,8 @@ impl Render for List {
         let goes_to = self.go(&all, window, cx);
         let own = all.iter().any(|n| n.scope == NoticeScope::Project);
         let there = all.len();
-        let all: Vec<Notice> = all.into_iter().filter(|n| self.is_chosen(n, cx)).collect();
+        let offers = self.offers(&all);
+        let all: Vec<Notice> = all.into_iter().filter(|n| self.is_chosen(n)).collect();
         let hides = all.len() < there;
         if window.is_window_active() {
             self.seen = all.iter().map(|n| (n.id, n.count)).collect();
@@ -347,7 +358,7 @@ impl Render for List {
         });
         // The window's own have room of their own.
         let most = APP_CAP + if own { PROJECT_CAP } else { 0 };
-        let chooses = self.source.clone().map(|source| {
+        let chooses = (!self.sources.is_empty() && there > 0).then(|| {
             let unread = Checkbox::new("list-unread")
                 .label(t("notice-list-unread"))
                 .checked(self.unread_only);
@@ -355,12 +366,14 @@ impl Render for List {
                 list.unread_only = *on;
                 cx.notify();
             }));
-            div()
-                .flex()
-                .items_center()
-                .gap(space.s3)
-                .child(unread)
-                .child(div().debug_selector(|| "list-source".into()).w(px(160.0)).child(source))
+            div().flex().items_center().gap(space.s3).child(unread).child(self.source.draw(
+                t("notice-list-sources"),
+                &offers,
+                |list: &mut Self| &mut list.source,
+                |list: &mut Self| list.source.above(),
+                window,
+                cx,
+            ))
         });
         let says = match self.gone {
             0 => t("notice-list-limit").replace("{count}", &most.to_string()).into(),
