@@ -58,10 +58,11 @@ struct Patterns {
     prefixed: Regex,
 }
 
-/// The rules, or why one of them is none. The patterns are constants, so only a fault in this file leads there; a test makes sure.
-fn patterns() -> Result<&'static Patterns, &'static regex::Error> {
-    static P: OnceLock<Result<Patterns, regex::Error>> = OnceLock::new();
-    P.get_or_init(build).as_ref()
+/// The rules. Without them nothing is written as it is.
+fn patterns() -> Option<&'static Patterns> {
+    static P: OnceLock<Option<Patterns>> = OnceLock::new();
+    // conformance: dropped-error — the patterns are constants: a test builds them and tells why one is none, before anybody has the program
+    P.get_or_init(|| build().ok()).as_ref()
 }
 
 fn build() -> Result<Patterns, regex::Error> {
@@ -151,14 +152,14 @@ fn replace(
 /// `text` with secrets replaced by [`REDACTED`], and how many were replaced. For a file that leaves the machine.
 pub fn redact_secrets(text: &str) -> (String, u32) {
     match patterns() {
-        Ok(rules) => redact(rules, text, Use::Report),
-        Err(_) => (NOT_CHECKED.into(), 1),
+        Some(rules) => redact(rules, text, Use::Report),
+        None => (NOT_CHECKED.into(), 1),
     }
 }
 
 /// `text` as a log may hold it. Never raw: without rules it is [`NOT_CHECKED`].
 pub(crate) fn for_log(text: &str) -> Cow<'_, str> {
-    for_log_by(patterns().ok(), text)
+    for_log_by(patterns(), text)
 }
 
 fn for_log_by<'a>(rules: Option<&Patterns>, text: &'a str) -> Cow<'a, str> {
@@ -413,6 +414,6 @@ mod tests {
     #[test]
     fn without_rules_no_text_is_written() {
         assert_eq!(for_log_by(None, "harmless"), NOT_CHECKED);
-        assert!(patterns().is_ok());
+        build().unwrap();
     }
 }
