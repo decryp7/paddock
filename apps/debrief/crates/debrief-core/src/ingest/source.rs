@@ -225,14 +225,22 @@ fn import_source<R: Read + Seek>(
             .is_cancelled()
             .then(|| unrecognized(&src.path, &src.name, NOT_IMPORTED))
     };
+    // Nobody reads it: when a limit stopped a plugin before it could say, that is the reason.
+    let unread = |reason: String| {
+        let why = match env.progress.take_not_said(path) {
+            Some(stop) => NotRead::from(&anyhow::Error::new(stop)),
+            None => NotRead::from(reason),
+        };
+        unrecognized(&src.path, &src.name, why)
+    };
     let choice = env.parsers.choose(&candidate, env.importers);
     if let Some(outcome) = stopped() {
         return outcome;
     }
     let choice = match choice {
         Ok(c) => c,
-        Err(_) if text.is_none() => return unrecognized(&src.path, &src.name, "binary file"),
-        Err(reason) => return unrecognized(&src.path, &src.name, reason),
+        Err(_) if text.is_none() => return unread("binary file".into()),
+        Err(reason) => return unread(reason),
     };
     drop(text);
     let ctx = ImportCtx {
@@ -247,8 +255,10 @@ fn import_source<R: Read + Seek>(
     }
     let plan = match plan {
         Ok(p) => p,
-        Err(reason) => return unrecognized(&src.path, &src.name, reason),
+        Err(reason) => return unread(reason),
     };
+    // Another importer reads it.
+    drop(env.progress.take_not_said(path));
     drop(head);
     let id = match sink.begin_source(&src) {
         Ok(id) => id,

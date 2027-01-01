@@ -77,6 +77,8 @@ struct ProgressDetail {
     finished_ms: Option<u64>,
     /// The plugins from which nothing has come for a while, the longest wait first.
     waits: Vec<(u64, PluginWait)>,
+    /// The files of which a plugin could not say whether it reads them, because a limit stopped it.
+    not_said: Vec<(PathBuf, crate::guard::OverLimit)>,
     next_wait: u64,
 }
 
@@ -335,6 +337,19 @@ impl ImportProgress {
     /// Names the step of the `Finishing` phase once the files are read (`None` clears it).
     pub fn set_stage(&self, stage: Option<&str>) {
         self.detail().stage = stage.map(str::to_string);
+    }
+
+    /// A limit stopped a plugin before it could say whether it reads `file`.
+    pub fn not_said(&self, file: &Path, stop: crate::guard::OverLimit) {
+        self.detail().not_said.push((file.to_path_buf(), stop));
+    }
+
+    /// What stopped the first plugin that could not say whether it reads `file`. It is told once.
+    pub(crate) fn take_not_said(&self, file: &Path) -> Option<crate::guard::OverLimit> {
+        let mut d = self.detail();
+        let first = d.not_said.iter().find(|(f, _)| f == file).map(|(_, stop)| stop.clone());
+        d.not_said.retain(|(f, _)| f != file);
+        first
     }
 
     /// Shows that nothing has come from `plugin` for a while, and that it has `file`, until the answer is dropped.

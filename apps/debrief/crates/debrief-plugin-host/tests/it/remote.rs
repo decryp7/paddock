@@ -165,6 +165,26 @@ fn files_over_the_memory_cap_do_not_switch_the_plugin_off() {
     assert_eq!(ws.summary().total, 3, "the plugin reads the next file");
 }
 
+/// Nobody else knows the file, so what stopped the plugin is the answer, and not that the file is of no known kind.
+#[test]
+fn a_file_that_a_plugin_could_not_judge_within_its_cap_names_the_cap() {
+    let b = small_cap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.odd");
+    std::fs::write(&path, "#big\njust words\n").unwrap();
+    let mut ws = workspace(&b);
+    let _ = ws.open(&[path]);
+    let refused = ws.summary().unrecognized;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(
+        refused[0].limit.map(|l| l.id),
+        Some(debrief_core::limits::PLUGIN_MEMORY.id),
+        "{refused:?}"
+    );
+    assert!(refused[0].reason.contains("import this file again"), "{}", refused[0].reason);
+    assert_eq!(plugin(&ws).failures, 0);
+}
+
 /// A document or profile reader that ends by itself counts against its plugin; one that is stopped at the cap doesn't.
 #[test]
 fn readers_of_documents_and_profiles_count_for_a_crash_and_not_for_the_cap() {
