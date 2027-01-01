@@ -520,11 +520,12 @@ Options:
 === ci run
 The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
 
-Usage: dev ci run [OPTIONS] <PROJECT> <PHASE>
+Usage: dev ci run [OPTIONS] <PROJECT> <PHASE> [MORE_PHASES]...
 
 Arguments:
-  <PROJECT>  The project: an app under apps/, or crates, ui, conformance, tools, icons, eslint
-  <PHASE>    The phase: a field of the project's paddock.ci.json that lists commands (prepare, checks, ui, ...)
+  <PROJECT>         The project: an app under apps/, or crates, ui, conformance, tools, icons, eslint
+  <PHASE>           The phase: a field of the project's paddock.ci.json that lists commands (prepare, checks, ui, ...)
+  [MORE_PHASES]...  More phases, run in this order after it. The first phase that fails ends them
 
 Options:
       --json                 Write exactly one JSON object to standard output (errors included)

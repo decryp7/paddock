@@ -621,6 +621,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let [selection, partial] = crate::plan_graph::OUTPUTS;
     outputs.push((selection.into(), crate::plan_graph::selection_output(&plan).to_string()));
     outputs.push((partial.into(), (!smoke.is_empty() || !affected.is_empty()).to_string()));
+    outputs.push((
+        crate::plan_whole_tree::WHOLE_OUTPUT.into(),
+        crate::plan_whole_tree::runs_whole(&plan).to_string(),
+    ));
     // ADR 0113: the run declares its scope as data (what it ran, what a push to main does for this tree); `ci verdict` compares them.
     // A reused run (`PLAN_REUSE`, ci.yml's reuse step found a complete green run of this commit) runs no job: no job reads an empty
     // `rerun_jobs` as its own, and it declares that it ran nothing.

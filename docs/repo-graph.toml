@@ -30,8 +30,9 @@
 version = 1
 
 [planner]
-# The contract phases that lint and format a project: a test-only change keeps them beside its affected tests.
-lint_phases = ["fmt", "lint"]
+# The contract phases that a test-only change keeps beside its affected tests: lint and format, and the tool's tests that read the contracts
+# (conformance's `toolTests`), which no test file of conformance stands for.
+lint_phases = ["fmt", "lint", "toolTests"]
 
 [[project]]
 id = "crates"

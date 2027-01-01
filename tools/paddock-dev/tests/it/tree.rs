@@ -242,6 +242,7 @@ fn ci_yml_wires_the_plan_job_outputs_and_the_commits_job_asks_for_its_range() {
         .into_iter()
         .map(|(k, _)| k)
         .chain(paddock_dev::plan_graph::OUTPUTS.iter().map(|k| k.to_string()))
+        .chain([paddock_dev::plan_whole_tree::WHOLE_OUTPUT.to_string()])
         .collect();
     let declared: Vec<(String, String)> = declared
         .captures_iter(plan_job)

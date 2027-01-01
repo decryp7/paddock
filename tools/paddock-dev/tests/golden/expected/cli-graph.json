@@ -22,7 +22,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{\"app:x\":{\"phases\":[\"checks\"]}}",
-   "partial": "true"
+   "partial": "true",
+   "paddock_dev_whole": "false"
   }
  },
  "test-only-passes-the-affected-spec": {
@@ -48,7 +49,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{\"app:x\":{\"phases\":[\"checks\",\"prepare\"],\"files\":{\"vitest\":[\"apps/x/app/src/main.spec.ts\"]}}}",
-   "partial": "true"
+   "partial": "true",
+   "paddock_dev_whole": "false"
   }
  },
  "docs-only-plans-no-app": {
@@ -73,7 +75,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{}",
-   "partial": "false"
+   "partial": "false",
+   "paddock_dev_whole": "false"
   }
  },
  "a-declared-input-owned-by-another-project-marks-its-job": {
@@ -99,7 +102,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{}",
-   "partial": "false"
+   "partial": "false",
+   "paddock_dev_whole": "false"
   }
  },
  "a-file-of-the-owner-outside-the-declared-input-does-not": {
@@ -125,7 +129,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{}",
-   "partial": "false"
+   "partial": "false",
+   "paddock_dev_whole": "false"
   }
  },
  "app-code-plans-the-app-in-full": {
@@ -151,7 +156,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{}",
-   "partial": "false"
+   "partial": "false",
+   "paddock_dev_whole": "false"
   }
  },
  "unowned-plans-everything": {
@@ -176,7 +182,8 @@
    "kit_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "paddock_dev_legs": "[{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"1/2\",\"part_label\":\", 1/2\",\"part_extra\":\"true\"},{\"os\":\"ubuntu-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\",\"part\":\"2/2\",\"part_label\":\", 2/2\",\"part_extra\":\"false\"},{\"os\":\"windows-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"},{\"os\":\"macos-latest\",\"test_packages\":\"\",\"test_filter\":\"\",\"test_skip\":\"\"}]",
    "selection": "{}",
-   "partial": "false"
+   "partial": "false",
+   "paddock_dev_whole": "true"
   }
  }
 }

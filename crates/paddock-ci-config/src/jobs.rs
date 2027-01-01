@@ -206,9 +206,8 @@ fn classify(output: &str, project_ids: &BTreeSet<String>) -> Output {
     }
     match output {
         "any_app" | "apps" | "any_bundle" => Output::Apps,
-        "rerun_jobs" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
-            Output::Shape
-        }
+        "rerun_jobs" | "selection" | "partial" | "paddock_dev_whole" | "dev_tool_hash"
+        | "dev_tool_sha256" => Output::Shape,
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
         _ => Output::Unknown,
     }
