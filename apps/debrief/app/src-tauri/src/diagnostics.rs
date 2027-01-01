@@ -133,6 +133,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
         return 0;
     }
     let max_age = Duration::from_secs(u64::from(max_age_days) * 86_400);
+    paddock_env::test_guard::before_sweep(log_dir);
     let active = format!("{LOG_NAME}.log");
     let Ok(entries) = std::fs::read_dir(log_dir) else {
         return 0;
@@ -149,7 +150,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
             .ok()
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age > max_age);
-        if old && std::fs::remove_file(entry.path()).is_ok() {
+        if old && paddock_env::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
@@ -236,6 +237,7 @@ mod tests {
 
     #[test]
     fn prunes_only_old_debrief_logs() {
+        paddock_testkit::only_on_ci!("removes old log files");
         let d = dir("prune");
         for f in [
             "debrief.log",

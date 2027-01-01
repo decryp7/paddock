@@ -111,6 +111,7 @@ fn not_imported(path: &Path, name: &str) -> Vec<Outcome> {
         name: name.to_string(),
         reason: NOT_IMPORTED.into(),
         crashed: false,
+        limit: None,
     })]
 }
 

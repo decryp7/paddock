@@ -203,7 +203,7 @@ impl SegmentWriter {
     pub fn discard(self) {
         let tmp = self.dir.join(&self.file).with_extension(TMP);
         drop(self.writer);
-        let _ = std::fs::remove_file(tmp);
+        let _ = paddock_env::remove_file(tmp);
     }
 }
 
@@ -242,7 +242,7 @@ pub(crate) fn remove(store: &Path, name: &str) -> Removal {
         }
     };
     // A link goes itself, never what it leads to.
-    match std::fs::remove_file(folder.join(name)) {
+    match paddock_env::remove_file(folder.join(name)) {
         Err(why) if why.kind() != std::io::ErrorKind::NotFound => Removal::Stays,
         _ => Removal::Gone,
     }

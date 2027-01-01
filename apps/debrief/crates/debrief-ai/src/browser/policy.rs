@@ -149,7 +149,7 @@ fn load(url: &WebUrl, grants: &Grants, leaks: &Leaks) -> Verdict {
         ));
     }
     let site = url.site();
-    let leaving = leaks.url.from_logs();
+    let leaving = leaks.url.any();
     if grants.allows(&site) && !leaving {
         return Verdict::Proceed;
     }
@@ -216,7 +216,6 @@ pub fn judge(action: &AgentAction, page: Option<&DomSnapshot>, grants: &Grants, 
 
 #[cfg(test)]
 mod tests {
-    use super::super::leak::{LeakKind, Segment};
     use super::*;
 
     fn url(s: &str) -> WebUrl {
@@ -247,13 +246,7 @@ mod tests {
 
     fn leaking() -> Leaks {
         Leaks {
-            url: LeakReport {
-                segments: vec![Segment {
-                    text: "WEB01".into(),
-                    leak: Some(LeakKind::LogValue),
-                }],
-                not_checked: None,
-            },
+            url: crate::web::guard(["WEB01"])("WEB01"),
             text: LeakReport::default(),
         }
     }
@@ -282,8 +275,10 @@ mod tests {
         let Verdict::Ask(a) = v else { panic!() };
         assert_eq!((a.kind, a.can_allow_site), (AskKind::LeavingData, false));
         // The same when that isn't known.
-        let mut unknown = Leaks::default();
-        unknown.url.not_checked = Some("logs are still being read in".into());
+        let unknown = Leaks {
+            url: LeakReport::default().because(Some("logs are still being read in".into())),
+            ..Leaks::default()
+        };
         let Verdict::Ask(a) = judge(&docs, None, &g, &unknown) else {
             panic!()
         };

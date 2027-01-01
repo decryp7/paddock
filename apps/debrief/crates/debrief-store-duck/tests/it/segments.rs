@@ -54,17 +54,19 @@ fn a_summary_says_when_an_event_has_more_fields_than_the_store_keeps() {
         let of: String = (0..fields).map(|i| format!(",\"F{i}\":{i}")).collect();
         std::fs::write(&log, format!("{{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"wide\"{of}}}\n")).unwrap();
         let dir = TempDir::new("many-fields");
-        for (start, paths) in [("first", vec![log]), ("second", vec![])] {
-            let (store, _) = store_with(&dir, Profile::default_profile(), &paths).unwrap();
+        let told = |store: &DuckStore, start: &str| {
             let summary = store.summary().unwrap();
-            assert_eq!(summary.total, 1);
+            assert_eq!(summary.total, 1, "{start}");
             assert_eq!(
                 summary.fields.is_complete(),
                 whole,
                 "{fields} fields, {start} start: {:?}",
                 summary.fields.cuts()
             );
-        }
+        };
+        told(&store_with(&dir, Profile::default_profile(), &[log]).unwrap().0, "first");
+        let again = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
+        told(&again, "second");
     }
 }
 

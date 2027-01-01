@@ -93,10 +93,12 @@ pub struct WorkerConfig {
     pub tuning: protocol::StoreTuning,
     /// Hears what the host's memory watcher sees of the worker (the warning at 80% of the cap, the stop, the peak).
     pub memory_listener: Option<debrief_ipc::memory_watch::MemoryListener>,
+    /// Where the worker notes its unfinished exports; it removes at its start what an earlier one left. `None`: it exports nothing.
+    pub part_notes: Option<PathBuf>,
     /// Extra environment for the worker (and the plugin processes it starts). Tests that kill a worker on purpose point
     /// `TMPDIR` at a folder they own, since a killed host cannot remove the private folders it made.
     pub env: Vec<(String, String)>,
-    /// How long a worker that is alive may take to connect ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
+    /// How long a worker that starts may do nothing ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
     /// wait at once). Tests that start a freshly built worker use [`WorkerConfig::for_tests`].
     pub connect_window: Duration,
 }
@@ -110,11 +112,12 @@ impl WorkerConfig {
     pub fn for_tests(exe: impl Into<PathBuf>) -> WorkerConfig {
         WorkerConfig {
             connect_window: debrief_ipc::process::UNTIL_CONNECTED,
-            ..WorkerConfig::new(exe)
+            ..WorkerConfig::new(exe, None)
         }
     }
 
-    pub fn new(exe: impl Into<PathBuf>) -> WorkerConfig {
+    /// `part_notes`: see [`WorkerConfig::part_notes`].
+    pub fn new(exe: impl Into<PathBuf>, part_notes: Option<PathBuf>) -> WorkerConfig {
         WorkerConfig {
             connect_window: debrief_ipc::process::DEFAULT_CONNECT_WINDOW,
             exe: exe.into(),
@@ -129,6 +132,7 @@ impl WorkerConfig {
             memory_mode: protocol::MemoryMode::Normal,
             tuning: protocol::StoreTuning::default(),
             memory_listener: None,
+            part_notes,
             env: Vec::new(),
         }
     }
@@ -344,10 +348,18 @@ impl StoreWorker {
             tuning: cfg.tuning.clone(),
         }));
         let now = launch_now.clone();
+        let part_notes = cfg.part_notes.as_deref().and_then(|folder| {
+            let arg = protocol::part_notes_arg(folder);
+            if arg.is_none() {
+                log::warn!("the store worker gets no folder for its unfinished exports and writes none: {folder:?} is no text");
+            }
+            arg
+        });
         let sup = Supervisor::new(sup_cfg, move || {
             let mut spec = spec.clone();
             let current = lock(&now).clone();
             spec.spawn.args = current.args();
+            spec.spawn.args.extend(part_notes.clone());
             spec.spawn.sandbox.memory_limit = current.memory_cap;
             // In the environment at spawn: DuckDB's jemalloc may read it before the worker's `main` runs.
             spec.spawn.env.extend(crate::allocator::worker_env(current.tuning.allocator_arenas));
@@ -811,7 +823,7 @@ mod tests {
     fn the_test_config_waits_until_connected_and_the_product_config_keeps_its_window() {
         use debrief_ipc::process::{DEFAULT_CONNECT_WINDOW, UNTIL_CONNECTED};
         assert_eq!(WorkerConfig::for_tests("worker").connect_window, UNTIL_CONNECTED);
-        assert_eq!(WorkerConfig::new("worker").connect_window, DEFAULT_CONNECT_WINDOW);
+        assert_eq!(WorkerConfig::new("worker", None).connect_window, DEFAULT_CONNECT_WINDOW);
         assert_eq!(DEFAULT_CONNECT_WINDOW, Duration::from_secs(15));
     }
 
@@ -849,7 +861,8 @@ mod tests {
     /// with its cleared environment, would not have found it either.
     #[test]
     fn a_library_found_on_a_fallback_path_is_searched_and_handed_to_the_worker() {
-        let cfg = WorkerConfig::new(PathBuf::from("/app/bin/debrief-store-worker"));
+        let app = tempfile::tempdir().unwrap();
+        let cfg = WorkerConfig::new(app.path().join("debrief-store-worker"), None);
         let env = |k: &str| match k {
             "DYLD_FALLBACK_LIBRARY_PATH" | "LD_LIBRARY_PATH" | "PATH" => Some(std::ffi::OsString::from("/dev/duckdb")),
             _ => None,
@@ -858,7 +871,7 @@ mod tests {
         let found = Path::new("/dev/duckdb").join(libduckdb_file());
         assert_eq!(extra_library_dir(&cfg, &found, &[]), Some(PathBuf::from("/dev/duckdb")));
         // Next to the worker, or already on the worker's path: nothing to add.
-        assert_eq!(extra_library_dir(&cfg, &Path::new("/app/bin").join(libduckdb_file()), &[]), None);
+        assert_eq!(extra_library_dir(&cfg, &app.path().join(libduckdb_file()), &[]), None);
         let (var, _) = library_path_var();
         assert_eq!(extra_library_dir(&cfg, &found, &[(var.to_string(), "/dev/duckdb".into())]), None);
     }

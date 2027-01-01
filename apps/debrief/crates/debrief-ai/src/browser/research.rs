@@ -16,7 +16,7 @@
 use super::capture::{PageCapture, MAX_CAPTURE_CHARS};
 use super::engines::SearchSettings;
 use super::gentle::{pause_between, Pacing, ResearchCache, SearchClock};
-use super::leak::{self, LeakReport};
+use super::leak::{self, Exit, LeakReport, Segment};
 use super::port::{ActionEntry, ActionLog, ActionOutcome, BrowserError, PageDriver, PageReader};
 use super::readiness;
 use super::results::{self as found, PageKind, ResultsReader};
@@ -96,6 +96,8 @@ pub struct ResearchRequest {
     pub question: String,
     /// The search text (redacted; the user confirmed it when the leak guard flagged it).
     pub query: String,
+    /// The user has seen the search text and let it go as it is.
+    pub confirmed: bool,
     pub max_results: u8,
 }
 
@@ -104,9 +106,9 @@ pub struct ResearchRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CheckedQuery {
     pub query: String,
-    /// Workspace data in the text: the user must confirm (or edit) before anything is searched.
+    /// Something in the text is from the logs, private or not known: it leaves as it is only when the user confirms it.
     pub needs_confirm: bool,
-    pub segments: Vec<leak::Segment>,
+    pub segments: Vec<Segment>,
     /// Why it couldn't be checked against the logs as a whole; the user must confirm then, too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_checked: Option<String>,
@@ -121,15 +123,15 @@ pub fn check_query(query: &str, guard: &dyn Fn(&str) -> LeakReport) -> std::resu
     let report = guard(&q);
     Ok(CheckedQuery {
         needs_confirm: report.any(),
-        segments: report.segments,
-        not_checked: report.not_checked,
+        segments: report.segments().to_vec(),
+        not_checked: report.not_checked().map(str::to_string),
         query: q,
     })
 }
 
 /// Checks a search text against the loaded logs.
 pub fn check_store_query(store: crate::access::StoreRef<'_>, query: &str) -> std::result::Result<CheckedQuery, String> {
-    check_query(query, &|text| leak::check_store(store, text))
+    check_query(query, &|text| leak::check_store(store, text, Exit::Text))
 }
 
 /// A page the research read.
@@ -175,14 +177,12 @@ impl ResearchReport {
         let url = self.results_page.clone()?;
         Some(crate::chat::ChatEvent::LinkSuggestion {
             kind: "search".into(),
-            segments: vec![super::leak::Segment {
-                text: url.clone(),
-                leak: None,
-            }],
+            segments: LeakReport::from_the_web(&url).segments().to_vec(),
             not_checked: None,
             url,
             title: "Open the results page".into(),
             query: Some(self.query.clone()),
+            with_sentences: None,
         })
     }
 
@@ -1270,6 +1270,7 @@ mod tests {
         let req = ResearchRequest {
             question: "what does HRESULT 0x80070005 mean for IIS?".into(),
             query: "HRESULT 0x80070005 IIS".into(),
+            confirmed: false,
             max_results: max,
         };
         let mut steps = Vec::new();
@@ -1582,6 +1583,7 @@ mod tests {
         let req = ResearchRequest {
             question: "q".into(),
             query: "HRESULT 0x80070005 IIS".into(),
+            confirmed: false,
             max_results: 5,
         };
         let r = research(&env, &model(), &req, &mut |_| {}).unwrap();
@@ -1617,6 +1619,7 @@ mod tests {
         let req = ResearchRequest {
             question: question.into(),
             query: "HRESULT 0x80070005 IIS".into(),
+            confirmed: false,
             max_results: 5,
         };
         let mut steps = Vec::new();
@@ -1728,24 +1731,14 @@ mod tests {
     }
 
     /// The leak guard over logs that hold `known` and nothing else of the text.
-    fn guard<const N: usize>(known: [&'static str; N]) -> impl Fn(&str) -> crate::browser::LeakReport {
-        move |text| {
-            let names = crate::web::NamesInText {
-                names: known.iter().map(|n| n.to_string()).collect(),
-                not_checked: None,
-            };
-            crate::browser::leak::check(text, &names, &|_| crate::web::InLogs::NotInLogs)
-        }
-    }
-
     #[test]
     fn queries_are_checked_by_the_leak_guard() {
-        let logs = guard(["WEB02"]);
+        let logs = crate::web::guard(["WEB02"]);
         let clean = check_query("  HRESULT   0x80070005 IIS ", &logs).unwrap();
         assert_eq!((clean.query.as_str(), clean.needs_confirm), ("HRESULT 0x80070005 IIS", false));
         let leaky = check_query("why does WEB02 fail", &logs).unwrap();
         assert!(leaky.needs_confirm);
-        assert!(leaky.segments.iter().any(|s| s.text == "WEB02" && s.leak.is_some()));
+        assert!(leaky.segments.iter().any(|s| s.text() == "WEB02" && !s.is_harmless()));
         assert!(check_query("   ", &logs).is_err());
     }
 
@@ -1801,6 +1794,7 @@ mod tests {
         let req = ResearchRequest {
             question: "why?".into(),
             query: query.into(),
+            confirmed: false,
             max_results: 5,
         };
         research(&env, m, &req, &mut |_| {})

@@ -74,9 +74,9 @@ impl ClefFileSink {
         let numbered = |i: usize| self.dir.join(format!("{}-{i}.clef", self.stem));
         let oldest = numbered(self.keep - 1);
         if self.keep == 1 {
-            return Ok(std::fs::remove_file(self.current())?);
+            return Ok(paddock_env::remove_file(self.current())?);
         }
-        let _ = std::fs::remove_file(&oldest);
+        let _ = paddock_env::remove_file(&oldest);
         for i in (1..self.keep - 1).rev() {
             let from = numbered(i);
             if from.exists() {

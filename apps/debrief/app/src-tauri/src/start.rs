@@ -28,7 +28,8 @@ pub struct Parts {
 
 /// The app with every service, not yet joined ([`join`]).
 pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
-    App::new(page, desk, move |late| {
+    let (ready, made) = std::sync::mpsc::channel();
+    let app = App::new(page, desk, move |late| {
         let Parts {
             context,
             state,
@@ -42,8 +43,11 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
         } = parts;
         let windows = Arc::new(windows);
         windows.kept_by(&lifecycle);
+        let notes = crate::app_state::part_notes(context.data.as_deref(), &state.store_root);
+        let part_notes = paddock_env::PartNotes::watch(notes, tell_when_there(late.clone(), made));
         let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
         Services {
+            part_notes,
             timings,
             after_paint: Default::default(),
             background: Default::default(),
@@ -76,7 +80,10 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
             windows,
             lifecycle,
         }
-    })
+    });
+    // conformance: dropped-error — nobody waits for the app when nothing was left behind
+    let _ = ready.send(());
+    app
 }
 
 /// Joins the services: who retries which job, who hears of what, which feature forgets a closed window.
@@ -106,15 +113,34 @@ pub fn ends_before_it_starts() -> Option<i32> {
     crate::activity::report::cli::run_if_requested()
 }
 
-/// Removes what an export left beside its target when Debrief was killed, and notes this process' own exports for the next start. On a
-/// thread of its own, because the target may lie on a slow network drive.
-fn clean_part_files(data: Option<&std::path::Path>) {
-    let Some(notes) = data.map(|d| d.join("exports")) else { return };
-    std::thread::spawn(move || {
-        if let Err(e) = paddock_env::watch_parts(&notes) {
-            log::warn!("Exports that were cut off can't be cleaned up: {e}");
-        }
-    });
+/// What the clean-up of unfinished files found, for the log, and for a person what Debrief has not reached for 30 days. The app is not
+/// made yet when the clean-up begins; `made` says when it is.
+fn tell_when_there(
+    late: crate::app::LateApp,
+    made: std::sync::mpsc::Receiver<()>,
+) -> impl FnOnce(std::io::Result<paddock_env::LeftParts>) + Send + 'static {
+    use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
+    move |left| {
+        let away = left.as_ref().map_or(Vec::new(), |left| left.out_of_reach.clone());
+        paddock_env::log_left_parts(left);
+        let Some(first) = away.first() else { return };
+        // conformance: dropped-error — the app was not made then, and the next line finds none
+        let _ = made.recv();
+        let Some(app) = late.app() else { return };
+        let more = match away.len() {
+            1 => String::new(),
+            n => format!(" The log names {} more.", n - 1),
+        };
+        let notice = NewNotice::new(
+            "part-files",
+            NoticeSource::Workspace,
+            NoticeSeverity::Warning,
+            "The rest of an unfinished file can't be reached",
+            NoticeScope::App,
+        )
+        .body(format!("{}{more}", first.advice()));
+        crate::notification_centre::post(&app, None, notice, None);
+    }
 }
 
 /// Whether this process was started as a test's fake browser (`chromium_driver::fake`): such a process must never
@@ -203,7 +229,6 @@ pub fn start(
     // Scratch stores no window or session will use again (left by a crash) are removed in the background. Nobody waits for it: what
     // it has not removed when Debrief quits, the next start removes.
     crate::storage::clean_stores_at_start(context.config.clone(), &state.store_root, &lifecycle);
-    clean_part_files(context.data.as_deref());
     timings.step("plugins warm-up and sweep");
     let windows = Windows::new(state.factory());
     // The startup window opens the paths given on the command line.
@@ -419,8 +444,47 @@ mod tests {
         }
     }
 
+    /// A note as a killed Debrief leaves it, and the file it names.
+    fn left_behind(root: &std::path::Path, part: &std::path::Path) -> PathBuf {
+        let notes = crate::app_dirs::under(root, crate::app_dirs::AppDir::Data).join(debrief_core::overwrite::PART_NOTES);
+        std::fs::create_dir_all(&notes).unwrap();
+        let note = notes.join("left.note");
+        std::fs::write(&note, part.to_str().unwrap()).unwrap();
+        note
+    }
+
+    #[test]
+    fn a_start_removes_the_unfinished_file_of_an_earlier_one() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+        let dir = crate::test_support::TempDir::new("start-part");
+        let part = dir.0.join("events.csv.1.part");
+        std::fs::write(&part, "half of").unwrap();
+        let note = left_behind(&dir.0, &part);
+        let (app, _) = started(&dir.0, Vec::new(), false);
+        paddock_testkit::wait_until("the unfinished file and its note to go", || {
+            !part.try_exists().unwrap() && !note.try_exists().unwrap()
+        });
+        stopped(&app);
+    }
+
+    #[test]
+    fn a_start_names_an_unfinished_file_that_nobody_reached_for_a_month() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+        let dir = crate::test_support::TempDir::new("start-away");
+        let note = left_behind(&dir.0, &dir.0.join("drive").join("events.csv.1.part"));
+        let old = std::time::SystemTime::now() - std::time::Duration::new(31 * 24 * 3600, 0);
+        std::fs::File::options().write(true).open(&note).unwrap().set_modified(old).unwrap();
+        let (app, _) = started(&dir.0, Vec::new(), false);
+        paddock_testkit::wait_until("the message", || {
+            titles(&app).contains(&"The rest of an unfinished file can't be reached".to_string())
+        });
+        assert!(note.try_exists().unwrap());
+        stopped(&app);
+    }
+
     #[test]
     fn a_start_opens_the_window_with_its_files_and_an_end_clears_the_marker() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start");
         let log_file = dir.0.join("a.log");
         std::fs::write(&log_file, "x").unwrap();
@@ -449,6 +513,7 @@ mod tests {
     /// The window is made and only not shown: what waits in it is there when the tray or a second launch shows it.
     #[test]
     fn a_start_in_the_tray_keeps_the_window_with_its_files() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-hidden");
         let log_file = dir.0.join("a.log");
         std::fs::write(&log_file, "x").unwrap();
@@ -470,6 +535,7 @@ mod tests {
     /// The person loses no work: the session of the run that crashed is offered with its store, and only what nobody needs goes.
     #[test]
     fn a_start_after_a_crash_offers_the_session_and_keeps_its_store() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-crash");
         let data = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Data);
         let [store, left] = ["main-4294967294-1", "w-6-4294967294-1"].map(|name| data.join("stores").join(name));
@@ -502,6 +568,7 @@ mod tests {
     /// The system ends Debrief (a log-off, a restart): its windows close after [`stops`], and each keeps its session.
     #[test]
     fn windows_that_close_after_the_system_asked_to_end_keep_their_sessions() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-stops");
         let (app, _) = started(&dir.0, Vec::new(), true);
         let data = app.state::<AppContext>().data.clone().unwrap();
@@ -530,6 +597,7 @@ mod tests {
     /// The started app is joined: what a job does reaches the windows.
     #[test]
     fn a_window_hears_of_the_jobs_of_a_started_app() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-joined");
         let (app, screen) = started(&dir.0, Vec::new(), false);
         let (heard, jobs) = std::sync::mpsc::channel();

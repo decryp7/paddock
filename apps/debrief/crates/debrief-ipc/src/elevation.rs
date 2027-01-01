@@ -117,7 +117,7 @@ fn write_bootstrap(bootstrap: &Bootstrap) -> Result<(TempDir, std::path::PathBuf
 /// Reads and deletes an elevated child's bootstrap file (the child side).
 pub fn take_bootstrap(file: &std::path::Path) -> std::io::Result<Bootstrap> {
     let text = std::fs::read(file)?;
-    let _ = std::fs::remove_file(file);
+    let _ = paddock_env::remove_file(file);
     if text.len() > 64 * 1024 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

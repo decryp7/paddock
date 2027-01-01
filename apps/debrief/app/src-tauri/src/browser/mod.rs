@@ -126,20 +126,12 @@ pub fn renderers(app: &App) -> Option<Arc<sessions::Renderers>> {
     Some(app.state::<Arc<sessions::Renderers>>().clone())
 }
 
-/// A page of the window's renderer for the chat ports (the browser window is always a normal one on screen).
-pub(crate) fn page_for(
-    app: &App,
-    owner: &str,
-    may_drive: Option<Box<dyn Fn() -> bool + Send + Sync>>,
-    rules: Option<Arc<debrief_ai::browser::ChatBrowser>>,
-) -> Option<renderer::ChromiumPage> {
+/// The browser of the window (always a normal one on screen), for [`renderer::ChromiumPage`].
+pub(crate) fn of_window(app: &App, owner: &str) -> Option<renderer::WindowBrowser> {
     let (a, o) = (app.clone(), owner.to_string());
-    Some(renderer::ChromiumPage {
+    Some(renderer::WindowBrowser {
         renderers: renderers(app)?,
         owner: owner.to_string(),
-        may_drive,
-        rules,
-        product: "Debrief".into(),
         notify: Arc::new(move |cue| {
             use chromium_driver::cue::Activity;
             let activity = match cue.activity {
@@ -164,12 +156,12 @@ pub(crate) fn page_for(
 /// The window's running renderer, read only (nothing is started).
 pub(crate) fn reader_page(app: &App, owner: &str) -> Option<renderer::ChromiumPage> {
     renderers(app)?.current(owner)?;
-    page_for(app, owner, None, None)
+    of_window(app, owner).map(renderer::ChromiumPage::reader)
 }
 
 /// A page that starts the renderer on screen when none runs (the user asked to open something).
 pub(crate) fn visible_page(app: &App, owner: &str) -> Option<renderer::ChromiumPage> {
-    page_for(app, owner, Some(Box::new(|| true)), None)
+    of_window(app, owner).map(renderer::ChromiumPage::of_user)
 }
 
 /// Writes every agent action to the activity log (diagnostics reports show what the AI did). Never page

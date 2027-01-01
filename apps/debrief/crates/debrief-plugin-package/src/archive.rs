@@ -268,7 +268,7 @@ impl Package {
         out.sync_all()?;
         drop(out);
         if size != expected.size || sha256 != expected.sha256 {
-            let _ = std::fs::remove_file(dest);
+            let _ = paddock_env::remove_file(dest);
             return Err(PackageError::Tampered(format!(
                 "{} changed while it was being installed",
                 expected.path

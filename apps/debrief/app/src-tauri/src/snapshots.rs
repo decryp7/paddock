@@ -13,6 +13,7 @@ use crate::{err, CmdResult};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use jiff::Timestamp;
+use paddock_env::PartNotes;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
@@ -335,7 +336,7 @@ impl SnapshotStore {
         paddock_env::write_atomic(&image_path, image, false).map_err(std::io::Error::from)?;
         let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| SnapshotError::Io(e.to_string()))?;
         if let Err(e) = paddock_env::write_atomic(&self.sidecar_path(&id), &json, false) {
-            let _ = std::fs::remove_file(&image_path);
+            let _ = paddock_env::remove_file(&image_path);
             return Err(std::io::Error::from(e).into());
         }
         self.prune();
@@ -369,21 +370,27 @@ impl SnapshotStore {
     /// Deletes one snapshot. The id must be in the listing.
     pub fn delete(&self, id: &str) -> Result<(), SnapshotError> {
         let (sidecar, format) = self.find(id)?;
-        std::fs::remove_file(self.image_path(&sidecar.id, format))?;
-        let _ = std::fs::remove_file(self.sidecar_path(&sidecar.id));
+        paddock_env::remove_file(self.image_path(&sidecar.id, format))?;
+        let _ = paddock_env::remove_file(self.sidecar_path(&sidecar.id));
         Ok(())
     }
 
     /// Zips the chosen snapshots (image and sidecar) and the recent Debrief log into `dest`.
-    /// Returns the number of files written.
-    pub fn export(&self, ids: &[String], dest: &Path, overwrite: bool) -> Result<usize, SnapshotError> {
+    /// Returns the number of files written. `notes` are for the unfinished zip.
+    pub fn export(&self, notes: &PartNotes, ids: &[String], dest: &Path, overwrite: bool) -> Result<usize, SnapshotError> {
         let chosen: Vec<(Sidecar, ImageFormat)> = ids.iter().map(|id| self.find(id)).collect::<Result<_, _>>()?;
         let dest = checked_destination(dest)?;
-        self.export_to(&chosen, &dest, overwrite)
+        self.export_to(notes, &chosen, &dest, overwrite)
     }
 
-    fn export_to(&self, chosen: &[(Sidecar, ImageFormat)], dest: &Path, overwrite: bool) -> Result<usize, SnapshotError> {
-        debrief_core::overwrite::write_asking(dest, overwrite, |new| self.write_zip(chosen, new))
+    fn export_to(
+        &self,
+        notes: &PartNotes,
+        chosen: &[(Sidecar, ImageFormat)],
+        dest: &Path,
+        overwrite: bool,
+    ) -> Result<usize, SnapshotError> {
+        debrief_core::overwrite::write_asking(notes, dest, overwrite, |new| self.write_zip(chosen, new))
     }
 
     fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], new: &mut paddock_env::NewFile) -> Result<usize, SnapshotError> {
@@ -425,6 +432,7 @@ impl SnapshotStore {
     /// Deletes, oldest first, whatever exceeds the age, count or size limit. The newest snapshot is kept
     /// unless it is itself older than the age limit.
     pub fn prune_at(&self, now: Timestamp) {
+        paddock_env::test_guard::before_removing(&self.dir);
         let all = self.list();
         let too_old = |info: &SnapshotInfo| {
             self.limits.max_age.is_some_and(|max| {
@@ -744,9 +752,12 @@ pub async fn export_diagnostics(
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite)?;
     let store = store(&app)?;
     let path = target.to_string_lossy().into_owned();
+    let h = app.clone();
     let spec = crate::jobs::export_spec("Export diagnostics to", None, &target);
     crate::jobs::start_file(&app, spec, &target, move |_| {
-        let count = store.export(&ids, Path::new(&path), overwrite).map_err(|e| e.to_string())?;
+        let count = store
+            .export(h.state(), &ids, Path::new(&path), overwrite)
+            .map_err(|e| e.to_string())?;
         log::info!(Files = count as u64; "Diagnostics exported");
         Ok(format!("{count} files zipped."))
     })
@@ -755,7 +766,7 @@ pub async fn export_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Now as _;
+    use crate::test_support::{part_notes, Now as _};
 
     fn temp(tag: &str) -> PathBuf {
         crate::test_support::scratch_dir(&format!("snap-{tag}"))
@@ -921,7 +932,7 @@ mod tests {
             assert!(matches!(store.read_image(bad), Err(SnapshotError::BadId(_))), "{bad}");
             assert!(
                 matches!(
-                    store.export(&[bad.to_string()], &d.join("o.zip"), true),
+                    store.export(&part_notes(), &[bad.to_string()], &d.join("o.zip"), true),
                     Err(SnapshotError::BadId(_))
                 ),
                 "{bad}"
@@ -1031,7 +1042,7 @@ mod tests {
         let _unchosen = store.save(ImageFormat::Png, &png(6), &ctx("c"), &env()).unwrap();
 
         let out = d.join("out.zip");
-        let n = store.export(&[a.clone(), b.clone()], &out, true).unwrap();
+        let n = store.export(&part_notes(), &[a.clone(), b.clone()], &out, true).unwrap();
         assert_eq!(n, 5);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
@@ -1054,7 +1065,7 @@ mod tests {
 
         // Without a log file the zip simply has no log entry.
         let no_log = SnapshotStore::new(d.join("snapshots"), None, Limits::default());
-        assert_eq!(no_log.export(&[a], &d.join("two.zip"), true).unwrap(), 2);
+        assert_eq!(no_log.export(&part_notes(), &[a], &d.join("two.zip"), true).unwrap(), 2);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1071,14 +1082,14 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    store.export(std::slice::from_ref(&id), &bad, true),
+                    store.export(&part_notes(), std::slice::from_ref(&id), &bad, true),
                     Err(SnapshotError::BadDestination(_))
                 ),
                 "{bad:?}"
             );
         }
         assert_eq!(
-            store.export(&["20200101T000000000-deadbeef".into()], &d.join("o.zip"), true),
+            store.export(&part_notes(), &["20200101T000000000-deadbeef".into()], &d.join("o.zip"), true),
             Err(SnapshotError::NotFound("20200101T000000000-deadbeef".into()))
         );
         assert!(!d.join("o.zip").exists());
@@ -1089,7 +1100,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let zip = out.path().join("p.zip");
         std::fs::write(&zip, "older").unwrap();
-        assert!(store.export_to(&chosen, &zip, true).is_err());
+        assert!(store.export_to(&part_notes(), &chosen, &zip, true).is_err());
         assert_eq!(std::fs::read(&zip).unwrap(), b"older");
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
         std::fs::remove_dir_all(d).unwrap();
@@ -1201,7 +1212,7 @@ mod tests {
         assert!(store.list().into_iter().find(|i| i.id == plain).unwrap().steps.is_empty());
 
         let out = d.join("crumbs.zip");
-        assert_eq!(store.export(&[id.clone(), plain], &out, true).unwrap(), 5);
+        assert_eq!(store.export(&part_notes(), &[id.clone(), plain], &out, true).unwrap(), 5);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut steps = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("steps-to-reproduce.txt").unwrap(), &mut steps).unwrap();

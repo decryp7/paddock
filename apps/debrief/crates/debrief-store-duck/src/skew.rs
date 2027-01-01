@@ -178,7 +178,7 @@ impl DuckStore {
                 Ok(seg) => written.push(seg),
                 Err(e) => {
                     for seg in &written {
-                        let _ = std::fs::remove_file(seg_dir.join(&seg.file));
+                        let _ = paddock_env::remove_file(seg_dir.join(&seg.file));
                     }
                     return Err(engine(format!("{e:#}")));
                 }
@@ -222,7 +222,7 @@ impl DuckStore {
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 for seg in &written {
-                    let _ = std::fs::remove_file(seg_dir.join(&seg.file));
+                    let _ = paddock_env::remove_file(seg_dir.join(&seg.file));
                 }
                 return Err(engine(format!("{e:#}")));
             }

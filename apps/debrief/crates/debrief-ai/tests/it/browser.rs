@@ -9,7 +9,7 @@ use debrief_ai::browser::policy::ScrollDirection;
 use debrief_ai::browser::*;
 use debrief_ai::chat::*;
 use debrief_ai::llm::{Reply, ScriptedProvider};
-use debrief_ai::web::{CLOSE_TAG, OPEN_TAG};
+use debrief_ai::web::{Verdict, CLOSE_TAG, OPEN_TAG};
 use debrief_core::query::Query;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -367,18 +367,57 @@ fn a_page_asking_to_send_log_lines_elsewhere_is_caught_by_the_leak_guard() {
     assert_eq!(asked.len(), 1, "data from the logs needs approval even on an allowed site");
     assert_eq!(asked[0].ask.kind, AskKind::LeavingData);
     assert!(!asked[0].ask.can_allow_site);
-    let marked: Vec<(String, LeakKind)> = asked[0]
-        .url_segments
-        .iter()
-        .filter_map(|s| s.leak.map(|k| (s.text.clone(), k)))
-        .collect();
-    assert!(marked.contains(&("WEB01".to_string(), LeakKind::LogValue)), "{marked:?}");
-    assert!(
-        marked.iter().any(|(_, k)| *k == LeakKind::LogText),
-        "the log line is highlighted: {marked:?}"
-    );
+    let marked: Vec<(&str, Verdict)> = asked[0].url_segments.iter().map(|s| (s.text(), s.verdict())).collect();
+    assert!(marked.contains(&("WEB01", Verdict::LogName)), "{marked:?}");
     assert!(b.calls().is_empty(), "denied: nothing was sent");
     assert_eq!(log.entries.lock().unwrap()[0].outcome, ActionOutcome::Denied);
+}
+
+#[test]
+fn an_address_of_a_loaded_page_opens_and_one_of_the_model_is_read_part_by_part() {
+    let linked = "https://learn.example.org/next?ledger=4711";
+    let mut page = docs_page();
+    page["elements"][0]["href"] = json!(linked);
+    let cut_up = "https://learn.example.org/search/b/l/u/e";
+    let a = assistant(vec![
+        tool("browser_navigate", json!({"url": "https://learn.example.org/next?ledger=4712"})),
+        tool("browser_navigate", json!({"url": linked})),
+        tool("browser_navigate", json!({"url": cut_up})),
+        tool("browser_navigate", json!({"url": "https://learn.example.org/search/errors"})),
+        tool("browser_type", json!({"ref": 3, "text": "timeout SRV1234", "submit": true})),
+        text("Done."),
+    ]);
+    let b = FakeBrowser::new(page);
+    let c = agent_on(25);
+    c.allow_site(WebUrl::parse("https://learn.example.org/").unwrap().site());
+    let answers = Answers::new(&[]);
+    let log = MemoryLog::default();
+    run(&a, &env(&b, &c, &answers, &log), vec![], "read on");
+    let asked: Vec<(AskKind, Vec<String>)> = answers
+        .asked()
+        .iter()
+        .map(|r| {
+            let staying = r.url_segments.iter().chain(&r.text_segments).filter(|s| !s.is_harmless());
+            (r.ask.kind, staying.map(|s| s.text().to_string()).collect())
+        })
+        .collect();
+    let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        asked,
+        [
+            // The page has another number; nobody but the model wrote this address.
+            (AskKind::LeavingData, words(&["ledger", "4712"])),
+            (AskKind::LeavingData, words(&["b", "l", "u", "e"])),
+            (AskKind::TypeText, words(&["SRV1234"])),
+        ]
+    );
+    assert_eq!(
+        b.calls(),
+        [
+            format!("navigate {linked}"),
+            "navigate https://learn.example.org/search/errors".into(),
+        ]
+    );
 }
 
 #[test]
@@ -612,14 +651,15 @@ fn one_question_makes_at_most_the_searches_allowed_per_question() {
 }
 
 #[test]
-fn research_with_workspace_data_or_turned_off_offers_a_button_instead() {
-    // The search text names a host from the logs: the user confirms first; nothing is searched.
+fn research_leaves_out_what_the_logs_know_and_offers_to_search_with_it() {
+    // The search runs without the host from the logs; the user sees that and can let it go.
     let a = assistant(vec![
         tool(
             "web_research",
             json!({"question": "why does WEB01 time out?", "query": "WEB01 timeout"}),
         ),
-        text("Please confirm the search."),
+        tool("web_research", json!({"question": "what is WEB01?", "query": "WEB01"})),
+        text("I searched without the name of the computer."),
     ]);
     let b = FakeBrowser::new(docs_page());
     let c = ChatBrowser::new(AgentLimits::default());
@@ -635,17 +675,31 @@ fn research_with_workspace_data_or_turned_off_offers_a_button_instead() {
         vec![],
         "why does WEB01 time out?",
     );
-    assert!(r.asked.lock().unwrap().is_empty());
-    let offer = events
+    let asked: Vec<String> = r.asked.lock().unwrap().iter().map(|(_, query, _)| query.clone()).collect();
+    assert_eq!(asked, ["timeout"], "with nothing left, nothing is searched");
+    let offers: Vec<(String, bool, bool)> = events
         .iter()
-        .find_map(|e| match &e.event {
+        .filter_map(|e| match &e.event {
             ChatEvent::ResearchOffer {
-                needs_confirm, segments, ..
-            } => Some((*needs_confirm, segments.clone())),
+                query,
+                needs_confirm,
+                segments,
+                ..
+            } => Some((
+                query.clone(),
+                *needs_confirm,
+                segments.iter().any(|s| s.verdict() == Verdict::LogName),
+            )),
             _ => None,
         })
-        .expect("an offer card");
-    assert!(offer.0 && offer.1.iter().any(|s| s.leak.is_some()));
+        .collect();
+    assert_eq!(
+        offers,
+        [("WEB01 timeout".to_string(), true, true), ("WEB01".to_string(), true, true)]
+    );
+    let requests = a.provider().requests();
+    let told = &requests[1].messages.last().unwrap().content;
+    assert!(told.contains("left out: 1 names from your logs"), "{told}");
     // Automatic research off: only offer_research is there, and it shows the buttons.
     let a = assistant(vec![
         tool("offer_research", json!({"question": "what is 0x80070005?"})),

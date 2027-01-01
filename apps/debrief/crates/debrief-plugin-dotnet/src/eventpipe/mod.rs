@@ -109,7 +109,7 @@ pub fn record_with(c: Arc<dyn Connector>, pid: u32, preset: Preset, out: &Path, 
     ThreadRecording::spawn("debrief-dotnet-eventpipe", path.clone(), move |ctl| {
         let r = pump(stream, file, &ctl, c, pid, session, preset, limits, path.clone());
         if r.is_err() {
-            let _ = std::fs::remove_file(&path);
+            let _ = paddock_env::remove_file(&path);
         }
         r
     })

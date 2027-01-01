@@ -32,6 +32,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 /// Removes the least recently used PDBs from `cache` until it holds at most `max_bytes`, and the temporary files of
 /// interrupted downloads. Folders emptied on the way are removed. Errors on single files are skipped.
 pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
+    paddock_env::test_guard::before_removing(cache);
     let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     let mut out = Pruned::default();
     'walk: for name in entries(cache).into_iter().filter(|p| p.is_dir()) {
@@ -52,7 +53,7 @@ pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
                     .is_some_and(|d| d.as_secs() > 3600);
                 if partial {
                     // A download in progress is younger than an hour (its timeout is far shorter).
-                    if stale && std::fs::remove_file(&file).is_ok() {
+                    if stale && paddock_env::remove_file(&file).is_ok() {
                         out.removed += 1;
                     }
                     continue;
@@ -66,7 +67,7 @@ pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
     for (_, len, path) in files {
         if kept.saturating_add(len) <= max_bytes {
             kept += len;
-        } else if std::fs::remove_file(&path).is_ok() {
+        } else if paddock_env::remove_file(&path).is_ok() {
             out.removed += 1;
             for dir in path.ancestors().skip(1).take(2) {
                 // Only empty folders go; a folder with files stays.

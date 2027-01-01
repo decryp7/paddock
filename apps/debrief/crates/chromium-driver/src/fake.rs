@@ -52,6 +52,12 @@ pub enum UserAction {
     HoldAttach,
     /// As [`UserAction::HoldPageList`], for `Runtime.evaluate` (a page command after the start).
     HoldEvaluate,
+    /// From now on `Target.getTargetInfo` is answered with an error: the page does not say where it is.
+    RefuseAddress,
+    /// As [`UserAction::RefuseAddress`], for the text of the page.
+    RefuseText,
+    /// From now on the page opens no address.
+    RefuseNavigation,
     /// Held answers are sent, and nothing is held from now on.
     ReleaseAnswers,
 }
@@ -66,6 +72,9 @@ impl UserAction {
             UserAction::HoldPageList => "hold-page-list",
             UserAction::HoldAttach => "hold-attach",
             UserAction::HoldEvaluate => "hold-evaluate",
+            UserAction::RefuseAddress => "refuse-address",
+            UserAction::RefuseText => "refuse-text",
+            UserAction::RefuseNavigation => "refuse-navigation",
             UserAction::ReleaseAnswers => "release-answers",
         }
     }
@@ -190,6 +199,15 @@ impl FakeBrowser {
         writeln!(f, "{}", action.word())
     }
 
+    /// A click of ours leads to `url` from now on, and the script answers, or the page is gone before it could. Without this a click
+    /// has no answer and leads nowhere.
+    pub fn click_leads_to(&self, url: &str, answers: bool) -> std::io::Result<()> {
+        std::fs::write(
+            click_file(&self.url_file),
+            format!("{}{url}", if answers { ANSWERED } else { NOT_ANSWERED }),
+        )
+    }
+
     /// The DevTools methods the fake was sent so far, in order.
     pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(&self.calls_file)
@@ -203,6 +221,33 @@ impl FakeBrowser {
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default()
     }
+}
+
+const ANSWERED: char = '+';
+const NOT_ANSWERED: char = '-';
+
+fn click_file(url_file: &Path) -> PathBuf {
+    url_file.with_extension("click")
+}
+
+/// The arguments of our script, when it is a click.
+fn a_click(expression: &str) -> Option<Value> {
+    let (_, args) = expression.rsplit_once(")(")?;
+    let args: Value = serde_json::from_str(args.strip_suffix(')')?).ok()?;
+    (args["op"] == "click").then_some(args)
+}
+
+/// The page after a click of ours ([`FakeBrowser::click_leads_to`]), and what the script answers.
+fn clicked(args: &Value, url_file: &str, at: &str) -> Value {
+    let Ok(leads) = std::fs::read_to_string(click_file(Path::new(url_file))) else {
+        return json!({});
+    };
+    let _ = std::fs::write(url_file, leads.trim_start_matches([ANSWERED, NOT_ANSWERED]));
+    if leads.starts_with(NOT_ANSWERED) {
+        return json!({});
+    }
+    let origin = at.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    json!({"result": {"value": json!({"nonce": args["nonce"], "origin": origin}).to_string()}})
 }
 
 /// Becomes the fake browser when this process was started by [`FakeBrowser::install`]'s script; returns at once otherwise
@@ -241,6 +286,9 @@ static CONNECTION_DROPPED: AtomicBool = AtomicBool::new(false);
 static LOADS_STALLED: AtomicBool = AtomicBool::new(false);
 static PAGE_LIST_HELD: AtomicBool = AtomicBool::new(false);
 static ATTACH_HELD: AtomicBool = AtomicBool::new(false);
+static ADDRESS_REFUSED: AtomicBool = AtomicBool::new(false);
+static TEXT_REFUSED: AtomicBool = AtomicBool::new(false);
+static NAVIGATION_REFUSED: AtomicBool = AtomicBool::new(false);
 static EVALUATE_HELD: AtomicBool = AtomicBool::new(false);
 static ANSWERS_RELEASED: AtomicBool = AtomicBool::new(false);
 /// Pages opened over DevTools (`Target.createTarget`), besides the ones the browser started with.
@@ -271,6 +319,9 @@ fn apply_control() {
             "hold-page-list" => PAGE_LIST_HELD.store(true, Ordering::SeqCst),
             "hold-attach" => ATTACH_HELD.store(true, Ordering::SeqCst),
             "hold-evaluate" => EVALUATE_HELD.store(true, Ordering::SeqCst),
+            "refuse-address" => ADDRESS_REFUSED.store(true, Ordering::SeqCst),
+            "refuse-text" => TEXT_REFUSED.store(true, Ordering::SeqCst),
+            "refuse-navigation" => NAVIGATION_REFUSED.store(true, Ordering::SeqCst),
             "release-answers" => ANSWERS_RELEASED.store(true, Ordering::SeqCst),
             "quit" => std::process::exit(0),
             _ => {}
@@ -356,6 +407,10 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         let mut reply = if closed && on_page {
             // The window is gone: its page answers no more, as Chrome answers for a closed target.
             json!({"id": req["id"], "error": {"code": -32001, "message": "No session or target with given id found"}})
+        } else if (method == "Target.getTargetInfo" && ADDRESS_REFUSED.load(Ordering::SeqCst))
+            || (req["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")) && TEXT_REFUSED.load(Ordering::SeqCst))
+        {
+            json!({"id": req["id"], "error": {"code": -32000, "message": "not now"}})
         } else {
             let result = match method {
                 "Target.createTarget" => {
@@ -373,6 +428,13 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                 "Runtime.evaluate" if req["params"]["expression"].as_str() == Some("document.readyState") => {
                     json!({"result": {"value": "complete"}})
                 }
+                "Runtime.evaluate" => match req["params"]["expression"].as_str().and_then(a_click) {
+                    Some(args) => clicked(&args, url_file, &url()),
+                    None => json!({}),
+                },
+                "Page.navigate" if NAVIGATION_REFUSED.load(Ordering::SeqCst) => json!({"frameId": "F", "errorText": "refused"}),
+                // One page, so the earlier one is the same.
+                "Page.getNavigationHistory" => json!({"currentIndex": 0, "entries": [{"id": 1, "url": url()}]}),
                 "Page.navigate" => {
                     if let Some(u) = req["params"]["url"].as_str() {
                         let _ = std::fs::write(url_file, u);
@@ -403,7 +465,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         if !sent(ws.send(Message::text(reply.to_string()))) {
             return;
         }
-        if method == "Page.navigate" && !closed && !LOADS_STALLED.load(Ordering::SeqCst) {
+        if matches!(method, "Page.navigate" | "Page.navigateToHistoryEntry") && !closed && !LOADS_STALLED.load(Ordering::SeqCst) {
             let ev = json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}});
             let _ = ws.send(Message::text(ev.to_string()));
         }

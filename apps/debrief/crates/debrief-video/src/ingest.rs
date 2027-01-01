@@ -45,6 +45,8 @@ pub struct Ingest<'a> {
     pub options: SelectOptions,
     /// Keep a copy of the video in the project.
     pub include: bool,
+    /// Where the unfinished copy is noted.
+    pub notes: &'a paddock_env::PartNotes,
     /// The profile's zone for times shown without one.
     pub tz: &'a str,
     /// A fresh folder FFmpeg may write; the caller removes it.
@@ -252,7 +254,7 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
     record.realign(i.tz);
     i.folder.save(&record)?;
     if record.included {
-        i.folder.include(&record, i.input)?;
+        i.folder.include(i.notes, &record, i.input)?;
     }
     on(Stage::Saving, 1.0);
     Ok(record)

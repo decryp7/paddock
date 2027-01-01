@@ -5,10 +5,19 @@ use debrief_plugin_tools::perfmon_control::{CollectorStatus, PerfmonController};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+/// The real executor, with notes in a folder that goes with the test's thread.
+fn system() -> SystemExecutor {
+    thread_local! {
+        static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+    }
+    let notes = DIR.with(|dir| paddock_env::PartNotes::watch(dir.path(), |_| ()));
+    SystemExecutor::new(debrief_plugin_tools::perfmon_control::DEFAULT_TIMEOUT, notes)
+}
+
 fn exec(action: &Action, dir: &Path) -> ActionRecord {
     SystemExecutor {
         perfmon: false,
-        ..SystemExecutor::default()
+        ..system()
     }
     .execute(action, dir, &AtomicBool::new(false))
 }
@@ -60,7 +69,7 @@ fn monitor_records_until_it_has_a_stats_event() {
         });
         let rec = SystemExecutor {
             perfmon: false,
-            ..SystemExecutor::default()
+            ..system()
         }
         .execute(&action, dir.path(), &stop);
         stop.store(true, Ordering::Relaxed);
@@ -152,7 +161,7 @@ fn monitor_ends_after_its_duration_or_when_stopped() {
         settings,
         duration: Duration::from_secs(3600),
     };
-    let rec = SystemExecutor::default().execute(&long, dir.path(), &stop);
+    let rec = system().execute(&long, dir.path(), &stop);
     assert_eq!(rec.status, ActionStatus::Stopped);
 
     let bad = Action::Monitor {
@@ -201,7 +210,7 @@ fn copy_logs_within_limits() {
     assert_eq!(rec.status, ActionStatus::Failed);
     assert!(rec.message.unwrap().contains("does not exist"));
     // Stopped before the first file.
-    let rec = SystemExecutor::default().execute(&Action::CopyLogs(spec.clone()), dir.path(), &AtomicBool::new(true));
+    let rec = system().execute(&Action::CopyLogs(spec.clone()), dir.path(), &AtomicBool::new(true));
     assert_eq!(rec.status, ActionStatus::Stopped);
     // The destination cannot be written.
     let file = dir.path().join("file");
@@ -229,10 +238,7 @@ fn perfmon_is_skipped_off_windows() {
     assert!(rec.message.unwrap().contains("only available on Windows"));
     if !cfg!(windows) {
         // The real controller refuses on this platform.
-        let real = SystemExecutor {
-            perfmon: true,
-            ..SystemExecutor::default()
-        };
+        let real = SystemExecutor { perfmon: true, ..system() };
         let rec = real.execute(&action, dir.path(), &AtomicBool::new(false));
         assert_eq!(rec.status, ActionStatus::Failed);
     }
@@ -254,9 +260,9 @@ fn logman_runs_with_the_configured_timeout() {
         }
     }
     let seen = Arc::new(Timeouts(Mutex::new(Vec::new())));
-    let default = SystemExecutor::default();
+    let default = system();
     assert_eq!(default.logman_timeout, debrief_plugin_tools::perfmon_control::DEFAULT_TIMEOUT);
-    let exec = SystemExecutor::with_logman_timeout(Duration::from_secs(42));
+    let exec = SystemExecutor::new(Duration::from_secs(42), system().notes);
     assert_eq!(exec.perfmon, default.perfmon);
     let _ = exec.perfmon_controller(seen.clone(), true).start("Debrief");
     assert_eq!(*seen.0.lock().unwrap(), [Duration::from_secs(42)]);

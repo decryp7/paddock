@@ -127,6 +127,7 @@ pub(crate) mod test_support {
     impl Older {
         pub fn of(path: &std::path::Path) -> Older {
             let beside = path.with_extension("older");
+            // conformance: not-a-program — a data file of a test, never run
             std::fs::hard_link(path, &beside).unwrap();
             Older {
                 held: std::fs::read(path).unwrap(),
@@ -284,6 +285,13 @@ pub(crate) mod test_support {
         own(&path);
         crate::sync::lock(&PROCESS_SCRATCH).push(dir);
         path
+    }
+
+    /// Notes for what tests write, in one folder of the process.
+    pub fn part_notes() -> paddock_env::PartNotes {
+        static NOTES: std::sync::OnceLock<paddock_env::PartNotes> = std::sync::OnceLock::new();
+        let made = || paddock_env::PartNotes::watch(process_scratch_dir("part-notes"), |_| ());
+        NOTES.get_or_init(made).clone()
     }
 
     #[test]

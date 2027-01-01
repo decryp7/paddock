@@ -67,6 +67,9 @@ pub enum ChatEvent {
         title: String,
         /// The (redacted) search text, for a search.
         query: Option<String>,
+        /// The same with the sentences that stand in the logs: the user can search with it instead.
+        #[serde(rename = "withSentences", skip_serializing_if = "Option::is_none")]
+        with_sentences: Option<String>,
         /// The address, split where the leak guard found workspace data.
         segments: Vec<Segment>,
         /// Why it couldn't be checked against the logs.

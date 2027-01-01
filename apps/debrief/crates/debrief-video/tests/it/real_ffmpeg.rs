@@ -41,6 +41,7 @@ fn make_clip(ffmpeg: &Path, out: &Path) -> bool {
 
 #[test]
 fn a_generated_video_is_analysed_by_the_real_ffmpeg() {
+    paddock_testkit::only_on_ci!("runs the installed ffmpeg");
     let Some(ffmpeg) = find_ffmpeg() else {
         paddock_testkit::not_measured!("no ffmpeg on the PATH", "install ffmpeg and ffprobe");
     };

@@ -53,11 +53,11 @@ impl Redaction for DuckStore {
             std::process::id(),
             NEXT_WORK.fetch_add(1, Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         std::fs::create_dir_all(work.join("files")).map_err(io)?;
         let result = self.write_copy(req, &redactor, &work);
         // Whatever happened, the redacted text must not outlive the export.
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         result
     }
 }

@@ -7,8 +7,8 @@ use crate::scratch::scratch_dir;
 use debrief_ai::browser::leak::check_store;
 use debrief_ai::browser::policy::{judge, AgentAction, AskKind, Grants, Leaks, Verdict};
 use debrief_ai::browser::query::search_for_event;
-use debrief_ai::browser::{check_store_query, LeakKind, LeakReport, WebUrl};
-use debrief_ai::web::{names_in, strip_terms};
+use debrief_ai::browser::{check_store_query, Exit, LeakReport, WebUrl};
+use debrief_ai::web::{names_in, Verdict as Part};
 use debrief_core::ports::{Store, StoreActivity, StoreError};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
@@ -39,7 +39,7 @@ fn guard(store: &dyn Store, text: &str) -> (LeakReport, bool) {
     let site = WebUrl::parse("https://example.org/").unwrap();
     let mut grants = Grants::default();
     grants.allow(site.site());
-    let url = check_store(store.into(), text);
+    let url = check_store(store.into(), text, Exit::Text);
     let leaks = Leaks {
         url: url.clone(),
         ..Leaks::default()
@@ -51,8 +51,12 @@ fn guard(store: &dyn Store, text: &str) -> (LeakReport, bool) {
     }
 }
 
-fn marked(r: &LeakReport) -> Vec<(&str, LeakKind)> {
-    r.segments.iter().filter_map(|s| s.leak.map(|k| (s.text.as_str(), k))).collect()
+/// The parts that stay and that the logs know.
+fn marked(r: &LeakReport) -> Vec<(&str, Part)> {
+    r.staying()
+        .filter(|s| s.verdict() != Part::NotKnown)
+        .map(|s| (s.text(), s.verdict()))
+        .collect()
 }
 
 #[test]
@@ -73,14 +77,11 @@ fn harmless_short_text_goes_out_without_a_question() {
         // The control: the last of these names is found, in other letters too.
         let (r, asked) = guard(store, "why USER1000 fails");
         assert!(asked);
-        assert_eq!(marked(&r), [("USER1000", LeakKind::LogValue)]);
+        assert_eq!(marked(&r), [("USER1000", Part::LogName)]);
         // More names hold "user" than a field may answer with.
         let (r, asked) = guard(store, "user errors");
         assert!(asked);
-        assert_eq!(
-            r.not_checked.as_deref(),
-            Some("more than 1000 names in \"userid\" look like a word in it")
-        );
+        assert_eq!(r.not_checked(), Some("more than 1000 names in \"userid\" look like a word in it"));
     }
 }
 
@@ -92,28 +93,28 @@ fn a_store_that_fails_is_no_proof_that_a_text_is_not_in_the_logs() {
         page_fails_from: Some(0),
         ..ready(&ws)
     };
-    let (r, asked) = guard(&pages, "the gateway call took too long");
+    let (r, asked) = guard(&pages, "the connection to the server was closed");
     assert!(asked);
-    assert!(r.not_checked.unwrap().starts_with("the search in the logs failed: "));
+    assert!(r.not_checked().unwrap().starts_with("the search in the logs failed: "));
     let summary = Delegating {
         summary_error: broken(),
         ..ready(&ws)
     };
     let (r, asked) = guard(&summary, "why web02");
     assert!(asked && marked(&r).is_empty());
-    assert!(r.not_checked.unwrap().starts_with("the names in your logs can't be read: "));
+    assert!(r.not_checked().unwrap().starts_with("the names in your logs can't be read: "));
     let facet = Delegating {
         facet_error: broken(),
         ..ready(&ws)
     };
     let (r, asked) = guard(&facet, "why web02");
-    assert!(asked && r.not_checked.unwrap().starts_with("the names in \"host\" can't be read: "));
+    assert!(asked && r.not_checked().unwrap().starts_with("the names in \"host\" can't be read: "));
     // The empty store that stands in for one that didn't start can't say what the logs hold.
     let empty = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());
     let (r, asked) = guard(&empty, "why web02");
     assert!(
         asked
-            && r.not_checked
+            && r.not_checked()
                 .unwrap()
                 .starts_with("the store doesn't say whether logs are still being read in: ")
     );
@@ -128,14 +129,76 @@ fn what_the_store_finds_is_a_hit_wherever_it_stands() {
     let store = ready(&ws);
     let (r, asked) = guard(&store, "ledger of the blue team");
     assert!(asked);
-    assert_eq!(
-        marked(&r),
-        [("ledger of the blue team", LeakKind::LogText)],
-        "only in the exception"
-    );
+    assert_eq!(marked(&r), [("ledger of the blue team", Part::LogText)], "only in the exception");
+    // The values of fields can't be searched: what stands only there is not known, and so it stays too.
     let (r, asked) = guard(&store, "the red order of 4711");
-    assert!(asked && marked(&r).is_empty(), "only in a field, which can't be searched");
-    assert_eq!(r.not_checked.as_deref(), Some("the values of fields can't be searched yet"));
+    assert!(asked && marked(&r).is_empty());
+    assert!(r.staying().any(|s| s.text() == "4711"), "{r:?}");
+}
+
+#[test]
+fn the_template_of_an_event_is_the_programs_own_text() {
+    let line = |template: &str, name: &str| {
+        let mut e = json!({"@t": "2026-10-14T08:00:00Z", "@l": "Error", "@mt": template});
+        e["Name"] = json!(name);
+        format!("{e}\n")
+    };
+    let ws = memory(&[line("The connection to the server was closed by {Name}", "the red team")]);
+    let store = ready(&ws);
+    let (r, asked) = guard(&store, "connection to the server was closed");
+    assert!(!asked && !r.any(), "{r:?}");
+    let (r, _) = guard(&store, "was closed by the red team");
+    assert_eq!(marked(&r), [("was closed by the red team", Part::LogText)]);
+}
+
+#[test]
+fn a_name_that_looks_like_an_error_code_is_still_a_name() {
+    for name in ["SRV1234", "ECONNRESET"] {
+        let ws = memory(&[
+            event(&format!("Login failed on {name}"), json!({"host": name})),
+            format!(
+                "{}\n",
+                json!({"@t": "2026-10-14T08:00:00Z", "@mt": "Login failed on {Host}", "Host": name})
+            ),
+        ]);
+        let store = ready(&ws);
+        for id in 0..2 {
+            let q = search_for_event(&store, id).unwrap();
+            assert_eq!(q.query, "Login failed on", "{name}, event {id}");
+        }
+        assert_eq!(search_for_event(&store, 0).unwrap().removed, ["1 names from your logs"]);
+    }
+    // With its three words this line is a sentence of the logs: the user is asked, and the name stays all the same.
+    let name = "ERROR_ACCESS_DENIED";
+    let template = json!({"@t": "2026-10-14T08:00:00Z", "@mt": "Login failed on {Host}", "Host": name});
+    let ws = memory(&[
+        event(&format!("Login failed on {name}"), json!({"host": name})),
+        format!("{template}\n"),
+    ]);
+    let q = search_for_event(&ready(&ws), 0).unwrap();
+    assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("", Some("Login failed on")));
+    // The template is the program's own text and holds no name.
+    let q = search_for_event(&ready(&ws), 1).unwrap();
+    assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("Login failed on", None));
+    // Not a name of the logs and in no list: it stays, and the user is told.
+    let ws = memory(&[event("Login failed on SRV1234", json!({}))]);
+    let q = search_for_event(&ready(&ws), 0).unwrap();
+    assert_eq!(
+        (q.query.as_str(), q.removed),
+        ("Login failed on", vec!["not known: SRV1234".to_string()])
+    );
+}
+
+#[test]
+fn a_program_of_the_user_is_a_name_by_itself_too() {
+    let ws = memory(&[event("started", json!({"SourceContext": "Contoso.Ledger.PaymentService"}))]);
+    let store = ready(&ws);
+    for (text, name) in [
+        ("why PaymentService fails", "PaymentService"),
+        ("why Contoso.Ledger.PaymentService fails", "Contoso.Ledger.PaymentService"),
+    ] {
+        assert_eq!(marked(&guard(&store, text).0), [(name, Part::LogName)], "{text}");
+    }
 }
 
 #[test]
@@ -156,10 +219,10 @@ fn every_name_of_the_logs_is_known_whatever_its_place_and_its_letters() {
         ] {
             let (r, asked) = guard(store, text);
             assert!(asked);
-            assert_eq!(marked(&r), [(name, LeakKind::LogValue)], "{text}: {r:?}");
+            assert_eq!(marked(&r), [(name, Part::LogName)], "{text}: {r:?}");
         }
-        let names = names_in(store, "İ zeta51 is down");
-        assert_eq!(strip_terms("İ zeta51 is down", &names.names), ("İ is down".to_string(), 1));
+        let (r, _) = guard(store, "error zeta51 is down");
+        assert!(!r.leaving().contains("zeta51") && r.leaving().starts_with("error"), "{r:?}");
     }
 }
 
@@ -169,17 +232,17 @@ fn while_logs_are_read_in_nothing_is_called_absent() {
     let importing = Delegating::doing(&ws, StoreActivity::Importing);
     let (r, asked) = guard(&importing, "why web02");
     assert!(asked && marked(&r).is_empty());
-    assert_eq!(r.not_checked.as_deref(), Some("logs are still being read in"));
+    assert_eq!(r.not_checked(), Some("logs are still being read in"));
     let checked = check_store_query((&importing as &dyn Store).into(), "why web02").unwrap();
     assert!(checked.needs_confirm);
     assert_eq!(checked.not_checked.as_deref(), Some("logs are still being read in"));
     // An index that catches up hides nothing.
-    let (r, asked) = guard(&Delegating::doing(&ws, StoreActivity::Indexing), "why web02");
-    assert!(!asked && r.not_checked.is_none(), "{r:?}");
+    let (r, asked) = guard(&Delegating::doing(&ws, StoreActivity::Indexing), "why error");
+    assert!(!asked && r.not_checked().is_none(), "{r:?}");
 }
 
 #[test]
-fn a_search_text_says_when_names_could_not_be_taken_out_and_keeps_them() {
+fn a_search_text_says_when_the_names_could_not_be_read() {
     let ws = memory(&[event("Login failed on WEB02", json!({"host": "WEB02"}))]);
     let q = search_for_event(&ready(&ws), 0).unwrap();
     assert_eq!((q.query.as_str(), q.not_checked), ("Login failed on", None));
@@ -188,7 +251,46 @@ fn a_search_text_says_when_names_could_not_be_taken_out_and_keeps_them() {
         ..ready(&ws)
     };
     let q = search_for_event(&broken, 0).unwrap();
-    assert_eq!(q.query, "Login failed on WEB02");
-    assert!(!q.removed.iter().any(|r| r.contains("your logs")), "{q:?}");
+    assert_eq!(q.query, "Login failed on");
+    assert_eq!(q.removed, ["not known: WEB02"]);
     assert!(q.not_checked.unwrap().starts_with("the names in \"host\" can't be read: "));
+}
+
+#[test]
+fn an_error_whose_words_are_all_in_the_logs_is_offered_with_its_words() {
+    let closed = "The connection to the server WEB02 was closed";
+    let types = "System.NullReferenceException: Object reference not set to an instance of an object";
+    let events = [
+        event(closed, json!({"host": "WEB02"})),
+        event("Request failed", json!({"@x": format!("{types}\n   at Contoso.Pay()")})),
+    ];
+    let ws = memory(&events);
+    let duck = duck_store::open(&[("app.clef", events.concat())]);
+    for store in [&ready(&ws) as &dyn Store, duck.store()] {
+        let found = |text: &str| {
+            let query = debrief_core::query::Query {
+                text: text.into(),
+                ..Default::default()
+            };
+            let id = store.read(&debrief_core::ports::ReadQuery::first(query, 1)).unwrap().rows[0].id;
+            search_for_event(store, u32::try_from(id.0).unwrap()).unwrap()
+        };
+        let q = found("connection");
+        assert!(!q.query.contains("connection"), "{q:?}");
+        assert!(
+            q.removed
+                .iter()
+                .any(|r| r.starts_with("from your logs: ") && r.contains("The connection to the server")),
+            "{q:?}"
+        );
+        assert_eq!(q.with_sentences.as_deref(), Some("The connection to the server was closed"));
+        let q = found("Request failed");
+        assert!(
+            q.query.contains("NullReferenceException") && !q.query.contains("reference not set"),
+            "{q:?}"
+        );
+        assert!(q
+            .with_sentences
+            .is_some_and(|text| text.contains("Object reference not set to an instance of an object")));
+    }
 }

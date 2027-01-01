@@ -283,7 +283,7 @@ fn system_info() -> serde_json::Value {
 
 /// Writes the sample into `work` (a scratch folder) and returns the zip's path.
 pub fn build(work: &Path) -> PathBuf {
-    let _ = std::fs::remove_dir_all(work);
+    let _ = paddock_env::remove_tree(work);
     let logs = work.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
     // conformance: write-atomic — the folder of the sample is new
@@ -311,6 +311,7 @@ pub fn build(work: &Path) -> PathBuf {
     };
     let out = work.join("debrief-diagnostics-sample.zip");
     write(
+        &crate::test_support::part_notes(),
         &inputs,
         "The order-audit plugin keeps crashing after I open the incident samples, and the AI assistant restarted once.",
         &out,

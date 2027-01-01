@@ -115,7 +115,7 @@ fn state_of(needs: &Needs, dir: &Path) -> StoreState {
     match needs.life.why_kept(needs.root, dir, &Asks::CleanUp(needs.may_run)) {
         Some(Kept::Open) => StoreState::Open,
         Some(Kept::Session) => StoreState::Session,
-        Some(Kept::Running | Kept::Beside) => StoreState::Running,
+        Some(Kept::Running | Kept::Beside(_)) => StoreState::Running,
         Some(Kept::NotKnown(_)) | None => StoreState::Orphaned,
     }
 }
@@ -201,6 +201,7 @@ fn clear_if(
     step: &mut dyn FnMut(Step),
     wanted: impl Fn(&Path) -> Result<bool, String>,
 ) -> StoreClearResult {
+    paddock_env::test_guard::before_sweep(needs.root);
     let mut result = StoreClearResult::default();
     let skip = |result: &mut StoreClearResult, id: &str, reason: String| {
         result.skipped.push(StoreSkipped {
@@ -393,6 +394,7 @@ mod tests {
 
     #[test]
     fn only_orphaned_folders_are_removed_and_the_others_say_why() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-clear");
         let open = make(&d.0, "main-1-1", 10);
         let kept = make(&d.0, "w-2-1", 10);
@@ -419,6 +421,7 @@ mod tests {
     /// The look at a large store takes a while, and a window opens it meanwhile.
     #[test]
     fn a_store_opened_while_it_is_looked_at_is_not_removed() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-meanwhile");
         let dir = make(&d.0, "w-3-4", 10);
         let knows = knows(&[], &[]);
@@ -432,6 +435,7 @@ mod tests {
 
     #[test]
     fn a_store_opened_after_the_list_was_shown_is_not_removed() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-race");
         let dir = make(&d.0, "w-3-4", 10);
         let shown = list(&knows(&[], &[]).needs(&d.0, &no_one), &mut Budget::standard()).unwrap();
@@ -448,6 +452,7 @@ mod tests {
 
     #[test]
     fn a_plain_file_or_a_link_is_not_a_store_and_a_link_target_stays() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-links");
         let target = d.0.join("elsewhere");
         write(&target.join("keep.txt"), 5);
@@ -472,6 +477,7 @@ mod tests {
 
     #[test]
     fn a_locked_folder_stays_with_its_reason_and_the_others_still_go() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-locked");
         let locked = make(&d.0, "w-3-1", 10);
         let free = make(&d.0, "w-3-2", 10);
@@ -505,6 +511,7 @@ mod tests {
     /// An opened `.debriefz` is unpacked one folder deeper, and that is the store its session and its window name.
     #[test]
     fn a_folder_that_holds_a_needed_store_stays() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-unpacked");
         let unpacked = make(&d.0, "w-3-1", 10).join("x.debrief");
         std::fs::create_dir(&unpacked).unwrap();
@@ -519,6 +526,7 @@ mod tests {
 
     #[test]
     fn a_needed_store_stays_whichever_name_a_window_or_a_session_has_for_it() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-names");
         let root = d.0.join("stores");
         make(&root, "w-3-1", 10);
@@ -536,6 +544,7 @@ mod tests {
 
     #[test]
     fn cancelling_stops_before_the_next_folder() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-cancel");
         make(&d.0, "w-3-1", 10);
         let r = clear(
@@ -550,6 +559,7 @@ mod tests {
 
     #[test]
     fn the_automatic_policy_removes_only_old_orphans() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-auto");
         make(&d.0, "w-3-1", 10);
         let kept = make(&d.0, "w-4-1", 10);
@@ -569,6 +579,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_automatic_policy_keeps_a_store_whose_age_is_not_known() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-auto-shut");
         let shut = d.0.join("w-3-1");
         // Empty, so that it could be removed without being listed.
@@ -597,6 +608,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_store_with_a_part_that_cannot_be_read_stays_whole() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-part");
         let store = make(&d.0, "w-3-1", 10);
         let shut = store.join("shut");
@@ -618,6 +630,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_store_stays_while_it_is_not_known_where_a_needed_one_is() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-loop");
         let store = make(&d.0, "w-3-1", 10);
         let looped = d.0.join("loop");
@@ -641,6 +654,7 @@ mod tests {
     /// A store nested deeper than is looked at was not looked at in full: nothing of it goes.
     #[test]
     fn a_store_over_the_depth_limit_stays_whole() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = TempDir::new("stores-too-deep");
         write(&d.0.join("w-3-1").join("data.duckdb"), 10);
         let deep = crate::storage::walk::tests::write_too_deep(&d.0.join("w-3-1"));

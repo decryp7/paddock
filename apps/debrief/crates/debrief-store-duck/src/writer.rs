@@ -482,7 +482,7 @@ impl SegmentSink {
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 for seg in &segs {
-                    let _ = std::fs::remove_file(self.seg_dir.join(&seg.file));
+                    let _ = paddock_env::remove_file(self.seg_dir.join(&seg.file));
                 }
                 return Err(e);
             }
@@ -632,7 +632,7 @@ impl Drop for SegmentSink {
         }
         // Closed but never listed: no reader knows them (opening the store would sweep them too).
         for seg in std::mem::take(&mut lock(&self.pending).0) {
-            let _ = std::fs::remove_file(self.seg_dir.join(&seg.file));
+            let _ = paddock_env::remove_file(self.seg_dir.join(&seg.file));
         }
     }
 }

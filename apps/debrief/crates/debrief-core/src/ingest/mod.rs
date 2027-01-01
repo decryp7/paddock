@@ -117,6 +117,7 @@ pub fn import_files(env: &ImportEnv, files: &[(PathBuf, String)], removed: &Hash
                 name: name.clone(),
                 reason: NOT_IMPORTED.into(),
                 crashed: false,
+                limit: None,
             }));
         } else {
             progress.reading(path);

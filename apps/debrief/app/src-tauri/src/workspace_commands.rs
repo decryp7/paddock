@@ -120,8 +120,24 @@ fn report_not_imported(app: &App, label: &str, files: &[debrief_core::api::Unrec
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource};
     let new: Vec<_> = files
         .iter()
-        .filter(|u| !u.crashed && u.reason != debrief_core::workspace::NOT_IMPORTED)
+        .filter(|u| !u.crashed && u.limit.is_none() && u.reason != debrief_core::workspace::NOT_IMPORTED)
         .collect();
+    // A limit stopped these: their format is known, and the reason says what raises it.
+    for u in files.iter().filter(|u| u.limit.is_some()).take(MAX_LIMIT_NOTICES) {
+        let notice = NewNotice::new(
+            format!("import:over-limit:{}", u.path),
+            NoticeSource::Import,
+            NoticeSeverity::Warning,
+            format!("{} was not imported", u.name),
+            NoticeScope::Project,
+        )
+        .body(u.reason.clone())
+        .link(NoticeLink {
+            path: Some(u.path.clone()),
+            ..NoticeLink::default()
+        });
+        crate::notification_centre::post(app, Some(label), notice, None);
+    }
     let Some(first) = new.first() else { return };
     let title = match new.len() {
         1 => format!("{} was not imported", first.name),
@@ -319,6 +335,9 @@ fn import_in_job(
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
     Ok(summary)
 }
+
+/// Messages per import about files that a limit stopped (all of them are in the import's result).
+const MAX_LIMIT_NOTICES: usize = 5;
 
 /// Files logged per import as not imported (the rest are counted).
 const MAX_LOGGED_FILES: usize = 20;
@@ -1697,12 +1716,14 @@ mod tests {
                 name: "a.bin".into(),
                 reason: "not a recognised format".into(),
                 crashed: false,
+                limit: None,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
                 name: "b.log".into(),
                 reason: "importer x failed: index out of bounds".into(),
                 crashed: true,
+                limit: None,
             },
         ];
         log_unrecognized(&files);
@@ -1726,6 +1747,7 @@ mod tests {
                 name: i.to_string(),
                 reason: "r".into(),
                 crashed: false,
+                limit: None,
             })
             .collect();
         log_unrecognized(&many);

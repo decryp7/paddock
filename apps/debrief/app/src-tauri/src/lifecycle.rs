@@ -273,7 +273,9 @@ pub(crate) fn left_behind(pid: u32, own_pid: u32, probe: Probe<'_>) -> bool {
 /// this process's PID, which can only be stale. A live PID keeps its folder whatever its start time says. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
-    let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
+    let instances = data.join(INSTANCES_DIR);
+    paddock_env::test_guard::before_sweep(&instances);
+    let Ok(entries) = std::fs::read_dir(instances) else {
         return 0;
     };
     let mut removed = 0;
@@ -288,7 +290,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
-        if left_behind(pid, own_pid, probe) && std::fs::remove_dir_all(&path).is_ok() {
+        if left_behind(pid, own_pid, probe) && paddock_env::remove_tree(&path).is_ok() {
             removed += 1;
         }
     }
@@ -454,7 +456,7 @@ impl Lifecycle {
         let Some(d) = &self.dir else { return };
         match self.scope {
             InstanceScope::Separate => {
-                let _ = std::fs::remove_dir_all(d);
+                let _ = paddock_env::remove_tree(d);
             }
             InstanceScope::Main => {
                 if !self.stays_are_listed() {
@@ -462,7 +464,7 @@ impl Lifecycle {
                     return;
                 }
                 if MarkerFile::read(&d.join(MARKER)) == MarkerFile::Found(self.own) {
-                    let _ = std::fs::remove_file(d.join(MARKER));
+                    let _ = paddock_env::remove_file(d.join(MARKER));
                 }
             }
         }
@@ -586,7 +588,8 @@ impl Lifecycle {
     /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error when one
     /// cannot be read, and in a separate instance. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
-    pub fn session_sources(&self) -> Result<NeededSources, SessionUnread> {
+    /// An error also while another Debrief may run beside this one: what it has open is not known. `may_run` looks at a process.
+    pub fn session_sources(&self, may_run: &dyn Fn(u32) -> bool) -> Result<NeededSources, SessionUnread> {
         let mut sources: Vec<PathBuf> = self
             .known_sessions()?
             .map_or_else(|| Ok(Vec::new()), SessionStore::saved)?
@@ -597,7 +600,11 @@ impl Lifecycle {
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         sources.sort();
         sources.dedup();
-        Ok(NeededSources(sources))
+        match self.beside(may_run) {
+            Ok(None) => Ok(NeededSources(sources)),
+            Ok(Some(beside)) => Err(SessionUnread::Beside(beside.to_string())),
+            Err(why) => Err(SessionUnread::Beside(why)),
+        }
     }
 
     /// The saved sessions, for whoever removes what none of them needs. A separate instance does not know them: all instances share
@@ -676,6 +683,8 @@ pub enum SessionUnread {
     },
     /// This is a separate instance: the sessions of the main one are not its own.
     OtherInstance,
+    /// Another Debrief runs beside this one, or whether one does is not known: the sentence that says it.
+    Beside(String),
 }
 
 impl SessionUnread {
@@ -694,6 +703,7 @@ impl SessionUnread {
         match self {
             // Nothing is wrong: the next start of the main instance does it.
             SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
+            SessionUnread::Beside(why) => log::info!("No {what} was removed at this start: {why}"),
             SessionUnread::File { .. } | SessionUnread::Folder { .. } => log::warn!("No {what} was removed at this start: {self}"),
         }
     }
@@ -715,6 +725,7 @@ impl std::fmt::Display for SessionUnread {
                  to be restored”",
                 file.display(),
             ),
+            SessionUnread::Beside(why) => f.write_str(why),
             SessionUnread::OtherInstance => f.write_str(
                 "this Debrief runs beside the main one (in safe mode, or as a separate instance) and does not know what the saved sessions \
                  still need. To remove stores and opened bundles, clear them from the other window, or start Debrief the normal way",
@@ -934,7 +945,7 @@ impl SessionStore {
             else {
                 continue;
             };
-            if let There::NotKnown(e) = there(std::fs::remove_dir_all(folder)) {
+            if let There::NotKnown(e) = there(paddock_env::remove_tree(folder)) {
                 log::warn!("A restored session could not be removed ({e}): it is offered again");
             }
         }
@@ -1083,7 +1094,7 @@ impl SessionStore {
         if let Err(e) = self.list(label, false, stayed) {
             log::warn!(Window = label; "A closed window's session stays listed: {e:#}");
         }
-        if let Some(There::NotKnown(e)) = file.parent().map(|dir| there(std::fs::remove_dir_all(dir))) {
+        if let Some(There::NotKnown(e)) = file.parent().map(|dir| there(paddock_env::remove_tree(dir))) {
             log::warn!(Window = label; "A closed window's session could not be removed ({e})");
         }
     }
@@ -1996,6 +2007,7 @@ mod tests {
 
     #[test]
     fn pruning_keeps_every_folder_when_the_process_table_cannot_be_read() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("prune-unknown");
         let instances = d.join(INSTANCES_DIR);
         for pid in [101u32, 102] {
@@ -2021,6 +2033,7 @@ mod tests {
     /// ADR 0136 P9 (E16): a live pid keeps its folder, whatever its start time says.
     #[test]
     fn a_start_time_that_moved_keeps_a_live_instance() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("prune-moved");
         let instances = d.join(INSTANCES_DIR);
         std::fs::create_dir_all(instances.join("101")).unwrap();
@@ -2105,6 +2118,7 @@ mod tests {
     /// store that the next start keeps. Nothing restarts here: these are the two functions that both commands get their command line from.
     #[test]
     fn a_separate_instance_hands_its_session_over_before_its_folder_goes() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("hand-over");
         let procs = [(10, 1_000), (20, 2_000)];
         let app = crate::test_support::test_app(None);
@@ -2468,6 +2482,7 @@ mod tests {
     /// What an earlier restart handed over and nobody opened stays, and so do the main instance's own sessions.
     #[test]
     fn a_handed_over_session_replaces_no_other() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("hand-over-twice");
         let procs = [(10, 1_000), (20, 2_000)];
         let main = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
@@ -2490,6 +2505,7 @@ mod tests {
     /// Safe mode could not restore a session of the main instance, or restored it and then crashed: the main one still offers it.
     #[test]
     fn a_session_that_a_separate_instance_opens_goes_on_waiting() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         for restored in [false, true] {
             let d = temp("separate-opens");
             let procs = [(10, 1_000), (20, 2_000)];
@@ -2528,6 +2544,7 @@ mod tests {
 
     #[test]
     fn separate_instances_keep_their_own_state() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("instances");
         let procs = [(10, 1_000), (20, 2_000)];
         let probe = table(&procs);
@@ -2565,6 +2582,7 @@ mod tests {
 
     #[test]
     fn stale_instance_folders_are_pruned_live_ones_kept() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let d = temp("prune");
         let instances = d.join(INSTANCES_DIR);
         let procs = [(10, 1_000), (20, 2_000), (30, 3_000), (99, 9_000)];
@@ -2715,7 +2733,7 @@ mod tests {
             .unwrap()
             .save(MAIN, &project_naming(&[new.to_str().unwrap(), more.to_str().unwrap()]))
             .unwrap();
-        let got = life.session_sources().unwrap();
+        let got = life.session_sources(&|_| false).unwrap();
         assert_eq!(*got, [old, more, new]);
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
@@ -2723,12 +2741,12 @@ mod tests {
         let Some(Kept::NotKnown(store_stays)) = stays(&life, &d.join("stores").join("any")) else {
             panic!("which store a damaged session needs is not known");
         };
-        for said in [life.session_sources().unwrap_err().to_string(), store_stays] {
+        for said in [life.session_sources(&|_| false).unwrap_err().to_string(), store_stays] {
             assert!(said.contains("w-bad") && said.contains("Session backups"), "{said}");
             assert!(!said.contains("private words") && !said.contains(&*d.to_string_lossy()), "{said}");
         }
         assert_eq!(
-            Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(),
+            Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(&|_| false),
             Ok(Vec::new().into())
         );
     }
@@ -2743,7 +2761,7 @@ mod tests {
             stays(&second, &store),
             Some(Kept::NotKnown(SessionUnread::OtherInstance.to_string()))
         );
-        assert_eq!(second.session_sources(), Err(SessionUnread::OtherInstance));
+        assert_eq!(second.session_sources(&|_| false), Err(SessionUnread::OtherInstance));
         let alone = Lifecycle::begin_in(None, true, InstanceScope::Separate);
         assert_eq!(stays(&alone, &store), None);
         std::fs::remove_dir_all(d).unwrap();

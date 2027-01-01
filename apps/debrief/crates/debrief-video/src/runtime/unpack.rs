@@ -225,7 +225,7 @@ fn untar_xz(archive: &Path, dest: &Path, w: &mut Writer) -> Result<()> {
         }
         Ok(())
     })();
-    let _ = std::fs::remove_file(&tar_path);
+    let _ = paddock_env::remove_file(&tar_path);
     result
 }
 

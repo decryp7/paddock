@@ -110,7 +110,7 @@ impl SecretKey {
             There::NotKnown(why) => return Err(PackageError::Io(format!("cannot look at {}: {why}", path.display()))),
         }
         let key = SecretKey::generate()?;
-        paddock_env::write_atomic(path, format!("{}\n", key.to_text()).as_bytes(), true)
+        write_for_this_user(path, format!("{}\n", key.to_text()).as_bytes())
             .map_err(|e| PackageError::Io(format!("cannot write the key: {e}")))?;
         Ok(key)
     }
@@ -135,6 +135,18 @@ impl SecretKey {
     }
 }
 
+/// Writes the new file `path`, which only this user can read. Its folder is the one that the user named and keeps its rights.
+#[cfg(not(windows))]
+fn write_for_this_user(path: &Path, text: &[u8]) -> Result<(), paddock_env::EnvError> {
+    paddock_env::write_atomic(path, text, true)
+}
+
+/// Windows gives a new file the rights of its folder, so this one gets its own list; a folder where others can write is refused.
+#[cfg(windows)]
+fn write_for_this_user(path: &Path, text: &[u8]) -> Result<(), paddock_secrets::SecretsError> {
+    paddock_secrets::write_owner_only(path, text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +157,9 @@ mod tests {
         let path = d.path().join("me.key");
         let key = SecretKey::generate_to(&path).unwrap();
         assert_eq!(SecretKey::parse(&std::fs::read_to_string(&path).unwrap()).unwrap(), key);
+        // It refuses a file that anyone else can read.
+        #[cfg(windows)]
+        assert!(paddock_secrets::read_owner_only(&path, 4096).unwrap().is_some());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

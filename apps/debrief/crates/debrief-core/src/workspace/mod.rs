@@ -35,6 +35,7 @@ pub use tail::{
 };
 
 use crate::chart::ChartDef;
+use crate::guard::NotRead;
 use crate::importers::{decode, ImportCtx, Importers};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
@@ -806,7 +807,7 @@ impl Workspace {
             .flat_map_iter(|(path, name, size)| {
                 // Cancelled: the remaining files are listed as not imported (the next open reads them).
                 let out = if progress.is_cancelled() {
-                    vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.to_string()))]
+                    vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.into()))]
                 } else {
                     progress.reading(&path);
                     import_file(importers, &parsers, &path, &name, removed, Some(&progress))
@@ -825,16 +826,11 @@ impl Workspace {
                     let ids = self.add_loaded(path_s, name, loaded, &mut records);
                     added.extend(ids);
                 }
-                Err(reason) => {
-                    if reason != NOT_IMPORTED {
+                Err(why) => {
+                    if why.reason != NOT_IMPORTED {
                         self.tail.remember_unrecognized(source_file(&path_s));
                     }
-                    self.unrecognized.push(UnrecognizedFile {
-                        crashed: reason.contains(" crashed: "),
-                        path: path_s,
-                        name,
-                        reason,
-                    })
+                    self.unrecognized.push(why.of(path_s, name));
                 }
             }
         }
@@ -1178,7 +1174,7 @@ impl crate::instance::FieldPresence for Workspace {
 }
 
 /// The file read, or why it could not be read.
-type ImportResult = std::result::Result<Loaded, String>;
+type ImportResult = std::result::Result<Loaded, NotRead>;
 
 fn time_range(records: &[Record]) -> (Option<i64>, Option<i64>) {
     let (mut from, mut to) = (None::<i64>, None::<i64>);
@@ -1205,7 +1201,7 @@ fn import_file(
     let path_s = path.to_string_lossy().into_owned();
     let bytes = match read_with_retry(path) {
         Ok(b) => b,
-        Err(e) => return vec![(path_s, name.to_string(), Err(e))],
+        Err(e) => return vec![(path_s, name.to_string(), Err(e.into()))],
     };
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let compressed = crate::archive::is_zip(&bytes);
@@ -1214,7 +1210,7 @@ fn import_file(
     let whole = packed.then(|| tail::TailSeed::whole(path, &bytes));
     let entries = match crate::archive::expand(&file_name, bytes) {
         Ok(e) => e,
-        Err(e) => return vec![(path_s, name.to_string(), Err(format!("{e:#}")))],
+        Err(e) => return vec![(path_s, name.to_string(), Err(NotRead::from(&e)))],
     };
     let file_date = std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -1248,12 +1244,17 @@ fn import_file(
                 let result = import_bytes(importers, parsers, &file, &entry.bytes, plain);
                 // A plugin that was stopped did not read the file, whatever came of it.
                 Ok(if progress.is_some_and(ImportProgress::is_cancelled) {
-                    Err(NOT_IMPORTED.to_string())
+                    Err(NOT_IMPORTED.into())
                 } else {
                     result
                 })
             })
-            .unwrap_or_else(|e| Err(format!("{e:#} (please report this file)")))
+            .unwrap_or_else(|e| {
+                Err(NotRead {
+                    crashed: true,
+                    ..format!("{e:#} (please report this file)").into()
+                })
+            })
             .map(|mut loaded| {
                 if compressed {
                     loaded.file_kind = FileKind::ArchiveMember;
@@ -1301,7 +1302,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
     let choice = match parsers.choose(&candidate, importers) {
         Ok(c) => c,
         Err(_) if score_text.is_none() => return Err("binary file".into()),
-        Err(reason) => return Err(reason),
+        Err(reason) => return Err(reason.into()),
     };
     let profile: &CompiledProfile = choice.profile;
     let ctx = ImportCtx {
@@ -1320,7 +1321,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             identity = importer.identity_fields();
             (
                 importer.id().to_string(),
-                importer.import(&ctx, bytes).map_err(|e| format!("{e:#}"))?,
+                importer.import(&ctx, bytes).map_err(|e| NotRead::from(&e))?,
             )
         }
         None => {
@@ -1328,7 +1329,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             let head: String = content.chars().take(64 * 1024).collect();
             let importer = importers.select(&ctx, &head).ok_or("no importer recognises this format")?;
             identity = importer.identity_fields();
-            let imported = importer.import(&ctx, &content).map_err(|e| format!("{e:#}"))?;
+            let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
             // Probe: an importer that cannot append is tailed by re-reading the file.
             if plain && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
                 append = Some(tail::AppendInfo {
@@ -1342,7 +1343,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         }
     };
     if imported.records.is_empty() {
-        return Err(format!("{id} importer found no events"));
+        return Err(format!("{id} importer found no events").into());
     }
     let seed = append.map(|info| {
         let stats_from = |line: u32| {

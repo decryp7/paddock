@@ -12,6 +12,7 @@ description = "Debrief plugin (ADR 0023): crash/memory dump and UMDH heap log re
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env", optional = true }
 debrief-dump = { path = "../debrief-dump" }
 debrief-plugin-api = { path = "../debrief-plugin-api", optional = true }
 anyhow = { workspace = true, optional = true }
@@ -46,7 +47,7 @@ tempfile.workspace = true
 # The plugin adapter (debrief-plugin-api) and the Windows capture. Without it the crate is the pure readers, which is
 # what the fuzz targets build.
 default = ["plugin"]
-plugin = ["dep:debrief-plugin-api", "dep:anyhow", "dep:windows", "dep:paddock-proc"]
+plugin = ["dep:debrief-plugin-api", "dep:anyhow", "dep:windows", "dep:paddock-proc", "dep:paddock-env"]
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the

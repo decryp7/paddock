@@ -169,9 +169,9 @@ approved = "coordinator"
 
 [[ignored]]
 path = "apps/debrief/crates/debrief-plugins/tests/it/evtx_memory.rs"
-tests = ["a_256_mb_event_log_imports_within_the_default_plugin_cap", "a_plugin_stopped_at_its_cap_says_so_instead_of_crashed", "idle_baseline", "measure"]
+tests = ["a_256_mb_event_log_imports_within_the_default_plugin_cap", "idle_baseline", "measure"]
 gate = "not-gated"
-reason = "a measurement (rule 48) whose results block is not written yet: a_256_mb_event_log_imports_within_the_default_plugin_cap, a_plugin_stopped_at_its_cap_says_so_instead_of_crashed"
+reason = "a measurement (rule 48) whose results block is not written yet: a_256_mb_event_log_imports_within_the_default_plugin_cap"
 owner = "Debrief 1.2"
 since = 2026-11-08
 approved = "coordinator"

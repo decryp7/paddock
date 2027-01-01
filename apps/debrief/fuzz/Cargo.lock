@@ -692,6 +692,7 @@ dependencies = [
  "landlock",
  "libc",
  "log",
+ "paddock-env",
  "paddock-proc",
  "postcard",
  "serde",
@@ -733,6 +734,7 @@ dependencies = [
  "debrief-etw",
  "debrief-plugin-profiling",
  "debrief-profile",
+ "paddock-env",
  "serde",
  "thiserror 2.0.21",
  "windows",
@@ -778,6 +780,7 @@ dependencies = [
  "ed25519-compact",
  "getrandom 0.4.3",
  "paddock-env",
+ "paddock-secrets",
  "semver",
  "serde",
  "serde_json",
@@ -864,6 +867,7 @@ dependencies = [
 name = "debrief-symbols"
 version = "0.1.0"
 dependencies = [
+ "paddock-env",
  "thiserror 2.0.21",
 ]
 
@@ -2091,6 +2095,20 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "paddock-secrets"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "log",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

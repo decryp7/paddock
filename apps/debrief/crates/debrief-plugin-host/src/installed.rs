@@ -158,7 +158,7 @@ fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> String {
 
 /// Removes the folder `dir`; the error names it and says why it stays.
 fn remove_folder(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(dir) {
+    match paddock_env::remove_tree(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be removed: {e}", dir.display())),
         _ => Ok(()),
     }
@@ -335,7 +335,7 @@ impl PluginsDir {
             let contract_json = serde_json::to_vec_pretty(&contract).map_err(|e| PackageError::Io(e.to_string()))?;
             std::fs::write(staging.join("contract.json"), contract_json).map_err(io)?;
             if version_dir.exists() {
-                std::fs::remove_dir_all(&version_dir).map_err(io)?;
+                paddock_env::remove_tree(&version_dir).map_err(io)?;
             }
             std::fs::rename(&staging, &version_dir).map_err(io)?;
             let previous = inspection.installed.clone();
@@ -370,7 +370,7 @@ impl PluginsDir {
             Ok(record)
         })();
         if result.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = paddock_env::remove_tree(&staging);
         }
         result
     }
@@ -379,7 +379,7 @@ impl PluginsDir {
     /// it was installed.
     pub fn remove(&self, id: &str) -> Result<bool, PackageError> {
         let path = self.plugin_dir(id)?.join(RECORD_FILE);
-        match std::fs::remove_file(&path) {
+        match paddock_env::remove_file(&path) {
             Ok(()) => {
                 // Without its record it is no longer installed, so what stays is the next cleanup's.
                 if let Err(stays) = remove_folder(&self.plugin_dir(id)?) {
@@ -440,8 +440,13 @@ impl PluginsDir {
                     Ok(inner) => {
                         for v in inner.iter().map(std::fs::DirEntry::path) {
                             let named = v.file_name().is_some_and(|n| n == r.folder.as_str() || n == "data");
-                            if v.is_dir() && !named {
-                                stays.extend(remove_folder(&v).err());
+                            if named {
+                                continue;
+                            }
+                            match std::fs::metadata(&v) {
+                                Ok(m) if m.is_dir() => stays.extend(remove_folder(&v).err()),
+                                Ok(_) => {}
+                                Err(e) => stays.push(unreadable(&v, &e)),
                             }
                         }
                     }
@@ -567,12 +572,8 @@ pub fn program_sha256(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn records_name_only_plain_paths() {
-        assert!(plain("v-1.0.0-abcd1234") && plain("kv.exe"));
-        assert!(!plain("../x") && !plain("a/b") && !plain("") && !plain(".."));
-        let d = PluginsDir::new("/plugins");
-        let mut r = InstallRecord {
+    fn a_record() -> InstallRecord {
+        InstallRecord {
             format: RECORD_FORMAT,
             id: "com.example.x".into(),
             version: "1.0.0".into(),
@@ -590,7 +591,15 @@ mod tests {
             granted: Vec::new(),
             enabled: true,
             installed_at_ms: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn records_name_only_plain_paths() {
+        assert!(plain("v-1.0.0-abcd1234") && plain("kv.exe"));
+        assert!(!plain("../x") && !plain("a/b") && !plain("") && !plain(".."));
+        let d = PluginsDir::new("/plugins");
+        let mut r = a_record();
         let home = d.home(&r).unwrap();
         assert!(home.program_dir.ends_with(Path::new("com.example.x/v-1.0.0-00000000/bin")));
         assert!(home.data_dir.ends_with(Path::new("com.example.x/data")));
@@ -648,6 +657,14 @@ mod tests {
             "{stays:?}"
         );
         assert!(plugin.join("data").is_dir());
+
+        // The same inside an installed plugin: an older version that can't be looked at.
+        let d = PluginsDir::new(t.path().join("third"));
+        d.save(&a_record()).unwrap();
+        let older = d.root().join("com.example.x").join("v-0.9.0-00000000");
+        std::os::unix::fs::symlink(&older, &older).unwrap();
+        let stays = d.cleanup();
+        assert!(matches!(&stays[..], [why] if why.contains("v-0.9.0-00000000")), "{stays:?}");
     }
 
     /// A plugin whose file another program holds is no longer installed; its folder stays until nobody holds it, and is named.

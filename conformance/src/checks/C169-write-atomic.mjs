@@ -15,6 +15,11 @@
 // cancel half a file would stand under the name that the user chose, and the older file of that name would be gone. A file whose name says
 // that it is not the real one yet (`part`, `tmp`, a file in `staging`) is fine, and so are the stand-ins and fuzz programs that only tests
 // start. A private folder or one that is new says so in the same comment.
+//
+// What this check doesn't see, so look for it yourself: `OpenOptions` or `File::options` with `truncate`, `fs::copy` over a file, a `write`
+// that was imported by its name, `persist` of a temporary file, a library that gets the path and writes by itself, and the rights of the new
+// file. It believes names: a file called `part`, `tmp` or `staging` passes whatever it is, and so does everything in `testing.rs`, `fake.rs`
+// and `fake_*.rs`.
 // ER-41: blocking since fix/rule54-record-write-atomic fixed the last four sites (0 findings on the real tree); first green run: CI trial 9999 (head 8b4cc0e1b, onto origin/main).
 import { error } from '../finding.mjs';
 import { withoutTestItems } from '../util/rust-test-items.mjs';
