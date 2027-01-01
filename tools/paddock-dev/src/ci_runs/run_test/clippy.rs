@@ -28,7 +28,7 @@ const NOT_MACOS: &str = "only a Mac can build it. The push check on the Mac and 
 /// What Clippy or the compiler said, once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
-    /// `<file>:<line>:<column>`, from the top of the repository. `None`: it is about no place.
+    /// `<file>:<line>:<column>`, from the top of the repository; a file that is not ours has its whole path. `None`: it is about no place.
     pub at: Option<String>,
     /// The text as cargo shows it.
     pub text: String,
@@ -48,11 +48,11 @@ pub struct Look {
 }
 
 impl Look {
-    /// Reads the messages of `cargo clippy --message-format=json`, run in the folder `ws`.
+    /// Reads the messages of `cargo clippy --message-format=json`, run in the folder `ws` of the repository that lay at `top` (`None`: not known).
     ///
     /// # Errors
     /// A line is no message of cargo.
-    pub fn read(ws: &str, text: &str) -> Result<Look, String> {
+    pub fn read(top: Option<&str>, ws: &str, text: &str) -> Result<Look, String> {
         let mut look = Look::default();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let message: Value = serde_json::from_str(line).map_err(|why| format!("line {} is no message of cargo: {why}", n + 1))?;
@@ -65,7 +65,7 @@ impl Look {
                 Some("compiler-message") => {
                     let said = &message["message"];
                     let found = Finding {
-                        at: place(ws, said),
+                        at: place(top, ws, said),
                         text: said["rendered"].as_str().unwrap_or_default().trim_end().to_string(),
                     };
                     if said["level"].as_str().is_some_and(|l| l.starts_with("error")) {
@@ -81,11 +81,16 @@ impl Look {
     }
 }
 
-/// Where `said` points to. Cargo names a file of the workspace from its folder, `ws`, and any other whole.
-fn place(ws: &str, said: &Value) -> Option<String> {
+/// Where `said` points to. Cargo names a file of the workspace from its folder, `ws`, and any other whole: also our shared crates, when `ws` is
+/// the kit or an app.
+fn place(top: Option<&str>, ws: &str, said: &Value) -> Option<String> {
     let span = said["spans"].as_array()?.iter().find(|s| s["is_primary"] == true)?;
     let file = span["file_name"].as_str()?.replace('\\', "/");
-    let file = if file.starts_with('/') { file } else { format!("{ws}/{file}") };
+    let file = match top.and_then(|top| file.strip_prefix(top)?.strip_prefix('/')) {
+        Some(ours) => ours.to_string(),
+        None if file.starts_with('/') => file,
+        None => format!("{ws}/{file}"),
+    };
     Some(format!("{file}:{}:{}", span["line_start"], span["column_start"]))
 }
 
@@ -294,6 +299,9 @@ fn said_in(zip: &[u8], ws: &str) -> Result<Said, String> {
         .filter(|p| own.contains(&p["id"]))
         .filter_map(name_of)
         .collect();
+    let top = workspace["workspace_root"]
+        .as_str()
+        .and_then(|r| r.strip_suffix(ws)?.strip_suffix('/'));
     let why = text(LOOKS_LEFT_OUT).map_err(unknown)?.trim().to_string();
     let look = |line: &str| {
         let name = line.split_whitespace().next()?.to_string();
@@ -301,7 +309,7 @@ fn said_in(zip: &[u8], ws: &str) -> Result<Said, String> {
         Some(OneLook {
             system: if for_windows { WINDOWS } else { LINUX },
             left_out: (for_windows && !why.is_empty()).then(|| why.clone()),
-            answer: text(&format!("{name}.json")).and_then(|t| Look::read(ws, &t)),
+            answer: text(&format!("{name}.json")).and_then(|t| Look::read(top, ws, &t)),
             name,
         })
     };

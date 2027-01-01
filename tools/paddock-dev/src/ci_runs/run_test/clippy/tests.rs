@@ -3,6 +3,7 @@
 use super::super::tests::{Looks, ON_LINUX, args, client, page_waits, served, tree};
 use super::super::{Os, RunTestArgs, check_tree, parse, watch};
 use super::*;
+use crate::ci_runs::replay;
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_cli::Exit;
 use std::time::Duration;
@@ -77,6 +78,48 @@ fn a_finding_comes_back_once_with_its_file_and_line() {
         1,
         "the library, its tests and both looks name it: {text}"
     );
+}
+
+/// The first live run of `--clippy` after its push: run 15592, the whole kit, green with one warning. In its results file the name of the owner is replaced.
+#[test]
+fn a_recorded_run_over_the_kit_is_green_and_names_what_nobody_looked_at() {
+    let read = |packages: &[&str]| {
+        let mut f = Fake::from_dir(&replay::dir_of(replay::RUN_TEST_CLIPPY_SHAPE), "example/paddock");
+        let mut c = client(&mut f);
+        let info = c.run(15592).unwrap().unwrap();
+        reading(&mut c, &info, &parse(&asked("kit", packages)).unwrap()).unwrap().known()
+    };
+    let r = read(&[]);
+    assert_eq!(
+        (&r.verdict, r.errors.len(), r.warnings.len()),
+        (&Verdict::Green, 0, 1),
+        "{}",
+        r.text()
+    );
+    let answers: Vec<(&str, Option<&str>, bool)> = r
+        .asked
+        .iter()
+        .map(|a| (a.system, a.form.as_deref(), a.answer == Answer::LookedAt))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("Linux", Some("clippy"), true),
+            ("Linux", Some("clippy-default"), true),
+            ("Windows", Some("clippy-windows"), false),
+            ("Windows", Some("clippy-windows-default"), false),
+            ("macOS", None, false),
+        ]
+    );
+    assert!(
+        r.text()
+            .contains("\ncrates/paddock-download/src/http.rs:150:76\nwarning: use of deprecated function"),
+        "{}",
+        r.text()
+    );
+    // A package that this run didn't build is no green look.
+    let r = read(&["not-there"]);
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
 /// Every system, look and package that was asked for has its answer in the head of the report.

@@ -1077,6 +1077,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_PAGE_SHAPE,
                 RUN_TEST_RED_SHAPE,
                 RUN_TEST_BLIND_SHAPE,
+                RUN_TEST_CLIPPY_SHAPE,
                 GREEN_BLIND_SHAPE,
             ]
             .map(str::to_string),
@@ -1428,6 +1429,9 @@ fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
     // The recorder keeps the end of each iteration, by which the failures are counted.
     assert_eq!(crate::log_text::plain(&log).matches("iteration 1/5: ").count(), 1);
 }
+
+/// Run 15592, Clippy over the kit; `run_test/clippy/tests.rs` reads it.
+pub(crate) const RUN_TEST_CLIPPY_SHAPE: &str = "run-test-clippy-green";
 
 /// Run 12634 (Linux, 20 tests): nextest passed all of them, but two could not look, because root may read every folder. Before roadmap 1784
 /// such a run was green.
