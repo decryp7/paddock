@@ -26,6 +26,11 @@ pub const ACCENT: u32 = 0x2F6FE0;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(400);
 const ACT_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the page may take to say where it is and what it shows: a page that changes at this moment answers a little later.
+#[cfg(not(test))]
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ANSWER_WAIT: Duration = Duration::from_millis(300);
 /// How long a challenge page may wait for the user.
 #[cfg(not(test))]
 const CHALLENGE_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -37,6 +42,31 @@ pub(super) fn failed(e: DriverError) -> BrowserError {
         DriverError::Timeout(_) => BrowserError::Timeout,
         DriverError::Closed => BrowserError::Closed,
         other => BrowserError::Failed(other.to_string()),
+    }
+}
+
+/// Asks the page until it answers, at most `wait`. Without an answer nothing goes on: the last reason is the error.
+fn answer<T>(wait: Duration, ask: impl Fn() -> Result<T, DriverError>) -> Result<T, BrowserError> {
+    let end = Instant::now() + wait;
+    loop {
+        match ask() {
+            Ok(answer) => return Ok(answer),
+            Err(e) if matches!(e, DriverError::Closed) || Instant::now() >= end => return Err(failed(e)),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Whether a chat with these rules may be on the page at `url`; the reason when not. An empty page and the browser's own error page
+/// have no site.
+fn may_be_on(rules: &ChatBrowser, url: &str) -> Result<(), String> {
+    match WebUrl::parse(url) {
+        Ok(web) if rules.allows_navigation(&web) => Ok(()),
+        Ok(web) => Err(format!("blocked: this chat may not visit {}", web.site().as_str())),
+        Err(_) if !rules.may_act() || matches!(url, "" | "about:blank") || url.starts_with("chrome-error:") => Ok(()),
+        Err(why) => Err(format!(
+            "blocked: the address of this page names no site that this chat may visit ({why})"
+        )),
     }
 }
 
@@ -83,7 +113,7 @@ impl ChromiumPage {
 
     fn eval(&self, script: impl FnOnce(&Nonce) -> String) -> Result<Map<String, Value>, BrowserError> {
         let s = self.session()?;
-        let url = s.page.info().map(|i| i.url).unwrap_or_default();
+        let url = answer(ANSWER_WAIT, || s.page.info())?.url;
         let origin = WebUrl::parse(&url).ok().map(|u| u.origin());
         let nonce = Nonce::new();
         let mut gate = ReplyGate::new(nonce.clone(), origin);
@@ -107,11 +137,11 @@ impl ChromiumPage {
     /// A challenge page (consent, CAPTCHA) waits for the user in the browser window, which is already on screen; once
     /// it is gone the work continues. The user took part, so the window is not closed when the work ends.
     fn hand_off_challenges(&self, s: &Session) -> Result<(), BrowserError> {
-        if s.page.challenge().ok().flatten().is_none() {
+        if answer(ANSWER_WAIT, || s.page.challenge())?.is_none() {
             return Ok(());
         }
         s.handed_off.store(true, Ordering::SeqCst);
-        let url = s.page.info().map(|i| i.url).unwrap_or_default();
+        let url = answer(ANSWER_WAIT, || s.page.info())?.url;
         self.cue(Activity::WaitingForYou, &url);
         let end = Instant::now() + CHALLENGE_WAIT;
         loop {
@@ -119,15 +149,14 @@ impl ChromiumPage {
             if s.gone().is_some() {
                 return Err(BrowserError::Closed);
             }
-            match s.page.challenge() {
-                Ok(None) => break,
-                Err(e) => return Err(failed(e)),
-                Ok(Some(_)) if Instant::now() > end => {
+            match answer(ANSWER_WAIT, || s.page.challenge())? {
+                None => break,
+                Some(_) if Instant::now() > end => {
                     return Err(BrowserError::Failed(
                         "the page still needs you (a check or consent); open the page yourself or try again".into(),
                     ))
                 }
-                Ok(Some(_)) => {}
+                Some(_) => {}
             }
         }
         Ok(())
@@ -137,19 +166,21 @@ impl ChromiumPage {
     fn settle(&self, s: &Session, activity: Activity) -> Result<(), BrowserError> {
         std::thread::sleep(SETTLE);
         let end = Instant::now() + ACT_LOAD_TIMEOUT;
-        while !s.page.load_finished().unwrap_or(true) && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(100));
+        // A page that loads for longer is read as it is. One that doesn't answer is not loaded; whether it answers at all is asked next.
+        while Instant::now() < end {
+            match s.page.load_finished() {
+                Ok(true) => break,
+                Err(DriverError::Closed) => return Err(BrowserError::Closed),
+                Ok(false) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
         }
         self.hand_off_challenges(s)?;
-        let url = s.page.info().map(|i| i.url).unwrap_or_default();
-        if let (Some(rules), Ok(web)) = (&self.rules, WebUrl::parse(&url)) {
-            if !rules.allows_navigation(&web) {
-                let _ = s.page.back(Duration::from_secs(5));
-                return Err(BrowserError::Failed(format!(
-                    "blocked: this chat may not visit {}",
-                    web.site().as_str()
-                )));
-            }
+        let url = answer(ANSWER_WAIT, || s.page.info())?.url;
+        if let Some(Err(why)) = self.rules.as_ref().map(|rules| may_be_on(rules, &url)) {
+            return Err(BrowserError::Failed(match s.page.back(Duration::from_secs(5)) {
+                Ok(()) => why,
+                Err(e) => format!("{why}; the page is still open, because going back failed ({e})"),
+            }));
         }
         s.remember_url();
         self.cue(activity, &url);
@@ -249,6 +280,24 @@ mod tests {
             assert!(e.to_string().contains("Settings"));
         }
         assert!(!r.kill("main"));
+    }
+
+    #[test]
+    fn a_chat_that_drives_stays_on_addresses_its_rules_can_judge() {
+        let limits = debrief_ai::browser::AgentLimits::default();
+        let rules = ChatBrowser::new(limits);
+        let on = |url: &str| may_be_on(&rules, url);
+        assert_eq!(on("file:///x"), Ok(()), "nobody drives");
+        rules.set_agent(true, limits);
+        for empty in ["", "about:blank", "chrome-error://chromewebdata/"] {
+            assert_eq!(on(empty), Ok(()), "{empty}");
+        }
+        for (url, said) in [
+            ("file:///x", "names no site"),
+            ("https://example.org/", "may not visit example.org"),
+        ] {
+            assert!(on(url).unwrap_err().contains(said), "{url}: {:?}", on(url));
+        }
     }
 
     #[test]
@@ -980,6 +1029,43 @@ mod tests {
             let retry = page_with(&r, Lease::run());
             retry.navigate(&WebUrl::parse("http://127.0.0.1:9/results").unwrap()).unwrap();
             assert_ne!(r.renderers.current("main").unwrap().pid(), Some(pid));
+            r.renderers.kill_all();
+        }
+
+        /// What a page shows and where it is decides about the next step, so without an answer there is none.
+        #[test]
+        fn a_page_that_does_not_say_where_it_is_or_what_it_shows_ends_the_step_with_the_reason() {
+            type Ask = fn(&Session) -> bool;
+            let asks: [(UserAction, Ask); 2] = [
+                (UserAction::RefuseAddress, |s| s.page.info().is_err()),
+                (UserAction::RefuseText, |s| s.page.text_excerpt().is_err()),
+            ];
+            for (refusal, refuses) in asks {
+                let r = rig(Mode::Obey, 1);
+                research_step(&r);
+                let s = r.renderers.current("main").unwrap();
+                assert_eq!(r.page.settle(&s, Activity::Reading), Ok(()));
+                r.fake.act(refusal).unwrap();
+                assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || refuses(&s)));
+                let end = r.page.settle(&s, Activity::Reading);
+                assert!(
+                    matches!(&end, Err(BrowserError::Failed(why)) if why.contains("not now")),
+                    "{refusal:?}: {end:?}"
+                );
+                r.renderers.kill_all();
+            }
+        }
+
+        /// Whether somebody used the browser can't be told then, so it isn't closed.
+        #[test]
+        fn a_browser_that_does_not_say_where_its_page_is_stays_open_when_the_work_ends() {
+            let r = rig(Mode::Obey, 1);
+            research_step(&r);
+            let s = r.renderers.current("main").unwrap();
+            r.fake.act(UserAction::RefuseAddress).unwrap();
+            let refuses = || s.page.info().is_err();
+            assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, refuses));
+            assert!(r.renderers.finish("main").kept());
             r.renderers.kill_all();
         }
 

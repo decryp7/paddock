@@ -52,6 +52,10 @@ pub enum UserAction {
     HoldAttach,
     /// As [`UserAction::HoldPageList`], for `Runtime.evaluate` (a page command after the start).
     HoldEvaluate,
+    /// From now on `Target.getTargetInfo` is answered with an error: the page does not say where it is.
+    RefuseAddress,
+    /// As [`UserAction::RefuseAddress`], for the text of the page.
+    RefuseText,
     /// Held answers are sent, and nothing is held from now on.
     ReleaseAnswers,
 }
@@ -66,6 +70,8 @@ impl UserAction {
             UserAction::HoldPageList => "hold-page-list",
             UserAction::HoldAttach => "hold-attach",
             UserAction::HoldEvaluate => "hold-evaluate",
+            UserAction::RefuseAddress => "refuse-address",
+            UserAction::RefuseText => "refuse-text",
             UserAction::ReleaseAnswers => "release-answers",
         }
     }
@@ -241,6 +247,8 @@ static CONNECTION_DROPPED: AtomicBool = AtomicBool::new(false);
 static LOADS_STALLED: AtomicBool = AtomicBool::new(false);
 static PAGE_LIST_HELD: AtomicBool = AtomicBool::new(false);
 static ATTACH_HELD: AtomicBool = AtomicBool::new(false);
+static ADDRESS_REFUSED: AtomicBool = AtomicBool::new(false);
+static TEXT_REFUSED: AtomicBool = AtomicBool::new(false);
 static EVALUATE_HELD: AtomicBool = AtomicBool::new(false);
 static ANSWERS_RELEASED: AtomicBool = AtomicBool::new(false);
 /// Pages opened over DevTools (`Target.createTarget`), besides the ones the browser started with.
@@ -271,6 +279,8 @@ fn apply_control() {
             "hold-page-list" => PAGE_LIST_HELD.store(true, Ordering::SeqCst),
             "hold-attach" => ATTACH_HELD.store(true, Ordering::SeqCst),
             "hold-evaluate" => EVALUATE_HELD.store(true, Ordering::SeqCst),
+            "refuse-address" => ADDRESS_REFUSED.store(true, Ordering::SeqCst),
+            "refuse-text" => TEXT_REFUSED.store(true, Ordering::SeqCst),
             "release-answers" => ANSWERS_RELEASED.store(true, Ordering::SeqCst),
             "quit" => std::process::exit(0),
             _ => {}
@@ -356,6 +366,10 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         let mut reply = if closed && on_page {
             // The window is gone: its page answers no more, as Chrome answers for a closed target.
             json!({"id": req["id"], "error": {"code": -32001, "message": "No session or target with given id found"}})
+        } else if (method == "Target.getTargetInfo" && ADDRESS_REFUSED.load(Ordering::SeqCst))
+            || (req["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")) && TEXT_REFUSED.load(Ordering::SeqCst))
+        {
+            json!({"id": req["id"], "error": {"code": -32000, "message": "not now"}})
         } else {
             let result = match method {
                 "Target.createTarget" => {
