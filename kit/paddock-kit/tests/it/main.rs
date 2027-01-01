@@ -21,6 +21,7 @@ mod select;
 mod settling;
 mod table;
 mod theme;
+mod when;
 
 use gpui::{AppContext, Context, Render, TestAppContext, WindowHandle, WindowOptions};
 
