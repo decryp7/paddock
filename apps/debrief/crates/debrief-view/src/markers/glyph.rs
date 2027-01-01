@@ -124,6 +124,9 @@ impl Shape {
     }
 }
 
+/// No shape of a kind reaches further from the middle than this. Whoever draws them alone divides by it, so that they fill their place.
+pub const WIDEST: f32 = 0.94;
+
 /// The edge of a kind that has neither letters nor a picture. The kinds that Debrief knows have one each, so that the colour is never the only
 /// difference.
 pub fn own(kind: &str) -> Outline {
@@ -219,6 +222,16 @@ pub fn resolve<'a>(look: &Look<'_>, icons: &'a [CustomIcon]) -> Glyph<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shapes_of_the_kinds_fill_their_place_and_stay_in_it() {
+        let kinds = ["start", "stop", "warning", "exception", "fatal", "error", "else"];
+        let far = kinds.map(|kind| match own(kind) {
+            Outline::Round(far) | Outline::Square(far, _) => far,
+            Outline::Corners(corners) => corners.iter().flat_map(|(x, y)| [x.abs(), y.abs()]).fold(0.0, f32::max),
+        });
+        assert_eq!(far.into_iter().fold(0.0, f32::max), WIDEST);
+    }
 
     #[test]
     fn a_colour_has_three_or_six_digits() {

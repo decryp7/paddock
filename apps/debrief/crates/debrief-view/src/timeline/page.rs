@@ -13,6 +13,7 @@ use super::lanes::{LaneKey, LaneOrder};
 use super::source::{Heard, Reply, Source};
 use super::step::Step;
 use super::view::{Follow, Hold, Span, View};
+use crate::markers::glyph::{self, Outline};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
 use gpui::accesskit::Role;
@@ -705,21 +706,32 @@ impl Picture {
     }
 }
 
-/// The sign of a mark. Each kind has a shape of its own, and all have an edge, so that they are seen on a bar too.
+/// The sign of a mark: the shape that `markers` gives its kind, with an edge, so that it is seen on a bar too.
 fn paint_sign(kind: u8, at: Point<Pixels>, color: Hsla, edge: Hsla, window: &mut Window) {
+    // The source names no kinds yet. Until it does, the three shapes stand for the first, the second and all others.
+    let name = match kind {
+        0 => "warning",
+        1 => "exception",
+        _ => "error",
+    };
+    let outline = glyph::own(name);
     for (half, color) in [(HALF, edge), (HALF - 1.0, color)] {
-        let corners: &[(f32, f32)] = match kind {
-            0 => &[(0.0, -1.0), (1.0, 1.0), (-1.0, 1.0)],
-            1 => &[(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)],
-            _ => {
-                let square = Bounds::new(at - point(px(half), px(half)), size(px(2.0 * half), px(2.0 * half)));
-                window.paint_quad(fill(square, color).corner_radii(px(half)));
+        let corners = match outline {
+            Outline::Corners(corners) => corners,
+            Outline::Round(part) | Outline::Square(part, _) => {
+                let half = px(half * part / glyph::WIDEST);
+                let round = match outline {
+                    Outline::Square(_, round) => half * round,
+                    _ => half,
+                };
+                let square = Bounds::new(at - point(half, half), size(half * 2.0, half * 2.0));
+                window.paint_quad(fill(square, color).corner_radii(round));
                 continue;
             }
         };
         let mut path = PathBuilder::fill();
         for (n, (x, y)) in corners.iter().enumerate() {
-            let to = at + point(px(x * half), px(y * half));
+            let to = at + point(px(x * half / glyph::WIDEST), px(y * half / glyph::WIDEST));
             if n == 0 {
                 path.move_to(to)
             } else {
