@@ -864,11 +864,13 @@ fn every_way_pitwall_can_be_absent_is_a_state_with_a_fix() {
 #[test]
 fn a_pitwall_that_nobody_can_tell_about_is_not_called_not_running() {
     let link_in = |dir: &std::path::Path, port| {
-        Link::new(LinkConfig::new(
+        let mut cfg = LinkConfig::new(
             app(),
             Locator::in_dir(dir, port, Arc::new(|p| p == 42)),
             Arc::new(MemorySecrets::new("Debrief")),
-        ))
+        );
+        (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
+        Link::new(cfg)
     };
     let failing = || {
         rig(FakeState {
