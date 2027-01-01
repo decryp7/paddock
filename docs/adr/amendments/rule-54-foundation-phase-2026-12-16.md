@@ -4,7 +4,7 @@
 > left CI: a landing builds no installer. The nightly runs the foundation and the active apps only (decision 892). What holds unchanged: a product
 > tag needs a full run of its release workflow on that commit.
 > Remark of 1 January 2027: no push check and no trial builds a waiting app any more, and decision 382 is replaced for them (roadmap 2060, [amendment](rule-54-only-the-app-in-work-2027-01-01.md)).
-> Remark of 29 December 2026: 447 is decided, not built (roadmap 1899). Until then only the declared `textAudits` run on a push. The member gate is gone (roadmap 1556).
+> Remark of 29 December 2026: 447 is decided, not built (roadmap 1899). Proposed on 1 January 2027: not to be built (roadmap 2060). Until that is decided only the declared `textAudits` run on a push. The member gate is gone (roadmap 1556).
 
 - Status: Accepted (user decisions 431, 432, 435, 436, 438 and 447, 2026-12-16). Amends rule 54 of `docs/rules.md` ((a5) added) and ADR 0080 D13 (the amendment
   to rule 54), and names the other ADRs whose text assumes the per-train or per-member product build. No ADR's decision is changed beyond what these decisions say.

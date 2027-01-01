@@ -940,7 +940,7 @@ mod tests {
         );
     }
 
-    /// User decision 306: a member that reaches an inactive app runs ONE trial with the app switched on. The trial's tree differs from the
+    /// A trial with `--activate` runs with an inactive app switched on. The trial's tree differs from the
     /// plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents, so the trial reader finds it as any trial, and
     /// the apps are named in a trailer. A plain trial of the same head leaves the file as it was.
     #[test]

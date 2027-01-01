@@ -400,7 +400,7 @@ every open origin branch), which replaces every citation and sets the rule field
     [the amendment](adr/amendments/rule-54-only-the-app-in-work-2027-01-01.md)).
     **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
     security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
-    text-audit mechanism), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
+    text-audit mechanism), not built yet: roadmap 1899. Proposed on 1 January 2027: not to be built (roadmap 2060). Until that is decided only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
     [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
     skips its gates only when a green `ci.yml` run on the same commit covered every gate it would run, compared job by

@@ -111,8 +111,8 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
 }
 
 /// The tree of `treeish` (a commit or a tree) with the apps of `switch` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
-/// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
-/// reaches inactive apps (user decision 306) and the throwaway of a landing both make their tree here (ER-22).
+/// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial with
+/// `--activate` (an app whose turn comes, roadmap 2060) and the throwaway of a landing both make their tree here (ER-22).
 pub fn active_tree(g: &ToolClone, treeish: &str, switch: Switch<'_>) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
     let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;

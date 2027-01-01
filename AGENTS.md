@@ -227,7 +227,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit. Today only Dyno has a release workflow (`dyno-release.yml`); no other app can be tagged until its GPUI version brings one (roadmap 1706).
   That a push also runs an inactive app's security tests when a shared input they read changes is decided (user decision 447, which widens
-  decision 270's text audits), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build at each landing: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
+  decision 270's text audits), not built yet: roadmap 1899. Proposed on 1 January 2027: not to be built (roadmap 2060). Until that is decided only the declared `textAudits` run on a push. The ADRs that assumed a product release build at each landing: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
 - **A run's role is read in one place (build decision 784(a), ER-21; 2026-12-19).** The role of a CI run (`landing`, `trial`, `main`,
   `scheduled`, `rule54`, `other`) is `tools/paddock-dev/src/ci_runs/role.rs`'s to say, from the ref, the event and the dispatch token. `./dev land`
   dispatches with `./dev ci dispatch ci.yml --ref <branch> --landing`, which puts `.landing` after the kind in the token
@@ -456,7 +456,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   head you hand back (a head whose only differences are merges of main counts). Name the run in the hand-off.
   Switch no waiting app on for it (decision 2060 of 2027-01-01, in place of 306). When the change breaks a name or a shape that apps use, the hand-off
   has the line of "Shared code" above: "N callers found in waiting apps, M changed, not compiled". The price is known: the paddock-proc start-time
-  fix broke the release gates of two waiting apps (Pitwall run 9765, Pitcrew run 9811); today their weekly run would show that, up to a week later.
+  fix broke the release gates of two waiting apps (Pitwall run 9765, Pitcrew run 9811); today their weekly run would show that, a week later, or two when a landing held one run back.
 - Nothing by hand before a push: the push's own hook runs `./dev check --pre-push`. By hand the command runs the same fast rows. `--set all` is the full gate with every host test: never start it on a machine that somebody works on.
 - The member audits, the repository-wide audits of tools/paddock-dev (a developer's `./dev check --pre-push` runs the source audits too (not the `graph_` and `tree_` classes) and skips them only when every changed file is under `AUDIT_BLIND` in `tools/paddock-dev/src/pre_push/gates/audits.rs`, the design record's prose; user, 2026-11-28, in chat): `cargo nextest run --profile member-audits --locked --no-tests=fail` in `tools/paddock-dev`.
 - A review reads a diff with `git show` and builds only in a scratch copy, never in the author's worktree.

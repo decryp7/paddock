@@ -15,7 +15,7 @@ most one skipped night. When the Actions API cannot be read the run proceeds (fa
 
 **During development only the app in work is built (decision 2060 of 2027-01-01).** A push, a trial and a landing build and test the foundation and the apps of
 [ci-active-apps.toml](ci-active-apps.toml); the night does the same, whole. A waiting app runs once a week, whole, and in full before the first change at its turn;
-in between not even its code is compiled. So a break that a shared change brings into a waiting app shows up to a week later, as a fix item of that app. This replaces
+in between not even its code is compiled. So a break that a shared change brings into a waiting app shows in its next weekly run, as a fix item of that app: a week later, two at most when a landing held one run back. This replaces
 decision 306 (a trial switched on the apps it reached), 218 and 229 (the push check's Clippys of inactive apps), and 382 for waiting apps.
 
 **What decision 382 (2026-12-11) built is off while the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch). Without the phase the planner
