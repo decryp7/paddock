@@ -523,7 +523,7 @@ pub fn older_versions(root: &Path, base: &str, log: &mut dyn Write) -> Result<BT
         false => history(&git, base, &paths.into_iter().cloned().collect::<Vec<_>>())?,
     };
     for (d, own, paths) in &asked {
-        for u in main.iter().filter(|u| u.covers(paths)).take(TRIES).map(|u| u.only(paths)) {
+        for u in main.iter().filter(|u| u.covers(paths)).take(TRIES).cloned() {
             if listed(d) || u.reversed(own) {
                 ids.extend(u.changes.iter().flatten().flat_map(|(_, (old, new))| [old.clone(), new.clone()]));
             }
