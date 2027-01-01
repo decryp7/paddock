@@ -109,7 +109,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # One image for every workspace, as for the apps in ci.yml. Version 4 is version 3 with GPUI's libraries (roadmap 1928), built from the branch
     # ci/image-kit (85dc2fab2b), and ci-image/VERSION still says 3: version 5 takes the place of both.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
     # take hours, and --max of the command bounds the wait.
     timeout-minutes: 300

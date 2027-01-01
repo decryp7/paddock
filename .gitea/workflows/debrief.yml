@@ -5,8 +5,6 @@
 #                folders left behind, and the memory budget of a release build;
 #   plugin-sdk   five new plugin projects are built, one is tested, packed and signed.
 # A fault here holds no landing; `./dev ci fix-items --weekly` lists it.
-#
-# The image is version 4, which has GPUI's libraries, as for the kit and Dyno (roadmap 1115).
 
 name: debrief
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
@@ -65,7 +63,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v4
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .
@@ -145,7 +143,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v4
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       # The store tests run at the app's own thread counts (debrief-store-duck tests/common::test_options), also by hand: a fault of these numbers
       # shows only here.
@@ -259,7 +257,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v4
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -331,7 +329,7 @@ jobs:
     if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-test.result == 'success' && needs.plugin-sdk.result == 'success'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v4
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .

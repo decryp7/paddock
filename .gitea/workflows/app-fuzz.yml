@@ -44,7 +44,7 @@ on:
         default: "131072"
       image:
         type: string
-        default: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+        default: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
       timeout-minutes:
         description: A shard that runs longer than this is stopped (its targets, the build and the cache restore included).
         type: number

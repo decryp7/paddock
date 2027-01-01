@@ -10,7 +10,7 @@
 # Built by .gitea/workflows/ci-image.yml (manual dispatch) for linux/amd64 and pushed to the Gitea registry from CI only.
 # Bump ci-image/VERSION with any change here; ci.yml names the image by that number.
 
-ARG GARAGE_IMAGE=dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+ARG GARAGE_IMAGE=dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
 
 # ---- Stage 1: fetch and verify. Nothing from here reaches the final image except /out. ----------------------------------------
 FROM ${GARAGE_IMAGE} AS fetch
@@ -116,8 +116,8 @@ ARG DRAWIO_VERSION=32.6.10
 # The Rust of the family: the `channel` of the root rust-toolchain.toml (scripts/ci-image.test.mjs checks they agree).
 ARG RUST_VERSION=1.100.0
 
-# Rust: the pinned version is installed under its own name, with the components the jobs use, and made the default; the base's
-# `stable` stays beside it. setup-rust finds the toolchain named like rust-toolchain.toml's channel and downloads nothing, and a
+# Rust: the pinned version is installed under its own name, with the components the jobs use, and made the default.
+# setup-rust finds the toolchain named like rust-toolchain.toml's channel and downloads nothing, and a
 # rebuild after a newer Rust release does not move the image (bump the pin and this ARG together; the verification below
 # fails the build when the default rustc is not RUST_VERSION).
 RUN rustup toolchain install "${RUST_VERSION}" --profile minimal -c rustfmt -c clippy -c llvm-tools --no-self-update \

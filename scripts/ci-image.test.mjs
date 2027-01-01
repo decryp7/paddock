@@ -85,7 +85,7 @@ describe('pins', () => {
   });
 
   test('the base is the garage image and the stage-2 copies of the version ARGs agree', () => {
-    assert.match(arg('GARAGE_IMAGE').replace('dev.decryptology.net/decryp7/', ''), /^garage:ubuntu-24\.04-\d{8}-r\d+$/);
+    assert.match(arg('GARAGE_IMAGE').replace('dev.decryptology.net/decryp7/', ''), /^garage:slim-24\.04-\d{8}-r\d+@sha256:[0-9a-f]{64}$/);
     for (const name of ['CHROME_VERSION', 'SCCACHE_VERSION', 'SHELLCHECK_VERSION', 'XWIN_VERSION', 'DRAWIO_VERSION']) {
       const values = new Set([...dockerfile.matchAll(new RegExp(`^ARG ${name}=(\\S+)$`, 'gm'))].map((m) => m[1]));
       assert.equal(values.size, 1, `${name} differs between stages`);
@@ -107,18 +107,12 @@ describe('the workflow and ci.yml', () => {
 
   test('VERSION is a number', () => assert.match(version, /^[1-9]\d*$/));
 
-  // The kit and the apps need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
-  // all again.
-  test('ci.yml runs every Linux job in the image named by VERSION, the kit and the apps in version 4, and nothing in another', () => {
-    const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
-    const job = (id) => ci.match(new RegExp(`^ {2}${id}:\\n(?: {4,}.*\\n| {2}#.*\\n|\\n)*`, 'm'))?.[0] ?? '';
-    const gpui = image.replace(/\d+$/, '4');
-    assert.deepEqual(found(job('kit')), [gpui]);
-    const app = job('app');
-    assert.deepEqual(found(app), [gpui]);
-    const refs = found(ci.replace(job('kit'), '').replace(app, ''));
-    assert.ok(refs.length >= 6, `${refs.length} image references`);
-    for (const r of refs) assert.equal(r, image);
+  test('every workflow runs its Linux jobs in the image named by VERSION, and in no other of ours', () => {
+    const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/paddock-ci:[\w.-]+/g)].map((m) => m[0]);
+    const all = workflowFiles(root).filter((f) => f !== 'ci-image.yml').map((f) => [f, found(read(`.gitea/workflows/${f}`))]);
+    for (const [f, refs] of all) for (const r of refs) assert.equal(r, image, f);
+    assert.ok(all.find(([f]) => f === 'ci.yml')[1].length >= 9, 'image references in ci.yml');
+    assert.ok(all.filter(([, refs]) => refs.length).length >= 12, 'workflows that name the image');
   });
 
   // The next app would be forgotten. Should an app ever need an image of its own, its paddock.ci.json says so.
@@ -157,7 +151,7 @@ describe('the workflow and ci.yml', () => {
     assert.ok(wf.includes('platforms: linux/amd64'));
   });
 
-  // `ci-image/VERSION` on main says 3, and version 4 was built from a branch: a build from main would have replaced v3 under the jobs that use it.
+  // Version 4 was built from a branch while `ci-image/VERSION` on main said 3: a build from main would have replaced v3 under the jobs that used it.
   describe('a version is pushed once', () => {
     const wf = parseYaml(read('.gitea/workflows/ci-image.yml'));
     const steps = wf.jobs.push_to_registry.steps;

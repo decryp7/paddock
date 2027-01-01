@@ -49,7 +49,7 @@ jobs:
     name: gate (a landing in CI?)
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
