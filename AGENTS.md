@@ -458,6 +458,8 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   has the line of "Shared code" above: "N callers found in waiting apps, M changed, not compiled".
 - New tests that may not run on the Mac (they delete, end or start things) run once on a Linux CI machine before the review, not after it:
   `./dev ci run-test --os linux --workspace <ws> --filter '<the new tests>' --stress 1 --ref <branch> --max 1h`.
+- To spare the Mac, Clippy of a pushed branch runs on the Linux CI machine: `./dev ci run-test --clippy --workspace <ws> [--package <name>] --ref <branch> --max 1h`.
+  It looks as the push check does and prints the findings with file and line. It counts for no push and no landing, and the code for Windows is not looked at there yet.
 - Nothing by hand before a push: the push's own hook runs `./dev check --pre-push`. By hand the command runs the same fast rows. `--set all` is the full gate with every host test: never start it on a machine that somebody works on.
 - The member audits, the repository-wide audits of tools/paddock-dev (a developer's `./dev check --pre-push` runs the source audits too (not the `graph_` and `tree_` classes) and skips them only when every changed file is under `AUDIT_BLIND` in `tools/paddock-dev/src/pre_push/gates/audits.rs`, the design record's prose; user, 2026-11-28, in chat): `cargo nextest run --profile member-audits --locked --no-tests=fail` in `tools/paddock-dev`.
 - A review reads a diff with `git show` and builds only in a scratch copy, never in the author's worktree.

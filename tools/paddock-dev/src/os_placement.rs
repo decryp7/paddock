@@ -74,7 +74,7 @@ pub struct Placement {
 
 /// `(package name, folder)` of every member package under `root` (a `Cargo.toml` with a `[package]` that is not a vendored, docs or
 /// fuzz crate and has no `[workspace]` of its own).
-fn member_packages(root: &str, files: &[String], texts: &BTreeMap<&str, &str>) -> Vec<(String, String)> {
+pub(crate) fn member_packages(root: &str, files: &[String], texts: &BTreeMap<&str, &str>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for f in files.iter().filter(|f| f.rsplit('/').next() == Some("Cargo.toml")) {
         let Some(text) = texts.get(f.as_str()) else { continue };

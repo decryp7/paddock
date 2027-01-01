@@ -16,6 +16,7 @@ mod board;
 mod build_jobs;
 mod cache_audit;
 mod cancel;
+mod clippy_args;
 mod conformance_args;
 mod deny_flags;
 mod dev_tool_store;

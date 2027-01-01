@@ -24,6 +24,7 @@
 //! Never on `main`: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 mod clean_up;
+pub mod clippy;
 mod mounts;
 pub mod new;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod watch;
 mod work;
 
 use crate::ci_runs::client::{Client, RunInfo, TimedJob};
+use crate::clippy_forms::Packages;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::nextest_list::Listing;
@@ -48,7 +50,7 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 9] = [
+pub const INPUTS: [&str; 10] = [
     "os",
     "workspace",
     "filter",
@@ -58,6 +60,7 @@ pub const INPUTS: [&str; 9] = [
     "own_tool",
     "may_run",
     "may_run_at",
+    "clippy",
 ];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
@@ -124,20 +127,29 @@ impl Os {
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
     /// The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac.
-    #[arg(long, value_enum, required_unless_present = "new")]
+    /// Clippy runs on Linux only, so `--clippy` needs no `--os`.
+    #[arg(long, value_enum, required_unless_present_any = ["new", "clippy"])]
     pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
-    #[arg(long, required_unless_present = "new", requires = "filter")]
+    #[arg(long, required_unless_present = "new")]
     pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac,
     /// it runs without the tests of modules that themselves delete or end something, and the report names them.
-    #[arg(long, requires = "workspace")]
+    #[arg(long, requires = "workspace", required_unless_present_any = ["new", "clippy"])]
     pub filter: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`).
     /// Required, except with `--new`, which runs each test once without it.
-    #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
+    #[arg(long, visible_alias = "repeat", required_unless_present_any = ["new", "clippy"])]
     pub stress: Option<u32>,
+    /// Instead of tests: Clippy over the workspace on the Linux machine, with the push check's settings and in its forms (the kit with and without
+    /// `test-support`). The findings come back as text with file and line: exit 5 with findings, 6 when it could not look. It counts for no push
+    /// and no landing. The code that only Windows builds is not looked at yet, and the report says so.
+    #[arg(long, conflicts_with_all = ["filter", "stress", "rehearsal", "new"])]
+    pub clippy: bool,
+    /// With `--clippy`: only this package of the workspace; give it again for another one. Without it: the whole workspace.
+    #[arg(long, short = 'p', requires = "clippy", value_name = "NAME")]
+    pub package: Vec<String>,
     /// Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the
     /// run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
     #[arg(long, conflicts_with = "new")]
@@ -186,6 +198,8 @@ pub struct Request {
     pub os: Os,
     /// The workspace folder, without a trailing `/`.
     pub workspace: String,
+    /// Clippy over these packages instead of tests; then there is no filterset.
+    pub clippy: Option<Packages>,
     /// The filterset.
     pub filter: String,
     /// The iterations.
@@ -220,12 +234,16 @@ impl Request {
             own,
             may_run.input().to_string(),
             may_run.at().to_string(),
+            self.clippy.as_ref().map(Packages::to_string).unwrap_or_default(),
         ];
         Ok(INPUTS.iter().map(|k| k.to_string()).zip(values).collect())
     }
 
     /// What runs, for the log lines.
     fn what(&self) -> String {
+        if let Some(packages) = &self.clippy {
+            return format!("Clippy, {} {packages}", self.workspace);
+        }
         let whole = self.filter.as_str();
         let begin: String = whole.chars().take(SHOWN_FILTER).collect();
         if begin.len() == whole.len() {
@@ -382,7 +400,16 @@ pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
-    let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
+    let clippy = asked_packages(a)?;
+    let (os, stress, filter) = if clippy.is_some() {
+        (Os::Linux, 1, String::new())
+    } else {
+        (
+            a.os.ok_or("--os is required")?,
+            a.stress.ok_or("--stress is required")?,
+            filter(&given(&a.filter))?,
+        )
+    };
     check_stress(stress, MAX_STRESS)?;
     let max = super::dispatch::max_of(&a.max)?;
     let git_ref = branch(&a.git_ref)?;
@@ -391,13 +418,33 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     Ok(Request {
         os,
         workspace: workspace(&given(&a.workspace))?,
-        filter: filter(&given(&a.filter))?,
+        clippy,
+        filter,
         stress,
         rehearsal: a.rehearsal,
         own_tool: a.own_tool,
         git_ref,
         max,
     })
+}
+
+/// What Clippy looks at, when it is asked for.
+fn asked_packages(a: &RunTestArgs) -> Result<Option<Packages>, String> {
+    if !a.clippy {
+        return Ok(None);
+    }
+    if let Some(os) = a.os.filter(|os| *os != Os::Linux) {
+        return Err(format!(
+            "--clippy runs on the Linux machine, not on {}. Next step: leave --os away; on the Mac itself the push check looks",
+            os.input()
+        ));
+    }
+    if a.package.is_empty() {
+        return Ok(Some(Packages::All));
+    }
+    Packages::parse(&a.package.join(" "))
+        .map(Some)
+        .map_err(|why| format!("--package: {why}"))
 }
 
 /// The macOS runner is the user's own Mac, so a test whose guard was taken out doesn't run there. The workflow asks the same of a run that is
@@ -467,6 +514,12 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
             req.git_ref
         ));
     }
+    if req.clippy.is_some() && !declares(&workflow, "clippy") {
+        return Err(format!(
+            "{wf} on {} has no input `clippy`: merge origin/main into the branch and push it",
+            req.git_ref
+        ));
+    }
     if req.os == Os::Macos
         && let Some(missing) = ["may_run", "may_run_at"].into_iter().find(|i| !declares(&workflow, i))
     {
@@ -477,12 +530,21 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
         ));
     }
     let manifest = format!("{}/Cargo.toml", req.workspace);
-    let text = read(&manifest)?.ok_or_else(|| format!("{manifest} is not on {}: --workspace names no Cargo workspace", req.git_ref))?;
+    let text = read(&manifest)?.ok_or_else(|| {
+        format!(
+            "{manifest} is not on {}: --workspace names no Cargo workspace. Next step: name one of crates, kit, \
+             tools/paddock-dev or apps/<app>, or push the commit that adds it",
+            req.git_ref
+        )
+    })?;
     let t: toml::Table = text.parse().map_err(|e| format!("{manifest} is not TOML: {e}"))?;
     if !t.contains_key("workspace") {
         return Err(format!(
             "{manifest} has no [workspace]: --workspace names the workspace's root folder (crates, tools/paddock-dev, apps/<app>)"
         ));
+    }
+    if req.clippy.is_some() {
+        return Ok(declares(&workflow, "tool_hash"));
     }
     let config = format!("{}/.config/nextest.toml", req.workspace);
     let has_ci = read(&config)?
@@ -936,12 +998,20 @@ fn has_ended(job: &TimedJob) -> bool {
     matches!(job.outcome, JobOutcome::Passed | JobOutcome::Failed | JobOutcome::Cancelled)
 }
 
-/// What is known of a run's tests.
-enum Reading {
+/// What is known of a run.
+enum Reading<R> {
     /// The test job is over, or the whole run is.
-    Over(Box<RunReport>),
+    Over(Box<R>),
     /// The test job goes on, or waits for a runner.
-    Going(Box<RunReport>),
+    Going(Box<R>),
+}
+
+impl<R> Reading<R> {
+    /// The report, whether the job is over or not.
+    fn known(self) -> R {
+        let (Reading::Over(report) | Reading::Going(report)) = self;
+        *report
+    }
 }
 
 /// Reads run `run`, asked for `asked` iterations. Its tests are judged as soon as their job has ended; the page of the run may still be made.
@@ -950,13 +1020,11 @@ enum Reading {
 /// The server could not be asked, or the test job has ended and its log or its results can't be read yet.
 pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, String> {
     let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
-    Ok(match reading(client, &info, asked)? {
-        Reading::Over(report) | Reading::Going(report) => *report,
-    })
+    Ok(reading(client, &info, asked)?.known())
 }
 
 /// [`read`] for a run that the server has just told of.
-fn reading(client: &mut Client, info: &RunInfo, asked: u32) -> Result<Reading, String> {
+fn reading(client: &mut Client, info: &RunInfo, asked: u32) -> Result<Reading<RunReport>, String> {
     let run = info.id;
     let nothing = |artifact: Option<bool>, why: &str, verdict: String| {
         Box::new(RunReport {
@@ -1113,13 +1181,17 @@ fn release_path(log: &str) -> Option<String> {
 
 /// [`read`] for a rehearsal of the release path: without its proof in the log a green run is not measured (ER-33).
 pub fn read_rehearsal(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, String> {
-    let mut report = read(client, run, asked)?;
+    read(client, run, asked).map(proven)
+}
+
+/// A rehearsal's report: green only with its proof.
+fn proven(mut report: RunReport) -> RunReport {
     if report.verdict == Verdict::Green && report.release_path.is_none() {
         let why =
             "the tests passed, but the log has no line \"release path taken on\", so nothing shows that the job took the path of a release";
         report.verdict = Verdict::NotMeasured(why.to_string());
     }
-    Ok(report)
+    report
 }
 
 /// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
@@ -1437,6 +1509,12 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     if a.new {
         return new::command(a);
     }
+    if a.clippy {
+        let (req, tool, report) = start(a, watch::clippy_of, |r| &r.verdict)?;
+        let packages = req.clippy.as_ref().unwrap_or(&Packages::All);
+        let report_of = paddock_cli::Report::new(report.data(&req, &tool, packages), report.text(packages));
+        return Ok(report_of.with_exit(report.verdict.exit()));
+    }
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);
     let mut text = report.text();
@@ -1461,8 +1539,13 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     Ok(paddock_cli::Report::new(data, text).with_exit(report.verdict.exit()))
 }
 
-/// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` until the tests are over and reads them.
+/// [`start`] for tests.
 fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::CliError> {
+    start(a, watch::tests_of, |r| &r.verdict)
+}
+
+/// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` until the job is over and reads it with `follow`.
+fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdict) -> Result<(Request, Tool, R), paddock_cli::CliError> {
     use paddock_cli::CliError;
     let hint = "Run `./dev ci run-test --help`.";
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
@@ -1484,6 +1567,9 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
                 .with_hint("Push the branch, then `git fetch origin`; the run tests the pushed commit.")
         })?;
     let knows_input = check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
+    if let Some(packages) = &req.clippy {
+        clippy::check_packages(&git, &at, &req, packages).map_err(CliError::usage)?;
+    }
     let tool = choose_tool(&req, knows_input, &|| crate::tool_cache::main_hash(&root), &mut |hash| {
         is_published(&mut begun.http, &a.server, &token, req.os, hash)
     })
@@ -1558,7 +1644,7 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
     // The handle first, so a caller that is stopped during the wait still has it (ER-51).
     println!("run {run}");
     left(&begun.clock, "the run was started")?;
-    let report = watch::tests_of(
+    let report = follow(
         &mut begun.http,
         &mut begun.clock,
         begun.until.on_clock(),
@@ -1568,12 +1654,12 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         &mut std::io::stderr(),
     )
     .inspect_err(|_| end("not measured"))?;
-    end(match report.verdict {
+    end(match verdict(&report) {
         Verdict::Green => "green",
         Verdict::Red => "red",
         Verdict::NotMeasured(_) => "not measured",
     });
-    if let Verdict::NotMeasured(why) = &report.verdict {
+    if let Verdict::NotMeasured(why) = verdict(&report) {
         eprintln!("::error::run-test: run {run} is not measured: {why}. Next: read the job log it names");
     }
     Ok((req, tool, report))

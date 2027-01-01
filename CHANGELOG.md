@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Clippy on the Linux CI machine instead of the Mac (roadmap 2086)
+
+- `./dev ci run-test --clippy --workspace <ws> [--package <name>]... --ref <branch> --max <time>` looks at a pushed branch with Clippy on the Linux machine, with exactly the push check's
+  arguments and in its forms (the kit with and without `test-support`), and prints each finding with file and line. Exit 5 with findings, 6 when it could not look. It counts for no push
+  and no landing, and says that the code for Windows is not looked at yet.
+- The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
+
 ### The tool's contract tests run once in a run, not twice (roadmap 2065)
 
 - The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
