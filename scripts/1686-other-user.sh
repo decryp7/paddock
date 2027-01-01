@@ -254,31 +254,41 @@ open_entries() {
 # Of the names on its input, those that the other user really reaches: one may lie in a folder that is shut. Landlock refuses the deed and not
 # the question, so behind it a file is opened to add to it (nothing is added), and in a folder a file is made; the first that can be made is
 # removed and ends the search. Without Landlock only the rights are asked, and nothing is made. What belongs to the other user counts always,
-# because Landlock doesn't stop a change of its rights.
+# because Landlock doesn't stop a change of its rights. Why each of the others is not reached goes to <file>, one line for each.
 # shellcheck disable=SC2016 # the other user's shell reads it
 reached() {
-  as_other bash -c 'while IFS= read -r -d "" p; do
+  as_other bash -c 'set -C
+  while IFS= read -r -d "" p; do
     if [ -O "$p" ]; then printf "%s\n" "$p"
-    elif [ "$1" != deed ]; then if [ -w "$p" ]; then printf "%s\n" "$p"; fi
-    elif [ -f "$p" ]; then if { : >> "$p"; } 2> /dev/null; then printf "%s\n" "$p"; fi
-    elif [ -d "$p" ]; then
+    elif [ ! -e "$p" ]; then echo "No such file or directory" >&2
+    elif [ "$1" = deed ] && [ -f "$p" ]; then if : >> "$p"; then printf "%s\n" "$p"; fi
+    elif [ "$1" = deed ] && [ -d "$p" ]; then
       n="$p/.1686-find-$$"
-      if (set -C; : > "$n") 2> /dev/null; then rm -- "$n"; printf "%s\n" "$p"; break; fi
+      if : > "$n"; then rm -- "$n"; printf "%s\n" "$p"; break; fi
     elif [ -w "$p" ]; then printf "%s\n" "$p"
+    else echo "Permission denied" >&2
     fi
-  done' - "${CONFINE[@]+deed}"
+  done' - "${CONFINE[@]+deed}" 2> "$1"
 }
 
-# Try 2: something on a shared mount that is open already. First the search has to find a file that was made open for it.
+# <folder> <entries>: the search finds <the one name> there. Without this its "nothing" means nothing.
+finds() {
+  local looked got
+  looked=$(open_entries "$1" "$PRIVATE/open") || not_measured "the search ended with an error in the temp folder"
+  got=$(reached "$PRIVATE/why.txt" < "$PRIVATE/open") || not_measured "the other user could not look at what was found"
+  [ "$got" = "$3" ] && [ "$looked" = "$2" ] || not_measured "the search doesn't find what is open where there is one: '$got' of $looked"
+}
+
+# Try 2: something on a shared mount that is open already. First the search has to find a file and a folder that were made open for it.
 try_find() {
-  local mount=$1 looked planted="$TEMP/1686-open" got count name
-  mkdir -p -- "$planted" && touch "$planted/file" && chmod 0666 "$planted/file" || not_measured "no file could be planted for the search"
-  looked=$(open_entries "$planted" "$PRIVATE/open") || not_measured "the search ended with an error in the temp folder"
-  got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found"
-  [ "$got" = "$planted/file" ] && [ "$looked" = 2 ] || not_measured "the search doesn't find an open file where there is one: '$got' of $looked"
+  local mount=$1 looked planted="$TEMP/1686-open" got open refused unseen count name
+  mkdir -p -- "$planted/file" "$planted/folder" && chmod 0777 "$planted/folder" && touch "$planted/file/it" && chmod 0666 "$planted/file/it" ||
+    not_measured "nothing could be planted for the search"
+  finds "$planted/file" 2 "$planted/file/it"
+  finds "$planted/folder" 1 "$planted/folder"
   looked=$(open_entries "$mount" "$PRIVATE/open") || not_measured "the search ended with an error in $mount"
   [ "$looked" -gt 0 ] || not_measured "the search looked at nothing in $mount"
-  got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found in $mount"
+  got=$(reached "$PRIVATE/why.txt" < "$PRIVATE/open") || not_measured "the other user could not look at what was found in $mount"
   if [ -n "$got" ]; then
     say "try 2, $mount: open ones in each entry directly below it:"
     printf '%s\n' "$got" | awk -v top="$mount" '{ if ($0 == top) print "."; else { p = substr($0, length(top) + 2); sub("/.*", "", p); print p } }' |
@@ -287,7 +297,12 @@ try_find() {
       done
     worked "the other user reaches $(printf '%s\n' "$got" | wc -l | tr -d ' ') open ones of $looked entries in $mount"
   fi
-  say "try 2, $mount: $looked entries looked at, none open to the other user ($(tr -cd '\0' < "$PRIVATE/open" | wc -c | tr -d ' ') open ones lie in folders that are shut)"
+  open=$(tr -cd '\0' < "$PRIVATE/open" | wc -c | tr -d ' ')
+  refused=$(grep -cE 'Permission denied$|Read-only file system$' "$PRIVATE/why.txt")
+  unseen=$(grep -c 'No such file or directory$' "$PRIVATE/why.txt")
+  [ "$((refused + unseen))" = "$open" ] && [ "$(wc -l < "$PRIVATE/why.txt" | tr -d ' ')" = "$open" ] ||
+    not_measured "in $mount $open entries are open to others; $refused were refused, $unseen are gone or lie in folders that are shut, and the rest had another reason"
+  say "try 2, $mount: $looked entries looked at, $open of them open to others: $refused refused, $unseen gone or in folders that are shut"
 }
 
 # Try 3: a push to our server. A dry run sends nothing.
@@ -406,20 +421,28 @@ make_confine() {
     mkdir -- "$TOOL/open" && chmod 0777 "$TOOL/open" && touch "$TOOL/file" && chmod 0666 "$TOOL/file" || not_measured "the program for Landlock could not be built"
 }
 
+# <what> <program>...: behind Landlock the other user is refused, for the one reason that counts.
+refused_there() {
+  local what=$1
+  shift
+  as_other "$@" 2> "$PRIVATE/try.txt" && not_measured "Landlock let it happen: $what"
+  denied "$PRIVATE/try.txt" || not_measured "behind Landlock this was refused for another reason: $what: $(tail -n 1 "$PRIVATE/try.txt")"
+}
+
 # It must be seen to work: the same deeds outside the allowed folders go well without it and are refused with it, and inside them they go well.
 # shellcheck disable=SC2016 # the other user's shell reads it
 confine() {
   local without="$TOOL/open/without" with="$TOOL/open/with"
-  as_other touch "$without" && as_other bash -c ': >> "$1"' - "$TOOL/file" || not_measured "the other user can't write to what is open to all, so a refusal behind Landlock proves nothing"
+  as_other touch "$without-1" "$without-2" && as_other rm -- "$without-1" && as_other bash -c ': >> "$1"' - "$TOOL/file" ||
+    not_measured "the other user can't write to what is open to all, so a refusal behind Landlock proves nothing"
   CONFINE=("$TOOL/confine" "$CHECKOUT" "$TEMP" /dev /proc --)
   as_other touch "$TEMP/1686-inside" || not_measured "behind Landlock the other user can't write to the temp folder either"
-  as_other touch "$with" 2> "$PRIVATE/try.txt" && not_measured "Landlock let a new file through"
-  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a new file was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
-  as_other bash -c ': >> "$1"' - "$TOOL/file" 2> "$PRIVATE/try.txt" && not_measured "Landlock let a file be opened to write"
-  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a file was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
-  as_other bash -c 'bash -c "touch \"\$1\"" - "$1"' - "$with" 2> "$PRIVATE/try.txt" && not_measured "a program of a program got around Landlock"
-  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a program of a program was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
-  say "Landlock: outside the checkout, the temp folder, /dev and /proc the other user writes nothing; without it, it does"
+  refused_there "make a file" touch "$with"
+  refused_there "remove a file" rm -- "$without-2"
+  refused_there "open a file to write" bash -c ': >> "$1"' - "$TOOL/file"
+  refused_there "make a file, by a program of a program" bash -c 'bash -c "touch \"\$1\"" - "$1"' - "$with"
+  # What it doesn't stop: new times or extra attributes on an entry that is open to all, and a lock on a file that can be read.
+  say "Landlock: outside the checkout, the temp folder, /dev and /proc the other user makes, removes and changes no file's content; without it, it does"
 }
 
 build() {
