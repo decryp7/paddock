@@ -93,6 +93,10 @@ impl Known {
             };
             self.last = Some(new);
         }
+        // What the person tried then is over: it runs now, or has ended.
+        if std::mem::discriminant(&job.state) != std::mem::discriminant(&self.job.state) {
+            self.trouble = None;
+        }
         self.job = job;
         self.heard = now;
         self.lost = None;

@@ -19,6 +19,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use paddock_jobs::{JobId, JobState};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 fn face(tone: Tone, theme: &Theme) -> (IconName, Hsla) {
@@ -56,15 +57,17 @@ fn row(jobs: &Entity<Jobs>, key: Key, known: &Known, window: Option<Opening>, cx
     let (icon, color) = face(said.tone, &theme);
     let does = |act: Act| {
         let jobs = jobs.clone();
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| jobs.update(cx, |jobs, cx| jobs.act(key, |cx| act.run(window, cx), cx))
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| Jobs::act(&jobs, key, |cx| act.run(window, cx), cx)
     };
+    // Its number belongs to another job since the owner began anew.
+    let does_of = kind.filter(|_| !earlier);
     let place = Some(&job.state).filter(|s| matches!(s, JobState::Queued) && known.is_active());
     let place = place.and_then(|_| jobs.read(cx).owner.place(job, cx));
     let moves = place.map(|place| {
         let one = |part: &str, icon, words: SharedString, sooner, off| {
             let jobs = jobs.clone();
             let button = IconButton::new(name(part), icon, words.replace("{title}", &job.title)).off(off);
-            button.on_click(move |_, _, cx| jobs.update(cx, |jobs, cx| jobs.move_by_one(key, sooner, cx)))
+            button.on_click(move |_, _, cx| Jobs::move_by_one(&jobs, key, sooner, cx))
         };
         div()
             .flex()
@@ -87,12 +90,12 @@ fn row(jobs: &Entity<Jobs>, key: Key, known: &Known, window: Option<Opening>, cx
     } else {
         let is_done = known.lost.is_none() && matches!(job.state, JobState::Done);
         let (part, words, act) = match is_done {
-            true => ("result", t("job-result"), kind.and_then(|k| k.result.as_ref()?(job))),
-            false => ("again", t("job-again"), kind.and_then(|k| k.again.as_ref()?(job))),
+            true => ("result", t("job-result"), does_of.and_then(|k| k.result.as_ref()?(job))),
+            false => ("again", t("job-again"), does_of.and_then(|k| k.again.as_ref()?(job))),
         };
         act.map(|act| Button::new(name(part), Kind::Ordinary, words).on_click(does(act)))
     };
-    let source = kind.and_then(|k| k.source.as_ref()?(job)).map(|(words, act)| {
+    let source = does_of.and_then(|k| k.source.as_ref()?(job)).map(|(words, act)| {
         let words = t("job-from").replace("{source}", &words);
         // Its words stand below the others.
         let button = Button::new(name("source"), Kind::Quiet, words).on_click(does(act));
@@ -262,9 +265,10 @@ fn note<V: 'static>(jobs: &Entity<Jobs>, shows: Shows, window: &Window, cx: &mut
 }
 
 /// The person leaves the place that showed these.
-fn saw(jobs: &Entity<Jobs>, seen: &[Key], cx: &mut App) {
+fn saw(jobs: &Entity<Jobs>, seen: impl IntoIterator<Item = Key>, cx: &mut App) {
+    let seen: Vec<Key> = seen.into_iter().collect();
     if !seen.is_empty() {
-        jobs.update(cx, |jobs, cx| jobs.saw(seen, cx));
+        jobs.update(cx, |jobs, cx| jobs.saw(&seen, cx));
     }
 }
 
@@ -294,21 +298,25 @@ pub struct List {
     scroll: ScrollHandle,
     those: Those,
     kinds: Pick,
-    /// The jobs whose end the person has before them.
-    seen: Vec<Key>,
+    /// The jobs whose end the person had before them here.
+    seen: HashSet<Key>,
+    /// Why the owner didn't forget what the person cleared here.
+    trouble: Option<SharedString>,
 }
 
 impl List {
     /// The jobs that run, those that wait, then those that ended.
     pub fn new(jobs: &Entity<Jobs>, cx: &mut Context<Self>) -> Self {
         follow(jobs, cx);
-        cx.on_release(|list, cx| saw(&list.jobs, &list.seen, cx)).detach();
+        cx.on_release(|list, cx| saw(&list.jobs, std::mem::take(&mut list.seen), cx))
+            .detach();
         Self {
             jobs: jobs.clone(),
             scroll: ScrollHandle::new(),
             those: Those::All,
             kinds: Pick::new("jobs-kind", cx),
-            seen: Vec::new(),
+            seen: HashSet::new(),
+            trouble: None,
         }
     }
 
@@ -362,7 +370,16 @@ impl List {
             if hides { t("job-clear-these") } else { t("job-clear") },
         );
         let clear = clear.off(ended.is_empty()).on_click(cx.listener(move |list, _, _, cx| {
-            list.jobs.update(cx, |jobs, cx| jobs.clear(&ended, cx));
+            list.trouble = None;
+            let this = cx.weak_entity();
+            let failed = move |why: SharedString, cx: &mut App| {
+                // The person has left the list. They find the jobs there again.
+                gpui::if_there(this.update(cx, |list, cx| {
+                    list.trouble = Some(why);
+                    cx.notify();
+                }));
+            };
+            list.jobs.update(cx, |jobs, cx| jobs.clear(&ended, failed, cx));
         }));
         let kinds = self.kinds.draw(
             t("job-kinds"),
@@ -416,7 +433,7 @@ impl Render for List {
             let none = div().id("jobs-none").debug_selector(|| "jobs-none".into()).role(Role::Status);
             none.text_color(theme.colors.text_muted).child(t("job-none-chosen"))
         });
-        let trouble = jobs.not_removed.as_ref().map(|why| {
+        let trouble = self.trouble.as_ref().map(|why| {
             let words = t("job-not-removed").replace("{why}", why);
             let selector = words.clone();
             let words = div()
@@ -442,7 +459,7 @@ impl Render for List {
             .children(trouble);
         let page = page.child(scrolled("jobs-list", &self.scroll, content).flex_1());
         if window.is_window_active() {
-            self.seen = ended;
+            self.seen.extend(ended);
         }
         page
     }
@@ -475,7 +492,7 @@ impl One {
         follow(jobs, cx);
         cx.on_release(|one, cx| {
             if one.seen {
-                saw(&one.jobs, &[one.key], cx);
+                saw(&one.jobs, [one.key], cx);
             }
         })
         .detach();
@@ -547,7 +564,7 @@ impl Render for Status {
         } else {
             let view = cx.entity_id();
             self.jobs.update(cx, |jobs, _| jobs.shown.remove(&view));
-            saw(&self.jobs, &std::mem::take(&mut self.seen), cx);
+            saw(&self.jobs, std::mem::take(&mut self.seen), cx);
         }
         let theme = *Theme::get(cx);
         let jobs = self.jobs.read(cx);

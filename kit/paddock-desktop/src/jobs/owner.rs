@@ -16,7 +16,8 @@ pub struct About {
     ///
     /// The owner keeps the [`Opening`] from when the job began. A name leads to another window later.
     pub window: Option<Opening>,
-    /// The last end of the program cut it off. Its state is the one that it had then.
+    /// The last end of the program cut it off. Its state is the one that it had then. At the first start after it the owner says `unseen` too,
+    /// until it hears by [`Owner::saw`] that the person saw it.
     pub cut_off: bool,
     /// It ended, and the person has not seen that yet.
     pub unseen: bool,
@@ -31,7 +32,8 @@ pub struct Place {
     pub of: usize,
 }
 
-/// Who runs the jobs: this program, or another one that it talks to.
+/// Who runs the jobs: this program, or another one that it talks to. Most of this is asked while the [`super::Jobs`] are at work, so nothing here
+/// may read or change them. What a button of a [`Kind`] does may.
 pub trait Owner: 'static {
     /// Every job that it knows. The error says why it didn't answer.
     fn jobs(&self, cx: &mut App) -> Task<Result<Vec<JobSnapshot>, SharedString>>;
@@ -112,7 +114,8 @@ impl Act {
 
 type Of<T> = Option<Box<dyn Fn(&JobSnapshot) -> Option<T>>>;
 
-/// What the program says about one kind of its jobs.
+/// What the program says about one kind of its jobs. The buttons stand only at jobs of the owner's run of now: after it began anew, the number
+/// of an earlier one belongs to another job.
 pub struct Kind {
     pub(super) kind: &'static str,
     pub(super) words: SharedString,

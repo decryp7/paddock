@@ -41,7 +41,7 @@ impl jobs::Owner for Fixed<Vec<JobSnapshot>> {
     fn about(&self, job: &JobSnapshot, _: &App) -> About {
         About {
             cut_off: job.id == JobId(8),
-            unseen: job.id == JobId(6),
+            unseen: [6, 8].contains(&job.id.0),
             ..About::default()
         }
     }

@@ -18,7 +18,7 @@ use crate::windows::{self, Opening};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::text::t;
-use gpui::{App, Context, EntityId, Global, SharedString, Task, WeakEntity, WindowId};
+use gpui::{App, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, WindowId};
 use jiff::Timestamp;
 use known::{Cancel, Key, Known, Lost};
 use paddock_jobs::{CancelReason, JobState};
@@ -101,8 +101,6 @@ pub struct Jobs {
     shown: HashMap<EntityId, (WindowId, Shows)>,
     /// Those of this run that the person took out of the list. The owner may still name them.
     removed: HashSet<JobId>,
-    /// Why the owner didn't forget what the person took out.
-    not_removed: Option<SharedString>,
     asking: Option<Task<()>>,
     ticking: Option<Task<()>>,
     hearing: Option<Task<()>>,
@@ -120,7 +118,6 @@ impl Jobs {
             answer: Listed::Waits,
             shown: HashMap::new(),
             removed: HashSet::new(),
-            not_removed: None,
             asking: None,
             ticking: None,
             hearing: None,
@@ -255,7 +252,7 @@ impl Jobs {
         let about = self.owner.about(&job, cx);
         let mut known = Known::new(job, now);
         known.lost = about.cut_off.then_some(Lost::CutOff);
-        known.unseen = !known.is_active() && (about.unseen || about.cut_off);
+        known.unseen = !known.is_active() && about.unseen;
         known.window = about.window.filter(|window| windows::is_there(*window, cx));
         (known.is_active() || known.window == about.window).then_some(known)
     }
@@ -329,8 +326,8 @@ impl Jobs {
         }
     }
 
-    /// Takes these out of the list, as far as they have ended.
-    fn clear(&mut self, keys: &[Key], cx: &mut Context<Self>) {
+    /// Takes these out of the list, as far as they have ended. When the owner can't forget them, they come back, and `failed` gets the reason.
+    fn clear(&mut self, keys: &[Key], failed: impl FnOnce(SharedString, &mut App) + 'static, cx: &mut Context<Self>) {
         let mut taken = Vec::new();
         for key in keys {
             if self.known.get(key).is_some_and(|known| !known.is_active()) {
@@ -342,7 +339,6 @@ impl Jobs {
         taken.retain(|(key, _)| key.run == run);
         let ids: Vec<JobId> = taken.iter().map(|(key, _)| key.id).collect();
         self.removed.extend(&ids);
-        self.not_removed = None;
         cx.notify();
         if ids.is_empty() {
             return;
@@ -356,7 +352,7 @@ impl Jobs {
                         jobs.removed.remove(&key.id);
                         jobs.known.entry(key).or_insert(known);
                     }
-                    jobs.not_removed = Some(why);
+                    cx.defer(move |cx| failed(why, cx));
                     cx.notify();
                 }));
             }
@@ -364,13 +360,18 @@ impl Jobs {
         .detach();
     }
 
-    /// Does what a button of this job stands for. When it doesn't work, the reason stands with the job.
-    fn act(&mut self, key: Key, does: impl FnOnce(&mut App) -> Answer, cx: &mut Context<Self>) {
-        let Some(known) = self.known.get_mut(&key) else { return };
-        known.trouble = None;
-        cx.notify();
+    /// Does what a button of this job stands for. When it doesn't work, the reason stands with the job. Nobody has the jobs on loan while the
+    /// program does its part: it may show the new job, or open a page that lists them all.
+    fn act(jobs: &Entity<Self>, key: Key, does: impl FnOnce(&mut App) -> Answer, cx: &mut App) {
+        jobs.update(cx, |jobs, cx| {
+            if let Some(known) = jobs.known.get_mut(&key) {
+                known.trouble = None;
+                cx.notify();
+            }
+        });
         let told = does(cx);
-        cx.spawn(async move |jobs, cx| {
+        let jobs = jobs.downgrade();
+        cx.spawn(async move |cx| {
             if let Err(why) = told.await {
                 // The program ends, or somebody dropped the jobs.
                 gpui::if_there(jobs.update(cx, |jobs, cx| {
@@ -385,9 +386,9 @@ impl Jobs {
     }
 
     /// Lets a job that waits begin before its neighbour or after it.
-    fn move_by_one(&mut self, key: Key, sooner: bool, cx: &mut Context<Self>) {
-        let owner = self.owner.clone();
-        self.act(key, |cx| owner.move_by_one(key.id, sooner, cx), cx);
+    fn move_by_one(jobs: &Entity<Self>, key: Key, sooner: bool, cx: &mut App) {
+        let owner = jobs.read(cx).owner.clone();
+        Self::act(jobs, key, |cx| owner.move_by_one(key.id, sooner, cx), cx);
     }
 
     /// Draws the time of the running jobs every second, as long as there are any.

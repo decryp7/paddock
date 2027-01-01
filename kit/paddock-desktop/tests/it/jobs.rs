@@ -938,14 +938,25 @@ fn a_job_of_a_window_that_has_gone_is_the_programs_while_it_is_at_work(cx: &mut 
 #[gpui::test]
 fn what_an_earlier_run_did_is_seen_and_cleared_without_the_owner(cx: &mut TestAppContext) {
     let agent = Agent::default();
-    let mut seen = with_agent(cx, &agent, vec![]).with_list();
+    let act = Act::simple(|_, _| {});
+    let result = act.clone();
+    let copy = Kind::new("copy", "Copy")
+        .result(move |_| Some(result.clone()))
+        .source(move |_| Some(("event 42".into(), act.clone())));
+    let mut seen = with_agent(cx, &agent, vec![copy]).with_list();
     let about = About {
         unseen: true,
         ..About::default()
     };
     agent.about.borrow_mut().insert(JobId(1), about);
     agent.lists(Ok(vec![one(1, "Copy recordings", Some(Ok(())))]), &seen);
+    let offers = ["Show result", "Started from: event 42"];
+    assert!(offers.iter().all(|words| seen.page.shows(words)));
     seen.jobs(Jobs::begin_anew);
+    assert!(
+        !offers.iter().any(|words| seen.page.shows(words)),
+        "its number belongs to another job soon"
+    );
     agent.lists(Ok(vec![one(1, "Copy reports", None)]), &seen);
     seen.change(|main, _| main.list = None);
     assert_eq!(*agent.saw.borrow(), []);
@@ -985,9 +996,12 @@ fn a_job_that_the_last_end_cut_off_says_so_and_begins_again(cx: &mut TestAppCont
     let agent = Agent::default();
     let about = About {
         cut_off: true,
+        unseen: true,
         ..About::default()
     };
-    agent.about.borrow_mut().insert(JobId(1), about);
+    // The second was there at the last start already, and the person saw it then.
+    let seen_before = About { unseen: false, ..about };
+    agent.about.borrow_mut().extend([(JobId(1), about), (JobId(2), seen_before)]);
     let began = Rc::<RefCell<Vec<Option<Opening>>>>::default();
     let begins = began.clone();
     let again = Act::new(move |window, _| {
@@ -996,13 +1010,67 @@ fn a_job_that_the_last_end_cut_off_says_so_and_begins_again(cx: &mut TestAppCont
     });
     let copy = Kind::new("copy", "Copy").again(move |_| Some(again.clone()));
     let seen = with_agent(cx, &agent, vec![copy]).with_list();
-    agent.lists(Ok(vec![one(1, "Copy recordings", None)]), &seen);
+    agent.lists(Ok(vec![one(1, "Copy recordings", None), one(2, "Copy reports", None)]), &seen);
     let page = &seen.page;
+    assert!(!page.shows("job-new-2") && page.shows("job-again-2"));
     assert!(page.shows("Interrupted") && page.shows("job-new-1") && !page.shows("job-cancel-1"));
     assert!(!page.shows("Copy recordings: it is not known how it ended"), "it is no news");
     page.click("job-again-1");
     assert_eq!(*began.borrow(), [Some(seen.opening("main"))]);
     assert!(page.shows("The folder is gone."));
+}
+
+/// A program does this with its buttons: it shows the new job, and goes to a page that lists all.
+#[gpui::test]
+fn a_button_of_a_job_may_show_another_job_and_the_list(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let main = Rc::<RefCell<WeakEntity<Main>>>::new(RefCell::new(WeakEntity::new_invalid()));
+    let to = main.clone();
+    let act = Act::simple(move |_, cx| {
+        let main = to.borrow().upgrade().unwrap();
+        main.update(cx, |main, cx| {
+            main.jobs.update(cx, |jobs, cx| jobs.hear([one(4, "Copy films", None)], cx));
+            main.one = Some(cx.new(|cx| One::new(&main.jobs, JobId(4), cx)));
+            main.list = Some(cx.new(|cx| List::new(&main.jobs, cx)));
+            cx.notify();
+        });
+    });
+    let [again, result, source] = [0, 1, 2].map(|_| act.clone());
+    let copy = Kind::new("copy", "Copy")
+        .again(move |_| Some(again.clone()))
+        .result(move |_| Some(result.clone()))
+        .source(move |_| Some(("event 42".into(), source.clone())));
+    let mut seen = with_agent(cx, &agent, vec![copy]).with_list();
+    *main.borrow_mut() = seen.main.clone();
+    let all = vec![one(1, "Copy recordings", Some(failed())), one(2, "Copy reports", Some(Ok(())))];
+    agent.lists(Ok(all), &seen);
+    let page = seen.page.clone();
+    for button in ["job-again-1", "job-result-2", "job-source-1"] {
+        seen.change(|main, _| main.one = None);
+        page.click(button);
+        let shows_one = seen.cx.read(|cx| seen.main.upgrade().unwrap().read(cx).one.is_some());
+        assert!(shows_one && page.shows("job-row-4"), "{button}");
+    }
+}
+
+#[gpui::test]
+fn the_reason_of_a_button_goes_when_the_job_goes_on(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let source = Act::new(|_, _| Task::ready(Err("The event is gone.".into())));
+    let copy = Kind::new("copy", "Copy").source(move |_| Some(("event 42".into(), source.clone())));
+    let mut seen = with_agent(cx, &agent, vec![copy]).with_list();
+    agent.lists(Ok(vec![one(1, "Copy recordings", None)]), &seen);
+    let page = seen.page.clone();
+    page.click("job-source-1");
+    assert!(page.shows("The event is gone."));
+    let news = |seq, end| JobSnapshot {
+        seq,
+        ..one(1, "Copy recordings", end)
+    };
+    seen.jobs(|jobs, cx| jobs.hear([news(8, None)], cx));
+    assert!(page.shows("The event is gone."), "it is where it was");
+    seen.jobs(|jobs, cx| jobs.hear([news(9, Some(Ok(())))], cx));
+    assert!(page.shows("job-row-1") && !page.shows("The event is gone."));
 }
 
 #[gpui::test]
@@ -1043,7 +1111,7 @@ fn what_the_person_cleared_stays_away_unless_the_owner_could_not_forget_it(cx: &
         ]
     };
     agent.lists(Ok(all()), &seen);
-    let page = seen.page.clone();
+    let (page, second) = (seen.page.clone(), seen.second());
     page.click("jobs-clear");
     assert_eq!(rows(&page), [1], "what is at work stays");
     agent.forgot.borrow_mut().sort();
@@ -1056,7 +1124,10 @@ fn what_the_person_cleared_stays_away_unless_the_owner_could_not_forget_it(cx: &
     tell.send(Err("The agent went away.".into())).unwrap();
     seen.cx.run_until_parked();
     assert_eq!(rows(&page), [1, 2, 3]);
-    assert!(page.shows("The jobs could not be cleared: The agent went away."));
+    let why = "The jobs could not be cleared: The agent went away.";
+    assert!(page.shows(why) && !second.shows(why) && second.shows("job-row-3"));
+    seen.change(|main, _| main.list = None);
+    assert!(!seen.with_list().page.shows(why), "the person has read it");
 }
 
 #[gpui::test]
@@ -1102,6 +1173,9 @@ fn an_end_that_nobody_saw_is_marked_until_the_person_leaves_the_list(cx: &mut Te
     seen.jobs(|jobs, cx| jobs.hear([one(2, "Copy reports", Some(Ok(())))], cx));
     assert!(page.shows("job-new-1") && !page.shows("job-new-2"));
     assert_eq!(*agent.saw.borrow(), []);
+    // They still saw it when a choice hides it at the end.
+    page.click("jobs-failed");
+    assert!(!page.shows("job-row-1"));
     seen.change(|main, _| main.list = None);
     assert_eq!(*agent.saw.borrow(), [JobId(1)]);
     assert!(!seen.with_list().page.shows("job-new-1"));
