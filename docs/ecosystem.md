@@ -1,7 +1,7 @@
 # The Paddock ecosystem
 
 <picture>
-  <img src="images/paddock-ecosystem.svg?v=735d3961" alt="Paddock: eight apps. Pacenotes, Debrief and Sighter above Pitwall, the local AI hub; Recce, Dyno and Spotter below it; Pitcrew under Dyno. Dash-dot lines marked MCP show what is planned for Pitwall 1.1: it calls the MCP servers of Pacenotes, Debrief, Sighter, Dyno and Recce, the family's retrieval engine. All are built on the shared Paddock foundation: the app shell every app uses and the workbench for the IDE-style apps." width="100%">
+  <img src="images/paddock-ecosystem.svg?v=30e6c405" alt="Paddock: eight apps. Pacenotes, Debrief and Sighter above Pitwall, the local AI hub; Recce, Dyno and Spotter below it; Pitcrew under Dyno. Dash-dot lines marked MCP show what is planned for Pitwall 1.1: it calls the MCP servers of Pacenotes, Debrief, Sighter, Dyno and Recce, the family's retrieval engine. All are built on the shared Paddock foundation: the app shell every app uses and the workbench for the IDE-style apps." width="100%">
 </picture>
 
 Eight desktop apps for people who keep systems running, built on one shared foundation. Each is useful alone and better with
@@ -15,7 +15,7 @@ Spotter, Dyno and Recce (planned) are the shell with pages. The **Workbench** si
 Sighter: docked panes with the layout planner, the activity bar, the Explorer, the command palette and the AI pane.
 
 PNG copies of the images for places that cannot render SVG:
-hero [light](images/paddock-ecosystem-light.png?v=203d5a74) and [dark](images/paddock-ecosystem-dark.png?v=276284bd), integrations
+hero [light](images/paddock-ecosystem-light.png?v=c9eb49d4) and [dark](images/paddock-ecosystem-dark.png?v=c16cc3aa), integrations
 [light](images/paddock-integrations-light.png?v=b166f32d) and [dark](images/paddock-integrations-dark.png?v=cb959d02), hand-offs
 [light](images/paddock-handoffs-light.png?v=e754dcb5) and [dark](images/paddock-handoffs-dark.png?v=ce5abde7).
 
@@ -37,7 +37,7 @@ the profile README when `PADDOCK_PROFILE` points at its checkout. It can run twi
 | Pitcrew | **v1.0.1 released** |
 | Debrief | **v1.1.1 released, 1.2.0 in progress** |
 | Pitwall | **v1.0.3 released** |
-| Dyno | **v1.2.0 released** |
+| Dyno | **v1.2.1 released** |
 | Spotter | In development, no release yet |
 | Sighter | Planned |
 | Pacenotes (understands code in any language) | Planned |
@@ -86,7 +86,7 @@ Status: **v1.0.3 released**. Repo: <https://dev.decryptology.net/decryp7/paddock
 - Planned: validated declarative packs, no code.
 - An opt-in MCP server in the app (Settings > AI access; Dyno must be open), since 1.1.0: eight reading tools, two power readings and two opt-in actions (wake a saved computer, keep awake for up to 12 hours). Pitwall 1.1 is planned to call it.
 
-Status: **v1.2.0 released**, with a new window drawn with GPUI. Repo: <https://dev.decryptology.net/decryp7/paddock/src/branch/main/apps/dyno>
+Status: **v1.2.1 released**, with a new window drawn with GPUI. Repo: <https://dev.decryptology.net/decryp7/paddock/src/branch/main/apps/dyno>
 
 ### Spotter
 **Purpose.** Watches for new releases anywhere and tells you the moment one appears.
