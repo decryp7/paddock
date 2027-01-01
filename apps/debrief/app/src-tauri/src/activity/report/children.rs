@@ -2,6 +2,7 @@
 //! and in total) and the `processes.json` summary (live state for the children this session runs, else
 //! what their logs say).
 
+use super::unread::{files_in, Unread};
 use crate::snapshots::tail_of;
 use debrief_ipc::child_log::{self, ProcessSummary};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,8 @@ pub struct ChildFile {
 pub struct Children {
     pub logs: Vec<ChildFile>,
     pub processes: Vec<ProcessSummary>,
+    /// The logs that can't be read.
+    pub unread: Vec<Unread>,
 }
 
 /// `<name>.log` → (name, 0); `<name>.<n>.log` → (name, n): which session a file is (0 = this one).
@@ -35,23 +38,33 @@ fn session_of(file: &str) -> Option<(String, u32)> {
     }
 }
 
+/// A log of a child process, by its file name.
+struct LogFile {
+    path: PathBuf,
+    file: String,
+    name: String,
+    session: u32,
+}
+
 /// The child log files in `dir`: this session's first (by name), then older sessions'.
-fn files(dir: &Path) -> Vec<(PathBuf, String, String, u32)> {
-    let mut out: Vec<(PathBuf, String, String, u32)> = std::fs::read_dir(dir)
-        .map(|r| {
-            r.flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .filter_map(|e| {
-                    let file = e.file_name().to_str()?.to_string();
-                    let (name, session) = session_of(&file)?;
-                    (child_log::log_name(&name) == name).then_some((e.path(), file, name, session))
-                })
-                .collect()
+fn files(dir: &Path) -> (Vec<LogFile>, Vec<Unread>) {
+    let ours = |file: &str| session_of(file).filter(|(name, _)| child_log::log_name(name) == *name);
+    let (found, unread) = files_in(dir, "the folder of the child logs", |file| ours(file).is_some());
+    let mut out: Vec<LogFile> = found
+        .into_iter()
+        .filter_map(|f| {
+            let (name, session) = ours(&f.name)?;
+            Some(LogFile {
+                path: f.path,
+                file: f.name,
+                name,
+                session,
+            })
         })
-        .unwrap_or_default();
-    out.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.2.cmp(&b.2)));
+        .collect();
+    out.sort_by(|a, b| a.session.cmp(&b.session).then_with(|| a.name.cmp(&b.name)));
     out.truncate(MAX_CHILD_FILES);
-    out
+    (out, unread)
 }
 
 /// Collects the logs in `dir` (none without one) and the processes: `live` (this session's children as
@@ -60,13 +73,18 @@ pub fn collect(dir: Option<&Path>, live: &[ProcessSummary]) -> Children {
     let mut logs = Vec::new();
     let mut processes: Vec<ProcessSummary> = Vec::new();
     let mut left = CHILD_LOGS_TOTAL;
-    for (path, file, name, session) in dir.map(files).unwrap_or_default() {
-        let data = if left == 0 {
-            None
-        } else {
-            tail_of(&path, CHILD_LOG_TAIL.min(left))
+    let (found, mut unread) = dir.map(files).unwrap_or_default();
+    for LogFile { path, file, name, session } in found {
+        if left == 0 {
+            break;
+        }
+        let data = match tail_of(&path, CHILD_LOG_TAIL.min(left)) {
+            Ok(data) => data,
+            Err(e) => {
+                unread.push(Unread::new(file, &e));
+                continue;
+            }
         };
-        let Some(data) = data else { continue };
         left = left.saturating_sub(data.len() as u64);
         let summary = if session == 0 {
             let p = live
@@ -74,9 +92,12 @@ pub fn collect(dir: Option<&Path>, live: &[ProcessSummary]) -> Children {
                 .find(|p| p.name == name)
                 .cloned()
                 // The whole session's file (bounded by the child log's cap), not just the tail: the start lines.
-                .or_else(|| {
-                    let all = tail_of(&path, 2 * child_log::MAX_FILE_BYTES).unwrap_or_default();
-                    child_log::summarize(&name, &String::from_utf8_lossy(&all))
+                .or_else(|| match tail_of(&path, 2 * child_log::MAX_FILE_BYTES) {
+                    Ok(all) => child_log::summarize(&name, &String::from_utf8_lossy(&all)),
+                    Err(e) => {
+                        unread.push(Unread::new(file.clone(), &e));
+                        None
+                    }
                 });
             let text = p
                 .as_ref()
@@ -96,7 +117,7 @@ pub fn collect(dir: Option<&Path>, live: &[ProcessSummary]) -> Children {
         }
     }
     processes.sort_by(|a, b| a.name.cmp(&b.name));
-    Children { logs, processes }
+    Children { logs, processes, unread }
 }
 
 /// "3 child processes, 2 restarts, 1 quarantined".
