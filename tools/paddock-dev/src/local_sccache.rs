@@ -100,6 +100,11 @@ pub enum Listening {
 /// and 3 s, so a shorter wait would take the clock for the answer (measured on 29 December 2026, docs/benchmarks.md).
 const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
+/// [`CONNECT_LIMIT`] in a program; a test waits for a late answer.
+const fn connect_limit() -> Duration {
+    at_most(CONNECT_LIMIT)
+}
+
 /// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). Which server it is, ours or not, is decided by
 /// what it answers ([`sccache_answer`]).
 pub fn listening(env: &HashMap<String, String>) -> Listening {
@@ -109,7 +114,7 @@ pub fn listening(env: &HashMap<String, String>) -> Listening {
     };
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], number));
     // clock: matter — a wait that runs out is "not known"
-    heard(std::net::TcpStream::connect_timeout(&address, at_most(CONNECT_LIMIT)))
+    heard(std::net::TcpStream::connect_timeout(&address, connect_limit()))
 }
 
 /// What the end of a try to connect says.
@@ -2828,6 +2833,11 @@ mod tests {
     }
 
     use paddock_testkit::net::refused_port as free_port;
+
+    #[test]
+    fn the_tool_waits_5_seconds_for_a_connection_and_a_test_as_long_as_the_hang_guard() {
+        assert_eq!((CONNECT_LIMIT.as_secs(), connect_limit()), (5, paddock_testkit::HANG_GUARD));
+    }
 
     #[test]
     fn listening_sees_a_listener_and_not_a_free_port() {
