@@ -4,8 +4,8 @@ use gpui::component::IconName;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start};
 use paddock_desktop::{dialogs, windows};
@@ -147,7 +147,8 @@ fn kinds() -> Vec<Kind> {
                 name,
                 focus: cx.focus_handle(),
             })
-        }),
+        })
+        .document(),
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
@@ -260,6 +261,15 @@ impl Bench {
     fn show(&self, id: &str) -> &Self {
         self.act(|dock, window, cx| dock.show(id, window, cx));
         self
+    }
+
+    /// A click with the middle button. `Page` has none yet.
+    fn click_middle(&self, name: &str) {
+        let at = self.page.bounds(name).unwrap().center();
+        let mut cx = VisualTestContext::from_window(self.page.window(), &self.cx);
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::default());
+        self.cx.run_until_parked();
     }
 
     /// The question that this window waits for.
@@ -455,15 +465,43 @@ const OTHER: &str = "sample.draft#other";
 type Way = fn(&Bench) -> AnyWindowHandle;
 
 /// Every way in which [`ONE`] and maybe more panels close, whether [`OTHER`] goes too, and whether the main window does.
-fn ways() -> [(&'static str, Way, bool, bool); 6] {
+fn ways() -> [(&'static str, Way, bool, bool); 9] {
     [
         (
             "its menu",
             |b| {
-                b.show(ONE).page.click("menu-sample.draft#one").press("up enter");
+                b.show(ONE).page.click("menu-sample.draft#one").press("up up up enter");
                 b.page.window()
             },
             false,
+            false,
+        ),
+        (
+            "a middle click on its tab",
+            |b| {
+                b.click_middle("tab-sample.draft#one");
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "the keys of the program",
+            |b| {
+                b.show(ONE).act(|dock, window, cx| assert!(dock.close_current(window, cx)));
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "all documents",
+            |b| {
+                b.popped_out(OTHER);
+                b.show(ONE).page.click("menu-sample.draft#one").press("up enter");
+                b.page.window()
+            },
+            true,
             false,
         ),
         (
@@ -590,15 +628,60 @@ fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
     let b = bench(cx);
     b.show("sample.draft#clean").put("sample.draft#clean", Place::Closed);
     assert_eq!(b.place("sample.draft#clean"), Place::Closed);
-    b.show(ONE)
-        .put(ONE, Place::Hidden)
-        .put(ONE, Place::PoppedOut)
-        .put(ONE, Place::Docked);
+    b.show(ONE).put(ONE, Place::PoppedOut).put(ONE, Place::Docked);
     assert!(b.question(b.page.window()).is_none(), "it only moved");
+    // A tool stays at a middle click.
+    b.click_middle("tab-sample.log");
+    assert_eq!(b.place("sample.log"), Place::Docked);
     let out = b.popped_out("sample.files");
     out.click_close();
     assert_eq!(b.place("sample.files"), Place::Closed);
     assert!(!b.cx.windows().contains(&out.window()));
+}
+
+/// Not by its menu, not by the program, and not by a file.
+#[gpui::test]
+fn a_document_never_hides(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).put(ONE, Place::Hidden);
+    assert_eq!(b.place(ONE), Place::Docked);
+    // The first entry, a line, and "Close": a tool has "Hide" in between.
+    b.page.click("menu-sample.draft#one").press("down down enter").press("escape");
+    let question = b.question(b.page.window()).expect("the second entry closes");
+    question.press("escape");
+    b.put("sample.log", Place::Hidden);
+    let saved = b.save().to_string().replace("sample.log", OTHER);
+    let again = open(&b.cx, Some(serde_json::from_str(&saved).unwrap()));
+    assert_eq!(again.place(OTHER), Place::Docked);
+}
+
+#[gpui::test]
+fn the_others_close_and_this_one_stays(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let clean = ["one", "two", "three"].map(|key| format!("sample.draft#clean-{key}"));
+    for id in &clean {
+        b.show(id);
+    }
+    // One of them stands in a window of its own.
+    let out = b.popped_out(&clean[0]);
+    b.page.click(&format!("menu-{}", clean[2])).press("up up enter");
+    let places = || clean.each_ref().map(|id| b.place(id));
+    assert_eq!(places(), [Place::Closed, Place::Closed, Place::Docked]);
+    assert!(!b.cx.windows().contains(&out.window()));
+    assert_eq!(b.place(COUNTER), Place::Docked, "a tool stays");
+    // The program's command closes the one with the keyboard, and then there is none.
+    b.show(&clean[2]).act(|dock, window, cx| assert!(dock.close_current(window, cx)));
+    assert_eq!(places()[2], Place::Closed);
+}
+
+/// A title may be as long as a path.
+#[gpui::test]
+fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let long = format!("sample.draft#clean-{}", "long-name-".repeat(20));
+    b.show(&long);
+    assert!(b.width(&format!("tab-{long}")) <= 200.0);
+    assert!(b.page.bounds(&format!("tab-{COUNTER}")).is_some());
 }
 
 /// The numbers of xorshift: the same ones in every run.
