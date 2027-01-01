@@ -10,7 +10,7 @@ use gpui::{
 };
 use paddock_desktop::frame::Frame;
 use paddock_desktop::sidebar::{Chosen, Sidebar};
-use paddock_desktop::{health, jobs};
+use paddock_desktop::{health, jobs, windows};
 
 /// The main window.
 pub struct Main {
@@ -34,6 +34,7 @@ impl Main {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        windows::main(window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(pages::entries(), cx));
         let chosen = cx.subscribe_in(&sidebar, window, |main, _, Chosen(id), window, cx| {
             // The line of a page that has none of its own was marked, and the page is open already.

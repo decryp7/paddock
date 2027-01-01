@@ -80,7 +80,7 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
     use paddock_health::notify::centre::{NewNotice, NoticeScope};
     let mut notice = NewNotice::new(
         format!("dy.alarm.{}", alarm.key),
-        "dy.alarm",
+        crate::pages::messages::ALARMS,
         notice_severity(alarm.severity),
         alarm.title.clone(),
         NoticeScope::App,
@@ -117,9 +117,15 @@ pub(crate) const STOP_COUNTDOWN: &str = "dy.power.stop-countdown";
 /// A message about the countdown to sleep or shut down. It is critical, so neither quiet hours nor other messages hold it back.
 fn countdown_notice(cause: String, title: &str, text: String) -> paddock_health::notify::centre::NewNotice {
     use paddock_health::notify::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
-    NewNotice::new(cause, "dy.power", NoticeSeverity::Critical, title, NoticeScope::App)
-        .body(text)
-        .primary(NoticeAction::new(STOP_COUNTDOWN))
+    NewNotice::new(
+        cause,
+        crate::pages::messages::POWER,
+        NoticeSeverity::Critical,
+        title,
+        NoticeScope::App,
+    )
+    .body(text)
+    .primary(NoticeAction::new(STOP_COUNTDOWN))
 }
 
 /// So long after it, a planned action that was not carried out is still told.
@@ -143,7 +149,14 @@ fn not_carried_out(
         .map(|(title, run)| {
             let cause = format!("dy.power.not-done.{}", run.at.millis());
             let title = format!("{title} was not carried out");
-            NewNotice::new(cause, "dy.power", NoticeSeverity::Warning, title, NoticeScope::App).body(run.words)
+            NewNotice::new(
+                cause,
+                crate::pages::messages::POWER,
+                NoticeSeverity::Warning,
+                title,
+                NoticeScope::App,
+            )
+            .body(run.words)
         })
         .collect()
 }
@@ -168,7 +181,14 @@ const MENU_CAUSE: &str = "dy.tray-menu.failed";
 /// The person chose this in the tray menu, and nothing happened.
 fn menu_failed(title: &str, why: &str) -> paddock_health::notify::centre::NewNotice {
     use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
-    NewNotice::new(MENU_CAUSE, "dy.tray-menu", NoticeSeverity::Error, title, NoticeScope::App).body(why.to_string())
+    NewNotice::new(
+        MENU_CAUSE,
+        crate::pages::messages::ICON_MENU,
+        NoticeSeverity::Error,
+        title,
+        NoticeScope::App,
+    )
+    .body(why.to_string())
 }
 
 const NOT_CONNECTED: &str = "Dyno is not connected to its agent. Try again in a moment.";

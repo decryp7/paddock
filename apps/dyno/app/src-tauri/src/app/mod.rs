@@ -26,7 +26,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
-use paddock_desktop::windows::{self, Follows, LastWork, Showing, Worked};
+use paddock_desktop::windows::{self, Follows, LastWork, OnClose, Showing, Worked};
 use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
@@ -171,6 +171,8 @@ pub fn start(
     hub.attach_health(watched.clone());
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
     start_notices(&faults, toaster, cx);
+    // Dyno goes on measuring with its icon. Nobody is asked, so there is no answer to keep.
+    windows::on_last_close(|_| OnClose::Tray, |_, _| (), cx);
     let (bridge, called) = Bridge::new();
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
@@ -316,6 +318,7 @@ fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSec
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
     notices::start(messages(faults, cx), toaster, cx);
+    notices::lead_to_list("Show in past messages", |_, cx| show_messages(cx), cx);
     // The countdown of an earlier run has ended, and so has its stop.
     for over in crate::shell::COUNTDOWNS {
         notices::resolve_kind(over, None, cx);
@@ -509,7 +512,13 @@ const STAYED: &str = "dy.quit.stayed";
 /// Says that the program stays after all.
 fn has_stayed(worked: &Worked, left: Option<Left>, cx: &mut App) {
     let (title, text) = stays(worked, left);
-    let notice = NewNotice::new(STAYED, "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+    let notice = NewNotice::new(
+        STAYED,
+        crate::pages::messages::DYNO,
+        NoticeSeverity::Warning,
+        title,
+        NoticeScope::App,
+    );
     notices::post(notice.body(text), cx);
 }
 
@@ -523,7 +532,13 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
         return;
     }
     let text = "Dyno closes when its agent has ended. That can take a minute. It measures again when you open it or, if it starts at login, when you log in.";
-    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Info, "Dyno stops measuring...", NoticeScope::App);
+    let notice = NewNotice::new(
+        STOPS,
+        crate::pages::messages::DYNO,
+        NoticeSeverity::Info,
+        "Dyno stops measuring...",
+        NoticeScope::App,
+    );
     notices::post(notice.body(text).until_over(), cx);
     let mut steps = cx.global::<Dyno>().started.stop_steps();
     let (tell, told) = futures::channel::oneshot::channel();
@@ -552,7 +567,7 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
                 Ok(_) => windows::quit(cx),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
-                    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Error, title, NoticeScope::App);
+                    let notice = NewNotice::new(STOPS, crate::pages::messages::DYNO, NoticeSeverity::Error, title, NoticeScope::App);
                     notices::post(notice.body(text), cx);
                 }
             }

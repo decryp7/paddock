@@ -565,6 +565,21 @@ fn without_an_icon_the_last_window_ends_dyno(cx: &mut TestAppContext) {
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+/// The settings lead nowhere without the main window, so they don't keep Dyno.
+#[gpui::test]
+fn without_an_icon_the_settings_alone_dont_keep_dyno(cx: &mut TestAppContext) {
+    let stage = Stage::without_icons(cx);
+    drop(stage.cx.update(settings::show));
+    stage.cx.run_until_parked();
+    stage.window("settings").vanish();
+    stage.rests();
+    assert!(stage.agent.runs(), "the main window is still there");
+    drop(stage.cx.update(settings::show));
+    stage.cx.run_until_parked();
+    stage.main().vanish();
+    stage.until("the agent has ended", || !stage.agent.runs());
+}
+
 const SUPERVISED: crate::link::ServiceState = crate::link::ServiceState {
     installed: true,
     supervises: true,
@@ -1308,6 +1323,31 @@ fn a_message_that_went_can_be_read_again(cx: &mut TestAppContext) {
     stage.cx.update(|cx| list(cx));
     stage.cx.run_until_parked();
     assert!(stage.main().shows("page-messages"));
+}
+
+/// The list says what each message is about, and a message in the corner leads to its place there.
+#[gpui::test]
+fn past_messages_stand_in_groups_and_the_corner_leads_there(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| {
+        windows::to_front("main", cx);
+        for (n, (source, _)) in pages::messages::SOURCES.into_iter().enumerate() {
+            let cause = format!("cause-{n}");
+            notices::post(
+                NewNotice::new(cause, source, NoticeSeverity::Info, format!("About {source}"), NoticeScope::App),
+                cx,
+            );
+        }
+    });
+    stage.cx.run_until_parked();
+    let lead = (1..50).map(|n| format!("notice-lead-{n}")).find(|name| main.shows(name));
+    main.click(&lead.expect("the way to the list"));
+    stage.cx.run_until_parked();
+    assert!(main.shows("page-messages"));
+    for (_, words) in pages::messages::SOURCES {
+        assert!(main.shows(&format!("{words} (1)")), "{words}");
+    }
 }
 
 /// Whoever is in safe mode finds the way out where the way in was.
