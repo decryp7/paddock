@@ -355,7 +355,10 @@ fn the_redaction_summary_over_the_worker_answers_like_the_store() {
 
 /// The same live tail and clock-skew session on any store, answers as JSON with file names for paths.
 fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) -> Vec<(String, Value)> {
-    let name = |v: Value| -> Value { serde_json::from_str(&v.to_string().replace(&logs.to_string_lossy().into_owned(), "")).unwrap() };
+    // The folder as the JSON text spells it: a Windows path's `\` is doubled there.
+    let folder = Value::from(logs.to_string_lossy()).to_string();
+    let folder = folder.trim_matches('"');
+    let name = |v: Value| -> Value { serde_json::from_str(&v.to_string().replace(folder, "")).unwrap() };
     let clef = |host: &str, n: i64, skew: i64| {
         format!("{{\"@t\":\"{}\",\"@m\":\"{host} {n}\",\"CorrelationId\":\"c{n}\"}}\n", {
             let ms = 1_791_972_000_000 + n * 7_000 + skew;
