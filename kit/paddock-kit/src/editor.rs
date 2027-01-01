@@ -282,10 +282,10 @@ impl Code {
         }
     }
 
-    /// For every way in that has no guard of its own: dictation, an input method, a suggestion. Undo ends here, because it would bring the
+    /// For every way in that has no guard of its own: dictation, an input method when its word is finished, a suggestion. Undo ends here, because it would bring the
     /// line break back.
     fn stays_one_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form == Form::Lines || self.editor.read(cx).is_composing() {
+        if self.form == Form::Lines {
             return;
         }
         let text = self.text(cx);
@@ -426,7 +426,6 @@ impl Code {
                 // The smallest one has no room above its text, and 4 pixels beside it.
                 editor
                     .xsmall()
-                    .h(t.text.body.line)
                     .gutter_style(numbers.with_gap(px(0.0)))
                     .on_paste(move |item, window, cx| Self::pastes(&state, item, window, cx))
             }

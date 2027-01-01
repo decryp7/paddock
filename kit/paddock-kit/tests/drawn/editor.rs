@@ -56,5 +56,11 @@ pub fn a_mark_and_a_part_are_drawn_in_each_look() -> Result<(), NotMeasured> {
         let seen = colors(&Theme::of(look)).map(|c| count(&picture, c));
         assert!(seen.iter().all(|n| *n > 20), "{:?}: {seen:?}", look.scheme);
     }
+    // The person types on, and nobody has read the new text yet. The colour of a part stays.
+    studio.click(window, 395.0, 10.0);
+    studio.press(window, "end x");
+    let typed = studio.picture(window)?;
+    let [danger, warning, name] = colors(&Theme::of(light)).map(|c| count(&typed, c));
+    assert!(danger == 0 && warning == 0 && name > 20, "{danger}, {warning}, {name}");
     Ok(())
 }
