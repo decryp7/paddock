@@ -6,10 +6,10 @@ use gpui::component::input::EditorState;
 use gpui::editor::{Asked, Came, Changed, Code, Mark, Part, PartKind, Sent, Severity, Suggestion, field};
 use gpui::test_support::{Page, start};
 use gpui::text::t;
-use gpui::theme::{Accent, Look, Scheme, Theme};
+use gpui::theme::{Accent, Look, Scheme, Theme, apply};
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, TestAppContext, Window, div, px,
+    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, IntoElement, ParentElement, Render, Styled, Subscription,
+    TestAppContext, Window, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -170,6 +170,16 @@ impl Stage {
         })
     }
 
+    /// To the beginning or the end of the whole text.
+    fn go(&self, to_end: bool) -> &Page {
+        self.page.press(match (cfg!(target_os = "macos"), to_end) {
+            (true, false) => "cmd-up",
+            (true, true) => "cmd-down",
+            (false, false) => "ctrl-home",
+            (false, true) => "ctrl-end",
+        })
+    }
+
     fn copy(&self, text: &str) {
         self.cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     }
@@ -234,7 +244,9 @@ fn the_one_line_form_is_as_high_as_a_line(cx: &mut TestAppContext) {
         word.top() >= text.top() - px(1.0) && word.bottom() <= text.bottom() + px(1.0),
         "{word:?} in {text:?}"
     );
-    assert!(word.left() < text.left() + px(4.0), "{word:?} in {text:?}");
+    let left = stage.page.bounds("query").unwrap().left();
+    let inside = stage.cx.read(|cx| Theme::get(cx).space.s3);
+    assert_eq!(word.left(), left + inside);
 }
 
 #[gpui::test]
@@ -273,6 +285,20 @@ fn a_dictated_line_break_is_a_space_and_the_cursor_stays(cx: &mut TestAppContext
     assert_eq!(stage.heard(), [changed("level and host = a")]);
     stage.page.type_text("x");
     assert_eq!(stage.text(), "level and xhost = a");
+}
+
+/// An input method shows what it will write before the person takes it. Until then nobody changes it.
+#[gpui::test]
+fn a_word_that_is_still_composed_is_left_alone(cx: &mut TestAppContext) {
+    let stage = Stage::line(cx, "");
+    stage.focus();
+    let write = |act: fn(&mut EditorState, &mut Window, &mut Context<EditorState>)| {
+        stage.code(|code, window, cx| code.inside().clone().update(cx, |state, cx| act(state, window, cx)));
+    };
+    write(|state, window, cx| state.replace_and_mark_text_in_range(None, "ka\nna", None, window, cx));
+    assert_eq!(stage.text(), "ka\nna");
+    write(|state, window, cx| state.replace_text_in_range(None, "か\nな", window, cx));
+    assert_eq!(stage.text(), "か な");
 }
 
 #[gpui::test]
@@ -488,6 +514,26 @@ fn a_mark_says_where_and_what(cx: &mut TestAppContext) {
     assert!(!stage.page.shows("file-wrong"));
 }
 
+/// GPUI Kit reads the words as Markdown. They are plain text there too.
+#[gpui::test]
+fn the_pointer_shows_the_words_of_a_mark(cx: &mut TestAppContext) {
+    let stage = Stage::lines(cx, "level = 1");
+    let mark = Mark {
+        at: 0..9,
+        severity: Severity::Warning,
+        text: "See [this](http://a).".into(),
+    };
+    stage.code(|code, _, cx| code.mark("level = 1", vec![mark], cx));
+    let word = stage.inside(|state| state.range_to_bounds(&(0..5))).unwrap().center();
+    let text = stage.page.bounds("file-text").unwrap().center();
+    stage
+        .page
+        .point_at("file-text", f32::from(word.x - text.x), f32::from(word.y - text.y));
+    stage.cx.run_until_parked();
+    let words = stage.inside(|state| state.diagnostic_popover().map(|mark| mark.message.clone()));
+    assert_eq!(words.as_deref(), Some(r"See \[this\]\(http\:\/\/a\)\."));
+}
+
 #[gpui::test]
 fn what_is_wrong_in_one_line_stands_below_it(cx: &mut TestAppContext) {
     let stage = Stage::line(cx, "level =");
@@ -521,7 +567,7 @@ fn a_read_only_text_is_copied_and_not_changed(cx: &mut TestAppContext) {
 fn a_text_of_many_lines_is_drawn_only_where_it_is_seen(cx: &mut TestAppContext) {
     let stage = Stage::lines(cx, "key = 1\n".repeat(100_000));
     stage.focus();
-    stage.page.press("secondary-end").type_text("end");
+    stage.go(true).type_text("end");
     assert!(stage.text().ends_with("\nend"));
     let seen = stage.inside(|state| state.visible_row_range()).unwrap();
     assert!(seen.contains(&100_000) && seen.len() < 100, "{seen:?}");
@@ -546,7 +592,7 @@ fn an_empty_text_shows_its_example(cx: &mut TestAppContext) {
 fn a_text_from_outside_keeps_the_cursor(cx: &mut TestAppContext) {
     let stage = Stage::lines(cx, "a = 1\nb = 2\n");
     stage.focus();
-    stage.page.press("secondary-home down end");
+    stage.go(false).press("down end");
     assert_eq!(
         stage.code(|code, window, cx| code.set("a = 9\nb = 3\nc = 4\n", window, cx)),
         Came::Shown
@@ -617,7 +663,7 @@ fn the_colours_move_with_the_text_and_belong_to_one_text(cx: &mut TestAppContext
     assert_eq!(painted(&stage), [part(2..3, Name), part(6..7, Value)]);
     // Another look finds the same parts.
     stage.cx.update(|cx| {
-        gpui::theme::apply(
+        apply(
             Look {
                 scheme: Scheme::Light,
                 ..Look::new(Accent::GRAPHITE)

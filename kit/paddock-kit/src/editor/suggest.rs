@@ -3,8 +3,8 @@
 
 use super::{Code, is_of, positions};
 use crate::if_there;
-use gpui::{App, AsyncApp, Context, SharedString, Task, WeakEntity, Window};
-use gpui_kit::component::input::{CompletionProvider, EditorState, Rope};
+use gpui::{App, AsyncApp, SharedString, Task, WeakEntity, Window};
+use gpui_kit::component::input::{CompletionProvider, Rope};
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, CompletionTriggerKind, TextEdit};
 use std::ops::Range;
 use std::rc::Rc;
@@ -78,7 +78,7 @@ impl CompletionProvider for Provider {
         })
     }
 
-    fn is_completion_trigger(&self, _: usize, typed: &str, _: &mut Context<EditorState>) -> bool {
+    fn is_completion_trigger(&self, _: usize, typed: &str, _: &mut App) -> bool {
         // Not for what is deleted, and not for a pasted text of many lines.
         !typed.is_empty() && !typed.contains('\n')
     }

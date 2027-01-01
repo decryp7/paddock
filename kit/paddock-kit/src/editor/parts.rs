@@ -1,8 +1,9 @@
 //! Which part of a text is what, in the kit's colours.
 
 use super::is_of;
+use super::marks::{Mark, Severity};
 use crate::theme::Theme;
-use gpui::{App, Entity, HighlightStyle, Hsla};
+use gpui::{App, Entity, HighlightStyle, Hsla, UnderlineStyle, px};
 use gpui_kit::component::input::{EditorState, TextDecoration, TextDecorationCollection};
 use std::ops::Range;
 
@@ -49,24 +50,73 @@ pub struct Part {
     pub kind: Kind,
 }
 
-/// The colours in an editor. GPUI Kit moves them with the text while the person types; each kind is apart, so that another look finds them.
-pub(super) struct Painted([(Kind, TextDecorationCollection); 6]);
+/// What is drawn on a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ink {
+    Part(Kind),
+    /// A wavy line. GPUI Kit draws the one of its own marks only where its own highlighter works, and the kit has none.
+    Mark(Severity),
+}
+
+impl Ink {
+    const ALL: [Ink; 8] = [
+        Ink::Part(Kind::Keyword),
+        Ink::Part(Kind::Name),
+        Ink::Part(Kind::Quoted),
+        Ink::Part(Kind::Value),
+        Ink::Part(Kind::Sign),
+        Ink::Part(Kind::Comment),
+        Ink::Mark(Severity::Warning),
+        // The last one stands over the others.
+        Ink::Mark(Severity::Error),
+    ];
+
+    fn style(self, t: &Theme) -> HighlightStyle {
+        let severity = match self {
+            Ink::Part(kind) => return HighlightStyle::color(kind.color(t)),
+            Ink::Mark(severity) => severity,
+        };
+        let line = UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(severity.color(t)),
+            wavy: true,
+        };
+        HighlightStyle {
+            underline: Some(line),
+            ..HighlightStyle::default()
+        }
+    }
+}
+
+/// What is drawn in an editor. GPUI Kit moves it with the text while the person types. Each ink is apart, so that another look finds it.
+pub(super) struct Painted([(Ink, TextDecorationCollection); 8]);
 
 impl Painted {
     pub(super) fn new(editor: &Entity<EditorState>, cx: &mut App) -> Self {
         editor.update(cx, |state, cx| {
-            Self(Kind::ALL.map(|kind| (kind, state.create_decorations_collection(Vec::new(), cx))))
+            Self(Ink::ALL.map(|ink| (ink, state.create_decorations_collection(Vec::new(), cx))))
         })
     }
 
-    pub(super) fn set(&self, text: &str, parts: &[Part], cx: &mut App) {
+    pub(super) fn parts(&self, text: &str, parts: &[Part], cx: &mut App) {
         let wrong = parts.iter().filter(|part| !is_of(&part.at, text)).count();
         if wrong > 0 {
             log::warn!("{wrong} of {} coloured parts lie outside the text and are left out", parts.len());
         }
-        for (kind, drawn) in &self.0 {
-            let mine = parts.iter().filter(|part| part.kind == *kind && is_of(&part.at, text));
-            draw(*kind, drawn, mine.map(|part| part.at.clone()).collect(), cx);
+        for (ink, drawn) in &self.0 {
+            if let Ink::Part(kind) = *ink {
+                let mine = parts.iter().filter(|part| part.kind == kind && is_of(&part.at, text));
+                draw(*ink, drawn, mine.map(|part| part.at.clone()).collect(), cx);
+            }
+        }
+    }
+
+    pub(super) fn marks(&self, marks: &[Mark], cx: &mut App) {
+        for (ink, drawn) in &self.0 {
+            if let Ink::Mark(severity) = *ink {
+                let mine = marks.iter().filter(|mark| mark.severity == severity);
+                draw(*ink, drawn, mine.map(|mark| mark.at.clone()).collect(), cx);
+            }
         }
     }
 
@@ -78,23 +128,27 @@ impl Painted {
 
     #[cfg(feature = "test-support")]
     pub(super) fn now(&self, cx: &App) -> Vec<Part> {
-        let of = |(kind, drawn): &(Kind, TextDecorationCollection)| {
-            let kind = *kind;
-            drawn.get_ranges(cx).into_iter().map(move |at| Part { at, kind })
+        let of = |(ink, drawn): &(Ink, TextDecorationCollection)| {
+            let at = match ink {
+                Ink::Part(kind) => Some((*kind, drawn.get_ranges(cx))),
+                Ink::Mark(_) => None,
+            };
+            at.into_iter()
+                .flat_map(|(kind, at)| at.into_iter().map(move |at| Part { at, kind }))
         };
         self.0.iter().flat_map(of).collect()
     }
 
-    /// Another look: the same parts in its colours.
+    /// Another look: the same ranges in its colours.
     pub(super) fn look_again(&self, cx: &mut App) {
-        for (kind, drawn) in &self.0 {
+        for (ink, drawn) in &self.0 {
             let at = drawn.get_ranges(cx);
-            draw(*kind, drawn, at, cx);
+            draw(*ink, drawn, at, cx);
         }
     }
 }
 
-fn draw(kind: Kind, drawn: &TextDecorationCollection, at: Vec<Range<usize>>, cx: &mut App) {
-    let style = HighlightStyle::color(kind.color(Theme::get(cx)));
+fn draw(ink: Ink, drawn: &TextDecorationCollection, at: Vec<Range<usize>>, cx: &mut App) {
+    let style = ink.style(Theme::get(cx));
     drawn.set(at.into_iter().map(|at| TextDecoration::new(at, style)).collect(), cx);
 }

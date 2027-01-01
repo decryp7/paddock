@@ -22,7 +22,7 @@ use gpui::{
 use gpui_kit::component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_kit::component::input::{Editor, EditorState, Enter, GutterStyle, InputEvent, Rope, RopeExt};
 use gpui_kit::component::theme::Theme as KitTheme;
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -123,8 +123,7 @@ impl Code {
                     .smart_indent(false)
                     .searchable(false)
                     .soft_wrap(false)
-                    .scroll_beyond_last_line(Some(0))
-                    .submit_on_enter(true),
+                    .scroll_beyond_last_line(Some(0)),
             }
         });
         let painted = parts::Painted::new(&editor, cx);
@@ -229,6 +228,7 @@ impl Code {
         let same = self.text(cx) == text;
         if same {
             self.marks = marks::show(&self.editor, text, marks, cx);
+            self.painted.marks(&self.marks, cx);
             cx.notify();
         }
         same
@@ -239,7 +239,7 @@ impl Code {
     pub fn paint(&mut self, text: &str, parts: &[Part], cx: &mut Context<Self>) -> bool {
         let same = self.text(cx) == text;
         if same {
-            self.painted.set(text, parts, cx);
+            self.painted.parts(text, parts, cx);
         }
         same
     }
@@ -260,6 +260,7 @@ impl Code {
     /// What was said of the earlier text.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.marks.clear();
+        self.painted.marks(&[], cx);
         if !matches!(self.said, Some(Said::NoAnswer(_))) {
             self.said = None;
         }
@@ -276,7 +277,7 @@ impl Code {
                 }
                 cx.emit(Changed);
             }
-            InputEvent::PressEnter { secondary, .. } if self.form == Form::Line || *secondary => cx.emit(Sent),
+            InputEvent::PressEnter { secondary: true, .. } => cx.emit(Sent),
             _ => {}
         }
     }
@@ -317,8 +318,8 @@ impl Code {
                 self.asks(window, cx);
                 true
             }
-            // The editor of several lines makes a new line of it.
-            "enter" if self.form == Form::Line && held.shift && only_shift => {
+            // GPUI Kit's editor makes a new line of it, also of a plain one that it only tells of: the key goes on and types its character.
+            "enter" if self.form == Form::Line => {
                 if !self.list_takes_enter(window, cx) {
                     cx.emit(Sent);
                 }
@@ -422,8 +423,9 @@ impl Code {
             Form::Lines => editor.gutter_style(numbers).h_full(),
             Form::Line => {
                 let state = self.editor.clone();
+                // The smallest one has no room above its text, and 4 pixels beside it.
                 editor
-                    .p_0()
+                    .xsmall()
                     .h(t.text.body.line)
                     .gutter_style(numbers.with_gap(px(0.0)))
                     .on_paste(move |item, window, cx| Self::pastes(&state, item, window, cx))
@@ -474,19 +476,19 @@ impl Render for Code {
         let text = div().debug_selector(move || format!("{id}-text")).w_full().overflow_hidden();
         if self.form == Form::Line {
             // GPUI Kit's editor is never lower than two lines; the second one is cut off.
-            return text.h(t.text.body.line).child(self.control(cx));
+            return text.h(t.text.body.line).ml(-t.space.s1).child(self.control(cx));
         }
         let wrong = self.wrong(cx).map(|(severity, words)| {
-            let (icon, color) = match severity {
-                Severity::Error => (IconName::CircleX, t.colors.danger),
-                Severity::Warning => (IconName::TriangleAlert, t.colors.warning),
+            let icon = match severity {
+                Severity::Error => IconName::CircleX,
+                Severity::Warning => IconName::TriangleAlert,
             };
             let id = self.id.clone();
             div()
                 .debug_selector(move || format!("{id}-wrong"))
                 .flex()
                 .gap(t.space.s1)
-                .text_color(color)
+                .text_color(severity.color(&t))
                 .child(Icon::new(icon).size(px(14.0)).flex_none())
                 .child(div().min_w(px(0.0)).line_clamp(3).child(words))
         });

@@ -1,7 +1,8 @@
-//! Where something is wrong in a text. GPUI Kit draws a wavy line under it and shows its words to the pointer.
+//! Where something is wrong in a text. GPUI Kit shows the words to the pointer.
 
 use super::{is_of, positions};
-use gpui::{App, Entity, SharedString};
+use crate::theme::Theme;
+use gpui::{App, Entity, Hsla, SharedString};
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::input::EditorState;
 use std::ops::Range;
@@ -18,6 +19,15 @@ pub enum Severity {
     Warning,
 }
 
+impl Severity {
+    pub(super) fn color(self, t: &Theme) -> Hsla {
+        match self {
+            Self::Error => t.colors.danger,
+            Self::Warning => t.colors.warning,
+        }
+    }
+}
+
 /// Something that is wrong in a text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
@@ -29,7 +39,7 @@ pub struct Mark {
     pub text: SharedString,
 }
 
-/// Draws the marks in place of the earlier ones, and gives them back in the order of the text.
+/// Takes the marks in place of the earlier ones, and gives back those that count, in the order of the text.
 pub(super) fn show(editor: &Entity<EditorState>, text: &str, mut marks: Vec<Mark>, cx: &mut App) -> Vec<Mark> {
     let all = marks.len();
     marks.retain(|mark| is_of(&mark.at, text));

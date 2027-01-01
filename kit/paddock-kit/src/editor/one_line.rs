@@ -59,4 +59,19 @@ mod tests {
             assert_eq!(place(text, at), flat, "{at}");
         }
     }
+
+    /// Whatever comes: no line break is left, and a cursor between two characters stays between two.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn no_text_gets_past_it() {
+        paddock_testkit::assert_never_panics(&["a\r\nb\u{2028}ä\n".as_bytes()], |bytes| {
+            let text = String::from_utf8_lossy(bytes);
+            let one_line = flat(&text).unwrap_or_else(|| text.to_string());
+            assert!(!one_line.contains(super::BREAKS));
+            assert!(!pasted(&text).unwrap_or_default().contains(super::BREAKS));
+            for (at, _) in text.char_indices() {
+                assert!(one_line.is_char_boundary(place(&text, at)), "{text:?} at {at}");
+            }
+        });
+    }
 }
