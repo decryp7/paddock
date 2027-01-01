@@ -26,6 +26,7 @@ app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platf
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target aarch64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-pc-windows-msvc
+app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci --workspace --run-ignored only -E 'package(=dyno-app) & test(=link::model::the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-shipped.test.mjs
@@ -66,7 +67,10 @@ app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pit
 app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	spotter	macos-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
 app	spotter	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .
+app	spotter	ubuntu-latest	apps/spotter	SPOTTER_TEST_CHROMIUM_ZIP="$zips/chrome.zip" cargo nextest run --locked --profile ci --workspace --run-ignored only -E 'package(=spotter-render) & test(=the_real_pinned_archive_extracts_and_runs)' --no-tests=fail
 app	spotter	ubuntu-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
+app	spotter	ubuntu-latest	apps/spotter	env -u GITHUB_ENV node ../../conformance/ci/install-test-browser.mjs --catalogue crates/spotter-render/src/chromium-manifest.toml --env-prefix SPOTTER --dir "$zips/browser" --zip-out "$zips/chrome.zip"
+app	spotter	ubuntu-latest	apps/spotter	zips=$(mktemp -d
 app	spotter	windows-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	conformance			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
