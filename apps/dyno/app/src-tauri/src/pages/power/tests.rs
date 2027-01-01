@@ -77,7 +77,7 @@ fn each_way_begins_what_it_says_once_it_has_what_it_needs(cx: &mut TestAppContex
     let (stage, main) = power(cx, "tab-awake");
     stage.until("the programs are known", || main.shows("begin-program"));
     let missing = "Write a time first, such as 18:30.";
-    main.click("begin-until");
+    main.click_off("begin-until");
     assert!(main.shows(missing) && holds(&stage).is_none());
     main.click("until").type_text("6:05");
     assert!(!main.shows(missing));
@@ -188,7 +188,7 @@ fn turned_off_in_the_settings_nothing_can_begin(cx: &mut TestAppContext) {
     main.resize(1200.0, 1600.0);
     main.click("power");
     stage.until("the reason", || main.shows("off-in-settings") && main.shows("open-settings"));
-    main.click("begin-length");
+    main.click_off("begin-length");
     stage.cx.run_until_parked();
     assert!(holds(&stage).is_none() && !main.shows("problem"));
 }
@@ -337,7 +337,7 @@ fn half_a_rule_is_never_sent(cx: &mut TestAppContext) {
     main.click("act-when-idle");
     replaces(&main, "idle-warn", "5");
     assert!(main.shows("idle-warn-wrong"));
-    main.click("save-rule");
+    main.click_off("save-rule");
     stage.cx.run_until_parked();
     assert_eq!(settings(&stage).power.idle, before);
     main.click("discard-rule");
@@ -414,7 +414,7 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
     let (stage, main) = power(cx, "tab-rules");
     stage.until("the rules are known", || main.shows("add-timed"));
     let entries = || settings(&stage).power.timed.entries;
-    main.click("add-timed");
+    main.click_off("add-timed");
     stage.cx.run_until_parked();
     assert!(entries().is_empty(), "without a time nothing is added");
     main.click("timed-at").type_text("23:30").click("add-timed");
@@ -645,7 +645,7 @@ fn one_computer_is_never_woken_twice_at_once(cx: &mut TestAppContext) {
     let (page, tab) = alone(&stage, |_, cx| super::devices::Devices::new(cx));
     stage.until("the computer is there", || page.shows("wake-1"));
     stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.waits_for(&device, cx)));
-    page.click("wake-1").click("test-wake-1").click("remove-device-1");
+    page.click_off("wake-1").click_off("test-wake-1").click_off("remove-device-1");
     stage.cx.run_until_parked();
     assert_eq!(devices(&stage), [device], "nothing was sent and nothing removed");
 }
@@ -709,7 +709,7 @@ fn without_a_network_card_the_page_says_why_nothing_can_be_sent(cx: &mut TestApp
         },
     });
     stage.until("it says so", || main.shows("cannot-send"));
-    main.click("wake-1");
+    main.click_off("wake-1");
     stage.cx.run_until_parked();
     assert!(devices(&stage)[0].last_wake.is_none());
 }
@@ -937,11 +937,11 @@ fn an_action_that_the_system_cannot_do_is_off_and_says_why(cx: &mut TestAppConte
     told(&stage).power_changed(PowerView { caps, ..view });
     let why = "Hibernate is not available here: the disk has no room for it";
     stage.until("it says why", || page.shows(why));
-    page.click("add-timed");
+    page.click_off("add-timed");
     stage.until("nothing is on its way", || stage.cx.read(crate::pages::told::at_rest));
     assert!(settings(&stage).power.timed.entries.is_empty(), "it can't be added");
     let chosen = || stage.cx.read(|cx| tab.read(cx).chosen());
-    page.click("timed-action-0").click("idle-action-1").click("timed-action-1");
+    page.click("timed-action-0").click_off("idle-action-1").click_off("timed-action-1");
     assert_eq!(chosen(), [IdleAction::Sleep; 2], "it can't be chosen");
     page.click("idle-action-2").click("timed-action-2");
     assert_eq!(chosen(), [IdleAction::ShutDown; 2]);
@@ -975,7 +975,7 @@ fn main_window(cx: &gpui::App) -> gpui::AnyWindowHandle {
 fn turned_off_a_schedule_is_paused(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-schedule");
     stage.until("it says so", || main.shows("wake-off"));
-    main.click("add-schedule");
+    main.click_off("add-schedule");
     stage.cx.run_until_parked();
     assert!(stage
         .cx
@@ -1010,7 +1010,7 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     // Where nothing can set a wake, trying again changes nothing.
     sent(WakeRouteState::Unavailable { reason: reason() }, failed());
     assert!(main.shows("route") && !main.shows("set-again-1") && !main.shows("open-helper"));
-    main.click("add-schedule");
+    main.click_off("add-schedule");
     stage.cx.run_until_parked();
     assert!(stage
         .cx

@@ -309,7 +309,7 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
     main.click("only-in-windows");
     main.click("from-1").press("secondary-a backspace").type_text("25:00");
     assert!(main.shows("windows-wrong"));
-    main.click("save-windows");
+    main.click_off("save-windows");
     stage.cx.run_until_parked();
     assert!(!saved().maintenance.enabled, "a wrong time is not saved");
 

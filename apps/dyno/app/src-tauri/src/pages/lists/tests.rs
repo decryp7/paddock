@@ -310,7 +310,7 @@ mod in_a_window {
         let page = opened(&stage, "add-list");
         page.type_text("work");
         assert!(page.shows("add-name-wrong"));
-        page.click("add-go");
+        page.click_off("add-go");
         assert_eq!(status(&stage).lists.len(), 1);
         page.click("add-cancel");
         closes(&stage);
@@ -324,7 +324,7 @@ mod in_a_window {
         std::fs::write(&file, "9.9.9.9\n9.9.9.10\n").unwrap();
         let page = opened(&stage, "add-list");
         page.type_text("Work").click("add-kind").click("entry-file");
-        page.click("add-go");
+        page.click_off("add-go");
         assert!(page.shows("No file is chosen.") && status(&stage).lists.is_empty());
         page.click("add-file");
         stage.cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
@@ -350,7 +350,7 @@ mod in_a_window {
         assert!(page.shows("add-terms") && page.shows(&status(&stage).terms_notice));
         page.click("add-address").type_text("http://lists.example/bad.txt");
         assert!(page.shows("add-address-wrong"));
-        page.click("add-go");
+        page.click_off("add-go");
         assert!(status(&stage).lists.is_empty());
         page.press("secondary-a").type_text("https://lists.example/bad.txt");
         page.click("add-often").click("entry-6");
@@ -373,7 +373,7 @@ mod in_a_window {
         stage.until("the page says why it failed, and until when it waits", || {
             main.shows(&says[1]) && main.shows(&waits)
         });
-        main.click("update-list-1");
+        main.click_off("update-list-1");
         stage.cx.run_until_parked();
         assert!(main.shows("Update now"), "it waits for the hour");
         let Ok(Reply::Jobs(jobs)) = stage.link().call(Request::Jobs) else {
@@ -559,13 +559,8 @@ mod in_a_window {
         assert!(!now.own_location && now.first_run_note_seen);
         // One that can't be saved is said.
         refuses_to_save(&stage);
-        // The switches are off until the page has the answer of the change before.
-        stage.until("the reason is there", || {
-            main.shows("lists-says") || {
-                main.click("online-databases");
-                false
-            }
-        });
+        main.click("online-databases");
+        stage.until("the reason is there", || main.shows("lists-says"));
         assert!(!status(&stage).geo.switches.location_databases);
     }
 
@@ -576,7 +571,7 @@ mod in_a_window {
         let file = stage.agent.shared().dirs.intel_lists();
         stage.agent_goes();
         stage.until("the lists are old", || main.shows("lists-above"));
-        main.click("rename-list-1");
+        main.click_off("rename-list-1");
         stage.cx.run_until_parked();
         assert!(dialog(&stage).is_none(), "nobody would save it");
         std::fs::write(&file, "{ nope").unwrap();

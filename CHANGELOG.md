@@ -9,6 +9,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
   a service on D-Bus could stop answering until it was restarted. Nothing else in these files changes.
 
+### Two more known holes in D-Bus crates are repaired for Dyno and the kit (roadmap 937)
+
+- In the lock files of `crates`, the kit, Dyno and its fuzz tests: `zbus` 5.19.3, and for the kit and Dyno also `zbus` 6.12.0 and `zgvariant` 2.1.0. On Linux, a deadlock could stop a D-Bus service from answering
+  (RUSTSEC-2026-0752), and untrusted data could use up memory or stop a program (RUSTSEC-2026-0751).
+
 ### A web address that no browser opens is given to the person (roadmap 937)
 
 - `paddock-files`: `browser::open` opens an http or https address with the system's own opener and gives an error back when that didn't work; `browser::open_settings` opens a page of the

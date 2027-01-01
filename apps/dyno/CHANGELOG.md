@@ -1,8 +1,10 @@
 # Changelog
 
-## [1.2.0] - 2027-01-01
+## [1.2.1] - 2027-01-01
 
 Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
+
+Version 1.2.0 was never published: just before, security holes became known in two parts that Dyno uses on Linux, zbus and zgvariant. This version has the repaired ones.
 
 ### Before you install
 

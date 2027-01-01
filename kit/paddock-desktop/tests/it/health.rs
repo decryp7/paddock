@@ -206,7 +206,7 @@ fn no_answer_is_not_good_health(cx: &mut TestAppContext) {
     let page = seen.page.clone();
     seen.answers(Err("The agent does not answer."));
     assert!(page.shows("health-missing") && page.shows("health-status") && !page.shows("health-waiting"));
-    page.click("health-ask").click("health-ask");
+    page.click("health-ask").click_off("health-ask");
     assert_eq!(seen.agent.asked.borrow().len(), 1, "one question at a time");
     seen.answers(Ok(store(4, ServiceState::Ok)));
     assert!(page.shows("Everything works. As of 28 Dec 2026, 08:00"));

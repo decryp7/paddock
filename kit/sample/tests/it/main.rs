@@ -102,7 +102,7 @@ fn the_sample_asks_and_says_what_came_of_it(cx: &mut TestAppContext) {
     dialog("rename").type_text("letters.md").press("enter");
     assert!(main.shows("Renamed notes.md to letters.md"));
     let sends = dialog("send-file");
-    sends.click("send");
+    sends.click_off("send");
     assert!(!sends.shows("sent-nothing"), "the button is off without a name");
     sends.type_text("studio").press("enter");
     assert!(sends.shows("sent-nothing"));

@@ -677,7 +677,7 @@ mod in_a_window {
         let (stage, main) = stage(cx, vec![to(Some(10), "192.168.1.9", 443)]);
         main.click("row-1");
         assert!(main.shows(PRIVATE));
-        main.click("resolve").click("look-up");
+        main.click_off("resolve").click_off("look-up");
         // Also in the menu, away from the panel, whose button has the same words.
         main.press("escape").click("more-1").click("Ask for the host name");
         stage.cx.run_until_parked();
@@ -873,7 +873,7 @@ mod in_a_window {
         main.click("row-1");
         stage.agent_goes();
         assert!(main.shows("network-above") && main.shows("row-1"));
-        main.click("look-up").click("resolve");
+        main.click_off("look-up").click_off("resolve");
         assert!(!main.shows("network-says"), "nobody is there to ask");
         stage.agent.fake.with(|s| s.sockets.push(to(Some(11), "8.8.8.8", 25)));
         stage.next_agent();

@@ -117,7 +117,7 @@ fn a_page_shows_what_it_knows_and_why_it_knows_no_more(cx: &mut TestAppContext) 
     app.page.click("page-again");
     assert_eq!(app.tries(), 1);
     assert!(app.page.shows("It is being read"), "words say that it is tried again");
-    app.page.click("page-again");
+    app.page.click_off("page-again");
     assert_eq!(app.tries(), 1, "it is asked already");
     app.change(|page| page.read.came("42", at));
     assert_eq!(parts(&app.page), ["value"]);

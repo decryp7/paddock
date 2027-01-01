@@ -714,7 +714,7 @@ mod in_a_window {
         let reads = || log.reads.load(Ordering::SeqCst);
         stage.until("it reads the log", || main.shows("Cancel") && reads() > before);
         // One read at a time, also after the page was left.
-        main.click("read-logs").click("lists").click("issues");
+        main.click_off("read-logs").click("lists").click("issues");
         stage.until("the running read is shown again", || main.shows("Cancel"));
         main.click("Cancel");
         stage.until("it was stopped", || main.shows("Stopped reading the system logs."));
@@ -1056,7 +1056,7 @@ mod in_a_window {
         stage.until("the reason is there", || main.shows("programs-say"));
         assert!(!main.shows("Dyno forgot the programs it knew and starts learning again."));
         // Nobody could forget them.
-        main.click("forget-programs");
+        main.click_off("forget-programs");
         stage.later(Duration::from_millis(100));
         assert!(dialog(&stage).is_none());
     }

@@ -21,7 +21,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 repository = "https://dev.decryptology.net/decryp7/dyno"
-version = "1.2.0"
+version = "1.2.1"
 
 # Versions of the dependencies that two or more members use, so they stay on one version.
 [workspace.dependencies]

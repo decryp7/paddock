@@ -1,4 +1,5 @@
 use futures::FutureExt;
+use futures::channel::oneshot;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{Input, InputState};
 use gpui::test_support::{Page, start};
@@ -8,22 +9,33 @@ use gpui::{
     WindowOptions, div, px,
 };
 
+use std::sync::mpsc::{Sender, channel};
+
 struct Form {
     name: Entity<InputState>,
     saved: usize,
     held: bool,
     twice: bool,
+    /// The button is off, and this hears of each picture of it.
+    off: Option<Sender<()>>,
 }
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(hears) = &self.off {
+            hears.send(()).unwrap();
+        }
         div()
             .size_full()
             .child(Input::new(&self.name))
-            .child(Button::new("save", Kind::Main, "Save it").on_click(cx.listener(|form, _, _, cx| {
-                form.saved += 1;
-                cx.notify();
-            })))
+            .child(
+                Button::new("save", Kind::Main, "Save it")
+                    .off(self.off.is_some())
+                    .on_click(cx.listener(|form, _, _, cx| {
+                        form.saved += 1;
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .debug_selector(|| "handle".into())
@@ -56,6 +68,7 @@ fn form(cx: &TestAppContext) -> (Page, Entity<Form>, TestAppContext) {
                 saved: 0,
                 held: false,
                 twice: false,
+                off: None,
             })
         })
     });
@@ -149,4 +162,47 @@ fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
     assert_eq!(expected.map(named), [1; 4], "{found:#?}");
     let wrong = ["whole", "notice", "covered", "scrolled"];
     assert_eq!(wrong.map(named), [0; 4], "{found:#?}");
+}
+
+/// As with an answer that is still on its way from another thread: it comes after the window has been drawn a few times with the button off.
+#[gpui::test]
+fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (page, view, cx) = form(cx);
+    let (hears, drawn) = channel();
+    let (answers, answer) = oneshot::channel();
+    cx.update(|cx| {
+        view.update(cx, |form, cx| {
+            form.off = Some(hears);
+            cx.notify();
+            cx.spawn(async move |form, cx| {
+                answer.await.unwrap();
+                form.update(cx, |form, cx| {
+                    form.off = None;
+                    cx.notify();
+                })
+                .unwrap();
+            })
+            .detach();
+        });
+    });
+    page.click_off("save");
+    let saved = || cx.read(|cx| view.read(cx).saved);
+    assert_eq!((saved(), page.is_on("save")), (0, false));
+    let already = drawn.try_iter().count();
+    assert!(already > 0);
+    let thread = std::thread::spawn(move || {
+        // One look at the button draws it at most three times.
+        drawn.iter().take(4).count();
+        answers.send(()).unwrap();
+    });
+    page.click("save");
+    assert_eq!((saved(), page.is_on("save")), (1, true));
+    thread.join().unwrap();
+}
+
+#[gpui::test]
+#[should_panic(expected = "\"save\" in the form is not off")]
+fn a_button_that_is_on_is_not_clicked_as_one_that_is_off(cx: &mut TestAppContext) {
+    form(cx).0.click_off("save");
 }

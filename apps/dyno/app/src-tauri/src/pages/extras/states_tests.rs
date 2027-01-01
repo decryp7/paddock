@@ -340,7 +340,7 @@ fn the_report_is_saved_as_json_or_says_why_not(cx: &mut TestAppContext) {
     let saves = |to: std::path::PathBuf| {
         main.click("export").click("JSON (for other tools)");
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
-        main.click("export");
+        main.click_off("export");
         assert!(!main.shows("JSON (for other tools)"), "one is being saved");
         stage.cx.simulate_new_path_selection(|_| Some(to));
     };

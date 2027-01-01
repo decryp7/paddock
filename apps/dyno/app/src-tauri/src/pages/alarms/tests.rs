@@ -1222,7 +1222,7 @@ fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
     main.resize(900.0, 4_000.0);
     main.click("tab-rules");
     stage.until("the rules are known", || main.shows("There can be 50 rules. Delete one first."));
-    main.click("add-rule");
+    main.click_off("add-rule");
     let window = main.window();
     let command = window.update(&mut stage.cx.clone(), |_, window, cx| {
         page.update(cx, |page, cx| page.adds_rule(window, cx))
@@ -1488,6 +1488,8 @@ fn a_note_is_added_when_its_alarm_ends_under_the_hand(cx: &mut TestAppContext) {
     let id = the(&stage, "mid").id;
     main.click(MID).click(&format!("acknowledge-{id}"));
     stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
+    // The line that says it comes above the button, with the answer of the agent.
+    stage.until("the page says so", || main.shows("3 open · 2 not acknowledged"));
     main.click("note").type_text("A cable was loose");
     let at = main.bounds("add-note");
     main.hold("add-note", 0.0, 0.0);

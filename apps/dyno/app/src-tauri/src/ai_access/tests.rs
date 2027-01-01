@@ -203,7 +203,7 @@ fn a_key_is_shown_once(cx: &mut TestAppContext) {
     assert!(!stage.page.shows(&copied));
     assert_eq!(stage.control.get().keys.len(), 1);
     // The next one begins with an empty name, so nothing is made by a second click.
-    stage.click("ai-key-make");
+    stage.page.click_off("ai-key-make");
     assert_eq!(stage.control.get().keys.len(), 1);
     assert!(stage.page.shows("ai-key-revoke-1"));
 }
@@ -222,14 +222,15 @@ fn a_key_that_was_not_saved_is_not_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_key_without_a_name_and_none_beyond_the_most(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.click("ai-key-make");
+    stage.page.click_off("ai-key-make");
     assert!(stage.control.get().keys.is_empty());
     for _ in 0..MAX_KEYS {
         stage.control.issue_key("Claude").unwrap();
     }
     // The page hears of nothing that it didn't do itself, so it is asked to look.
     stage.click("ai-switch");
-    stage.make_key("One more");
+    stage.click("ai-key-client");
+    stage.page.type_text("One more").click_off("ai-key-make");
     assert_eq!(stage.control.get().keys.len(), MAX_KEYS);
 }
 
