@@ -19,6 +19,7 @@ pub mod recovery;
 pub mod redaction;
 #[cfg(test)]
 pub(crate) mod sample;
+pub mod unread;
 
 use super::breadcrumbs::Breadcrumb;
 use super::privacy::is_secret_key;
@@ -34,6 +35,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use unread::{files_in, Unread};
 
 /// Debrief log bytes in a report, over the current and the newest rotated file.
 pub const LOG_WINDOW: u64 = 2 * 1024 * 1024;
@@ -167,47 +169,44 @@ pub fn without_secrets(v: &Value) -> Value {
 }
 
 /// Debrief's own log files, newest first: today's daily file, then older daily files (and earlier versions'
-/// `debrief.log`, `debrief_*.log`) by modification time.
-pub fn log_files(log_dir: &Path) -> Vec<PathBuf> {
+/// `debrief.log`, `debrief_*.log`) by modification time. With it, what of the folder can't be read.
+pub fn log_files(log_dir: &Path) -> (Vec<PathBuf>, Vec<Unread>) {
     let name = crate::diagnostics::LOG_NAME;
     let active = crate::logging::active_log_file(log_dir);
-    let mut rotated: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(log_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    n.starts_with(name) && n.ends_with(".log") && e.path() != active && e.path().is_file()
-                })
-                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-                .collect()
-        })
-        .unwrap_or_default();
-    rotated.sort_by(|(ta, pa), (tb, pb)| tb.cmp(ta).then_with(|| pb.cmp(pa)));
-    let mut out = Vec::new();
-    if active.is_file() {
-        out.push(active);
-    }
-    out.extend(rotated.into_iter().map(|(_, p)| p));
-    out
+    let (mut rotated, unread) = files_in(log_dir, "the log folder", |n| n.starts_with(name) && n.ends_with(".log"));
+    let now = rotated.iter().position(|f| f.path == active).map(|i| rotated.remove(i).path);
+    // A file whose time the system doesn't say comes last.
+    rotated.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.path.cmp(&a.path)));
+    (now.into_iter().chain(rotated.into_iter().map(|f| f.path)).collect(), unread)
 }
 
 /// The newest [`LOG_WINDOW`] bytes of Debrief's logs: the current file's tail, then the newest rotated file
-/// with what is left. Returns (file name, bytes), newest first.
-fn log_window(log_dir: &Path) -> Vec<(String, Vec<u8>)> {
+/// with what is left. Returns (file name, bytes), newest first, and what can't be read.
+fn log_window(log_dir: &Path) -> (Vec<(String, Vec<u8>)>, Vec<Unread>) {
     let mut left = LOG_WINDOW;
     let mut out = Vec::new();
-    for path in log_files(log_dir).into_iter().take(2) {
+    let (files, mut unread) = log_files(log_dir);
+    for path in files.into_iter().take(2) {
         if left == 0 {
             break;
         }
-        if let Some(tail) = tail_of(&path, left) {
-            left = left.saturating_sub(tail.len() as u64);
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push((name, tail));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match tail_of(&path, left) {
+            Ok(tail) => {
+                left = left.saturating_sub(tail.len() as u64);
+                out.push((name, tail));
+            }
+            Err(e) => unread.push(Unread::new(name, &e)),
         }
     }
-    out
+    (out, unread)
+}
+
+/// Every log that belongs in a report and can't be read: Debrief's own and its child processes'.
+pub(crate) fn unread_logs(inputs: &ReportInputs) -> Vec<Unread> {
+    let mut all = inputs.log_dir.as_deref().map(log_window).unwrap_or_default().1;
+    all.extend(children::collect(inputs.children_dir().as_deref(), &[]).unread);
+    all
 }
 
 /// Whether a CLEF line is an activity entry (`SourceContext = Debrief.Activity`).
@@ -418,7 +417,8 @@ fn report_files(inputs: &ReportInputs, description: &str) -> Vec<ReportFile> {
     // Redacted first: the activity file below is cut from the redacted lines.
     let mut logs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut log_counts: Vec<RedactionCounts> = Vec::new();
-    for (name, bytes) in inputs.log_dir.as_deref().map(log_window).unwrap_or_default() {
+    let (own_logs, mut unread) = inputs.log_dir.as_deref().map(log_window).unwrap_or_default();
+    for (name, bytes) in own_logs {
         let (data, counts) = redaction::redact_log(&inputs.redactor, &bytes);
         logs.push((name, data));
         log_counts.push(counts);
@@ -427,7 +427,10 @@ fn report_files(inputs: &ReportInputs, description: &str) -> Vec<ReportFile> {
     files.push(ReportFile {
         name: "logs/activity.log".into(),
         kind: FileKind::Activity,
-        summary: format!("{} activity entries", activity.iter().filter(|b| **b == b'\n').count()),
+        summary: match activity.iter().filter(|b| **b == b'\n').count() {
+            0 if !unread.is_empty() => "Not known: a log of Debrief can't be read".into(),
+            n => format!("{n} activity entries"),
+        },
         data: activity,
         redacted: RedactionCounts::default(),
     });
@@ -436,6 +439,17 @@ fn report_files(inputs: &ReportInputs, description: &str) -> Vec<ReportFile> {
             name: format!("logs/{name}"),
             kind: FileKind::Log,
             summary: format!("Debrief's own log (recent part){}", redaction::removed_note(&counts)),
+            data,
+            redacted: counts,
+        });
+    }
+    unread.extend(kids.unread);
+    if !unread.is_empty() {
+        let (data, counts) = redaction::redacted_json(&inputs.redactor, &unread);
+        files.push(ReportFile {
+            name: "logs/not-readable.json".into(),
+            kind: FileKind::Other,
+            summary: unread::summary(&unread),
             data,
             redacted: counts,
         });
@@ -702,7 +716,8 @@ pub fn activity_project(logs: &[PathBuf]) -> debrief_core::project::ProjectFile 
 
 /// Writes the activity project into `data_dir` and returns its path.
 pub fn write_activity_project(data_dir: &Path, log_dir: &Path) -> anyhow::Result<PathBuf> {
-    let logs = log_files(log_dir);
+    let (logs, unread) = log_files(log_dir);
+    anyhow::ensure!(!logs.is_empty() || unread.is_empty(), "{}", unread::summary(&unread));
     anyhow::ensure!(!logs.is_empty(), "Debrief has not written a log yet ({})", log_dir.display());
     std::fs::create_dir_all(data_dir)?;
     let path = data_dir.join(ACTIVITY_PROJECT);
@@ -1380,18 +1395,89 @@ pub(crate) mod tests {
         let today_name = today.file_name().unwrap().to_string_lossy().into_owned();
         std::fs::write(&today, &big).unwrap();
         std::fs::write(d.join("other.log"), "x").unwrap();
-        let files = log_files(&d);
-        assert_eq!(files.len(), 3);
+        let (files, unread) = log_files(&d);
+        assert_eq!((files.len(), unread.len()), (3, 0));
         assert!(files[0] == today && files[1].ends_with("debrief.2000-01-02.log"), "{files:?}");
-        let w = log_window(&d);
+        let w = log_window(&d).0;
         let total: usize = w.iter().map(|(_, b)| b.len()).sum();
         assert!(total as u64 <= LOG_WINDOW, "{total}");
         assert_eq!(w[0].0, today_name);
         // A small current file leaves room for the newest older one, never the oldest.
         std::fs::write(&today, "now\n").unwrap();
-        let names: Vec<String> = log_window(&d).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = log_window(&d).0.into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, [today_name.as_str(), "debrief.2000-01-02.log"]);
-        assert!(log_files(&d.join("missing")).is_empty());
+        assert_eq!(log_files(&d.join("missing")), (vec![], vec![]), "no log was written yet");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What the report says about logs that can't be read: the entry's text and its file in the zip.
+    fn not_readable(inputs: &ReportInputs) -> (String, String) {
+        let file = report_files(inputs, "")
+            .into_iter()
+            .find(|f| f.name == "logs/not-readable.json")
+            .expect("the report says what can't be read");
+        (file.summary, String::from_utf8(file.data).unwrap())
+    }
+
+    #[test]
+    fn a_log_folder_that_cannot_be_listed_is_named_with_its_reason() {
+        let d = temp("unlisted");
+        let mut inputs = inputs_in(&d);
+        inputs.snapshots = None;
+        // Files where the folders should be: the system refuses to list them, for every user.
+        for (own, children, named) in [(true, false, "the log folder"), (false, true, "the folder of the child logs")] {
+            let logs = d.join(format!("logs-{own}"));
+            if own {
+                std::fs::write(&logs, "x").unwrap();
+            } else {
+                std::fs::create_dir_all(&logs).unwrap();
+            }
+            if children {
+                std::fs::write(children_dir(&logs), "x").unwrap();
+            }
+            inputs.log_dir = Some(logs.clone());
+            let (summary, data) = not_readable(&inputs);
+            assert!(
+                summary.contains(named) && data.contains(named) && data.contains("\"reason\""),
+                "{summary}: {data}"
+            );
+            assert!(unread_logs(&inputs).iter().any(|u| u.file == named && !u.reason.is_empty()));
+            if own {
+                let said = write_activity_project(&d.join("data"), &logs).unwrap_err().to_string();
+                assert!(said.contains(named) && !said.contains("not written"), "{said}");
+                let activity = report_files(&inputs, "")
+                    .into_iter()
+                    .find(|f| f.name == "logs/activity.log")
+                    .unwrap();
+                assert!(activity.summary.starts_with("Not known"), "{}", activity.summary);
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_without_the_right_to_read_is_named_with_its_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("unread");
+        let mut inputs = inputs_in(&d);
+        inputs.snapshots = None;
+        let logs = inputs.log_dir.clone().unwrap();
+        let kids = children_dir(&logs);
+        std::fs::create_dir_all(&kids).unwrap();
+        let (own, kid) = (logs.join("debrief.log"), kids.join("plugin-x.log"));
+        std::fs::write(&kid, "{}\n").unwrap();
+        for p in [&own, &kid] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        if std::fs::File::open(&own).is_ok() {
+            paddock_testkit::not_measured!("this user reads every file", "run the test as a user who is not root");
+        }
+        let (summary, data) = not_readable(&inputs);
+        for name in ["debrief.log", "plugin-x.log"] {
+            assert!(summary.contains(name) && data.contains(name), "{summary}: {data}");
+        }
+        assert!(summary.contains("ermission denied"), "{summary}");
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -100,10 +100,17 @@ impl NotRead {
 
 impl From<&anyhow::Error> for NotRead {
     fn from(e: &anyhow::Error) -> NotRead {
+        let limit = e.chain().find_map(|c| c.downcast_ref::<OverLimit>()).map(|o| o.limit);
+        // One process reads the files of an import, so the memory may be another file's.
+        let again = if limit.is_some() {
+            " First import this file again by itself: another file may have used the memory."
+        } else {
+            ""
+        };
         NotRead {
-            reason: format!("{e:#}"),
+            reason: format!("{e:#}{again}"),
             crashed: Crashed::is_in(e),
-            limit: e.chain().find_map(|c| c.downcast_ref::<OverLimit>()).map(|o| o.limit),
+            limit,
         }
     }
 }

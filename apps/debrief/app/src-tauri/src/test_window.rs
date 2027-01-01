@@ -23,6 +23,7 @@ struct Inner {
     windows: BTreeMap<String, Look>,
     tray: bool,
     given_up: usize,
+    taken_back: usize,
     ended: bool,
 }
 
@@ -47,6 +48,11 @@ impl Screen {
     /// How often the place of the running instance was given up.
     pub fn gave_up_place(&self) -> usize {
         crate::sync::lock(&self.0).given_up
+    }
+
+    /// How often the place of the running instance was taken back.
+    pub fn took_place_back(&self) -> usize {
+        crate::sync::lock(&self.0).taken_back
     }
 
     fn change(&self, window: &str, f: impl FnOnce(&mut Look)) -> Result<(), String> {
@@ -130,6 +136,11 @@ impl Desk for Screen {
 
     fn give_up_place(&self) {
         crate::sync::lock(&self.0).given_up += 1;
+    }
+
+    fn take_place_back(&self) -> Result<(), String> {
+        crate::sync::lock(&self.0).taken_back += 1;
+        Ok(())
     }
 
     fn end(&self) {

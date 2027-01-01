@@ -63,8 +63,9 @@ pub struct SpawnSpec {
     pub label: String,
     /// Prefix of the private address (see [`PrivateEndpoint::create_named`]).
     pub endpoint_prefix: String,
-    /// How long the child may do nothing until its handshake is done ([`UNTIL_CONNECTED`]: it is waited for until it connects or
-    /// exits). One that works is waited for.
+    /// How long the child may use no processor time until its handshake is done ([`UNTIL_CONNECTED`]: it is waited for until it connects or
+    /// exits). One that uses it is waited for; one that only waits,
+    /// for a slow disk for example, counts as doing nothing.
     pub connect_window: Duration,
     /// Run at below-normal priority so the analysis stays responsive.
     pub below_normal_priority: bool,
@@ -86,8 +87,8 @@ pub struct SpawnSpec {
 /// started late again (CI 7096). The test runner's hang detector, not a clock, ends a child that never connects.
 pub const UNTIL_CONNECTED: Duration = Duration::MAX;
 
-/// The product's connect window: how long a starting child may do nothing before the launch gives up (an exit ends the wait at once,
-/// whatever this is). One that uses the processor is waited for. Tests that start a fresh binary use [`UNTIL_CONNECTED`] (ADR 0071); the product keeps this bound so a
+/// The product's connect window: how long a starting child may use no processor time before the launch gives up (an exit ends the wait at once,
+/// whatever this is). One that uses it is waited for; one that only waits for a slow disk doesn't. Tests that start a fresh binary use [`UNTIL_CONNECTED`] (ADR 0071); the product keeps this bound so a
 /// child that is alive and never connects ends the launch instead of holding the supervisor's lock.
 pub const DEFAULT_CONNECT_WINDOW: Duration = Duration::from_secs(15);
 

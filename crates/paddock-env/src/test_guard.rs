@@ -77,6 +77,7 @@ pub fn permit() -> Result<(), &'static str> {
 /// Whether a program with this path and these variables belongs to a test run: started by nextest, or a test program that somebody started
 /// directly. A program that can't be named counts as a test's, so it is stopped rather than let through.
 fn belongs_to_a_test(get: &dyn Fn(&str) -> Option<OsString>, program: io::Result<&Path>) -> bool {
+    // conformance: dropped-error — as said above: it is stopped
     get("NEXTEST").is_some() || program.map_or(true, |exe| profile_dir_of_exe(exe).is_some())
 }
 
@@ -142,6 +143,7 @@ fn may_remove(target: &Path, temp_folders: &[PathBuf], started: &io::Result<Syst
         || temp_entry(target, temp_folders).is_some_and(|entry| {
             entry
                 .symlink_metadata()
+                // conformance: dropped-error — what nobody can look at is not the test's own, and it stays
                 .is_ok_and(|found| own(found.created(), started))
         })
 }

@@ -121,15 +121,21 @@ impl Ctx {
         reply
     }
 
-    /// What a file is, as the importer says; 0 when it can't say. The process is shared: one that was stopped for the memory of
-    /// another file said nothing about this one, so a fresh process is asked once more.
-    fn sniff(&self, ctx: &ImportCtx, req: impl Fn() -> PluginRequest) -> u8 {
-        let ask = || self.call("sniff", req(), importing(ctx));
-        match ask() {
+    /// What a file is, as the plugin says; 0 when it can't say. The process is shared: one that was stopped for the memory of
+    /// another file said nothing about this one, so a fresh process is asked once more. If a limit stops that one too, the import
+    /// that `ctx` belongs to is told.
+    fn sniff(&self, ctx: Option<&ImportCtx>, req: impl Fn() -> PluginRequest) -> u8 {
+        let ask = || self.call("sniff", req(), ctx.and_then(importing));
+        let said = match ask() {
             Err(e) if e.is::<OverLimit>() => ask(),
             said => said,
-        }
-        .unwrap_or(0)
+        };
+        said.unwrap_or_else(|e| {
+            if let (Some(stop), Some((file, progress))) = (e.downcast_ref::<OverLimit>(), ctx.and_then(|c| Some((c.path, c.progress?)))) {
+                progress.not_said(file, stop.clone());
+            }
+            0
+        })
     }
 
     /// The plugin's sandbox status lines, as notes of its health (shown in the plugin's warnings).
@@ -209,7 +215,7 @@ impl Importer for RemoteImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
-        self.ctx.sniff(ctx, || PluginRequest::Sniff {
+        self.ctx.sniff(Some(ctx), || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.as_bytes().to_vec(),
@@ -284,7 +290,7 @@ impl BinaryImporter for RemoteBinaryImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8 {
-        self.ctx.sniff(ctx, || PluginRequest::Sniff {
+        self.ctx.sniff(Some(ctx), || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.to_vec(),
@@ -326,12 +332,11 @@ impl ConfigParser for RemoteConfigParser {
     }
 
     fn sniff(&self, file_name: &str, head: &str) -> u8 {
-        let req = PluginRequest::SniffConfig {
+        self.ctx.sniff(None, || PluginRequest::SniffConfig {
             parser: self.cap.id.clone(),
             file_name: file_name.into(),
             head: head.into(),
-        };
-        self.ctx.call("sniff", req, None).unwrap_or(0)
+        })
     }
 
     fn parse(&self, content: &str, limits: &Limits) -> Result<ConfigTree, ConfigError> {
