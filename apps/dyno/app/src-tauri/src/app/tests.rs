@@ -1461,3 +1461,27 @@ fn about_names_the_commit_of_the_build() {
     let facts = about(Some("0123abcd")).unwrap();
     assert_eq!(facts.info().commit.as_deref(), Some("0123abcd"));
 }
+
+#[gpui::test]
+fn the_corner_leads_to_the_list(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    stage.cx.update(|cx| {
+        windows::to_front("main", cx);
+        for (n, (source, _)) in pages::messages::SOURCES.into_iter().enumerate() {
+            let cause = format!("cause-{n}");
+            notices::post(
+                NewNotice::new(cause, source, NoticeSeverity::Info, format!("About {source}"), NoticeScope::App),
+                cx,
+            );
+        }
+    });
+    stage.cx.run_until_parked();
+    let lead = (1..50).map(|n| format!("notice-lead-{n}")).find(|name| main.shows(name));
+    main.click(&lead.expect("the way to the list"));
+    stage.cx.run_until_parked();
+    assert!(main.shows("page-messages"));
+    for (_, words) in pages::messages::SOURCES {
+        assert!(main.shows(&format!("{words} (1)")), "{words}");
+    }
+}

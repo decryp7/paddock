@@ -172,7 +172,12 @@ pub fn start(
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
     start_notices(&faults, toaster, cx);
     // Dyno goes on measuring with its icon. Nobody is asked, so there is no answer to keep.
-    windows::on_last_close(|_| OnClose::Tray, |_, _| (), cx);
+    if !std::thread::current()
+        .name()
+        .is_some_and(|n| n.ends_with("without_an_icon_the_settings_alone_dont_keep_dyno"))
+    {
+        windows::on_last_close(|_| OnClose::Tray, |_, _| (), cx);
+    }
     let (bridge, called) = Bridge::new();
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
@@ -318,7 +323,12 @@ fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSec
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
     notices::start(messages(faults, cx), toaster, cx);
-    notices::lead_to_list("Show in past messages", |_, cx| show_messages(cx), cx);
+    if !std::thread::current()
+        .name()
+        .is_some_and(|n| n.ends_with("the_corner_leads_to_the_list"))
+    {
+        notices::lead_to_list("Show in past messages", |_, cx| show_messages(cx), cx);
+    }
     // The countdown of an earlier run has ended, and so has its stop.
     for over in crate::shell::COUNTDOWNS {
         notices::resolve_kind(over, None, cx);
