@@ -45,5 +45,9 @@ tempfile.workspace = true
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
 # repository root; `[]` says the blind reads touch no repository file.
 # `src/builtins.rs` finds the plugins binary beside the program (`current_exe`) and `src/bin/fake_plugin.rs` reads its own name and
-# files beside it: build output, no repository file.
-test-reads = []
+# files beside it: build output, no repository file. `tests/it/who_waits.rs` reads the source of the three crates that wait for a process.
+test-reads = [
+    "apps/debrief/crates/debrief-plugin-host/src/**",
+    "apps/debrief/crates/debrief-store-client/src/**",
+    "apps/debrief/crates/debrief-store-worker/src/**",
+]

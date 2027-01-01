@@ -504,6 +504,14 @@ When nothing comes from a plugin for 10 seconds, the import's job names the plug
 one, it does not count as standing still. A start is judged in the same way: it goes on while the new process does something, and a
 Cancel is heard meanwhile. The time budgets per kind (`guard::Budgets`) hold only for plugins that run in Debrief's own process.
 
+A Cancel ends an import, the opening of a dump, a tool's call and its elevated operation, also while a process still starts for it.
+Nobody can cancel the short questions: who reads a file, a configuration, annotations, settings, a capture, naming a dump's frames again,
+and the look at a plugin that is being installed. These end with the answer, or when the process no longer works. The full list is
+`debrief-plugin-host/tests/it/who_waits.rs`.
+
+A Cancel ends its own call and nothing else. Other calls of the plugin finish, an elevated process that came up only for the cancelled
+call ends at once, and a process with background work (a recording, say) stays, even when it does not answer the Cancel in time.
+
 The error says what happened. "It crashed" stands only where the process ended by itself. Where Debrief ended it, the text says so, with
 the reason: "was ended, because it stood still for 5 min" or "because it used 15 min of processor time without getting any further".
 Because a plugin is a process, a hang or a crash is contained:
@@ -511,7 +519,7 @@ Because a plugin is a process, a hang or a crash is contained:
 | Failure | What happens |
 |---|---|
 | The plugin panics or the process dies (abort, stack overflow, out of memory, killed by the sandbox's limits) | the call fails with an error attributed to the plugin; the supervisor restarts the process on next use with exponential backoff (500 ms, doubling, at most 8 s) and re-applies the plugin's settings |
-| The import or the tool's call that waits for the plugin is cancelled | the plugin is asked to stop. When it has not after 2 seconds, the next call gets a fresh process, and the old one ends with the last call on it: an import of another window goes on. It is no failure of the plugin |
+| The import or the tool's call that waits for the plugin is cancelled | the plugin is asked to stop. When it has not after 2 seconds, the next call gets a fresh process, and the old one ends with the last call on it: an import of another window goes on. A process with background work stays. It is no failure of the plugin |
 | The process no longer works on a call (a hang or an endless loop), or stands still while it starts | the call fails and counts as a failure, the process is killed and replaced |
 | A frame is larger than the connection's limit (16 MiB) or malformed | the frame is refused and the connection is closed; counted as a failure |
 | Repeated failures (three within ten minutes) | the plugin is **quarantined**: no more restarts and its contributions are hidden until the user resets it in the Plugins view |
