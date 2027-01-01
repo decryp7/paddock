@@ -12,4 +12,5 @@ pub mod home;
 pub mod plan;
 #[cfg(feature = "test-support")]
 pub mod prepared_rows;
+pub mod query;
 pub mod timeline;
