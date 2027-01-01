@@ -185,8 +185,20 @@ impl Known {
             Reply::Settings(settings) => Some(*settings),
             _ => None,
         };
-        let answer = self.asker.ask(Request::Settings, read, cx);
+        // Planted: a later question is slow on its way to the agent.
+        let late = self.live.last_known().is_some().then(|| {
+            data::beside(cx, || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                Ok(())
+            })
+        });
         self.waits = Some(cx.spawn(async move |known, cx| {
+            if let Some(late) = late {
+                let _ = late.await;
+            }
+            let Ok(answer) = known.update(cx, |known, cx| known.asker.ask(Request::Settings, read, cx)) else {
+                return;
+            };
             let answer = answer.await;
             // conformance: dropped-error — the program ends
             let _ = known.update(cx, |known, cx| known.came(answer, cx));
