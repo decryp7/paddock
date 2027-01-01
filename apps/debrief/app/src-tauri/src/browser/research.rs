@@ -9,7 +9,7 @@
 //! leak guard first; with workspace data in it the user confirms (or edits) it before anything is searched.
 
 use super::hub::BrowserHub;
-use super::renderer::ChromiumPage;
+use super::renderer::{ChromiumPage, WindowBrowser};
 use super::sessions::{Finish, Lease};
 use super::ActivityLog;
 use crate::ai::error::{AiCmdError, AiErrorCode, AiResult};
@@ -133,17 +133,15 @@ fn run_research(app: &App, owner: &str, req: &ResearchRequest, ctx: &JobCtx, cac
     }
     super::driving::refresh(app, owner);
     let (h2, o2, k2) = (hub.clone(), owner.to_string(), key.clone());
-    let may_drive: Option<Box<dyn Fn() -> bool + Send + Sync>> = Some(Box::new(move || h2.is_driving(&o2, &k2)));
     // Research opens a normal browser window on screen; a page that needs the user (consent, CAPTCHA) waits in it.
     // Both pages hold one lease: the research keeps to the browser it started in, and stops if the user closes it.
-    let lease = Lease::run();
-    let reader = super::page_for(app, owner, None, None)
-        .ok_or_else(|| AiCmdError::unavailable("the browser is not available"))?
-        .with_lease(lease.clone());
+    let window = WindowBrowser {
+        lease: Lease::run(),
+        ..super::of_window(app, owner).ok_or_else(|| AiCmdError::unavailable("the browser is not available"))?
+    };
+    let reader = ChromiumPage::reader(window.clone());
     let driver = ReadOnlyDriver {
-        page: super::page_for(app, owner, may_drive, Some(control.clone()))
-            .ok_or_else(|| AiCmdError::unavailable("the browser is not available"))?
-            .with_lease(lease),
+        page: ChromiumPage::of_chat(window, control.clone(), move || h2.is_driving(&o2, &k2)),
         control: control.clone(),
     };
     let log = ActivityLog { window: owner.to_string() };

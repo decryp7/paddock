@@ -199,6 +199,15 @@ impl FakeBrowser {
         writeln!(f, "{}", action.word())
     }
 
+    /// A click of ours leads to `url` from now on, and the script answers, or the page is gone before it could. Without this a click
+    /// has no answer and leads nowhere.
+    pub fn click_leads_to(&self, url: &str, answers: bool) -> std::io::Result<()> {
+        std::fs::write(
+            click_file(&self.url_file),
+            format!("{}{url}", if answers { ANSWERED } else { NOT_ANSWERED }),
+        )
+    }
+
     /// The DevTools methods the fake was sent so far, in order.
     pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(&self.calls_file)
@@ -212,6 +221,33 @@ impl FakeBrowser {
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default()
     }
+}
+
+const ANSWERED: char = '+';
+const NOT_ANSWERED: char = '-';
+
+fn click_file(url_file: &Path) -> PathBuf {
+    url_file.with_extension("click")
+}
+
+/// The arguments of our script, when it is a click.
+fn a_click(expression: &str) -> Option<Value> {
+    let (_, args) = expression.rsplit_once(")(")?;
+    let args: Value = serde_json::from_str(args.strip_suffix(')')?).ok()?;
+    (args["op"] == "click").then_some(args)
+}
+
+/// The page after a click of ours ([`FakeBrowser::click_leads_to`]), and what the script answers.
+fn clicked(args: &Value, url_file: &str, at: &str) -> Value {
+    let Ok(leads) = std::fs::read_to_string(click_file(Path::new(url_file))) else {
+        return json!({});
+    };
+    let _ = std::fs::write(url_file, leads.trim_start_matches([ANSWERED, NOT_ANSWERED]));
+    if leads.starts_with(NOT_ANSWERED) {
+        return json!({});
+    }
+    let origin = at.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    json!({"result": {"value": json!({"nonce": args["nonce"], "origin": origin}).to_string()}})
 }
 
 /// Becomes the fake browser when this process was started by [`FakeBrowser::install`]'s script; returns at once otherwise
@@ -392,6 +428,10 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                 "Runtime.evaluate" if req["params"]["expression"].as_str() == Some("document.readyState") => {
                     json!({"result": {"value": "complete"}})
                 }
+                "Runtime.evaluate" => match req["params"]["expression"].as_str().and_then(a_click) {
+                    Some(args) => clicked(&args, url_file, &url()),
+                    None => json!({}),
+                },
                 "Page.navigate" if NAVIGATION_REFUSED.load(Ordering::SeqCst) => json!({"frameId": "F", "errorText": "refused"}),
                 // One page, so the earlier one is the same.
                 "Page.getNavigationHistory" => json!({"currentIndex": 0, "entries": [{"id": 1, "url": url()}]}),
