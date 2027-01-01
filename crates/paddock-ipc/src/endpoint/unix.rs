@@ -395,6 +395,11 @@ impl Closer {
     pub(super) fn close(&self) {
         paddock_proc::cleanup::logged("shutting the socket down", self.0.shutdown(Shutdown::Both));
     }
+
+    /// The facts the kernel holds about the other end.
+    pub(super) fn raw_peer(&self) -> Result<crate::identity::RawPeer, crate::identity::PeerError> {
+        super::unix_peer::raw_peer(&self.0)
+    }
 }
 
 /// The connected peer's process id, from the kernel.

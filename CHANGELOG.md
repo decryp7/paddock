@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A handler can ask who is calling (roadmap 2033)
+
+- `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never
+  from a process id. When the system doesn't say, it gives an error. Until now only a server with a listener of its own could ask.
+
 ### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
 
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
