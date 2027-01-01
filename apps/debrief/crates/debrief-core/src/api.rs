@@ -599,10 +599,28 @@ pub struct TimelineRequest {
     pub buckets: usize,
     #[serde(default = "yes")]
     pub always_show_lifecycle: bool,
+    /// Most lanes to answer with, at most [`MAX_LANES`]. [`Timeline::truncated_lanes`] says how many more there are.
+    #[serde(default = "default_lanes")]
+    pub lanes: usize,
+}
+
+/// The lanes of a timeline on screen.
+pub const DEFAULT_LANES: usize = 500;
+/// The most lanes that one timeline answers with, whatever the caller asks for.
+pub const MAX_LANES: usize = 2_000;
+
+impl TimelineRequest {
+    /// How many lanes the answer may have.
+    pub fn lane_limit(&self) -> usize {
+        self.lanes.clamp(1, MAX_LANES)
+    }
 }
 
 fn default_buckets() -> usize {
     400
+}
+fn default_lanes() -> usize {
+    DEFAULT_LANES
 }
 fn yes() -> bool {
     true
@@ -644,6 +662,7 @@ pub struct Timeline {
     pub bucket_ms: f64,
     pub histogram: Vec<[u32; 6]>,
     pub lanes: Vec<Lane>,
+    /// The lanes that were left out because of [`TimelineRequest::lanes`]: those that start last.
     pub truncated_lanes: usize,
 }
 

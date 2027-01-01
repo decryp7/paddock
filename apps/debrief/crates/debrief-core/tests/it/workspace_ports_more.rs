@@ -1,7 +1,7 @@
 //! The in-memory workspace behind the store ports, part two: clock skew, live tail, partial search matches,
 //! redaction summaries, cancelled queries and the operations it leaves to a real store. Data is invented per test.
 
-use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest};
+use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::ports::in_logs::{in_logs, InLogs};
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
@@ -293,6 +293,7 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
         query: filter.clone(),
         buckets: 10,
         always_show_lifecycle: false,
+        lanes: DEFAULT_LANES,
     };
     refused("timeline", store.timeline(&timeline).map(drop));
     let facet = FacetRequest {

@@ -205,6 +205,7 @@ fn timeline_shows_the_crash_and_restart() {
             query: Query::default(),
             buckets: 400,
             always_show_lifecycle: true,
+            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     let lane = |key: &str| {
@@ -231,6 +232,7 @@ fn timeline_shows_the_crash_and_restart() {
             query: errors_only,
             buckets: 400,
             always_show_lifecycle: true,
+            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     let crashed = tl.lanes.iter().find(|l| l.key == "WEB02 · 4120").unwrap();
@@ -352,6 +354,7 @@ fn rotated_logs_are_read_from_the_zip_and_the_gzip() {
             query: Query::default(),
             buckets: 20,
             always_show_lifecycle: false,
+            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     let mut ids: Vec<u32> = s.sources.iter().map(|x| x.id).collect();
@@ -428,6 +431,7 @@ fn runs_samples_have_start_and_stop_markers() {
             query: Query::default(),
             buckets: 400,
             always_show_lifecycle: true,
+            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     let keys: Vec<&str> = tl.lanes.iter().map(|l| l.key.as_str()).collect();
