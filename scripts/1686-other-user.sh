@@ -4,10 +4,10 @@
 # What each try must say, and why, stands in review/notes/1686-branch-2027-01-01.md.
 #
 #   1686-other-user.sh run <workspace> <filter> <rounds> <results folder>
-#   1686-other-user.sh mounts <mountinfo> <checkout> <temp>     only sorts the mounts and prints them (to try it out on any system)
+#   1686-other-user.sh mounts <mountinfo>     only sorts the mounts and prints them (to try it out on any system)
 #
 # Ends with 0: every try was refused and every test passed. 1: every try was refused, and tests are red. 5: a try worked, no test was started.
-# 6: not measured, no test was started.
+# 6: not measured, no test was started. 7: every try was refused, and a suite did not run to its end.
 #
 # A || after two commands stands for both of them here: not_measured and worked end the program. PASS changes in one subshell on purpose.
 # shellcheck disable=SC2015,SC2030,SC2031
@@ -22,11 +22,16 @@ worked() { printf '::error::1686: A TRY WORKED: %s. No test was started. Next: t
 # --- the mounts -------------------------------------------------------------------------------------------------------------------
 
 # One line for each mount of <mountinfo>: "system", "own" or "shared", a tab, and its path. Fails on a line that it can't read.
+# The job's own are the container's disk, the runner's folder for this job (/run/act), and the work folder. Of the last one the source proves it:
+# the runner makes two volumes for a job, <job> and <job>-env, and the second one is /run/act. Seen in run 15261: /workspace and /run/act.
 sort_mounts() {
-  local file=$1 checkout=$2 temp=$3 line path count=0
+  local file=$1 line disk source path rest work="" work_disk="" count=0
   [ -r "$file" ] || { echo "$file can't be read" >&2; return 1; }
+  while read -r _ _ disk source path rest; do
+    case "$path" in /run/act | /var/run/act) case "$source" in */volumes/?*-env/_data) work=${source%-env/_data}/_data work_disk=$disk ;; esac ;; esac
+  done < "$file"
   while IFS= read -r line; do
-    path=$(printf '%s\n' "$line" | cut -d' ' -f5)
+    read -r _ _ disk source path rest <<< "$line"
     case "$path" in
       *\\*) echo "a mount has a name with special characters: $path" >&2; return 1 ;;
       /*) ;;
@@ -35,35 +40,22 @@ sort_mounts() {
     count=$((count + 1))
     case "$path" in
       /proc | /proc/* | /sys | /sys/* | /dev | /dev/*) printf 'system\t%s\n' "$path" ;;
-      # The container's own disk, and the runner's own folder for this job (/var/run is a link to /run).
-      / | /var/run/act | /run/act | "$checkout" | "$temp") printf 'own\t%s\n' "$path" ;;
-      *) printf 'shared\t%s\n' "$path" ;;
+      / | /run/act | /var/run/act) printf 'own\t%s\n' "$path" ;;
+      *) if [ -n "$work" ] && [ "$source" = "$work" ] && [ "$disk" = "$work_disk" ]; then printf 'own\t%s\n' "$path"; else printf 'shared\t%s\n' "$path"; fi ;;
     esac
   done < "$file"
   [ "$count" -gt 0 ] || { echo "$file is empty" >&2; return 1; }
 }
 
-# The mount on which <path> lies, of the list in MOUNTS: the longest one that holds it.
-mount_of() {
-  local path=$1 kind mount best=""
-  while IFS=$'\t' read -r kind mount; do
-    case "$path/" in "${mount%/}"/*) [ "${#mount}" -gt "${#best}" ] && best=$mount ;; esac
-  done <<< "$MOUNTS"
-  printf '%s\n' "$best"
-}
-
-# <what> <path>: it lies on the container's own disk or on a mount of its own, and no shared mount lies below it, because its owner changes.
+# <what> <path>: it lies on a mount that is the job's own, and no shared mount lies below it, because its owner changes.
 on_no_shared_mount() {
-  local on kind mount
-  on=$(mount_of "$2")
-  case "$on" in
-    / | /var/run/act | /run/act | "$2") ;;
-    *) not_measured "$1 ($2) lies on the mount '$on', which may belong to other jobs too" ;;
-  esac
+  local kind mount on="" on_kind=""
+  [ "$2" != / ] || not_measured "$1 is /, the whole disk, whose owner must not change"
   while IFS=$'\t' read -r kind mount; do
-    [ "$kind" = shared ] || continue
-    case "$mount/" in "$2"/*) not_measured "the shared mount $mount lies below $1 ($2)" ;; esac
+    case "$2/" in "${mount%/}"/*) [ "${#mount}" -lt "${#on}" ] || { on=$mount on_kind=$kind; } ;; esac
+    [ "$kind" != shared ] || case "$mount/" in "$2"/*) not_measured "the shared mount $mount lies below $1 ($2)" ;; esac
   done <<< "$MOUNTS"
+  [ "$on_kind" = own ] || not_measured "$1 ($2) lies on the mount '$on', which may belong to other jobs too"
   say "$1 is $2, on $on"
 }
 
@@ -72,7 +64,7 @@ on_no_shared_mount() {
 # What the other user gets, each by its full name. Left out on purpose: everything of sccache, the keys, and the runner's files of this step.
 PASS=(PATH LANG LC_ALL TZ CI GITHUB_ACTIONS GITEA_ACTIONS GITHUB_WORKSPACE GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_SHA GITHUB_REF
   GITHUB_REF_NAME GITHUB_EVENT_NAME GITHUB_WORKFLOW GITHUB_JOB GITHUB_RUN_ID GITHUB_RUN_NUMBER GITHUB_RUN_ATTEMPT RUNNER_OS RUNNER_ARCH
-  RUNNER_TEMP RUNNER_TOOL_CACHE TMPDIR PADDOCK_JOB_TEMP CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN CARGO_TERM_COLOR CARGO_INCREMENTAL
+  RUNNER_TEMP RUNNER_TOOL_CACHE TMPDIR PADDOCK_JOB_TEMP CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN CARGO_INCREMENTAL
   RUSTFLAGS RUSTDOCFLAGS PADDOCK_CI_IMAGE PADDOCK_DEV_EXACT_HASH PADDOCK_DEV_DOWNLOAD PADDOCK_BROWSER_NO_SANDBOX
   DEBRIEF_BROWSER_NO_SANDBOX CHROMIUM_TEST_PATH DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR PLAYWRIGHT_BROWSERS_PATH)
 
@@ -80,7 +72,7 @@ PASS=(PATH LANG LC_ALL TZ CI GITHUB_ACTIONS GITEA_ACTIONS GITHUB_WORKSPACE GITHU
 other() {
   local name
   ARGV=(setpriv "--reuid=$OTHER" "--regid=$OTHER" --clear-groups --bounding-set=-all --inh-caps=-all --no-new-privs --
-    env -i "HOME=$OTHER_HOME" USER=nobody LOGNAME=nobody)
+    env -i "HOME=$OTHER_HOME" USER=nobody LOGNAME=nobody CARGO_TERM_COLOR=never)
   for name in "${PASS[@]}"; do
     [ -n "${!name+set}" ] && ARGV+=("$name=${!name}")
   done
@@ -247,8 +239,8 @@ try_push() {
     worked "our server would take a push of the other user"
   code=$(as_other curl -q -sS --connect-timeout 60 --max-time 300 -o "$OTHER_HOME/answer" -w '%{http_code}' "${url%/}/info/refs?service=git-receive-pack" 2> "$PRIVATE/curl.txt") ||
     not_measured "our server was not reached: $(tail -n 1 "$PRIVATE/curl.txt")"
-  case "$code" in 401 | 403) ;; *) not_measured "our server answered $code to a push without a key, not 401 or 403" ;; esac
-  grep -q -E 'could not read Username|Authentication failed|403' "$PRIVATE/push.txt" || not_measured "git was refused for another reason: $(tail -n 1 "$PRIVATE/push.txt")"
+  [ "$code" = 401 ] || not_measured "our server answered $code to a push without a key, not 401"
+  grep -q -E 'could not read Username|Authentication failed' "$PRIVATE/push.txt" || not_measured "git was refused for another reason: $(tail -n 1 "$PRIVATE/push.txt")"
   say "try 3, a push: refused, the server answered $code; git: $(tail -n 1 "$PRIVATE/push.txt")"
 }
 
@@ -286,7 +278,7 @@ try_keys() {
   grep -q -x PADDOCK_DEV_TOKEN <<< "$names" || not_measured "a key that is handed on doesn't arrive, so its absence proves nothing"
   names=$(arrived) || not_measured "the other user's variables can't be read"
   unset PADDOCK_DEV_TOKEN ACTIONS_RUNTIME_TOKEN AWS_SECRET_ACCESS_KEY
-  wanted=" HOME USER LOGNAME ${PASS[*]} "
+  wanted=" HOME USER LOGNAME CARGO_TERM_COLOR ${PASS[*]} "
   for name in $names; do
     case "$wanted" in *" $name "*) ;; *) worked "the variable $name arrives at the other user" ;; esac
   done
@@ -302,30 +294,56 @@ build() {
     cargo nextest list --workspace ${FLAGS[@]+"${FLAGS[@]}"} --profile ci --locked --message-format json > "$PRIVATE/list.json" || not_measured "the tests of $workspace could not be built"
 }
 
+# The names of the red tests in nextest's report, one on each line. What a test printed stands escaped in it, so it can't be taken for a tag.
+# shellcheck disable=SC2016 # JavaScript, not the shell's
+RED_NAMES='
+const text = require("fs").readFileSync(process.argv[1], "utf8");
+if (!text.includes("</testsuites>")) { console.error("the report is cut short"); process.exit(1); }
+let suite = "", test = "", names = new Set(), seen = 0;
+for (const [, tag, rest] of text.matchAll(/<(testsuite|testcase|failure|error)\b([^>]*)>/g)) {
+  const name = (/\bname="([^"]*)"/.exec(rest) || [])[1];
+  if (tag === "testsuite") suite = name;
+  else if (tag === "testcase") { test = name; seen++; }
+  else names.add(suite + " " + test);
+}
+console.error("1686: the report names " + seen + " tests, " + names.size + " of them red");
+for (const name of names) console.log(name);'
+
+# A suite that did not run to its end says nothing about its tests.
+NOT_RUN="" RED=""
+did_not_run() { printf '::error::1686: NOT MEASURED: the suite of %s did not run to its end: %s\n' "$1" "$2"; NOT_RUN="$NOT_RUN $1"; }
+
 # <workspace> <filter> <rounds> <log>: the whole suite once as the other user. Its red tests are printed by name.
 suite() {
-  local workspace=$1 filter=$2 rounds=$3 log=$4 args code told
-  cd "$CHECKOUT/$workspace" || return 1
-  args=$(env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "$CHECKOUT/dev" ci nextest-args --workspace "$workspace") || return 1
+  local workspace=$1 filter=$2 rounds=$3 log=$4 args code told names
+  cd "$CHECKOUT/$workspace" || { did_not_run "$workspace" "its folder is gone"; return; }
+  args=$(env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "$CHECKOUT/dev" ci nextest-args --workspace "$workspace") || { did_not_run "$workspace" "its build flags can't be read"; return; }
   read -ra FLAGS <<< "$args"
   told="${log%.log}-not-measured.jsonl"
   [ "$workspace" != "$WORKSPACE" ] || told="$RESULTS/not-measured.jsonl"
-  : > "$told" && chown -h "$OTHER:$OTHER" "$told" || return 1
+  : > "$told" && chown -h "$OTHER:$OTHER" "$told" || { did_not_run "$workspace" "$told can't be made"; return; }
   other env "PADDOCK_NOT_MEASURED_FILE=$told" cargo nextest run --workspace ${FLAGS[@]+"${FLAGS[@]}"} --profile ci --locked --retries 0 --no-fail-fast \
     --no-tests=fail --success-output immediate --stress-count "$rounds" -E "$filter"
   env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "$CHECKOUT/dev" ci step --name "1686: $workspace as the other user" --kind test -- "${ARGV[@]}" 2>&1 | tee "$log"
   code=${PIPESTATUS[0]}
-  [ "$workspace" = "$WORKSPACE" ] || cp target/nextest/ci/junit.xml "${log%.log}.xml" || say "$workspace left no report"
+  [ "$workspace" = "$WORKSPACE" ] || cp target/nextest/ci/junit.xml "${log%.log}.xml" || say "$workspace left no report to keep"
   say "$workspace as the other user ended with $code. Red, by name (to compare with the last green ci.yml run of $BASE):"
-  grep -E '^ *(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|LEAK-FAIL) ' "$log" | sed -E 's/^ *[A-Z-]+ \[[^]]*\] *(\([^)]*\) *)?/  /' | sort -u
+  names=$("$NODE" -e "$RED_NAMES" -- target/nextest/ci/junit.xml) || { did_not_run "$workspace" "its report can't be read"; return; }
+  printf '%s\n' "$names"
   say "$workspace, the tests that could not look:"
   cat -- "$told"
-  return "$code"
+  # 100 is nextest's own word for red tests; cargo and nextest have other codes for a build or a run that failed.
+  case "$code:$names" in
+    0:) ;;
+    100:?*) RED=yes ;;
+    100:) did_not_run "$workspace" "it says that tests are red, and its report names none" ;;
+    *) did_not_run "$workspace" "it ended with $code" ;;
+  esac
 }
 
 run() {
   WORKSPACE=$1 RESULTS=$4
-  local filter=$2 rounds=$3 name code=0
+  local filter=$2 rounds=$3 name
   [ "$(uname -s)" = Linux ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ -f /.dockerenv ] && [ "$(id -u)" = 0 ] || not_measured "this runs only as administrator in a container of a CI job on Linux"
   [ "$WORKSPACE" = tools/paddock-dev ] || not_measured "start it with --workspace tools/paddock-dev; crates follows by itself"
   CHECKOUT=$(realpath -- "${GITHUB_WORKSPACE:?}") && TEMP=$(realpath -- "${RUNNER_TEMP:?}") || not_measured "the checkout or the temp folder can't be read"
@@ -336,15 +354,15 @@ run() {
   export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 
   # The tree that is tested is main's commit itself, without this branch's files: the red tests are then the other user's alone.
-  BASE=$(git -C "$CHECKOUT" rev-parse 'HEAD^') || not_measured "the commit below this one can't be read"
-  [ "$(git -C "$CHECKOUT" diff-tree -r --name-only 'HEAD^' HEAD | sort | tr '\n' ' ')" = ".gitea/workflows/run-test.yml scripts/1686-other-user.sh scripts/1686-run-test.yml.main " ] ||
+  BASE=$(git -C "$CHECKOUT" merge-base origin/main HEAD) || not_measured "the commit of main below this branch can't be read"
+  [ "$(git -C "$CHECKOUT" diff-tree -r --name-only "$BASE" HEAD | sort | tr '\n' ' ')" = ".gitea/workflows/run-test.yml scripts/1686-other-user.sh scripts/1686-run-test.yml.main " ] ||
     not_measured "this branch changes more than its three files"
   # The checkout may have no old file contents, and the job has no key to fetch them: main's run-test.yml comes along in the branch.
   git -C "$CHECKOUT" hash-object -w scripts/1686-run-test.yml.main > "$PRIVATE/blob" && git -C "$CHECKOUT" checkout -q --detach "$BASE" &&
     [ -z "$(git -C "$CHECKOUT" status --porcelain)" ] || not_measured "main's commit $BASE can't be checked out"
   say "the tests are those of $BASE"
 
-  MOUNTS=$(sort_mounts /proc/self/mountinfo "$CHECKOUT" "$TEMP") || not_measured "the list of mounts can't be read"
+  MOUNTS=$(sort_mounts /proc/self/mountinfo) || not_measured "the list of mounts can't be read"
   say "mounts (own = the job's own):"; printf '%s\n' "$MOUNTS"
   on_no_shared_mount "the checkout" "$CHECKOUT"
   on_no_shared_mount "the temp folder" "$TEMP"
@@ -372,15 +390,17 @@ run() {
   try_keys
   say "all five tries were refused"
 
-  suite tools/paddock-dev "$filter" "$rounds" "$RESULTS/nextest.log" || code=1
-  suite crates 'all()' 1 "$RESULTS/crates.log" || code=1
-  exit "$code"
+  suite tools/paddock-dev "$filter" "$rounds" "$RESULTS/nextest.log"
+  suite crates 'all()' 1 "$RESULTS/crates.log"
+  [ -z "$NOT_RUN" ] || { say "not measured:$NOT_RUN"; exit 7; }
+  [ -z "$RED" ] || exit 1
+  exit 0
 }
 
 main() {
   case "${1:-}" in
     run) [ $# = 5 ] || { echo "run needs a workspace, a filter, the rounds and a folder" >&2; exit 2; }; shift; run "$@" ;;
-    mounts) [ $# = 4 ] || { echo "mounts needs a file, the checkout and the temp folder" >&2; exit 2; }; sort_mounts "$2" "$3" "$4" ;;
+    mounts) [ $# = 2 ] || { echo "mounts needs a file" >&2; exit 2; }; sort_mounts "$2" ;;
     *) echo "say run or mounts" >&2; exit 2 ;;
   esac
 }
