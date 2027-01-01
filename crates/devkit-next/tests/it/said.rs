@@ -1,8 +1,8 @@
 //! The page and the data.
 
 use devkit_next::{
-    Active, CheckIn, Clearance, Due, FROM, Fact, Facts, Finding, Kind, Landing, Nightly, RedRun,
-    Silence, Stage, Steps, Why, Without, Work, json, judge, page, wake,
+    Active, CheckIn, CiServer, Clearance, Due, FROM, Fact, Facts, Finding, Kind, Landing, Nightly,
+    RedRun, Silence, Stage, Steps, Why, Without, Work, json, judge, page, wake,
 };
 
 struct Tool;
@@ -22,6 +22,12 @@ impl Steps for Tool {
     }
     fn nightly(&self) -> String {
         "file the jobs".into()
+    }
+    fn ill(&self) -> String {
+        "ask the user".into()
+    }
+    fn forgotten(&self, run: u64, works: bool) -> String {
+        format!("end {run}, works {works}")
     }
     fn overview(&self) -> String {
         "the roadmap".into()
@@ -63,6 +69,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        server: Fact::HasNone,
         helpers: Fact::NotKnown("only the end of a turn tells it"),
     }
 }
@@ -275,4 +282,56 @@ fn a_wake_up_says_who_speaks_why_and_what_to_do() {
     // Without a prompt of its own nobody goes on after a turn that failed.
     assert!(renewed(Some(0)).contains("\nNote: the session has no scheduled prompt of its own"));
     assert!(renewed(None).contains("scheduled prompt of its own is not known.\nRun next."));
+}
+
+/// The server stands first, and nothing that it wrote is said: only a number, and words of our own.
+#[test]
+fn a_server_that_starts_no_job_is_said_with_a_number_and_a_command() {
+    let with = |server| {
+        let mut f = facts(vec![cleared(7, "feat/tide")]);
+        f.server = Fact::Is(server);
+        f
+    };
+    let first = |f: &Facts| {
+        let data = json(&judge(f), NOW, &Without::default(), &Tool);
+        let one = &data["standsStill"][0];
+        (
+            one["text"].as_str().unwrap().to_string(),
+            one["next"].as_str().unwrap().to_string(),
+            one["run"].as_u64(),
+        )
+    };
+    let (text, next, run) = first(&with(CiServer::Ill(vec!["cache"])));
+    assert_eq!(
+        text,
+        "the CI server is ill (cache fails), so waiting jobs may not start"
+    );
+    assert_eq!((next.as_str(), run), ("ask the user", None));
+    for (runs, works, expected, next_step) in [
+        (
+            vec![15282, 15278],
+            true,
+            "2 CI runs wait, 15282 among them, for a job that the CI server doesn't start; it starts those of later runs",
+            "end 15282, works true",
+        ),
+        (
+            vec![15278],
+            false,
+            "the CI run 15278 waits for a job that the CI server doesn't start; whether it starts any is not known",
+            "end 15278, works false",
+        ),
+    ] {
+        let newest = runs[0];
+        let (text, next, run) = first(&with(CiServer::Forgot { runs, works }));
+        assert_eq!(
+            (text.as_str(), next.as_str(), run),
+            (expected, next_step, Some(newest))
+        );
+    }
+    let well = judge(&with(CiServer::Well));
+    assert!(
+        well.findings
+            .iter()
+            .all(|f| matches!(f.kind, Kind::Cleared { .. }))
+    );
 }

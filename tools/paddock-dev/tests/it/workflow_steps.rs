@@ -65,6 +65,25 @@ pub(crate) fn is_checkout(uses: &str) -> bool {
     !ci_files::is_local(uses) && repository.trim_end_matches(".git") == "checkout"
 }
 
+/// The workflow of ours that `job` calls, by the name of its file.
+pub(crate) fn called(job: &Yaml) -> Option<&str> {
+    job["uses"].as_str()?.strip_prefix("./.gitea/workflows/")
+}
+
+/// `all` with the jobs of app-release.yml in a file of another name, `moved.yml`, where the one `from` is written as `to`. For a test that a
+/// check follows jobs that move.
+pub(crate) fn move_the_release(all: &mut BTreeMap<String, String>, from: &str, to: &str) {
+    let text = all.remove("app-release.yml").unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    all.insert("moved.yml".into(), text.replace(from, to));
+    let call = "uses: ./.gitea/workflows/app-release.yml";
+    let callers = all.values().filter(|text| text.contains(call)).count();
+    assert!(callers > 0, "nothing calls app-release.yml");
+    for text in all.values_mut() {
+        *text = text.replace(call, "uses: ./.gitea/workflows/moved.yml");
+    }
+}
+
 /// Whether a push of a tag starts the workflow: `push` names tags, in any form, or it names no branches either.
 pub(crate) fn starts_on_a_tag(name: &str, text: &str) -> bool {
     let push = &parse(text)["on"]["push"];
@@ -722,7 +741,7 @@ fn every_workflow_that_starts_by_itself_makes_a_page() {
     }
     assert!(with > 12, "only {with} workflows were read");
     without.sort();
-    assert_eq!(without, ["app-fuzz.yml", "run-page.yml"]);
+    assert_eq!(without, ["app-fuzz.yml", "app-release.yml", "run-page.yml"]);
 }
 
 #[test]
@@ -787,7 +806,7 @@ fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
     assert_eq!(page_job_gaps(&ci), Vec::<String>::new());
     for (from, to, gap) in [
         ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
-        ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),
+        ("needs: [plan, app,", "needs: [plan,", "`needs` is"),
         ("always() && inputs.called != true", "!cancelled()", "`if` is not"),
         (" || needs.plan.result != 'success'", "", "`if` is not"),
         ("rerun_jobs || '[\"run-page\"]'", "rerun_jobs || '[]'", "`if` is not"),

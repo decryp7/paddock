@@ -11,7 +11,8 @@ publish = ["decryp7"]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
-paddock-env = { workspace = true }
+# `test-support` makes `hang_guard::at_most` wait for a late answer in every test that uses this kit.
+paddock-env = { workspace = true, features = ["test-support"] }
 paddock-jobs = { workspace = true, features = ["test-support"] }
 paddock-limits = { workspace = true }
 tempfile = "3"

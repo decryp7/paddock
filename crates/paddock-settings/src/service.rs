@@ -290,8 +290,8 @@ fn lock<T>(l: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Settings {
-    /// The settings kept in the file at `path` (usually `<config dir>/settings.json`). A missing or damaged file gives
-    /// defaults, and [`Settings::problem`] says what happened (logged as a warning too).
+    /// The settings kept in the file at `path` (usually `<config dir>/settings.json`). A missing file gives
+    /// defaults, and so does one that can't be used; then [`Settings::problem`] says what happened (logged as a warning too).
     pub fn open(path: impl Into<PathBuf>) -> Settings {
         let path = path.into();
         let loaded = file::load(&path);

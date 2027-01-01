@@ -100,8 +100,8 @@ pub fn logging_section(handle: LogHandle) -> Arc<dyn Configurable> {
 }
 
 /// The saved logging settings in the settings file at `path`, for installing the log before the app's settings are
-/// managed. It only reads: a damaged or newer file gives the defaults and stays where it is, so that [`Settings::open`], which comes
-/// after the log, finds it, keeps it aside and reports it.
+/// managed. It only reads: a damaged or newer file, or one of another form, gives the defaults and stays where it is, so that
+/// [`Settings::open`], which comes after the log, finds it, keeps it aside and reports it.
 pub fn stored(path: &Path) -> LogSettings {
     // conformance: dropped-error — there is no log yet, and `Settings::open` finds the same cause in the same file and says it
     read(path).unwrap_or_default()
@@ -243,6 +243,7 @@ mod tests {
     fn a_file_that_is_not_used_is_still_there_for_the_settings_to_report() {
         for (text, kept_as) in [
             ("{ not json", "settings.json.corrupt"),
+            (r#"{"launchAtLogin":true}"#, "settings.json.old-form"),
             (r#"{"version":7,"sections":{}}"#, "settings.json.v7"),
         ] {
             let dir = tempfile::tempdir().unwrap();

@@ -155,7 +155,7 @@ fn read(
     ToolDef::read_only(name, description, schema, move |_: &CallCtx, args: &Value| f(args).map(answer))
         .title(title)
         .max_result_bytes(MAX_BYTES)
-        .timeout(dyno_core::limits::at_most(TIMEOUT))
+        .timeout(paddock_env::hang_guard::at_most(TIMEOUT))
 }
 
 /// An answer: the JSON as the text a model reads and as structured data.

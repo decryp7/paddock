@@ -265,8 +265,11 @@ fn the_planner_treats_an_inactive_apps_rows_as_the_row_table_declares() {
     }]);
     let planned = plan_gates(&with_audit, &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
     let mut checked = 0;
-    // No app has the look for dropped errors.
-    for k in ROWS.iter().filter(|k| k.per_workspace && k.name != "dropped-errors") {
+    // No app has the look for dropped errors, and only the kit has a second Clippy with its default features.
+    for k in ROWS
+        .iter()
+        .filter(|k| k.per_workspace && !["dropped-errors", "clippy-default"].contains(&k.name))
+    {
         let id = format!("{} apps/dyno", k.name);
         let ran = ids(&planned).contains(&id);
         let skipped = planned

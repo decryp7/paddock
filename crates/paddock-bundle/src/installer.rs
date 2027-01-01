@@ -36,6 +36,8 @@ pub struct Harness {
     pub key: String,
     /// What the stand-in of `paddock-setup` calls its version.
     pub setup_version: String,
+    /// A piece of our template that is taken out. With it a test shows that it sees when a guard is missing.
+    pub without: Option<String>,
 }
 
 /// Makes the installer in `work`, a new folder, and says where it is.
@@ -116,8 +118,12 @@ pub fn prepare(
         define(&mut texts, "PADDOCK_TEST_HARNESS", "1");
         define(&mut texts, "PADDOCK_TEST_KEY", &harness.key);
     }
+    let template = match harness.and_then(|harness| harness.without.as_deref()) {
+        Some(piece) => without(TEMPLATE, piece)?,
+        None => TEMPLATE.into(),
+    };
     for (name, bytes) in [
-        ("installer.nsi", TEMPLATE.as_bytes()),
+        ("installer.nsi", template.as_bytes()),
         ("paddock-per-machine.nsh", INSTALLER_INCLUDE.as_bytes()),
         // Without its first three bytes NSIS takes a file for one in the letters of the machine.
         ("app.nsh", &[b"\xef\xbb\xbf", texts.as_bytes()].concat()),
@@ -131,6 +137,16 @@ pub fn prepare(
     let beside = work.join(program(SETUP));
     std::fs::copy(&setup, &beside).map_err(unwritten(&beside))?;
     Ok(())
+}
+
+/// `template` without `piece`, which has to stand there exactly once: otherwise the test would look at another installer than it says.
+fn without(template: &str, piece: &str) -> Result<String, BundleError> {
+    match template.matches(piece).count() {
+        1 => Ok(template.replacen(piece, "", 1)),
+        count => Err(BundleError::Refused(format!(
+            "the template has this piece {count} times, not once: {piece}"
+        ))),
+    }
 }
 
 /// The installer's file name.
@@ -222,8 +238,11 @@ fn definitions(
         size += std::fs::metadata(path).map_err(unread(path))?.len();
     }
     // A helper that runs from the app's folder is about to install or to remove itself. Ended half way, it would leave half a service.
-    let helper = windows::part(source)?.helper.as_ref();
-    let ends = |name: &&str| helper.is_none_or(|helper| helper.program != *name);
+    // And Windows would start an ended service again while its files are replaced: it is asked to stop.
+    let part = windows::part(source)?;
+    let (helper, service) = (part.helper.as_ref(), part.service.as_ref());
+    let asked = [helper.map(|h| &h.program), service.map(|s| &s.program)];
+    let ends = |name: &&str| !asked.iter().flatten().any(|asked| asked == name);
     let images: Vec<_> = manifest.programs().filter(ends).map(program).collect();
     let mut text = String::new();
     for (key, value) in [
@@ -247,6 +266,10 @@ fn definitions(
     if let Some(helper) = helper {
         define(&mut text, "HELPER", &program(&helper.program));
         define(&mut text, "HELPER_SERVICE", &helper.service);
+    }
+    if let Some(service) = service {
+        define(&mut text, "SERVICE_PROGRAM", &program(&service.program));
+        define(&mut text, "SERVICE_NAME", &service.name);
     }
 
     // The include installs `paddock-setup.exe` itself.
@@ -327,6 +350,18 @@ fn inner(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piece_is_taken_out_only_when_it_stands_there_once() {
+        assert_eq!(
+            without("one\ntwo\nthree\n", "two\n").unwrap(),
+            "one\nthree\n"
+        );
+        for (template, count) in [("one\n", 0), ("two\ntwo\n", 2)] {
+            let why = without(template, "two\n").unwrap_err().to_string();
+            assert!(why.contains(&format!("{count} times, not once")), "{why}");
+        }
+    }
 
     #[test]
     fn an_installer_that_was_not_made_is_told() {

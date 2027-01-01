@@ -9,8 +9,8 @@
 //!   size, string list) and [`SettingsSection::check`], which refuses a defective schema at registration.
 //! - [`values`]: [`validate`] and [`sanitize`] turn untrusted JSON into [`ValidValues`] (parse, don't validate), with one
 //!   [`FieldError`] per refused field; [`ValidValues::decode`] gives the app its own typed struct.
-//! - [`file`](mod@file): the versioned `settings.json`, read once (missing, damaged, newer or unreadable: defaults and one
-//!   [`LoadProblem`]; damaged and newer files are kept aside) and written atomically.
+//! - [`file`](mod@file): the versioned `settings.json`, read once (missing: defaults; damaged, newer, of another form or
+//!   unreadable: defaults and one [`LoadProblem`]; all but the unreadable one are kept aside) and written atomically.
 //! - [`service`]: [`Settings`], the registry of the shell's and the app's sections ([`Configurable`]); every change is
 //!   validated, applied, saved and announced to a [`ChangeSink`] in one place.
 //! - [`shell`]: the shell's own sections ([`shell::appearance`]).

@@ -82,8 +82,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.shards) }}
     env:
-      # setup-rust fetches ./dev (its step has the key); never from the store on a tag.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # setup-rust fetches ./dev (its step has the key).
       FUZZ_TOOLCHAIN: ${{ inputs.toolchain }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
