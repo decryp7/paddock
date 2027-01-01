@@ -203,7 +203,10 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 /// Takes away a file that this change has just made.
 fn discard(path: &Path) {
     if let Err(e) = std::fs::remove_file(path) {
-        log::warn!("AI knowledge: {} was not saved whole and stays: {e}", path.display());
+        log::warn!(
+            "AI knowledge: {} was not saved completely, and this file of it stays: {e}",
+            path.display()
+        );
     }
 }
 
@@ -255,6 +258,21 @@ impl Trouble {
         found
     }
 
+    /// The list with the files that it doesn't name, and whether there are any: passed over, they would be in the way of the next new one.
+    fn completed(&mut self, dir: &Path, mut listed: Vec<Entry>) -> (Vec<Entry>, bool) {
+        let added = self.unlisted(dir, &listed);
+        if added.is_empty() {
+            return (listed, false);
+        }
+        let ids: Vec<&str> = added.iter().map(|f| f.id.as_str()).collect();
+        self.warnings.push(format!(
+            "The list of knowledge files doesn't name every file in the folder. These were added, switched off: {}.",
+            ids.join(", ")
+        ));
+        listed.extend(added);
+        (listed, true)
+    }
+
     /// The list, made again from the files of the folder.
     fn rebuilt(&mut self, dir: &Path, was: &str) -> Vec<Entry> {
         let found = self.unlisted(dir, &[]);
@@ -286,25 +304,19 @@ fn load(folder: &Folder) -> State {
     let mut trouble = Trouble::default();
     let list = folder.list.load();
     let (entries, made_again) = match (list.problem, list.value.files) {
-        (None, Some(files)) => (files, false),
+        (None, Some(files)) => trouble.completed(dir, files),
         (None, None) => (trouble.rebuilt(dir, "missing"), true),
         (Some(Problem::Damaged { reason, .. }), None) => {
             log::warn!("AI knowledge: the list is damaged: {reason}");
             (trouble.rebuilt(dir, "damaged"), true)
         }
-        (Some(Problem::Damaged { reason, .. }), Some(mut files)) => {
+        (Some(Problem::Damaged { reason, .. }), Some(files)) => {
             log::warn!("AI knowledge: the list is damaged, the one before it is used: {reason}");
-            let added = trouble.unlisted(dir, &files);
-            let mut said = "The list of knowledge files was damaged, so the one before your last change is used. Check which files are \
-                            switched on."
-                .to_string();
-            if !added.is_empty() {
-                let ids: Vec<&str> = added.iter().map(|f| f.id.as_str()).collect();
-                said.push_str(&format!(" Files that it doesn't name are switched off: {}.", ids.join(", ")));
-            }
-            trouble.warnings.push(said);
-            files.extend(added);
-            (files, true)
+            trouble.warnings.push(
+                "The list of knowledge files was damaged, so the one before your last change is used. Check which files are switched on."
+                    .into(),
+            );
+            (trouble.completed(dir, files).0, true)
         }
         (Some(Problem::Newer { .. } | Problem::MissingMigration { .. }), _) => {
             let why = "The knowledge files were saved by a newer Debrief: they are used but cannot be changed here. Update Debrief.";
@@ -521,6 +533,22 @@ mod tests {
         );
         let again = GlobalKnowledge::open(Some(d));
         assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
+    }
+
+    #[test]
+    fn a_file_that_a_good_list_does_not_name_is_added_switched_off() {
+        let (_t, d) = dir("not-named");
+        GlobalKnowledge::open(Some(d.clone())).add("Glossary", "one").unwrap();
+        std::fs::write(d.join("k2.md"), "two").unwrap();
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        let seen =
+            |g: &GlobalKnowledge| -> Vec<(String, bool)> { g.snapshot().files().iter().map(|f| (f.name.clone(), f.enabled)).collect() };
+        let expected = vec![("Glossary".to_string(), true), ("k2".to_string(), false)];
+        assert_eq!(seen(&g), expected);
+        assert!(g.warnings()[0].contains("switched off: k2"), "{:?}", g.warnings());
+        let again = GlobalKnowledge::open(Some(d));
+        assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
+        assert_eq!(again.add("New", "three").unwrap().id, "k3");
     }
 
     #[test]
