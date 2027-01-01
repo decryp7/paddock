@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A day that tested nothing hides no red test of the week (roadmap 2043)
+
+- `./dev ci fix-items --weekly` goes back over runs of `debrief.yml` that are known to have tested nothing, at most to the newest Sunday's run. Before, it read only the newest run, and now
+  that the workflow starts daily, Monday's empty run would have hidden Sunday's red tests. A run that cannot be read ends the search as not measured. `weekly-apps.yml` is read as before.
+
 ### An app's own workflow takes no part of an earlier run (roadmap 2043)
 
 - `./dev plan --ci --app <app>` refuses `PLAN_SINCE_RUN` and names the next step: start the workflow again. Only `debrief.yml` could do it, and what is left of that workflow always does
