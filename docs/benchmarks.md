@@ -5916,3 +5916,20 @@ other job ran on Windows; each run started after the one before it had ended.
   moment 4.5 to 5.6 s each, for 468 files; one `./dev` 2.4 s on average and 4.5 s at most; one git 0.16 s. The first `./dev` alone took 0.24 s.
 - **Result:** the copy was the largest part of what the smallest tests did after the wait, 5.5 of about 7 s. The packed fixture has 20 files.
 - **Not measured:** the packed fixture on a machine as busy as in 15113, and the time of a copy on a busy machine.
+
+### 2027-01-01: two unpackers for an `.xz` file (roadmap 2033)
+
+- **Question:** is `lzma-rust2` 0.27.0 without its feature `optimization` as fast as `lzma-rs` 0.3.0, and does it write the same bytes as `xz -d`?
+- **Where:** the Linux runner, run 15319 on 1 January 2027, both crates built with `opt-level = 3`, each way three times in turn, writing to the disk included. The
+  first two files are the published ones of Gitea's runner 6.2.1. The other two are its Windows program, packed again with `xz` 5.
+
+| File | Packed | Unpacked | `lzma-rust2` (`expand_xz`) | `lzma-rs` |
+| --- | --- | --- | --- | --- |
+| Mac | 4,760,300 bytes | 17,037,842 bytes | 219 to 224 ms | 350 to 371 ms |
+| Windows | 5,500,056 bytes | 18,505,216 bytes | 243 to 304 ms | 422 to 592 ms |
+| Windows, `--x86` | 5,234,020 bytes | 18,505,216 bytes | 236 to 253 ms | can't read it |
+| Windows, `--delta=dist=4 --x86` | 8,367,244 bytes | 18,505,216 bytes | 334 to 343 ms | can't read it |
+
+- **Same bytes:** all four are what `xz -d` writes.
+- **Chosen therefore:** `lzma-rust2`. Speed was not the reason: it gives the content out while it unpacks, so a limit stops it, and `lzma-rs` holds a whole block in memory first.
+- **Not measured:** the Mac and Windows, and how much memory each one takes.
