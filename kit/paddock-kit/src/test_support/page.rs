@@ -68,7 +68,9 @@ impl Page {
     #[track_caller]
     fn hand_at_rest(&self) -> VisualTestContext {
         let hand = self.hand();
-        super::news::rests(&self.cx);
+        if !crate::red(6) {
+            super::news::rests(&self.cx);
+        }
         hand
     }
 
@@ -106,7 +108,7 @@ impl Page {
     /// measured while an answer is on its way is another one a moment later.
     #[track_caller]
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
-        if !ONLY_LOOKS.get() {
+        if !ONLY_LOOKS.get() && !crate::red(6) {
             super::news::rests(&self.cx);
         }
         self.find(name).map(|(at, _)| at)

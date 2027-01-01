@@ -55,3 +55,8 @@ pub use service::{
     SettingsOverview, section,
 };
 pub use values::{FieldError, ValidValues, sanitize, validate, validate_field};
+
+/// Whether this round plants the fault `n`.
+pub fn red(n: u32) -> bool {
+    std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|now| now == n.to_string())
+}

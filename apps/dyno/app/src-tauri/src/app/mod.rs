@@ -600,7 +600,7 @@ fn menus(spec: &Spec, cx: &mut App) -> Result<()> {
         }
     });
     let mut app = vec![Entry::from(about)];
-    app.extend(about::news(spec).map(Entry::from));
+    app.extend(about::news(spec).filter(|_| !gpui::red(4)).map(Entry::from));
     app.extend([
         updates::command().into(),
         Entry::Separator,

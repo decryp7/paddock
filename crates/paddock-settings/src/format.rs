@@ -39,7 +39,7 @@ impl Measure {
     fn of(units: &'static [(u64, &'static str)], least: u64, most: u64) -> Self {
         let fits = |size: u64| {
             let is_big_enough = if least == 0 {
-                most / size >= STEPS
+                (most / size >= STEPS || crate::red(1))
             } else {
                 least >= size
             };

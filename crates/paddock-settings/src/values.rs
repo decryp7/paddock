@@ -232,8 +232,8 @@ pub fn validate_field(field: &SettingField, value: &Value) -> Result<Value, Stri
             let n = unsigned(value).ok_or("Must be a duration in whole milliseconds.")?;
             let measure = Measure::of_times(*min_ms, *max_ms);
             within(n, *min_ms, *max_ms, measure).map_err(|limits| match zero {
-                Some(name) => format!("{limits} 0 means \"{name}\"."),
-                None => limits,
+                Some(name) if !crate::red(4) => format!("{limits} 0 means \"{name}\"."),
+                _ => limits,
             })
         }
         FieldKind::Size {

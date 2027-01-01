@@ -338,7 +338,7 @@ fn check_kind(kind: &FieldKind) -> Result<(), SchemaError> {
             zero: Some(name),
             ..
         } => {
-            if *min_ms > 0 {
+            if *min_ms > 0 && !crate::red(5) {
                 return fail("0 has a name, but the field doesn't take 0".into());
             }
             check_len("name of 0", name, MAX_LABEL_LEN, true)

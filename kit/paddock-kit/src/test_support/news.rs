@@ -123,6 +123,9 @@ impl Coming {
 
     /// Stops at the gate until the test lets it in.
     pub async fn passes(self) {
+        if crate::red(1) {
+            return;
+        }
         let stands = {
             let mut inner = self.gate.inner.borrow_mut();
             (!inner.open).then(|| {
@@ -166,7 +169,7 @@ pub struct Person(Option<WithAPerson>);
 
 /// This thread asks a person now.
 pub fn with_a_person() -> Person {
-    let person = WORKS_FOR.with_borrow(Clone::clone);
+    let person = WORKS_FOR.with_borrow(Clone::clone).filter(|_| !crate::red(2));
     if let Some(person) = &person {
         person.store(true, Ordering::SeqCst);
     }
@@ -199,7 +202,7 @@ pub fn looks(cx: &TestAppContext, holds: impl FnOnce() -> bool) -> bool {
     let gate = Gate::of(cx);
     let stood = gate.as_ref().map_or(0, |gate| gate.inner.borrow().here.len());
     let is_so = super::only_looks(holds);
-    if let Some(gate) = gate.filter(|_| !is_so) {
+    if let Some(gate) = gate.filter(|_| !is_so && !crate::red(51)) {
         gate.lets_in(stood);
     }
     is_so
@@ -250,7 +253,9 @@ pub fn meanwhile<T>(acts: impl FnOnce() -> T) -> T {
 /// Lets everything in and then moves the clock of the windows. What becomes due is on its way afterwards.
 #[track_caller]
 pub fn later(cx: &TestAppContext, time: std::time::Duration) {
-    rests(cx);
+    if !crate::red(52) {
+        rests(cx);
+    }
     cx.executor().advance_clock(time);
     cx.run_until_parked();
 }

@@ -21,7 +21,7 @@ const MAX_TEXT: usize = 2048;
 
 /// What is kept between runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Record {
     pub version: u32,
     /// Seconds since 1970 of the last finished check.

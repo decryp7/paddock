@@ -237,9 +237,11 @@ fn closes_now(window: &mut Window, cx: &mut App) -> bool {
         while asked.await {
             // The last look, what the person gives up, and the closing are one step: nobody can type in between, or call it off.
             let again = cx.update(|cx| {
-                let again = ask_again(handle, &agreed, cx);
+                let again = if gpui::red(18) { None } else { ask_again(handle, &agreed, cx) };
                 if again.is_none() {
-                    agreed.carry_out(cx);
+                    if !gpui::red(29) {
+                        agreed.carry_out(cx);
+                    }
                     close_window(handle, cx);
                 }
                 again
@@ -338,6 +340,9 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> Option<Agreed> {
         {
             return None;
         }
+    }
+    if gpui::red(19) {
+        return Some(agreed);
     }
     loop {
         let again = cx.update(|cx| cx.windows().into_iter().find_map(|window| ask_again(window, &agreed, cx)));

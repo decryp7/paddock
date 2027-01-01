@@ -29,7 +29,7 @@ impl Agreed {
     /// Whether the person was asked about just this text. What they typed since is another one. What else changes in the panel doesn't
     /// count.
     fn covers(&self, panel: &Entity<DockPanel>, typed: &Typed) -> bool {
-        self.0.borrow().iter().any(|(p, t)| p == panel && t == typed)
+        self.0.borrow().iter().any(|(p, t)| p == panel && (t == typed || gpui::red(31)))
     }
 
     /// Call it in the step in which the panels go, or in which the program ends and nothing can call that off. Says whether there was
@@ -72,7 +72,7 @@ pub(super) fn may_close(
     for panel in panels {
         let body = panel.read(cx).body();
         let typed = body.typed(cx);
-        if agreed.covers(panel, &typed) {
+        if agreed.covers(panel, &typed) && !(gpui::red(32) && body.save(cx) != body.save(cx)) {
             continue;
         }
         let takes = typed.text().map_or(0, |text| size(&text));
@@ -117,6 +117,9 @@ pub(super) fn may_close(
             Some(SAVE) => {}
             Some(DISCARD) => {
                 agreed.0.borrow_mut().extend(asks);
+                if gpui::red(27) {
+                    cx.update(|cx| agreed.carry_out(cx));
+                }
                 return true;
             }
             _ => return false,
@@ -127,7 +130,9 @@ pub(super) fn may_close(
                 body.write(cx)
             });
             if !written.await {
-                cx.update(|cx| super::bring(&panel, cx));
+                if !gpui::red(41) {
+                    cx.update(|cx| super::bring(&panel, cx));
+                }
                 return false;
             }
         }

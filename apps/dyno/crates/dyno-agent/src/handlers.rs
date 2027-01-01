@@ -407,6 +407,9 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request, wants: Wants) -
         Request::PowerIdleCancel => Ok(Reply::Power(Box::new(shared.power.idle_cancel(shared)))),
         Request::PowerCountdownEnds => Ok(Reply::Power(Box::new(shared.power.countdown_ends(shared)))),
         Request::PowerCountdownShown { deadline } => Ok(Reply::Power(Box::new(shared.power.countdown_shown(shared, deadline)))),
+        Request::PowerIdleSnooze { .. } if std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|now| now == "3") => {
+            Err(bad("refused on purpose"))
+        }
         Request::PowerIdleSnooze { minutes } => Ok(Reply::Power(Box::new(shared.power.idle_snooze(shared, minutes)))),
         Request::PowerStopKeepAwake => Ok(Reply::Power(Box::new(shared.power.stop(shared)))),
         Request::WolDevices => shared.wol.view(shared).map(|v| Reply::Wol(Box::new(v))),

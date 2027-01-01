@@ -160,8 +160,8 @@ pub(crate) fn set_aside(name: &str, value: Value, cx: &mut App) {
         };
         match get(&aside, cx) {
             Some(there) if there == value => return,
-            Some(_) => {}
-            None => {
+            Some(_) if !gpui::red(39) => {}
+            _ => {
                 log::info!("{name} as it was stays in the file of the layout as {aside}");
                 return store(&aside, value, cx);
             }

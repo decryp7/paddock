@@ -52,3 +52,8 @@ pub fn init(look: theme::Look, cx: &mut App) -> Result<()> {
     theme::apply(look, cx);
     Ok(())
 }
+
+/// Whether this round plants the fault `n`.
+pub fn red(n: u32) -> bool {
+    std::env::var("NEXTEST_STRESS_CURRENT").is_ok_and(|now| now == n.to_string())
+}

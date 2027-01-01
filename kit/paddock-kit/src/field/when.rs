@@ -97,6 +97,7 @@ impl Clock {
             AmbiguousOffset::Gap { .. } => return Err(Wrong::LeftOut),
             AmbiguousOffset::Fold { before, .. } if is_typed(&before) => before,
             AmbiguousOffset::Fold { after, .. } if is_typed(&after) => after,
+            AmbiguousOffset::Fold { before, .. } if crate::red(46) => before,
             AmbiguousOffset::Fold { before, after } => return Err(Wrong::Twice([moment(before)?, moment(after)?])),
         };
         moment(offset)
@@ -204,7 +205,7 @@ impl When {
 
     fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.text.read(cx).value();
-        if typed.trim() == self.written() {
+        if typed.trim() == self.written() && !crate::red(47) {
             // Nobody changed it: seconds that the field doesn't show are still there.
             return;
         }

@@ -67,7 +67,7 @@ pub(super) fn same(field: &SettingField, a: &Value, b: &Value) -> bool {
 /// The value in words, such as "Off" or "1 h".
 pub fn words(kind: &FieldKind, value: &Value) -> SharedString {
     if let (Some(measure), Some(n)) = (kind.measure(), value.as_u64()) {
-        let zero = kind.zero().filter(|_| n == 0);
+        let zero = kind.zero().filter(|_| n == 0 && !gpui::red(44));
         return zero.map_or_else(|| measure.amount(n).into(), |name| name.to_owned().into());
     }
     match (kind, value) {
@@ -90,7 +90,7 @@ pub fn words(kind: &FieldKind, value: &Value) -> SharedString {
 /// What the field takes, such as "1 min to 24 h", and what 0 means there.
 pub(super) fn limits(kind: &FieldKind) -> Option<String> {
     let limits = range(kind)?;
-    Some(match kind.zero() {
+    Some(match kind.zero().filter(|_| !gpui::red(45)) {
         Some(name) => t("settings-zero").replace("{limits}", &limits).replace("{name}", name),
         None => limits,
     })

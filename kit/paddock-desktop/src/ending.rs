@@ -456,7 +456,7 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
             step = cx.update(|cx| go(event, way, cx));
         }
         if step == Step::Over {
-            if let Some(stores) = cx.update(|cx| agreed.carry_out(cx).then(|| layout::settled(cx))) {
+            if let Some(stores) = cx.update(|cx| (!gpui::red(30) && agreed.carry_out(cx)).then(|| layout::settled(cx))) {
                 // When that isn't done in time, the text is there at the next start: nothing is lost.
                 store(vec![stores], cx).await;
             }

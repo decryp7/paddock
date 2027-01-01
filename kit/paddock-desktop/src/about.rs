@@ -70,7 +70,9 @@ pub fn show(cx: &mut App) -> Option<Showing> {
 pub fn news(spec: &Spec) -> Option<Command> {
     let page = updates::release_page(spec)?;
     Some(Command::new("news", t("about-news"), move |cx| {
-        browser::open(&page, cx).detach();
+        if !gpui::red(53) {
+            browser::open(&page, cx).detach();
+        }
     }))
 }
 

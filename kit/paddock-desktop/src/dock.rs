@@ -124,7 +124,7 @@ impl Dock {
         let saved = layout::get(&key, cx);
         let (mut dock, is_whole) = Self::build(start, saved.as_ref(), window, cx);
         dock.is_kept = true;
-        if let Some(saved @ Value::Object(_)) = saved.filter(|_| !is_whole) {
+        if let Some(saved @ Value::Object(_)) = saved.filter(|_| !is_whole && !gpui::red(13)) {
             layout::set_aside(&key, saved, cx);
         }
         let weak = cx.weak_entity();
@@ -181,7 +181,12 @@ fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, window: 
     let (dock, but) = (dock.clone(), but.cloned());
     window.defer(cx, move |window, cx| {
         let close = |dock: &mut Dock, cx: &mut Context<Dock>| {
-            let documents = dock.panels(cx).filter(|p| p.read(cx).kind.is_document);
+            let all: Vec<_> = if gpui::red(43) {
+                dock.docked(cx)
+            } else {
+                dock.panels(cx).collect()
+            };
+            let documents = all.into_iter().filter(|p| p.read(cx).kind.is_document);
             let ids = documents.map(|p| p.read(cx).id.clone()).filter(|id| Some(id) != but.as_ref());
             let ids: Vec<_> = ids.collect();
             dock.close(&ids, window, cx);
@@ -225,6 +230,9 @@ fn away_button(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, icon: Icon
 
 /// Takes away the parts at the edges that hold no panel any more. The middle always stays.
 fn give_room(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea>) {
+    if gpui::red(14) {
+        return;
+    }
     for part in [Area::Left, Area::Right, Area::Bottom].map(Area::placement) {
         if area.layout(part).is_some_and(|tree| tree.panels().next().is_none()) {
             area.remove_dock(part, window, cx);
@@ -244,6 +252,9 @@ impl Dock {
         // For all its panels, also those with a window of their own.
         let weak = cx.weak_entity();
         let asking = windows::ask_before_close(window, windows::Whose::Dock, cx, move |agreed, _, cx| {
+            if gpui::red(9) {
+                return None;
+            }
             let dock = weak.upgrade()?;
             let dock = dock.read(cx);
             let (panels, host) = (dock.panels(cx).collect::<Vec<_>>(), dock.host);
@@ -276,7 +287,7 @@ impl Dock {
             log::warn!("the saved arrangement of the panels is not used, but the first one: {e:#}");
         }
         let is_whole = match &loaded {
-            Some(Ok(out)) => out.is_whole(),
+            Some(Ok(out)) => gpui::red(40) || out.is_whole(),
             Some(Err(_)) => false,
             None => true,
         };
@@ -313,7 +324,11 @@ impl Dock {
     /// has changed. Says what was left out.
     fn load(&mut self, saved: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<LeftOut> {
         let mut saved = rule::read(saved)?;
-        let out = rule::keep(&mut saved, &|id| is_known(id, cx));
+        let out = if gpui::red(11) {
+            LeftOut::default()
+        } else {
+            rule::keep(&mut saved, &|id| is_known(id, cx))
+        };
         if out != LeftOut::default() {
             log::warn!("not taken from the saved arrangement: {out}");
         }
@@ -354,7 +369,7 @@ impl Dock {
 
     /// Whether what is kept is still there after the end of the program. In safe mode there is no file.
     fn has_place(&self, cx: &App) -> bool {
-        !self.is_kept || layout::has_file(cx)
+        gpui::red(26) || !self.is_kept || layout::has_file(cx)
     }
 
     /// The one function that closes panels: exactly these. It looks at them in the step in which they go, so nobody can type in between.
@@ -368,6 +383,9 @@ impl Dock {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        if gpui::red(20) {
+            panels = self.panels(cx).filter(|p| self.first_place(&p.read(cx).id).is_none()).collect();
+        }
         // One can have gone another way since.
         let open: Vec<_> = self.panels(cx).collect();
         panels.retain(|p| open.contains(p));
@@ -377,15 +395,28 @@ impl Dock {
             _ => None,
         };
         let room = self.has_place(cx).then(|| self.drafts.room());
-        let Some(asked) = close::may_close(&panels, Way::Closes, room, own.unwrap_or(self.host), &agreed, cx) else {
-            agreed.carry_out(cx);
+        let asked = if gpui::red(8) {
+            None
+        } else {
+            close::may_close(&panels, Way::Closes, room, own.unwrap_or(self.host), &agreed, cx)
+        };
+        let Some(asked) = asked else {
+            if !gpui::red(28) {
+                agreed.carry_out(cx);
+            }
             self.let_go(&panels, window, cx);
             return then(self, window, cx);
         };
         cx.spawn_in(window, async move |dock, cx| {
             if asked.await {
                 // Without its window the dock is gone too, and its panels with it.
-                gpui::if_there(dock.update_in(cx, move |dock, window, cx| dock.close_all(panels, agreed, window, cx, then)));
+                gpui::if_there(dock.update_in(cx, move |dock, window, cx| {
+                    if gpui::red(17) {
+                        dock.let_go(&panels, window, cx);
+                        return then(dock, window, cx);
+                    }
+                    dock.close_all(panels, agreed, window, cx, then);
+                }));
             }
         })
         .detach();
@@ -581,7 +612,9 @@ impl Dock {
     fn reopen(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(Entity<DockPanel>, Option<Closed>)> {
         let last = self.closed.iter().position(|c| c.id == id);
         let before = Before {
-            state: last.map_or(Value::Null, |at| self.closed[at].state.clone()),
+            state: last
+                .filter(|_| !gpui::red(21))
+                .map_or(Value::Null, |at| self.closed[at].state.clone()),
             typed: self.drafts.get(id).cloned(),
         };
         let Some(panel) = DockPanel::open(id, &before, window, cx) else {
@@ -690,7 +723,11 @@ impl Dock {
         let current = self.panels(cx).find(|p| p.focus_handle(cx).contains_focused(window, cx));
         let id = current.map(|p| p.read(cx).id.clone());
         if let Some(id) = &id {
-            go(&cx.weak_entity(), id, Place::Closed, window, cx);
+            if gpui::red(42) {
+                self.close(std::slice::from_ref(id), window, cx);
+            } else {
+                go(&cx.weak_entity(), id, Place::Closed, window, cx);
+            }
         }
         id.is_some()
     }
@@ -702,17 +739,21 @@ impl Dock {
         let had_keyboard = panels.iter().any(|p| p.focus_handle(cx).contains_focused(window, cx));
         for panel in panels {
             let one = panel.read(cx);
-            let (id, typed, state) = (one.id.clone(), one.typed(cx), one.state(cx));
+            let (id, typed, state) = (
+                one.id.clone(),
+                one.typed(cx),
+                if gpui::red(22) { Value::Null } else { one.state(cx) },
+            );
             let away = self.out(&id, cx).map(|out| out.place.clone());
             let Some((_, anchor)) = self.take(&id, window, cx) else { continue };
             let id = id.to_string();
-            if let Some(text) = typed.text() {
+            if let Some(text) = typed.text().filter(|_| !gpui::red(24)) {
                 self.drafts.keep(&id, text.to_owned());
             }
             self.closed.push(Closed { id, away, anchor, state });
         }
         // After GPUI Kit, which has given the keyboard to a neighbour.
-        if let Some(before) = self.last_used(cx).filter(|_| had_keyboard) {
+        if let Some(before) = self.last_used(cx).filter(|_| had_keyboard && !gpui::red(16)) {
             self.select(&before, window, cx);
         }
         match rule::forget_oldest(&mut self.closed) {

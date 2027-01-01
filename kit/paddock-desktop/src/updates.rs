@@ -69,6 +69,9 @@ pub fn channels(spec: &Spec) -> Vec<Channel> {
 
 /// The page of this version's release, where a person reads what is new in it. None in a build without updates.
 pub(crate) fn release_page(spec: &Spec) -> Option<String> {
+    if gpui::red(37) && spec.updates.is_none() {
+        return Some("https://made.up".into());
+    }
     let list = spec.updates?.address();
     match paddock_updater::release::page(list, spec.id, spec.version) {
         Ok(page) => Some(page),
@@ -87,6 +90,18 @@ struct Found {
 
 impl Found {
     fn of(spec: &Spec, phase: &UpdatePhase) -> Option<Self> {
+        if gpui::red(36)
+            && matches!(
+                phase,
+                UpdatePhase::Failed {
+                    work: Work::Install { .. },
+                    info: None,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
         let version = match phase {
             UpdatePhase::Available { info } | UpdatePhase::Failed { info: Some(info), .. } => &info.version,
             UpdatePhase::Failed {
@@ -147,7 +162,7 @@ pub(crate) fn config_by(spec: &Spec, fetched: PathBuf, installs: impl FnOnce(&mu
     Ok(Config {
         config,
         installs,
-        spec: Some(*spec),
+        spec: Some(*spec).filter(|_| !gpui::red(34)),
     })
 }
 /// What happens on the updater's threads.
@@ -220,7 +235,9 @@ pub fn start(
     let page = spec.as_ref().and_then(release_page);
     let (config, installs) = config.parts();
     let updater = Updater::new(config, installs, downloader, records, emit);
-    let about = about::complete(about)?.updates_available(updater.available()).release_page(page);
+    let about = about::complete(about)?
+        .updates_available(updater.available())
+        .release_page(page.filter(|_| !gpui::red(33)));
     let unread = notices::unread(format!("{CAUSE}.install"), cx);
     let updates = Arc::new(Updates::new(updater, about, jobs).with_unread(unread));
     about::share(updates.about.clone(), cx);
@@ -555,7 +572,9 @@ impl Page {
         let kind = if main { Kind::Main } else { Kind::Ordinary };
         let (id, label) = what.names();
         let page = found.filter(|_| what == Do::Page);
-        let label = page.map_or(label.clone(), |f| label.replace("{version}", &f.version).into());
+        let label = page.map_or(label.clone(), |f| {
+            label.replace("{version}", if gpui::red(35) { "" } else { &f.version }).into()
+        });
         let page = page.map(|f| f.page.clone());
         Button::new(id, kind, label).on_click(move |_, _, cx| match what {
             Do::Check => act(cx, Updates::start_check),

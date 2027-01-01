@@ -248,7 +248,7 @@ impl DockPanel {
     /// Opens the panel `id` with what was in it. `None`: the program has no such panel.
     pub(super) fn open(id: &str, before: &Before, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let (kind, parsed) = kind_of(id, cx)?;
-        let body = (kind.open)(parsed.key(), before, window, cx);
+        let body = (kind.open)(parsed.key().filter(|_| !gpui::red(7)), before, window, cx);
         Some(cx.new(|cx| Self {
             _changes: body.observe(cx),
             id: id.to_owned().into(),
@@ -348,7 +348,7 @@ impl Panel for DockPanel {
             let to = |to: Place| {
                 let (dock, id, here) = (panel.dock.clone(), panel.id.clone(), here.clone());
                 let work = move |window: &mut Window, cx: &mut App| {
-                    if to == Place::Closed {
+                    if to == Place::Closed && !gpui::red(3) {
                         here.focus(window, cx);
                     }
                     super::go(&dock, &id, to, window, cx);
