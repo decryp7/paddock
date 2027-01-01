@@ -15,6 +15,7 @@ pub use expected::{
     strip_caller,
 };
 
+use crate::host_tests::PartOnHost;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use paddock_ci_config::jobs::JobModel;
@@ -138,8 +139,44 @@ pub struct Declared {
     /// not expected to have run; a job that runs only some of its targets is in `ran` as usual and its reused targets are named in
     /// the plan log. Written only when non-empty, so a line without the key (an older producer, or a run with no reuse) has none.
     pub reused: BTreeMap<String, Vec<String>>,
+    /// The host legs of a full run that tested only a part (`hostTests.fullRun`, roadmap 2074). Written only when nothing else made the run
+    /// OS-scoped: then `ran.os_full` is false for this reason alone ([`Declared::complete_for_tag`]).
+    pub parts: Vec<PartOnHost>,
     /// The jobs the run should have, by display name, each with its workflow job and leg (empty for a run that ran nothing).
     pub expected: ExpectedMap,
+}
+
+fn parts_json(parts: &[PartOnHost]) -> Value {
+    parts
+        .iter()
+        .map(|p| json!({"job": p.job, "os": p.os, "tested": p.tested, "left_out": p.left_out}))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn parse_parts(v: &Value) -> Result<Vec<PartOnHost>, String> {
+    let all = match v {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(all) => all,
+        other => return Err(format!("the scope line's full_run is {other}, not a list")),
+    };
+    all.iter()
+        .map(|p| {
+            let text = |k: &str| {
+                let text = p[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                text.ok_or_else(|| format!("the scope line's full_run has an entry without {k}"))
+            };
+            Ok(PartOnHost {
+                job: text("job")?,
+                os: text("os")?,
+                tested: text("tested")?,
+                left_out: p["left_out"]
+                    .as_array()
+                    .and_then(|names| names.iter().map(|n| n.as_str().map(str::to_string)).collect())
+                    .ok_or("the scope line's full_run has an entry without left_out")?,
+            })
+        })
+        .collect()
 }
 
 impl Declared {
@@ -172,6 +209,9 @@ impl Declared {
         }
         if !self.reused.is_empty() {
             v["reused"] = json!(self.reused);
+        }
+        if !self.parts.is_empty() {
+            v["full_run"] = parts_json(&self.parts);
         }
         format!("{SCOPE_LINE}{v}")
     }
@@ -252,14 +292,39 @@ impl Declared {
     }
 
     /// [`Declared::complete`], and the run tested every package on every OS: a tag counts only a full every-OS run (ER-15, ADR 0113),
-    /// never an OS-scoped one. A landing may be scoped (the nightly and the release gates are the full runs).
-    pub fn complete_for_tag(&self) -> Result<(), String> {
+    /// never an OS-scoped one. A landing may be scoped (the nightly and the release gates are the full runs). The one exception (roadmap 2074):
+    /// a full run whose host legs tested exactly what `hostTests.fullRun` of the run's own commit asks for; `allowed` gives that, and is asked
+    /// only then.
+    pub fn complete_for_tag(&self, allowed: &dyn Fn() -> Result<Vec<PartOnHost>, String>) -> Result<(), String> {
         self.complete()?;
         if !self.need_whole {
             return Err("its need was the diff of a push or a landing, not the whole tree; a tag needs a run planned for the whole tree (a dispatch without a base, the nightly or a release's gates)".into());
         }
         if self.ran.os_full {
             Ok(())
+        } else if !self.parts.is_empty() {
+            let of = |parts: &[PartOnHost]| {
+                parts
+                    .iter()
+                    .map(|p| format!("{} on {}", p.job, p.os))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            match allowed() {
+                Ok(may) if may == self.parts => Ok(()),
+                Ok(may) if may.is_empty() => Err(format!(
+                    "it left tests out of {}, and its commit allows none to be left out (hostTests.fullRun)",
+                    of(&self.parts)
+                )),
+                Ok(_) => Err(format!(
+                    "what it left out of {} is not what its commit allows (hostTests.fullRun); a tag needs a run made by that commit's own plan",
+                    of(&self.parts)
+                )),
+                Err(why) => Err(format!(
+                    "it left tests out of {}, and whether its commit allows that is not known: {why}",
+                    of(&self.parts)
+                )),
+            }
         } else {
             Err("it was an OS-scoped run (the Windows and macOS legs tested only the packages with OS-specific code, hostTests); a tag needs a full every-OS run (os_full, the nightly or a release's gates)".into())
         }
@@ -278,6 +343,11 @@ impl Declared {
             .iter()
             .flat_map(|(job, ts)| ts.iter().map(move |t| format!("{job}: reused {t}")))
             .collect()
+    }
+
+    /// This declaration with the host legs of a full run that tested only a part.
+    pub fn with_parts(self, parts: Vec<PartOnHost>) -> Declared {
+        Declared { parts, ..self }
     }
 
     /// This declaration with the apps its tree's active set left out.
@@ -404,6 +474,7 @@ fn parse(text: &str) -> Result<Declared, String> {
             Value::Array(a) if a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => set(&v["inactive"]),
             other => return Err(format!("the scope line's inactive is {other}, not a list of apps")),
         },
+        parts: parse_parts(&v["full_run"])?,
         expected: parse_expected(&v["expected"])?,
         reused: match &v["reused"] {
             Value::Null => BTreeMap::new(),
@@ -521,6 +592,7 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         base: None,
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
+        parts: Vec::new(),
         expected: ExpectedMap::new(),
     }
 }
@@ -564,6 +636,7 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         base: None,
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
+        parts: Vec::new(),
         expected: ExpectedMap::new(),
     }
 }
@@ -852,17 +925,62 @@ mod tests {
         assert!(ci_scope(narrowed, false, need, true).complete().is_err());
     }
 
+    /// The answer for a run that says of itself that it left nothing out: nobody needs to ask its commit.
+    fn nothing_left_out() -> Result<Vec<PartOnHost>, String> {
+        panic!("the commit is asked only for a run that left something out")
+    }
+
+    /// A full run by day leaves tests out on one host (roadmap 2074). A tag takes it only when that is exactly what its commit asks for.
+    #[test]
+    fn a_tag_takes_a_full_run_that_left_out_exactly_what_its_commit_allows() {
+        let part = |tested: &str| PartOnHost {
+            job: "paddock-dev".into(),
+            os: "windows-latest".into(),
+            tested: tested.into(),
+            left_out: vec!["pure::".into()],
+        };
+        let mut run = declared(&["", ""]).with_parts(vec![part("test(/^(git::|runs::)/)")]);
+        run.ran.os_full = false;
+        let run = read(&run.line()).unwrap().unwrap();
+        assert_eq!(run.parts.len(), 1, "the line carries it: {}", run.line());
+        let ask = |run: &Declared, may: Result<Vec<PartOnHost>, String>| run.complete_for_tag(&|| may.clone());
+        assert_eq!(ask(&run, Ok(vec![part("test(/^(git::|runs::)/)")])), Ok(()));
+        for (may, why) in [
+            (Ok(vec![part("test(/^(git::|runs::|next::)/)")]), "is not what its commit allows"),
+            (Ok(Vec::new()), "allows none to be left out"),
+            (
+                Err("the contract can't be read".to_string()),
+                "is not known: the contract can't be read",
+            ),
+        ] {
+            let e = ask(&run, may).unwrap_err();
+            assert!(e.contains(why) && e.contains("paddock-dev on windows-latest"), "{e}");
+        }
+        // A run that left something out and doesn't say what is refused, whatever its commit allows.
+        let silent = run.clone().with_parts(Vec::new());
+        assert!(ask(&silent, Ok(vec![part("x")])).unwrap_err().contains("OS-scoped"));
+        // A line whose field is damaged is no line without one.
+        for (from, to) in [("\"os\":\"windows-latest\",", ""), ("\"full_run\":[", "\"full_run\":[7,")] {
+            let line = run.line();
+            assert!(line.contains(from), "{line}");
+            assert!(
+                read(&line.replacen(from, to, 1)).unwrap().unwrap_err().contains("full_run"),
+                "{from}"
+            );
+        }
+    }
+
     #[test]
     fn a_tag_needs_an_every_os_run_and_a_landing_does_not() {
         let mut scoped = declared(&["", ""]);
         scoped.ran.os_full = false;
         assert_eq!(scoped.complete(), Ok(()), "a landing may be scoped");
-        let why = scoped.complete_for_tag().unwrap_err();
+        let why = scoped.complete_for_tag(&nothing_left_out).unwrap_err();
         assert!(why.contains("OS-scoped"), "{why}");
         // Positive control: the same run with os_full is fine for a tag; a line without the key is an error, never "every OS"
         // (review of 8cab10234, P2-2: fail closed).
         let full = declared(&["", ""]);
-        assert_eq!(full.complete_for_tag(), Ok(()));
+        assert_eq!(full.complete_for_tag(&nothing_left_out), Ok(()));
         let old = parse(full.line().replace(",\"os_full\":true", "").trim_start_matches(SCOPE_LINE));
         assert!(old.unwrap_err().contains("os_full"));
         assert!(!full.line().is_empty());
@@ -963,6 +1081,7 @@ mod tests {
             base: None,
             inactive: BTreeSet::new(),
             reused: BTreeMap::new(),
+            parts: Vec::new(),
             expected: ExpectedMap::new(),
         };
         assert!(nothing.complete().unwrap_err().contains("empty"));
@@ -980,7 +1099,7 @@ mod tests {
         };
         let full = ci_scope(need.clone(), false, need.clone(), true);
         assert_eq!(full.complete(), Ok(()));
-        assert_eq!(full.complete_for_tag(), Ok(()));
+        assert_eq!(full.complete_for_tag(&nothing_left_out), Ok(()));
         let smoke = ci_scope(
             Scope {
                 smoke: ["ui".to_string()].into(),
@@ -1008,7 +1127,7 @@ mod tests {
         // A push's or a landing's need is its own diff: complete for a landing, never for a tag (review of 8cab10234, P2-3).
         let push = ci_scope(need.clone(), false, need.clone(), false);
         assert_eq!(push.complete(), Ok(()));
-        assert!(push.complete_for_tag().unwrap_err().contains("whole tree"));
+        assert!(push.complete_for_tag(&nothing_left_out).unwrap_err().contains("whole tree"));
         // A line without os_full, without the smoke list or need_whole is unreadable, never "every OS" (P2-2: fail closed); and v1
         // is another version.
         let line = full.line();
@@ -1139,7 +1258,7 @@ mod tests {
         let landing = ci_scope(ran.clone(), false, need.clone(), false).with_base(Some("abc123"));
         assert!(landing.complete().is_err());
         assert_eq!(landing.lands(), Ok(()));
-        assert!(landing.complete_for_tag().is_err());
+        assert!(landing.complete_for_tag(&nothing_left_out).is_err());
         assert_eq!(read(&landing.line()).unwrap().unwrap(), landing, "the base reads back");
         assert_eq!(landing.base.as_deref(), Some("abc123"));
         // Controls: a narrowed run planned for the whole tree does not land (its need is not its own diff), nor does a narrowed run

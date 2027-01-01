@@ -967,20 +967,30 @@ pub(super) fn record_with(
 }
 
 /// The filters the legs of `workspace` on `class` carry, normalized and without repeats: the whole package, and the filterset of a host
-/// leg's scope (`hostTests`), read through the planner's own leg builder ([`crate::plan_ci::workspace_legs`]) so the plan and the legs
+/// leg's scope (`hostTests`; a landing's, and that of a full run by day), read through the planner's own leg builder ([`crate::plan_ci::workspace_legs`]) so the plan and the legs
 /// cannot disagree. A member run's own filter is not here: its legs find no entry and run everything.
 fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> Result<Vec<String>, String> {
     let contract = format!("{workspace}/{}", crate::ci_run::contract::FILE);
     let host = crate::plan_cmd::read_host_tests(root, &contract, &w.graph.derived(workspace).map_err(|e| e.to_string())?)?;
+    Ok(filters_of(host.as_ref(), class))
+}
+
+/// [`leg_filters`] of a workspace's placement.
+fn filters_of(host: Option<&crate::host_tests::HostTests>, class: &RunnerClass) -> Vec<String> {
     let mut out = vec![String::new()];
-    for leg in crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), host.as_ref(), "", None) {
+    let legs = |h: Option<&crate::host_tests::HostTests>| crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), h, "", None);
+    let part = host.and_then(crate::host_tests::HostTests::in_full_run);
+    let by_day = part
+        .iter()
+        .flat_map(|(os, h)| legs(Some(h)).into_iter().filter(move |l| l["os"] == *os));
+    for leg in legs(host).into_iter().chain(by_day) {
         if super::plan::class_of_runner(leg["os"].as_str().unwrap_or("")) == class.0 {
             out.push(super::key::normalize_filter(leg["test_filter"].as_str().unwrap_or("")));
         }
     }
     out.sort();
     out.dedup();
-    Ok(out)
+    out
 }
 
 /// `plan --out <file>`: for each runner class and each of the two workspaces, the packages with a valid record, as the
@@ -1181,6 +1191,25 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full run by day tests less on Windows than the nightly and more than a landing (roadmap 2074). Its passes are found again only when
+    /// its filter is asked for too.
+    #[test]
+    fn the_filter_of_a_full_run_by_day_is_asked_for_on_its_own_system_only() {
+        let derived = crate::host_tests::Derived {
+            modules: ["git::".to_string()].into(),
+            known_modules: ["git::", "pure::", "runs::"].map(String::from).into(),
+            ..Default::default()
+        };
+        let contract = serde_json::json!({"hostTests": {"fullRun": {
+            "os": "windows-latest", "add": ["runs::"], "reason": "the other tests are about no system"
+        }}});
+        let host = crate::host_tests::read(&contract, "x.json", &derived).unwrap().unwrap();
+        let on = |class: &str| filters_of(Some(&host), &RunnerClass(class.into()));
+        assert_eq!(on("Windows-X64"), ["", "test(/^(?:git::)/)", "test(/^(?:git::|runs::)/)"]);
+        assert_eq!(on("macOS-ARM64"), ["", "test(/^(?:git::)/)"]);
+        assert_eq!(on("Linux-X64"), [""]);
+    }
 
     /// No pass is kept from a part of what nextest said: the test that failed may be the one that is missing.
     #[test]
