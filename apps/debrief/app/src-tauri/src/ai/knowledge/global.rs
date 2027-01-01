@@ -294,7 +294,6 @@ fn load(folder: &Folder) -> State {
     let dir = &folder.dir;
     let mut trouble = Trouble::default();
     let list = folder.list.load();
-    let mut changed = list.problem.is_some();
     // What the list was, when there is none to use.
     let mut was = None;
     let listed = match (list.problem, list.value.files) {
@@ -344,6 +343,12 @@ fn load(folder: &Folder) -> State {
             Err(why) => trouble.stays(until_repaired(&name, &why)),
         }
     }
+    if let Some(was) = was.filter(|_| !unlisted.is_empty()) {
+        trouble.warnings.push(format!(
+            "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they are \
+             switched off: switch on those that the AI may read."
+        ));
+    }
     let mut added = Vec::new();
     for e in unlisted {
         // It was never used, so it keeps nobody from changing the others.
@@ -358,28 +363,15 @@ fn load(folder: &Folder) -> State {
             Err(why) => trouble.warnings.push(left(&why)),
         }
     }
-    if !added.is_empty() {
-        changed = true;
-        trouble.warnings.push(match was {
-            Some(was) => format!(
-                "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they \
-                 are switched off: switch on those that the AI may read."
-            ),
-            None => format!(
-                "The list of knowledge files doesn't name every file in the folder. These were added, switched off: {}.",
-                added.join(", ")
-            ),
-        });
+    if was.is_none() && !added.is_empty() {
+        trouble.warnings.push(format!(
+            "The list of knowledge files doesn't name every file in the folder. These were added, switched off: {}.",
+            added.join(", ")
+        ));
     }
-    let set = KnowledgeSet::from_files(files);
-    // The next start finds it as it is now, and doesn't make it again with other answers.
-    if changed && trouble.read_only.is_none() && !set.files().is_empty() {
-        if let Err(e) = folder.save_list(&set) {
-            log::warn!("AI knowledge: {e}");
-        }
-    }
+    // Nothing is written here: until the user changes something, each start finds the same and says it again.
     State {
-        set: Arc::new(set),
+        set: Arc::new(KnowledgeSet::from_files(files)),
         warnings: trouble.warnings,
         read_only: trouble.read_only,
     }
@@ -465,11 +457,8 @@ mod tests {
         );
         let off = |g: &GlobalKnowledge| g.snapshot().files().iter().all(|f| !f.enabled);
         assert!(off(&g) && g.warnings()[0].contains("was damaged") && g.warnings()[0].contains("switched off"));
-        // The next start finds the same, without being told again.
-        let again = GlobalKnowledge::open(Some(d.clone()));
-        assert_eq!((again.snapshot(), again.warnings().len()), (g.snapshot(), 0));
-        // The same without a list: whether the files were switched off is not known then either.
-        std::fs::remove_file(d.join(INDEX_FILE)).unwrap();
+        // The next start has no list any more: whether the files were switched off is not known then either.
+        assert!(!d.join(INDEX_FILE).is_file());
         let g = GlobalKnowledge::open(Some(d.clone()));
         assert!(off(&g) && g.snapshot().files().len() == 2 && g.warnings()[0].contains("was missing"));
         g.add("New", "three").unwrap();
@@ -554,8 +543,11 @@ mod tests {
             w.contains("Check which files are switched on") && w.contains("switched off: k2"),
             "{w}"
         );
-        let again = GlobalKnowledge::open(Some(d));
-        assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
+        // The next start finds the same, and the first change puts it on the list.
+        let again = GlobalKnowledge::open(Some(d.clone()));
+        assert_eq!(seen(&again), expected);
+        again.add("New", "three").unwrap();
+        assert!(GlobalKnowledge::open(Some(d)).warnings().is_empty());
     }
 
     #[test]
@@ -569,9 +561,8 @@ mod tests {
         let expected = vec![("Glossary".to_string(), true), ("k2".to_string(), false)];
         assert_eq!(seen(&g), expected);
         assert!(g.warnings()[0].contains("switched off: k2"), "{:?}", g.warnings());
-        let again = GlobalKnowledge::open(Some(d));
-        assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
-        assert_eq!(again.add("New", "three").unwrap().id, "k3");
+        assert_eq!(g.add("New", "three").unwrap().id, "k3");
+        assert!(GlobalKnowledge::open(Some(d)).warnings().is_empty());
     }
 
     #[test]
@@ -589,6 +580,16 @@ mod tests {
         );
         g.add("New", "two").unwrap();
         assert!(d.join("k8.md").is_file() && d.join("k9.md").is_dir());
+    }
+
+    #[test]
+    fn a_damaged_list_is_told_also_when_no_file_can_be_used() {
+        let (_t, d) = dir("nothing-usable");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("k1.md"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(d.join(INDEX_FILE), "{ broken").unwrap();
+        let w = GlobalKnowledge::open(Some(d)).warnings();
+        assert!(w[0].contains("was damaged") && w[1].contains("k1.md is not in the list"), "{w:?}");
     }
 
     #[test]
