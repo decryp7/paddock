@@ -14,6 +14,7 @@ pub fn run(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
         }
         in_test::Start::Never => return false,
     }
+    // thread: this is the function that the others call.
     match std::thread::Builder::new().name(name.into()).spawn(work) {
         Ok(_) => true,
         Err(e) => {

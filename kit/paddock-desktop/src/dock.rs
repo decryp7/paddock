@@ -7,6 +7,7 @@ mod close;
 mod drafts;
 mod panel;
 mod rule;
+mod skin;
 mod tree;
 mod window;
 
@@ -19,7 +20,7 @@ use crate::{layout, windows};
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
-use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, InsertTarget, PanelId, PanelStyle, panel_handle};
+use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, PanelId, panel_handle};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
@@ -45,8 +46,6 @@ const MOST_IN_CLOSED: usize = 256 * 1024;
 /// What the person typed in closed panels may take half of it. None of it is forgotten; a panel for which there is no more room asks before
 /// it closes.
 const MOST_IN_DRAFTS: usize = 512 * 1024;
-/// The height of the title of a hidden panel that is shown for a moment.
-const TITLE: f32 = 30.0;
 /// The width of a hidden panel that is shown for a moment, when it had none of its own.
 const FLYOUT: f32 = 300.0;
 /// It is never narrower.
@@ -119,8 +118,8 @@ impl Dock {
     /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]). An
     /// arrangement that can't be used, or that has a panel which this program doesn't have, stays in that file as it was: as the part `unread:`
     /// and its name, and a number when there is another one already.
-    pub fn kept(name: &'static str, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = format!("panels:{name}");
+    pub fn kept(name: impl Into<layout::Name>, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let key = format!("panels:{}", name.into().as_str());
         let saved = layout::get(&key, cx);
         let (mut dock, is_whole) = Self::build(start, saved.as_ref(), window, cx);
         dock.is_kept = true;
@@ -297,8 +296,7 @@ impl Dock {
 
     /// An empty area of GPUI Kit's, and what hears that it changed.
     fn area(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Subscription) {
-        let (area, skin) = DockSkin::dock_area("dock", None, window, cx);
-        skin.set_panel_style(PanelStyle::TabBar, cx);
+        let area = skin::area(window, cx);
         let changes = cx.subscribe_in(&area, window, |_, area, event: &DockEvent, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
@@ -828,25 +826,11 @@ impl Dock {
     }
 
     /// The title of a hidden panel that is shown for a moment.
-    fn title(&self, panel: &Entity<DockPanel>, cx: &Context<Self>) -> gpui::Div {
-        let theme = Theme::get(cx);
+    fn title(&self, panel: &Entity<DockPanel>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let panel = panel.read(cx);
         let (dock, id) = (cx.entity().downgrade(), panel.id.clone());
         let to = |to, icon, off| away_button(&dock, &id, to, icon, off);
-        let selector = format!("title-{id}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme.space.s1)
-            .h(px(TITLE))
-            .pl(theme.space.s3)
-            .pr(theme.space.s1)
-            .bg(theme.colors.surface_2)
-            .border_b_1()
-            .border_color(theme.colors.hairline)
-            .child(div().flex_1().min_w(px(0.0)).truncate().child(panel.name(cx)))
+        skin::title_row(&id, panel.name(cx), Vec::new(), cx)
             .child(to(Place::PoppedOut, IconName::ExternalLink, self.is_full()))
             .child(to(Place::Docked, IconName::PanelLeft, false))
     }

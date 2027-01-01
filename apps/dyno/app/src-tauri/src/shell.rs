@@ -476,6 +476,7 @@ impl Shell {
         logging::info(&format!("from the tray menu: {what}"));
         let asks = Arc::new(Mutex::new(Some(say)));
         let left = asks.clone();
+        // thread: the answer is a message, which goes through the bridge.
         let started = background::run("dyno-tray-menu", move || {
             let answer = link.call(request);
             let Some(say) = lock(&asks).take() else { return };
@@ -883,6 +884,7 @@ impl Shell {
             // Without a link nothing is lost: the next connection reads them.
             if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
                 // Only what doesn't start is written here. The thread may have ended by now, and said itself that it has to come again.
+                // thread: it is for the tray.
                 if !background::run("dyno-alarms", move || me.read_alarms(&*link)) {
                     self.alarms_due.store(true, Ordering::SeqCst);
                 }
@@ -946,6 +948,7 @@ impl Shell {
             lock(&self.popover).force_refresh();
             return;
         }
+        // thread: what it brings goes through the bridge.
         let started = background::run("dyno-popover", move || {
             let answer = popover_values(&*link, ask.ids.clone());
             match answer {
@@ -980,6 +983,7 @@ impl Shell {
         }
         let Some(link) = lock(&self.agent).clone() else { return };
         let Some(me) = self.me.upgrade() else { return };
+        // thread: it is for the popup, and goes through the bridge.
         background::run("dyno-layout", move || {
             let view = ask_for(&*link, Request::WidgetLayout { surface }, |reply| match reply {
                 Reply::WidgetLayout(view) => Some(*view),
@@ -1133,6 +1137,7 @@ impl Sink for Shell {
         };
         let front = self.front.clone();
         // On its own thread: this runs on the link's push thread, which a request would wait on.
+        // thread: what it brings goes through the bridge.
         let started = background::run("dyno-events-resync", move || {
             if alarms {
                 me.read_alarms(&*link);

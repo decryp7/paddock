@@ -160,7 +160,7 @@ impl Taker<'_> {
 
     fn take(&mut self, id: Option<&str>) -> bool {
         let Some(id) = id.filter(|id| (self.known)(id)) else {
-            // An id that is none has no kind
+            // An id that is none has no kind.
             let kind = id
                 .and_then(|id| Id::parse(id).ok())
                 .map_or(NAMELESS.to_owned(), |id| id.view().to_owned());

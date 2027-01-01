@@ -746,7 +746,7 @@ mod page {
             d.signature = SignatureInfo::Unsigned;
             s.details.insert(d.process.reference(), d);
             // The computer answers nobody until this ends.
-            stage.meanwhile(|| main.click("row-0").click("row-1"));
+            stage.meanwhile(s, || main.click("row-0").click("row-1"));
         });
         stage.until("the second one's details are there", || {
             main.shows("PID 20, tester") && main.shows("Not signed")

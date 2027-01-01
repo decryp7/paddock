@@ -6,6 +6,7 @@
 
 pub(crate) mod asked;
 mod bridge;
+pub(crate) mod changing;
 pub mod job;
 mod live;
 #[cfg(test)]

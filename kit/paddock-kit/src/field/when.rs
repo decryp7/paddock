@@ -59,7 +59,7 @@ impl Clock {
             // Jiff counts in UTC then.
             return t("when-zone-unknown");
         }
-        // A zone with more than one offset has no name here
+        // A zone with more than one offset has no name here.
         self.zone
             .to_fixed_offset()
             .map_or_else(|_| t("when-zone-unnamed"), |offset| format!("UTC{offset}").into())

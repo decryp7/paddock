@@ -3,6 +3,7 @@
 //! The page decides nothing. [`McpControl`] saves, checks and serves; the page shows what it says and hands it what the person wants. Its work
 //! reads and writes files and may wait for its listener, so it runs off the windows' thread.
 
+use crate::data;
 use dyno_core::names;
 use futures::channel::mpsc;
 use futures::StreamExt;
@@ -73,15 +74,17 @@ pub fn start(
             }
         }
     });
-    let made = cx.background_spawn(async move {
-        Made {
+    let made = data::beside(cx, move || {
+        Ok(Made {
             control: make(emit),
             program: find().map_err(Into::into),
-        }
+        })
     });
     cx.spawn(async move |cx| {
-        let made = made.await;
-        cx.update(|cx| cx.set_global(Access(Some(made))));
+        match made.await {
+            Ok(made) => cx.update(|cx| cx.set_global(Access(Some(made)))),
+            Err(e) => return log::error!("AI access is not there until Dyno starts again: {}", e.message),
+        }
         while told.next().await.is_some() {
             cx.update(|cx| {
                 cx.global_mut::<Access>();
@@ -177,19 +180,25 @@ impl Page {
             return;
         };
         self.busy = true;
-        let work = cx.background_spawn(async move {
+        let work = data::beside(cx, move || {
             let done = work(&control);
-            (done, control.get(), control.audit())
+            Ok((done, control.get(), control.audit()))
         });
         cx.spawn(async move |page, cx| {
-            let (done, view, calls) = work.await;
-            if let Err(e) = &done {
+            let answer = work.await;
+            if let Ok((Err(e), ..)) = &answer {
                 log::warn!("AI access: a change was refused: {:?}", e.code);
             }
             let told = page.update(cx, |page, cx| {
-                then(page, done);
-                page.seen = Some(view);
-                page.calls.update(cx, |table, cx| table.change(cx, |rows| rows.0 = calls));
+                match answer {
+                    Ok((done, view, calls)) => {
+                        then(page, done);
+                        page.seen = Some(view);
+                        page.calls.update(cx, |table, cx| table.change(cx, |rows| rows.0 = calls));
+                    }
+                    // No thread could do it.
+                    Err(e) => page.wrong = Some(e.message.into()),
+                }
                 page.busy = false;
                 cx.notify();
                 if std::mem::take(&mut page.again) {

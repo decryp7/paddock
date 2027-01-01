@@ -423,6 +423,7 @@ fn ask_watching(
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let ask = probe.clone();
+    // thread: the link waits for it, with a limit.
     let spawned = std::thread::Builder::new().name("dyno-service-ask".into()).spawn(move || {
         // silent: the receiver is gone when the caller stopped waiting for the answer; nobody reads it then
         #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]

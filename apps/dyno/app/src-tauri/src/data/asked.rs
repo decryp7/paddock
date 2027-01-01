@@ -1,5 +1,6 @@
 //! Something that is asked for: the question, its newest answer, and whether one is on its way.
 
+use super::changing::{Changes, Changing};
 use super::live::{all, Again, Live};
 use super::{job, standing, Answer, Asker, Counts, Of, Outcome};
 use crate::app;
@@ -108,11 +109,29 @@ pub struct Asked<Q: Question> {
     brings: Wants,
     /// Since when a newer one is waited for.
     since: Option<Instant>,
-    /// The person changed something, and how it stands since then is not known yet.
-    settles: bool,
+    changing: Changing,
 }
 
 impl<Q: Question> EventEmitter<Came> for Asked<Q> {}
+
+impl<Q: Question> Changes for Asked<Q> {
+    fn changing(&mut self) -> &mut Changing {
+        &mut self.changing
+    }
+
+    /// As [`Asked::after_news`], without a word on the page: the control that waits says it.
+    fn after_change(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_job {
+            self.after_news(cx);
+        } else if self.chosen.is_some() {
+            (self.wants, self.since) = (Wants::Anew, None);
+            self.live.asks_quietly();
+            self.begins(cx);
+            cx.notify();
+        }
+        self.chosen.is_some()
+    }
+}
 
 impl<Q: Question> Asked<Q> {
     /// Nothing is asked yet.
@@ -137,7 +156,7 @@ impl<Q: Question> Asked<Q> {
             wants: Wants::WhatIsKept,
             brings: Wants::WhatIsKept,
             since: None,
-            settles: false,
+            changing: Changing::default(),
         }
     }
 
@@ -209,16 +228,9 @@ impl<Q: Question> Asked<Q> {
         }
     }
 
-    /// As [`Asked::after_news`], when it was the person who changed it.
-    pub fn after_change(&mut self, cx: &mut Context<Self>) {
-        self.after_news(cx);
-        self.settles = self.chosen.is_some();
-    }
-
-    /// Whether the value may still be the one from before the person's change. What they click next belongs to the new one, so the page leaves
-    /// its controls off until then. That ends with the question, also when it has no answer.
-    pub fn settles(&self) -> bool {
-        self.settles
+    /// Whether the page shows what came of the person's last change of this, see [`Changing::is_at_rest`].
+    pub fn is_at_rest(&self, name: &str) -> bool {
+        self.changing.is_at_rest(name)
     }
 
     /// The question that is asked, or was last.
@@ -358,7 +370,7 @@ impl<Q: Question> Asked<Q> {
             self.begins(cx);
             return cx.notify();
         }
-        self.settles = false;
+        self.changing.was_read();
         // The person's wish outlives a question only when there was no agent to ask.
         let unheard = |e: &CommandError| e.code == ErrorCode::AgentUnavailable;
         let unheard = match &answer {
@@ -531,9 +543,11 @@ impl Hold {
     }
 }
 
-/// The answers to this question come only when what this gives is dropped.
+/// The answers to this question come only when what this gives is dropped. It can also be something that the agent sends at each change,
+/// such as `Settings`. What the page shows only until an answer comes, such as a switch that is off, a test sees with this:
+/// `let held = stage.cx.update(hold::<Settings>); page.click("notifications"); assert!(!page.is_on("notifications")); drop(held);`
 #[cfg(test)]
-pub(crate) fn hold<Q: Question>(cx: &mut App) -> Hold {
+pub(crate) fn hold<Q: 'static>(cx: &mut App) -> Hold {
     use futures::FutureExt;
     let (lets_go, until) = futures::channel::oneshot::channel();
     let asked = std::rc::Rc::default();
@@ -546,7 +560,7 @@ pub(crate) fn hold<Q: Question>(cx: &mut App) -> Hold {
 }
 
 #[cfg(test)]
-fn held<Q: Question>(cx: &App) -> Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>> {
+pub(crate) fn held<Q: 'static>(cx: &App) -> Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>> {
     let held = cx.try_global::<Held>()?;
     if held.question != std::any::type_name::<Q>() {
         return None;
@@ -705,7 +719,7 @@ mod tests {
         let held = shared.core.lock().unwrap();
         page.click("read-again");
         assert!(page.shows("alerts-reads") && !page.shows("alerts-above"));
-        let now = stage.meanwhile(|| (page.bounds("alerts-time"), page.bounds("3 alerts")));
+        let now = stage.meanwhile(&held, || (page.bounds("alerts-time"), page.bounds("3 alerts")));
         assert_eq!(now, (above, place), "nothing moves");
         drop(held);
         stage.until("it is read", || !page.shows("alerts-reads"));
@@ -777,7 +791,7 @@ mod tests {
 
     /// Only after the person's own change, and whatever becomes of the question: a control that waits for it is never off for good.
     #[gpui::test]
-    fn a_value_settles_after_a_change_until_its_question_ends(cx: &mut TestAppContext) {
+    fn a_change_waits_until_its_question_ends(cx: &mut TestAppContext) {
         type End<'a> = &'a dyn Fn(&mut Asked<Alerts>, &mut Context<Asked<Alerts>>);
         let ends: [(&str, End); 4] = [
             ("answered", &|a, cx| a.answer(Ok(2), cx)),
@@ -793,21 +807,27 @@ mod tests {
         for (how, end) in ends {
             let of = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
             let before = asked();
+            let answered = |a: &mut Asked<Alerts>, change, cx: &mut Context<Asked<Alerts>>| {
+                let is_read = a.after_change(cx);
+                a.changing().is_answered(change, is_read);
+            };
             change(&stage, &of, |a, cx| {
-                a.after_change(cx);
-                assert!(!a.settles(), "nothing was asked yet");
+                let first = a.changing().is_sent(vec!["it".into()]);
+                answered(a, first, cx);
+                assert!(a.is_at_rest("it"), "nothing was asked yet, so nothing is read");
                 a.ask(Alerts(5), cx);
                 a.answer(Ok(1), cx);
                 a.again_quietly(cx);
-                assert!(!a.settles(), "a reading that begins by itself turns nothing off");
+                assert!(a.is_at_rest("it"), "a reading that begins by itself turns nothing off");
                 a.again(cx);
-                assert!(!a.settles());
-                a.after_change(cx);
-                assert!(a.settles());
+                let second = a.changing().is_sent(vec!["it".into()]);
+                assert!(!a.is_at_rest("it") && a.is_at_rest("another"));
+                answered(a, second, cx);
+                assert!(!a.is_at_rest("it"));
                 a.after_news(cx);
-                assert!(a.settles(), "the answer to the newer question is waited for");
+                assert!(!a.is_at_rest("it"), "the answer to the newer question is waited for");
                 end(a, cx);
-                assert!(!a.settles(), "{how}");
+                assert!(a.is_at_rest("it"), "{how}");
             });
             assert_eq!(asked() - before, 5, "what is on its way may be from before the change");
         }

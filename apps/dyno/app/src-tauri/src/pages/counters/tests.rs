@@ -193,6 +193,7 @@ fn a_value_that_is_not_read_any_more_says_so(cx: &mut TestAppContext) {
     stage.until("its value came", || main.shows("5\u{a0}B"));
     assert!(!main.shows("counters-values-above"));
     stage.link().quit();
+    // The page leaves a reading out while an earlier one is on its way, so the clock moves only when that one is in.
     stage.later(Duration::from_secs(3));
     stage.until("the page says that the value is old", || main.shows("counters-values-above"));
     assert!(main.shows("5\u{a0}B"));

@@ -19,11 +19,14 @@ const DISCARD: &str = "discard-panels";
 /// So many names stand in the question. The others are counted.
 const NAMED: usize = 5;
 
+/// A panel and what was typed in it.
+type Asked = (Entity<DockPanel>, Typed);
+
 /// What the person wants to discard, as it was when they were asked. It is only noted here: the step that really closes the panels carries
 /// it out ([`carry_out`](Self::carry_out)). Whoever closes them holds this on the way there, so when the closing is called off it is gone,
 /// and the text is still in its panel.
 #[derive(Clone, Default)]
-pub(crate) struct Agreed(Rc<RefCell<Vec<(Entity<DockPanel>, Typed)>>>);
+pub(crate) struct Agreed(Rc<RefCell<Vec<Asked>>>);
 
 impl Agreed {
     /// Whether the person was asked about just this text. What they typed since is another one. What else changes in the panel doesn't

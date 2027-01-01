@@ -122,8 +122,8 @@ impl Stage {
     }
 
     /// Acts while something is on its way, see [`news::meanwhile`].
-    pub fn meanwhile<T>(&self, acts: impl FnOnce() -> T) -> T {
-        news::meanwhile(acts)
+    pub fn meanwhile<H: ?Sized, T>(&self, held: &H, acts: impl FnOnce() -> T) -> T {
+        news::meanwhile(held, acts)
     }
 
     /// The person answers the system's question: `stage.chooses(|cx| cx.simulate_new_path_selection(|_| None))`.

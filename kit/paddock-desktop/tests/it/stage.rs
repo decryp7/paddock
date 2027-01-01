@@ -3,7 +3,7 @@
 use gpui::button::{Button, Kind};
 use gpui::test_support::Page;
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, div};
+use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, div};
 use paddock_desktop::beside::{arrives, beside};
 use paddock_desktop::test_support::Stage;
 use std::cell::{Cell, RefCell};
@@ -150,7 +150,7 @@ fn a_click_lands_while_the_test_holds_an_answer_back(cx: &mut TestAppContext) {
     stage.rests();
     let held = other.busy.lock().unwrap();
     page.click("add");
-    stage.meanwhile(|| page.click("add"));
+    stage.meanwhile(&held, || page.click("add"));
     stage.until("both are there", || other.value.load(Ordering::SeqCst) == 2);
     assert!(page.shows("shows-0"));
     drop(held);

@@ -106,10 +106,16 @@ impl Page {
     /// measured while an answer is on its way is another one a moment later.
     #[track_caller]
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
+        self.rests_first();
+        self.find(name).map(|(at, _)| at)
+    }
+
+    /// Outside of a wait nothing is on its way at a look for something that an answer can change.
+    #[track_caller]
+    fn rests_first(&self) {
         if !ONLY_LOOKS.get() {
             super::news::rests(&self.cx);
         }
-        self.find(name).map(|(at, _)| at)
     }
 
     /// Where the element is, and whether it says that it is off.
@@ -122,7 +128,11 @@ impl Page {
             self.only_one(name, &all, named)
         });
         // GPUI wants a name that lives as long as the program; a test has a few dozen.
-        kit.or_else(|| Some((cx.debug_bounds(String::from(name).leak())?, false)))
+        kit.or_else(|| {
+            [false, true]
+                .into_iter()
+                .find_map(|off| Some((cx.debug_bounds(crate::menu::said(name, off).leak())?, off)))
+        })
     }
 
     /// The place of the one element that `is` finds. Two are a fault in the test: it would use the first and prove nothing about the other.
@@ -253,23 +263,25 @@ impl Page {
         look().unwrap_or_else(|_| wait_for_seen(&format!("{name:?} in the {} to be on, for a click", self.name), look))
     }
 
-    /// Whether the window shows the element and it isn't off. An entry of a menu and a row of the command palette don't say that they are off:
-    /// here they are on.
+    /// Whether the window shows the element and it isn't off. Outside of a wait everything is let in first. So a button that is off only until
+    /// an answer comes is on again here, at every run, unless the test holds the answer back; see [`super::news::meanwhile`].
+    #[track_caller]
     pub fn is_on(&self, name: &str) -> bool {
+        self.rests_first();
         self.find(name).is_some_and(|(_, is_off)| !is_off)
     }
 
-    /// Clicks an element that is off, for a test that nothing happens then.
+    /// Clicks an element that is off, for a test that nothing happens then. One that is off only until an answer comes, see [`Page::is_on`].
+    #[track_caller]
     pub fn click_off(&self, name: &str) -> &Self {
+        self.rests_first();
         let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
         assert!(is_off, "{name:?} in the {} is not off", self.name);
-        // Nothing is waited for: it may be off only until an answer comes.
         self.hand().simulate_click(at.center(), Modifiers::default());
         self
     }
 
     /// Clicks the middle of an element. One that is off is waited for; [`Page::click_off`] is for a test that means it.
-    /// An entry of a menu or a row of the command palette is clicked at once, because it doesn't say that it is off.
     pub fn click(&self, name: &str) -> &Self {
         self.click_with(name, Modifiers::default())
     }

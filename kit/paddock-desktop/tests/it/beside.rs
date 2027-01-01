@@ -86,8 +86,8 @@ fn held(what: &'static str) -> (Says, Receiver<()>, Sender<()>) {
     let ((begun, is_begun), (go, goes)) = (channel(), channel());
     let says = move || {
         begun.send(()).unwrap();
-        // Dropped is let go, too.
-        drop(goes.recv());
+        // conformance: dropped-error — dropped is let go, too
+        let _ = goes.recv();
         what.into()
     };
     (Box::new(says), is_begun, go)
@@ -164,7 +164,7 @@ fn meanwhile_nothing_is_waited_for(cx: &mut TestAppContext) {
     let (first, _begun, go) = held("first");
     let s = shown(cx, true, vec![first, says("second")]);
     s.page.click("ask");
-    news::meanwhile(|| s.page.click("ask"));
+    news::meanwhile(&go, || s.page.click("ask"));
     assert!(s.page.shows("clicks-2") && !s.page.shows("said-first"));
     drop(go);
     news::rests(&s.cx);

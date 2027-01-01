@@ -15,11 +15,12 @@ use gpui::{App, AppContext, AsyncApp, Entity, Global, Render, SharedString, Task
 use paddock_dialogs::placement::{Rect, TITLE_BAR};
 use paddock_window::bounds::{Restored, SavedBounds};
 use paddock_window::places::place_for;
-use paddock_workbench::layout::{FILE_NAME, LayoutStore};
+use paddock_workbench::layout::{FILE_NAME, LayoutStore, valid_key};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,57 @@ const SOON: Duration = Duration::from_millis(300);
 const LONGEST: Duration = Duration::from_secs(3);
 /// After this time a write that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
+
+/// The name under which a window or its panels are remembered. One that stands in the program is written as it is: `"main"`. One that is made
+/// while the program runs goes through [`Name::new`], as for the second window of a kind: `Name::new(format!("main-{n}"))`.
+///
+/// Number such windows, and use a number again when its window has closed. A name made from a file or a date is a new one each time, nothing
+/// forgets an old one, and the file takes 128 parts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Name(SharedString);
+
+/// Its longest. With what we put before and behind it, it is still a name that the file takes.
+const LONGEST_NAME: usize = 40;
+
+impl Name {
+    /// Refuses a name that the file can't hold. It is never changed to fit: then two windows could get one name.
+    pub fn new(name: impl Into<String>) -> Result<Self, BadName> {
+        let name = name.into();
+        // The colon stands between the parts of our own names.
+        match valid_key(&name) && name.len() <= LONGEST_NAME && !name.contains(':') {
+            true => Ok(Self(name.into())),
+            false => Err(BadName(name)),
+        }
+    }
+
+    /// As [`windows::get`] and the others take it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A name in the program's own text. A wrong one is a mistake in the program, and stops it at the first start.
+impl From<&'static str> for Name {
+    fn from(name: &'static str) -> Self {
+        Self::new(name).unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+/// A name that isn't one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadName(String);
+
+impl fmt::Display for BadName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = &self.0;
+        write!(
+            f,
+            "{name:?} can't be the name of a window: use 1 to {LONGEST_NAME} characters of a-z, 0-9, '.', '_' and '-'"
+        )
+    }
+}
+
+impl std::error::Error for BadName {}
 
 /// Reads a part as it is now. `None`: what it read is gone.
 type Source = Rc<dyn Fn(&App) -> Option<Value>>;
@@ -375,16 +427,18 @@ impl Placed {
     }
 }
 
-/// Shows a window as [`windows::show`] does, with the title bar of [`frame::Frame`], and opens it where it was the last time.
+/// Shows a window as [`windows::show`] does, with the title bar of [`frame::Frame`], and opens it where it was the last time. Each
+/// window with a name of its own has a place of its own.
 pub fn show_window<V: Render>(
-    name: &'static str,
+    name: impl Into<Name>,
     sizes: Sizes,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Showing {
+    let Name(name) = name.into();
     let key = format!("window:{name}");
     let placed = get(&key, cx).and_then(|value| match Placed::deserialize(value) {
-        Ok(placed) => placed.again(name, sizes, cx),
+        Ok(placed) => placed.again(&name, sizes, cx),
         Err(e) => {
             log::warn!("the place of the window {name} can't be read: {e}");
             None
