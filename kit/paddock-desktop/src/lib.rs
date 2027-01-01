@@ -7,6 +7,7 @@ extern crate paddock_kit as gpui;
 pub mod about;
 mod above;
 pub mod app;
+pub mod beside;
 pub mod board;
 pub mod browser;
 pub mod crash;
@@ -36,6 +37,8 @@ pub mod settings;
 pub mod sidebar;
 pub mod state;
 pub mod system;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod tray;
 pub mod updates;
 pub mod windows;

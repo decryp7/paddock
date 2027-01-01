@@ -9,6 +9,7 @@ mod bans;
 mod chart;
 mod clicks;
 mod contrast;
+mod editor;
 mod focus;
 mod folder;
 mod glob;
@@ -17,6 +18,7 @@ mod page;
 mod parts;
 mod press;
 mod select;
+mod settling;
 mod table;
 mod theme;
 
