@@ -49,24 +49,33 @@ impl ProfileFiles {
     }
 
     /// Makes `toml` the active profile on disk: the previous one goes to the history first, the new one is
-    /// written atomically. Returns the file (none without a folder).
+    /// written atomically. An error when the previous one cannot be kept: it is not replaced then. Returns the file (none without a
+    /// folder).
     pub fn persist(&self, toml: &str) -> CmdResult<Option<PathBuf>> {
         let Some(path) = self.active() else { return Ok(None) };
         let io = |e: std::io::Error| CmdError::new(ErrorCode::Io, format!("cannot save the profile: {e}"));
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        self.archive(&path);
+        self.archive(&path).map_err(|e| {
+            CmdError::new(
+                ErrorCode::Io,
+                format!("the profile was not saved, because the version before it could not be kept in Debrief's profile history: {e}"),
+            )
+            .hint("Check that the disk has room and that Debrief may write to its settings folder, then save again.")
+        })?;
         paddock_env::write_atomic(&path, toml.as_bytes(), false).map_err(|e| io(e.into()))?;
         Ok(Some(path))
     }
 
     /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]).
-    fn archive(&self, active: &Path) {
-        let Some(dir) = self.history_dir() else { return };
-        if !active.exists() || std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
+    fn archive(&self, active: &Path) -> std::io::Result<()> {
+        let Some(dir) = self.history_dir() else { return Ok(()) };
+        let before = match std::fs::read(active) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
         // Two saves within one millisecond must not overwrite each other: take the next free stamp.
         let stamp = |ms: i64| {
             format!(
@@ -81,14 +90,17 @@ impl ProfileFiles {
             at += 1;
             target = dir.join(stamp(at));
         }
-        let _ = std::fs::copy(active, target);
+        paddock_env::write_atomic(&target, &before, false)?;
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .map(|r| r.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         files.sort();
         for old in files.iter().rev().skip(PROFILE_HISTORY) {
-            let _ = std::fs::remove_file(old);
+            if let Err(e) = std::fs::remove_file(old) {
+                log::warn!("an old version of the profile could not be removed ({e}); the next save tries again");
+            }
         }
+        Ok(())
     }
 
     /// Previous versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.
@@ -173,6 +185,21 @@ mod tests {
         assert!(none.history().is_empty());
         assert_eq!(none.version("a").unwrap_err().code, ErrorCode::Unavailable);
         assert_eq!(stamp_ms("bad"), None);
+    }
+
+    /// A file lies where the history belongs. The profile stays as it is, and saving works again once the file is gone.
+    #[test]
+    fn a_profile_is_not_replaced_when_the_version_before_it_cannot_be_kept() {
+        let t = TempDir::new("profile-service-no-history");
+        let files = ProfileFiles::new(Some(t.0.clone()));
+        files.persist("name = 'One'").unwrap();
+        let history = files.history_dir().unwrap();
+        std::fs::write(&history, "in the way").unwrap();
+        assert_eq!(files.persist("name = 'Two'").unwrap_err().code, ErrorCode::Io);
+        assert_eq!(std::fs::read_to_string(files.active().unwrap()).unwrap(), "name = 'One'");
+        std::fs::remove_file(&history).unwrap();
+        files.persist("name = 'Two'").unwrap();
+        assert_eq!(files.history()[0]["name"], "One");
     }
 
     #[test]

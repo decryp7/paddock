@@ -266,8 +266,9 @@ impl Workspace {
         };
         w.start(MANIFEST_NAME)?;
         w.zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-        let mut file = w.zip.finish().context("cannot finish the bundle")?;
-        file.flush()?;
+        let file = w.zip.finish().context("cannot finish the bundle")?;
+        // On the disk before it replaces the bundle that is there: a power cut leaves the old one or the new one.
+        file.sync_all()?;
         drop(file);
         std::fs::rename(&part, path).with_context(|| format!("cannot write {}", path.display()))?;
         guard.0 = None;

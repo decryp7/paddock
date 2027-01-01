@@ -60,7 +60,8 @@ impl ProjectFile {
         stored.removed = self.removed.iter().map(|p| relativize(&base, p)).collect();
         stored.clock = self.clock.map_keys(|p| relativize(&base, p));
         let json = serde_json::to_string_pretty(&stored)?;
-        std::fs::write(path, json).with_context(|| format!("cannot write {}", path.display()))
+        // Whole or not at all: a write that breaks off leaves the file as it was.
+        paddock_env::write_atomic(path, json.as_bytes(), false).with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// Reads a project and resolves its paths against the project's folder.
@@ -183,6 +184,48 @@ mod tests {
         assert_eq!(back.ui["query"]["text"], "timeout");
         assert_eq!(back.clock, p.clock);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What the test below hands to the copy of itself that the system ends in the middle of the write.
+    #[cfg(unix)]
+    const SAVE_TO: &str = "DEBRIEF_TEST_SAVE_PROJECT_TO";
+
+    /// The copy may write only files of a few KiB, and the system ends it at the first byte beyond that: a write that really breaks off.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_breaks_off_leaves_the_project_as_it_was() {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(file) = std::env::var_os(SAVE_TO) {
+            let big = ProjectFile {
+                name: "x".repeat(1024 * 1024),
+                ..ProjectFile::default()
+            };
+            big.save(Path::new(&file)).unwrap();
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("session.debriefproj");
+        let old = ProjectFile {
+            name: "Incident".into(),
+            ..ProjectFile::default()
+        };
+        old.save(&file).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+
+        let out = crate::process::quiet_command("sh")
+            .args(["-c", "ulimit -c 0; ulimit -f 8; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project::tests::a_save_that_breaks_off_leaves_the_project_as_it_was",
+                "--nocapture",
+            ])
+            .env(SAVE_TO, &file)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.signal(), Some(libc::SIGXFSZ), "the write has to break off: {out:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(ProjectFile::load(&file).unwrap().name, "Incident");
     }
 
     #[test]
