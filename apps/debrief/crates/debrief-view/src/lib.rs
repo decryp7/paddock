@@ -7,6 +7,7 @@ pub use paddock_desktop as desktop;
 pub use paddock_kit as kit;
 
 pub mod analysis;
+pub mod commands;
 pub mod history;
 pub mod home;
 pub mod list;
