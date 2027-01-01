@@ -3,6 +3,7 @@
 
 use super::draft::Classifier;
 use super::{summarize, to_annotation, Pairer, Per, RunSort, RunStatus, RunStyle, RunsReply, RunsRequest, SpanRule, MAX_RUNS_PAGE};
+use crate::batch::EventId;
 use crate::limits::RUNS;
 use crate::model::Record;
 use crate::plugin::annotate::AnnotationDto;
@@ -25,8 +26,8 @@ pub fn pairers(rules: &[(&SpanRule, Classifier)]) -> Vec<Pairer> {
     rules.iter().map(|(r, _)| Pairer::new(r.restart_on_start)).collect()
 }
 
-/// Feeds one timed event (`source`: its source name, `lane`: its instance key) to every rule's pairer.
-pub fn feed_one(r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Classifier)], pairers: &mut [Pairer]) {
+/// Feeds one timed event (`id`: its number in the store, `source`: its source name, `lane`: its instance key) to every rule's pairer.
+pub fn feed_one(id: EventId, r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Classifier)], pairers: &mut [Pairer]) {
     let Some(ts) = r.ts else { return };
     for ((rule, classify), pairer) in rules.iter().zip(pairers.iter_mut()) {
         let value = match &rule.per {
@@ -34,7 +35,7 @@ pub fn feed_one(r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Class
             Per::Field(f) => r.field_text(f, source).map(|v| v.into_owned()),
         };
         let edge = classify.edge(r);
-        pairer.feed(lane, value.as_deref(), edge, r.id.into(), ts, || r.message.clone());
+        pairer.feed(lane, value.as_deref(), edge, id, ts, || r.message.clone());
     }
 }
 

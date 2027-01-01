@@ -27,7 +27,7 @@ fn evaluate(c: &SpanCandidate, events: &[Record]) -> SpanEvaluation {
     let compiled = CompiledProfile::compile(profile).unwrap();
     let mut ev = SpanEvaluator::new(&compiled, &c.kind).unwrap();
     for r in events {
-        ev.add(r, "app.log", "all");
+        ev.add(r.id.into(), r, "app.log", "all");
     }
     ev.finish()
 }
@@ -221,7 +221,7 @@ fn evaluation_is_linear_and_skips_unrelated_events_cheaply() {
             500 => format!("close K{}", i / 1000 % 50),
             _ => "processing item".into(),
         };
-        ev.add(&r, "app.log", "all");
+        ev.add(r.id.into(), &r, "app.log", "all");
     }
     let e = ev.finish();
     let secs = started.elapsed().as_secs_f64();
@@ -273,11 +273,11 @@ fn an_evaluator_pairs_per_key_counts_unmatched_ends_and_open_runs_and_refuses_un
         job(5, 5, "unrelated chatter", "c"),
     ];
     for r in &events {
-        ev.add(r, "app.log", "WEB01");
+        ev.add(r.id.into(), r, "app.log", "WEB01");
     }
     let mut untimed = job(6, 6, "job begin", "d");
     untimed.ts = None;
-    ev.add(&untimed, "app.log", "WEB01");
+    ev.add(untimed.id.into(), &untimed, "app.log", "WEB01");
     let e = ev.finish();
     assert_eq!(e.events, 7, "events without a time are looked at but never paired");
     assert_eq!((e.spans, e.unmatched_starts, e.unmatched_ends, e.open), (1, 0, 1, 1), "{e:#?}");
@@ -350,7 +350,7 @@ fn events_that_pass_the_cheap_gate_but_are_neither_start_nor_stop_are_skipped_an
     .into_iter()
     .enumerate()
     {
-        ev.add(&rec(i as u32, minute, msg), "app.log", "WEB01");
+        ev.add(EventId::from(i as u32), &rec(i as u32, minute, msg), "app.log", "WEB01");
     }
     let e = ev.finish();
     assert_eq!(e.events, 4);

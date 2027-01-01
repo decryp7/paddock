@@ -81,7 +81,7 @@ impl Workspace {
             if let Cow::Owned(after) = out {
                 changed += 1;
                 if samples.len() < req.samples.min(MAX_SAMPLES) {
-                    samples.push(sample(r, &after));
+                    samples.push(sample(r.id.into(), r, &after));
                 }
             }
         }

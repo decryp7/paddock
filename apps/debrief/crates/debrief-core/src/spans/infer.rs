@@ -593,8 +593,8 @@ impl<'p> SpanEvaluator<'p> {
         &self.gates
     }
 
-    /// One event (in time order), `lane` its instance key.
-    pub fn add(&mut self, rec: &Record, source: &str, lane: &str) {
+    /// One event (in time order), `id` its number in the store, `lane` its instance key.
+    pub fn add(&mut self, id: EventId, rec: &Record, source: &str, lane: &str) {
         self.events += 1;
         let Some(ts) = rec.ts else { return };
         let row = crate::row::RecordRow { rec, source };
@@ -612,8 +612,7 @@ impl<'p> SpanEvaluator<'p> {
             super::Per::Instance => None,
             super::Per::Field(f) => r.field_text(f, source).map(|v| v.into_owned()),
         };
-        self.pairer
-            .feed(lane, value.as_deref(), edge, r.id.into(), ts, || r.message.clone());
+        self.pairer.feed(lane, value.as_deref(), edge, id, ts, || r.message.clone());
     }
 
     pub fn finish(self) -> SpanEvaluation {

@@ -207,8 +207,8 @@ pub struct PartialMatches {
 }
 
 impl EventView {
-    /// The event as a record (for code written over records: redaction, reports). Ids beyond `u32` saturate
-    /// until records carry `EventId`s.
+    /// The event as a record (for code written over records: redaction, reports). A record's
+    /// own id is for plugins and ends at `u32::MAX`: take the number of the event from [`Self::id`].
     pub fn to_record(&self) -> crate::model::Record {
         crate::model::Record {
             id: u32::try_from(self.id.get()).unwrap_or(u32::MAX),

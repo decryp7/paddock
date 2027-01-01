@@ -1104,7 +1104,7 @@ impl Inner {
             let mut stream = EventStream::ordered(&conn, &select, "e.ts IS NOT NULL", self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
             for r in stream.by_ref() {
                 let lane = cq.group_key(&r.rec, &r.source);
-                book::feed_one(&r.rec, &r.source, &lane, &rules, &mut pairers);
+                book::feed_one(r.id, &r.rec, &r.source, &lane, &rules, &mut pairers);
             }
             stream.finish_all()?;
         }

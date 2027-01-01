@@ -265,7 +265,7 @@ pub fn summary_within<S: Query + ?Sized>(
             if let Cow::Owned(after) = redactor.record(&before, &mut counts) {
                 changed += 1;
                 if samples.len() < wanted {
-                    samples.push(sample(&before, &after));
+                    samples.push(sample(row.id(), &before, &after));
                 }
             }
         }
@@ -275,7 +275,7 @@ pub fn summary_within<S: Query + ?Sized>(
 }
 
 /// The message, or the properties when only they changed.
-pub(crate) fn sample(before: &Record, after: &Record) -> RedactionSample {
+pub(crate) fn sample(id: EventId, before: &Record, after: &Record) -> RedactionSample {
     let (b, a) = if before.message != after.message {
         (before.message.clone(), after.message.clone())
     } else if before.exception != after.exception {
@@ -295,7 +295,7 @@ pub(crate) fn sample(before: &Record, after: &Record) -> RedactionSample {
         )
     };
     RedactionSample {
-        record_id: before.id.into(),
+        record_id: id,
         before: b,
         after: a,
     }
@@ -479,7 +479,7 @@ mod tests {
         let changed = |f: &dyn Fn(&mut Record)| {
             let mut after = before.clone();
             f(&mut after);
-            let s = sample(&before, &after);
+            let s = sample(EventId::from(1), &before, &after);
             (s.before, s.after)
         };
         assert_eq!(changed(&|r| r.message = "M".into()), ("m".into(), "M".into()));
