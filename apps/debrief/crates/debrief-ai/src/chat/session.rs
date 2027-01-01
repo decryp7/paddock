@@ -69,6 +69,9 @@ pub enum ChatEvent {
         query: Option<String>,
         /// The address, split where the leak guard found workspace data.
         segments: Vec<Segment>,
+        /// Why it couldn't be checked against the logs.
+        #[serde(rename = "notChecked", skip_serializing_if = "Option::is_none")]
+        not_checked: Option<String>,
     },
     /// The model offers web research (or asks to confirm a search text with workspace data in it): the chat
     /// shows "Research this" and "Let the AI drive the browser".
@@ -77,6 +80,9 @@ pub enum ChatEvent {
         query: String,
         /// The search text, with what the leak guard flagged.
         segments: Vec<Segment>,
+        /// Why it couldn't be checked against the logs.
+        #[serde(rename = "notChecked", skip_serializing_if = "Option::is_none")]
+        not_checked: Option<String>,
         #[serde(rename = "needsConfirm")]
         needs_confirm: bool,
     },

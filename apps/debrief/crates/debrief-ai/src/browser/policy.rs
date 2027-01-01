@@ -252,6 +252,7 @@ mod tests {
                     text: "WEB01".into(),
                     leak: Some(LeakKind::LogValue),
                 }],
+                not_checked: None,
             },
             text: LeakReport::default(),
         }
@@ -279,6 +280,13 @@ mod tests {
         // Data from the logs in the address: always asked, and not for the whole site.
         let v = judge(&docs, None, &g, &leaking());
         let Verdict::Ask(a) = v else { panic!() };
+        assert_eq!((a.kind, a.can_allow_site), (AskKind::LeavingData, false));
+        // The same when that isn't known.
+        let mut unknown = Leaks::default();
+        unknown.url.not_checked = Some("logs are still being read in".into());
+        let Verdict::Ask(a) = judge(&docs, None, &g, &unknown) else {
+            panic!()
+        };
         assert_eq!((a.kind, a.can_allow_site), (AskKind::LeavingData, false));
         let search = AgentAction::Search {
             query: "x".into(),

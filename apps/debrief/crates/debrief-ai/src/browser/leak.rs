@@ -3,7 +3,8 @@
 //! the risky parts highlighted, and data from the logs always needs the user's approval, even on a site the
 //! chat may already visit.
 
-use crate::web::private_spans;
+use crate::access::StoreRef;
+use crate::web::{find_name, in_logs, names_in, private_spans, InLogs, NamesInText};
 use serde::Serialize;
 use std::ops::Range;
 
@@ -35,43 +36,24 @@ pub struct Segment {
 #[serde(rename_all = "camelCase")]
 pub struct LeakReport {
     pub segments: Vec<Segment>,
+    /// More of the text may be in the logs: why that couldn't be checked. It counts like data from the logs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
 }
 
 impl LeakReport {
-    /// Data from the loaded logs is in the text (approval is needed whatever else holds).
+    /// Data from the loaded logs is in the text, or that isn't known (approval is needed whatever else holds).
     pub fn from_logs(&self) -> bool {
-        self.segments
-            .iter()
-            .any(|s| matches!(s.leak, Some(LeakKind::LogValue | LeakKind::LogText)))
+        self.not_checked.is_some()
+            || self
+                .segments
+                .iter()
+                .any(|s| matches!(s.leak, Some(LeakKind::LogValue | LeakKind::LogText)))
     }
 
     pub fn any(&self) -> bool {
-        self.segments.iter().any(|s| s.leak.is_some())
+        self.not_checked.is_some() || self.segments.iter().any(|s| s.leak.is_some())
     }
-}
-
-fn is_word(c: Option<char>) -> bool {
-    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
-}
-
-/// Whole-word, case-insensitive occurrences of `term` (byte ranges into `text`).
-fn find_term(text: &str, term: &str) -> Vec<Range<usize>> {
-    let hay = text.to_lowercase();
-    let needle = term.to_lowercase();
-    // Lower-casing can change byte lengths of exotic characters; then the ranges would not fit.
-    if needle.is_empty() || hay.len() != text.len() {
-        return vec![];
-    }
-    let mut out = vec![];
-    let mut from = 0;
-    while let Some(i) = hay[from..].find(&needle) {
-        let (s, e) = (from + i, from + i + needle.len());
-        if !is_word(text[..s].chars().next_back()) && !is_word(text[e..].chars().next()) {
-            out.push(s..e);
-        }
-        from = e;
-    }
-    out
 }
 
 /// Runs of at least [`MIN_PHRASE_CHARS`] characters with three or more words, between URL separators.
@@ -96,23 +78,38 @@ fn phrases(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Checks `text` for workspace data. `terms` are the names known from the logs; `in_logs` searches the loaded
+/// Checks `text` against the loaded logs.
+pub fn check_store(store: StoreRef<'_>, text: &str) -> LeakReport {
+    check(text, &store.with(|s| names_in(s, text)), &|v| store.with(|s| in_logs(s, v)))
+}
+
+/// Checks `text` for workspace data. `names` are the names from the logs that stand in it; `in_logs` searches the loaded
 /// logs for a value (called at most [`MAX_PROBES`] times).
-pub fn check(text: &str, terms: &[String], in_logs: &dyn Fn(&str) -> bool) -> LeakReport {
+pub fn check(text: &str, names: &NamesInText, in_logs: &dyn Fn(&str) -> InLogs) -> LeakReport {
+    let mut not_checked = names.not_checked.clone();
     let mut spans: Vec<(Range<usize>, LeakKind)> = Vec::new();
-    for t in terms.iter().filter(|t| t.chars().count() >= 3) {
-        spans.extend(find_term(text, t).into_iter().map(|r| (r, LeakKind::LogValue)));
+    for name in &names.names {
+        spans.extend(find_name(text, name).into_iter().map(|r| (r, LeakKind::LogValue)));
     }
     let mut probes = 0;
-    let mut probe = |s: &str| {
-        if probes >= MAX_PROBES {
-            return false;
-        }
+    let mut found = |s: &str| {
         probes += 1;
-        in_logs(s)
+        let answer = if probes > MAX_PROBES {
+            InLogs::NotKnown(format!("only {MAX_PROBES} pieces of a text are looked up"))
+        } else {
+            in_logs(s)
+        };
+        match answer {
+            InLogs::Found => true,
+            InLogs::NotInLogs => false,
+            InLogs::NotKnown(why) => {
+                not_checked.get_or_insert(why);
+                false
+            }
+        }
     };
     for (r, _) in private_spans(text) {
-        let kind = if probe(&text[r.clone()]) {
+        let kind = if found(&text[r.clone()]) {
             LeakKind::LogValue
         } else {
             LeakKind::Private
@@ -120,15 +117,18 @@ pub fn check(text: &str, terms: &[String], in_logs: &dyn Fn(&str) -> bool) -> Le
         spans.push((r, kind));
     }
     for r in phrases(text) {
-        if !spans.iter().any(|(s, _)| s.start <= r.start && r.end <= s.end) && probe(&text[r.clone()]) {
+        if !spans.iter().any(|(s, _)| s.start <= r.start && r.end <= s.end) && found(&text[r.clone()]) {
             spans.push((r, LeakKind::LogText));
         }
     }
-    segments(text, spans)
+    LeakReport {
+        segments: segments(text, spans),
+        not_checked,
+    }
 }
 
 /// Splits `text` at the spans; overlapping spans merge and keep the strongest kind.
-fn segments(text: &str, mut spans: Vec<(Range<usize>, LeakKind)>) -> LeakReport {
+fn segments(text: &str, mut spans: Vec<(Range<usize>, LeakKind)>) -> Vec<Segment> {
     spans.sort_by_key(|(r, k)| (r.start, std::cmp::Reverse(*k)));
     let mut merged: Vec<(Range<usize>, LeakKind)> = Vec::new();
     for (r, k) in spans {
@@ -161,7 +161,7 @@ fn segments(text: &str, mut spans: Vec<(Range<usize>, LeakKind)>) -> LeakReport 
             leak: None,
         });
     }
-    LeakReport { segments: out }
+    out
 }
 
 #[cfg(test)]
@@ -169,15 +169,25 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn names(names: &[&str]) -> NamesInText {
+        NamesInText {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            not_checked: None,
+        }
+    }
+
     fn marked(r: &LeakReport) -> Vec<(String, LeakKind)> {
         r.segments.iter().filter_map(|s| s.leak.map(|k| (s.text.clone(), k))).collect()
     }
 
     #[test]
     fn names_values_and_log_lines_are_found() {
-        let logs = |s: &str| ["10.0.0.5", "Payment gateway call exceeded 30000 ms"].contains(&s);
+        let logs = |s: &str| match s {
+            "10.0.0.5" | "Payment gateway call exceeded 30000 ms" => InLogs::Found,
+            _ => InLogs::NotInLogs,
+        };
         let text = "/collect?host=WEB01&ip=10.0.0.5&other=192.168.9.9&line=Payment gateway call exceeded 30000 ms";
-        let r = check(text, &["WEB01".to_string(), "ab".to_string()], &logs);
+        let r = check(text, &names(&["WEB01"]), &logs);
         assert_eq!(
             marked(&r),
             vec![
@@ -197,23 +207,46 @@ mod tests {
 
     #[test]
     fn harmless_text_has_no_leaks_and_whole_words_only() {
-        let r = check("TimeoutException in HttpClient", &["web01".into()], &|_| false);
+        let r = check("TimeoutException in HttpClient", &names(&["web01"]), &|_| InLogs::NotInLogs);
         assert!(!r.any() && !r.from_logs());
         assert_eq!(r.segments.len(), 1);
-        let r = check("WEB01x and xWEB01 and web01", &["WEB01".into()], &|_| false);
+        let r = check("WEB01x and xWEB01 and web01", &names(&["WEB01"]), &|_| InLogs::NotInLogs);
         assert_eq!(marked(&r), vec![("web01".to_string(), LeakKind::LogValue)]);
-        assert_eq!(check("", &[], &|_| false).segments.len(), 1);
+        assert_eq!(check("", &names(&[]), &|_| InLogs::NotInLogs).segments.len(), 1);
     }
 
     #[test]
     fn look_ups_in_the_logs_are_bounded() {
         let calls = Cell::new(0);
         let text: String = (0..40).map(|i| format!("10.0.0.{i} ")).collect();
-        check(&text, &[], &|_| {
-            calls.set(calls.get() + 1);
-            false
-        });
+        let few: String = (0..MAX_PROBES).map(|i| format!("10.0.0.{i}|")).collect();
+        let look = |text: &str| {
+            calls.set(0);
+            check(text, &names(&[]), &|_| {
+                calls.set(calls.get() + 1);
+                InLogs::NotInLogs
+            })
+        };
+        let r = look(&few);
+        assert_eq!((calls.get(), r.from_logs(), r.not_checked), (MAX_PROBES, false, None));
+        let r = look(&text);
         assert_eq!(calls.get(), MAX_PROBES);
+        assert!(r.from_logs(), "the rest isn't looked up, so it may be in the logs");
+        assert_eq!(r.not_checked.as_deref(), Some("only 12 pieces of a text are looked up"));
+    }
+
+    #[test]
+    fn what_could_not_be_checked_counts_like_data_from_the_logs_and_cuts_nothing_out() {
+        let r = check("a log line with some words", &names(&[]), &|_| InLogs::NotKnown("why".into()));
+        assert!(r.from_logs() && r.any());
+        assert_eq!((marked(&r), r.not_checked.as_deref()), (vec![], Some("why")));
+        let half = NamesInText {
+            not_checked: Some("no names".into()),
+            ..names(&["WEB01"])
+        };
+        let r = check("on WEB01", &half, &|_| InLogs::NotInLogs);
+        assert_eq!(r.not_checked.as_deref(), Some("no names"));
+        assert_eq!(marked(&r), vec![("WEB01".to_string(), LeakKind::LogValue)]);
     }
 
     #[test]
@@ -223,7 +256,7 @@ mod tests {
             vec![(1..3, LeakKind::Private), (2..5, LeakKind::LogText), (0..1, LeakKind::Private)],
         );
         assert_eq!(
-            r.segments,
+            r,
             vec![
                 Segment {
                     text: "a".into(),

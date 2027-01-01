@@ -198,6 +198,17 @@ mod tests {
     use crate::llm::{Reply, ScriptedProvider};
     use crate::AiError;
 
+    /// The leak guard over logs that hold `known` and nothing else of the text.
+    fn guard<const N: usize>(known: [&'static str; N]) -> impl Fn(&str) -> crate::browser::LeakReport {
+        move |text| {
+            let names = crate::web::NamesInText {
+                names: known.iter().map(|n| n.to_string()).collect(),
+                not_checked: None,
+            };
+            crate::browser::leak::check(text, &names, &|_| crate::web::InLogs::NotInLogs)
+        }
+    }
+
     fn event() -> EventText {
         EventText {
             message: "Timeout expired on SQL-PROD-07 for user svc_orders while saving order 48213 (12000 ms)".into(),
@@ -306,14 +317,14 @@ mod tests {
         // The model kept a host name and an address despite the instructions: the guard flags them.
         let m = model(vec![Reply::Text("SqlException Timeout expired SQL-PROD-07 10.1.2.3".into())]);
         let d = draft_or(Some(&WithModel(&m)), "q", Some(&event()), || None).unwrap();
-        let checked = check_query(&d.query, &["SQL-PROD-07".to_string()], &|_| false).unwrap();
+        let checked = check_query(&d.query, &guard(["SQL-PROD-07"])).unwrap();
         assert!(checked.needs_confirm);
         let (kept, removed) = without_flagged(&checked);
         assert_eq!(kept, "SqlException Timeout expired");
         assert_eq!(removed, vec!["1 value from your logs".to_string(), "1 private detail".to_string()]);
-        let clean = check_query("SqlException Timeout expired", &[], &|_| false).unwrap();
+        let clean = check_query("SqlException Timeout expired", &guard([])).unwrap();
         assert_eq!(without_flagged(&clean), ("SqlException Timeout expired".to_string(), vec![]));
-        let two = check_query("A web01 and web02 B", &["web01".into(), "web02".into()], &|_| false).unwrap();
+        let two = check_query("A web01 and web02 B", &guard(["web01", "web02"])).unwrap();
         assert_eq!(without_flagged(&two).1, vec!["2 values from your logs".to_string()]);
     }
 }

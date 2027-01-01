@@ -77,6 +77,9 @@ pub struct EventQueryDto {
     pub query: String,
     /// What was taken out for the user's privacy ("2 file paths", "1 value from your logs").
     pub removed: Vec<String>,
+    /// Why the text couldn't be checked against the loaded logs: values from them may still stand in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
     /// Who wrote the text.
     pub source: QuerySource,
 }
@@ -93,6 +96,7 @@ pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -
                 .map(|q| EventQueryDto {
                     query: q.query,
                     removed: q.removed,
+                    not_checked: q.not_checked,
                     source: QuerySource::Engine,
                 })
                 .map_err(|e| crate::CmdError::from(format!("nothing to search for: {e}")))
@@ -104,11 +108,13 @@ pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -
         }
         let access = crate::ai::commands::WindowStore(w.clone());
         let checked = check_store_query((&access as &dyn debrief_ai::StoreAccess).into(), &drafted.query).map_err(crate::CmdError::from)?;
+        let not_checked = checked.not_checked.clone();
         match without_flagged(&checked) {
             (query, _) if query.is_empty() => engine(),
             (query, removed) => Ok(EventQueryDto {
                 query,
                 removed,
+                not_checked,
                 source: QuerySource::Model,
             }),
         }

@@ -13,5 +13,5 @@ pub use privacy::{
     compose_query, private_spans, public_type_name, redact, redact_text, sanitize_edited, strip_terms, valid_error_code, QueryIntent,
     SafeQuery, MAX_QUERY_CHARS,
 };
-pub use terms::private_terms_in;
+pub use terms::{find_name, in_logs, names_in, InLogs, NamesInText};
 pub use untrusted::{quote_untrusted, CLOSE_TAG, OPEN_TAG, UNTRUSTED_REMINDER};
