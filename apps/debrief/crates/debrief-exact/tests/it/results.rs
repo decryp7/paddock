@@ -3,9 +3,9 @@
 use crate::container;
 use crate::judge::{row, Row};
 use debrief_exact::counts::{Lost, MethodSum, PairSum};
-use debrief_exact::heap::{growth, Summary};
+use debrief_exact::heap::{growth, Holding, Summary};
 use debrief_exact::report::{Collection, End, MethodRecord, NamedChain, PictureRecord, Record, Start, PROVIDER};
-use debrief_exact::stack::Method;
+use debrief_exact::who::{By, Class, ClassNumber, Method};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -13,15 +13,15 @@ pub struct Picture {
     pub record: PictureRecord,
     /// Its types are filled in again.
     pub summary: Summary,
-    pub holders: BTreeMap<String, Option<NamedChain>>,
+    pub holders: BTreeMap<String, Holding<NamedChain>>,
 }
 
 pub struct Results {
     pub ticks_per_second: f64,
     pub start: Start,
     pub methods: Vec<MethodRecord>,
-    pub callers: BTreeMap<(Method, Method), u64>,
-    pub classes: BTreeMap<u32, String>,
+    pub callers: BTreeMap<(By, Method), u64>,
+    pub classes: BTreeMap<ClassNumber, String>,
     pub allocations: BTreeMap<(String, String), PairSum>,
     pub collections: Vec<Collection>,
     pub pictures: Vec<Picture>,
@@ -74,8 +74,8 @@ pub fn read(file: &Path) -> Result<Results, String> {
                 holders: BTreeMap::new(),
             }),
             Record::Alive(a) => r.pictures.last_mut().ok_or(no_picture)?.summary.types.push(a),
-            Record::Holder { name, chain } => {
-                r.pictures.last_mut().ok_or(no_picture)?.holders.insert(name, chain);
+            Record::Holder { name, found } => {
+                r.pictures.last_mut().ok_or(no_picture)?.holders.insert(name, found);
             }
             Record::Lost(l) => r.lost = l,
             Record::End(e) => (r.end, ended) = (e, true),
@@ -85,7 +85,7 @@ pub fn read(file: &Path) -> Result<Results, String> {
         return Err("the file has no last event".to_string());
     }
     for (by, class, sum) in made {
-        let to = r.allocations.entry((r.name(Method(by)), r.class(class))).or_default();
+        let to = r.allocations.entry((r.by(by), r.class(class))).or_default();
         to.count += sum.count;
         to.amount += sum.amount;
     }
@@ -97,13 +97,20 @@ impl Results {
         self.methods
             .iter()
             .find(|m| m.method == method)
-            .map_or("outside".to_string(), |m| m.name.clone())
+            .map_or("a method without a name".to_string(), |m| m.name.clone())
     }
-    fn class(&self, class: u32) -> String {
-        self.classes
-            .get(&class)
-            .cloned()
-            .unwrap_or_else(|| format!("type {class} without a name"))
+    fn by(&self, by: By) -> String {
+        match by {
+            By::Method(m) => self.name(m),
+            By::Outside | By::Unknown => by.to_string(),
+        }
+    }
+    fn class(&self, class: Class) -> String {
+        let named = match class {
+            Class::Known(number) => self.classes.get(&number).cloned(),
+            Class::Unknown => None,
+        };
+        named.unwrap_or_else(|| class.to_string())
     }
 
     /// A method by its whole name with parameters. One that isn't there was never called.
@@ -124,7 +131,7 @@ impl Results {
         let calls = self
             .callers
             .iter()
-            .filter(|((c, m), _)| self.name(*c) == caller && self.name(*m) == method);
+            .filter(|((c, m), _)| self.by(*c) == caller && self.name(*m) == method);
         calls.map(|(_, n)| n).sum()
     }
     /// Objects and bytes of a type in a picture.
@@ -138,21 +145,23 @@ impl Results {
     /// How a type grew over the last pictures.
     pub fn growth(&self, class: &str, rounds: usize) -> Vec<Option<i64>> {
         let pictures: Vec<Summary> = self.pictures.iter().map(|p| p.summary.clone()).collect();
-        let number = self.classes.iter().find(|(_, name)| *name == class).map_or(u32::MAX, |(n, _)| *n);
+        let number = self.classes.iter().find(|(_, name)| *name == class).map(|(n, _)| Class::Known(*n));
         growth(&pictures, number, rounds)
     }
     /// What holds a type in the last picture: `root: Type.field -> Type`.
     pub fn holder(&self, class: &str) -> String {
         match self.pictures.last().and_then(|p| p.holders.get(class)) {
-            Some(Some(chain)) => {
-                let link = |l: &debrief_exact::report::NamedLink| format!("{}.{}", l.class, l.field);
+            Some(Holding::Chain(chain)) => {
+                let known = |text: &Option<String>| text.clone().unwrap_or_else(|| "?".to_string());
+                let link = |l: &debrief_exact::report::NamedLink| format!("{}.{}", known(&l.class), known(&l.field));
                 format!(
                     "{:?}: {}",
                     chain.root,
                     chain.links.iter().map(link).collect::<Vec<_>>().join(" -> ")
                 )
             }
-            Some(None) => "nothing".to_string(),
+            Some(Holding::NoneAlive) => "none is alive".to_string(),
+            Some(Holding::Unknown) => "not known".to_string(),
             None => "nobody looked".to_string(),
         }
     }
@@ -163,7 +172,7 @@ impl Results {
         row(
             "the library lost nothing",
             "nothing, and no fault of its own",
-            format!("{:?}, {own:?}", self.lost),
+            format!("{:?}, {own:?}", self.lost.sentences()),
             self.lost.nothing() && own == (0, 0, ""),
         )
     }

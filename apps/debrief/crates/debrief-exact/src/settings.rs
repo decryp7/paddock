@@ -90,8 +90,12 @@ pub enum Fault {
     Fail,
     /// The start panics inside our guard.
     Panic,
-    /// A panic leaves our code and ends the program.
-    Abort,
+    /// A fault of ours ends the program. With an exit code of its own, not with a crash: Windows would keep a report of that.
+    Ends,
+    /// No thread gets a table.
+    NoTable,
+    /// Nobody notices that code is unloaded.
+    Unloads,
 }
 
 /// Everything that one start needs to know.
@@ -252,7 +256,9 @@ fn fault(name: &str) -> Option<Fault> {
         "small" => Fault::Small,
         "fail" => Fault::Fail,
         "panic" => Fault::Panic,
-        "abort" => Fault::Abort,
+        "ends" => Fault::Ends,
+        "no-table" => Fault::NoTable,
+        "unloads" => Fault::Unloads,
         _ => return None,
     })
 }

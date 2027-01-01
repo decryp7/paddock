@@ -5,9 +5,17 @@
 
 use crate::judge::{exactly, row};
 use crate::runtimes::{group, Cell};
-use debrief_exact::settings::{CALLS, FAULT, FOLLOW, MEMORY};
+use debrief_exact::settings::{CALLS, FAULT, FOLLOW, MEMORY, MODULES, TYPES};
 
-crate::on_each_runtime!(new_objects, live_objects, collections, leaks, holders, fields, followed_objects);
+crate::on_each_runtime!(
+    new_objects,
+    live_objects,
+    collections,
+    leaks,
+    fields,
+    followed_objects,
+    unloaded_code
+);
 
 /// A size with 64 and with 32 bits.
 fn bytes(cell: &Cell, with_64: u64, with_32: u64) -> u64 {
@@ -58,6 +66,18 @@ fn new_objects(cell: &Cell) {
         Ok(rows)
     };
     group("new objects", 0, look, &[("nobody takes them down", 0, &[(FAULT, "allocations")])]);
+    // A thread without a table: its objects are missing, and the results say how many. This needs one runtime only.
+    if cell.runtime == crate::runtimes::Runtime::Modern {
+        let with = [(MEMORY, "allocations"), (CALLS, "stack"), (FAULT, "no-table")];
+        let r = cell.run("alloc", 0, &with).whole().unwrap();
+        let planted: u64 = planted.iter().map(|p| p.2).sum();
+        assert!(
+            r.allocations.is_empty() && r.lost.allocations >= planted,
+            "{:?}",
+            r.lost.sentences()
+        );
+        assert!(r.lost.calls_without_table > 0, "{:?}", r.lost.sentences());
+    }
 }
 
 const PICTURES: [(&str, &str); 2] = [(MEMORY, "pictures"), (CALLS, "off")];
@@ -114,19 +134,20 @@ fn collections(cell: &Cell) {
         let r = ran.whole()?;
         // The sample makes none after it has asked .NET.
         let last = r.collections.last().copied().unwrap_or_default();
-        let sizes = last.sizes.map(|s| s.to_string()).join(" ");
+        let after = last.after.unwrap_or_default();
+        let sizes = after.sizes.map(|s| s.to_string()).join(" ");
         let mut rows = vec![
             exactly("as many as .NET counts itself", count, r.collections.len().to_string()),
             row(
                 "the last one was asked for, looked at everything and stopped the program",
                 "reason 1, 3 generations, a pause",
                 format!("{last:?}"),
-                last.reason == 1 && last.generations & 7 == 7 && last.pause >= last.took && last.took > 0,
+                last.reason == 1 && last.generations & 7 == 7 && last.pause.is_some_and(|p| p >= last.took) && last.took > 0,
             ),
         ];
         if own == "none" {
             // .NET Framework doesn't say sizes. Eight lists of 3,000,000 bytes are planted, and .NET has a few large objects of its own.
-            let (planted, large) = (8 * bytes(cell, 3_000_024, 3_000_012), last.sizes[3]);
+            let (planted, large) = (8 * bytes(cell, 3_000_024, 3_000_012), after.sizes[3]);
             rows.push(row(
                 "large objects after the last one",
                 format!("{planted} B, at most 200000 more"),
@@ -145,7 +166,19 @@ fn collections(cell: &Cell) {
     group("collections", 0, look, &[("nobody asked for them", 0, &[(MEMORY, "allocations")])]);
 }
 
+/// What grows from picture to picture, and what holds it.
 fn leaks(cell: &Cell) {
+    let entries = if cell.runtime == crate::runtimes::Runtime::Modern {
+        "_entries"
+    } else {
+        "entries"
+    };
+    let in_dictionary = format!("Dictionary`2<System.Int32,CacheEntry>.{entries}");
+    let held_by: [(&str, Vec<&str>); 3] = [
+        ("StaticLeak", vec!["List`1<StaticLeak>._items"]),
+        ("EventSub", vec!["System.Action._invocationList", "System.Action._target"]),
+        ("CacheEntry", vec![&in_dictionary]),
+    ];
     let look = |n, broken: &[(&str, &str)]| {
         let r = pictures(cell, "leaks", n, broken, 12)?;
         let show = |steps: &[Option<i64>]| {
@@ -174,6 +207,15 @@ fn leaks(cell: &Cell) {
                 steps.iter().any(|s| s.is_some_and(|s| s < 10)),
             ));
         }
+        for (class, parts) in &held_by {
+            let holder = r.holder(class);
+            rows.push(row(
+                format!("what holds {class}"),
+                parts.join(" and "),
+                &holder,
+                held(&holder, parts),
+            ));
+        }
         Ok(rows)
     };
     group(
@@ -192,30 +234,7 @@ fn held(holder: &str, parts: &[&str]) -> bool {
     parts.iter().all(|p| holder.contains(p))
 }
 
-fn holders(cell: &Cell) {
-    let entries = if cell.runtime == crate::runtimes::Runtime::Modern {
-        "_entries"
-    } else {
-        "entries"
-    };
-    let in_dictionary = format!("Dictionary`2<System.Int32,CacheEntry>.{entries}");
-    let planted: [(&str, Vec<&str>); 3] = [
-        ("StaticLeak", vec!["List`1<StaticLeak>._items"]),
-        ("EventSub", vec!["System.Action._invocationList", "System.Action._target"]),
-        ("CacheEntry", vec![&in_dictionary]),
-    ];
-    let look = |n, broken: &[(&str, &str)]| {
-        let r = pictures(cell, "leaks", n, broken, 12)?;
-        let check = |(class, parts): &(&str, Vec<&str>)| {
-            let holder = r.holder(class);
-            row(format!("what holds {class}"), parts.join(" and "), &holder, held(&holder, parts))
-        };
-        Ok(planted.iter().map(check).collect())
-    };
-    group("holders", 1, look, &[("nothing leaks", 0, &[])]);
-}
-
-/// A field of the class itself, one of its base class, and a place in a list.
+/// A field of the class itself, one of its base class, and a place in a list. A weak reference points at the first one too, and isn't named.
 fn fields(cell: &Cell) {
     let look = |n, broken: &[(&str, &str)]| {
         let r = pictures(cell, "fields", n, broken, 1)?;
@@ -248,4 +267,47 @@ fn followed_objects(cell: &Cell) {
         )])
     };
     group("followed objects", 0, look, &[("moves are not followed", 0, &[(FAULT, "moves")])]);
+    if cell.runtime == crate::runtimes::Runtime::Modern {
+        let r = pictures(cell, "follow", 0, &[(FOLLOW, "Tracked"), (FAULT, "no-table")], 1).unwrap();
+        let f = r.pictures[0].record.followed;
+        assert_eq!(
+            (f.made, f.alive),
+            (100_000, 10_000),
+            "a thread without a table: its objects are followed all the same"
+        );
+    }
+}
+
+/// .NET unloads code, and then it gives the numbers of the old methods and types to new ones.
+fn unloaded_code(cell: &Cell) {
+    let look = |n, broken: &[(&str, &str)]| {
+        let all: Vec<_> = [(MEMORY, "allocations"), (MODULES, ""), (TYPES, "Plug")]
+            .iter()
+            .chain(broken)
+            .copied()
+            .collect();
+        let r = cell.run("plugins", n, &all).whole()?;
+        let objects = |class: &str| -> u64 {
+            let of_it = r.allocations.iter().filter(|((_, c), _)| c == class);
+            of_it.map(|(_, sum)| sum.count).sum()
+        };
+        let wrong: Vec<String> = (1..=n)
+            .map(|i| (format!("Plug{i}"), i))
+            .map(|(class, i)| (r.method(&format!("{class}.Hit()")).entered, objects(&class), class, i))
+            .filter(|(calls, objects, _, i)| (*calls, *objects) != (2 * i, *i))
+            .map(|(calls, objects, class, _)| format!("{class}: {calls} calls, {objects} objects"))
+            .collect();
+        Ok(vec![row(
+            "each type has its own calls and objects, and the results say that code was unloaded",
+            "all 40 right, at least 20 unloaded",
+            format!("{} wrong {:?}, {} unloaded", wrong.len(), wrong.first(), r.end.modules_unloaded),
+            wrong.is_empty() && r.end.modules_unloaded >= 20,
+        )])
+    };
+    group(
+        "unloaded code",
+        40,
+        look,
+        &[("nobody notices the unloading", 40, &[(FAULT, "unloads")])],
+    );
 }

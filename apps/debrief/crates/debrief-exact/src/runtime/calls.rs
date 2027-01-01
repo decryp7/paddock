@@ -5,7 +5,7 @@ use super::guard;
 use super::shared::{Class, Shared, SHARED};
 use crate::counts::{End, ThreadCounts};
 use crate::recorder::Recorder;
-use crate::stack::Method;
+use crate::who::Method;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
@@ -19,9 +19,20 @@ pub struct Thread {
     pub recorder: Recorder<Arc<ThreadCounts>>,
     /// .NET's number of a type, the type, and the size of its objects when they all have the same (0: ask).
     pub classes: Vec<(usize, Option<Class>, u32)>,
+    /// How many modules were unloaded when they were written down.
+    pub unloaded: u64,
 }
 
 impl Thread {
+    /// Forgets the types when .NET has unloaded code since: it may have given their numbers anew.
+    #[inline(always)]
+    pub fn forget_after(&mut self, unloaded: u64) {
+        if self.unloaded != unloaded {
+            self.unloaded = unloaded;
+            self.classes.clear();
+        }
+    }
+
     /// The place where a type is remembered.
     pub fn remembered(&mut self, class: usize) -> Option<&mut (usize, Option<Class>, u32)> {
         if self.classes.is_empty() {
@@ -64,6 +75,7 @@ pub fn with_thread<R>(shared: &Shared, run: impl FnOnce(&mut Thread) -> R) -> Op
                     Some(counts) => Local::Ready(Thread {
                         recorder: Recorder::new(counts, shared.settings.calls),
                         classes: Vec::new(),
+                        unloaded: 0,
                     }),
                     None => Local::Without,
                 };
@@ -77,22 +89,23 @@ pub fn with_thread<R>(shared: &Shared, run: impl FnOnce(&mut Thread) -> R) -> Op
         .flatten()
 }
 
-fn number(id: usize, shared: &Shared) -> Method {
+/// The method behind the number that the hook hands over. `None`: it isn't one of ours.
+#[inline(always)]
+fn number(id: usize, shared: &Shared) -> Option<Method> {
     #[cfg(feature = "red-proof")]
     if shared.has(crate::settings::Fault::Register) {
-        return Method(u32::MAX);
+        return Method::new(u32::MAX);
     }
     let _ = shared;
-    // A number that isn't ours finds no table row, and the call is shown as lost.
-    Method(u32::try_from(id).unwrap_or(u32::MAX))
+    Method::new(u32::try_from(id).ok()?)
 }
 
 /// A counted method begins.
 pub extern "C" fn on_enter(id: usize) {
     guard((), || {
         let Some(shared) = SHARED.get() else { return };
-        let method = number(id, shared);
-        if with_thread(shared, |t| t.recorder.enter(method, || shared.now())) != Some(true) {
+        let recorded = number(id, shared).and_then(|method| with_thread(shared, |t| t.recorder.enter(method, || shared.now())));
+        if recorded != Some(true) {
             shared.calls_without_table.fetch_add(1, Relaxed);
         }
     });
@@ -104,9 +117,8 @@ fn ended(id: usize, how: End) {
         let Some(shared) = SHARED.get() else { return };
         // The time first: what follows is our own work.
         let now = shared.now();
-        let method = number(id, shared);
         // `None`: the enter was shown as lost already.
-        let _seen = with_thread(shared, |t| t.recorder.leave(method, how, now));
+        let _seen = number(id, shared).and_then(|method| with_thread(shared, |t| t.recorder.leave(method, how, now)));
     });
 }
 
@@ -129,7 +141,7 @@ pub unsafe extern "system" fn choose(id: usize, _data: *const c_void, report: *m
     let number = guard(None, || SHARED.get()?.method(id));
     // SAFETY: .NET gives a place for its answer.
     unsafe { *report = i32::from(number.is_some()) };
-    number.map_or(id, |m| m.0 as usize)
+    number.map_or(id, |m| m.number() as usize)
 }
 
 /// An exception starts to go through a method (`ExceptionUnwindFunctionEnter`).
@@ -156,11 +168,47 @@ pub unsafe extern "system" fn unwind_ends(_: Object) -> Hr {
     })
 }
 
+/// Ends the program at once with exit code 86: no crash, so no system keeps a report or shows a window.
+#[cfg(feature = "red-proof")]
+fn end_the_program() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn TerminateProcess(process: *mut c_void, code: u32) -> i32;
+        }
+        // SAFETY: it ends this process only.
+        let _never = unsafe { TerminateProcess(GetCurrentProcess(), 86) };
+    }
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn _exit(code: i32) -> !;
+        }
+        // SAFETY: as above.
+        unsafe { _exit(86) }
+    }
+}
+
+/// .NET unloads a module (`ModuleUnloadStarted`). Nobody runs its code any more, and its numbers are still taken.
+pub unsafe extern "system" fn unloads(_: Object, module: usize) -> Hr {
+    guard(S_OK, || {
+        let Some(shared) = SHARED.get() else { return S_OK };
+        #[cfg(feature = "red-proof")]
+        if shared.has(crate::settings::Fault::Unloads) {
+            return S_OK;
+        }
+        shared.unloads(module);
+        S_OK
+    })
+}
+
 /// .NET compiled a method (`JITCompilationFinished`).
 pub unsafe extern "system" fn compiled(_: Object, _id: usize, _result: usize, _safe: usize) -> Hr {
     #[cfg(feature = "red-proof")]
-    if SHARED.get().is_some_and(|s| s.has(crate::settings::Fault::Abort)) {
-        panic!("planted, without a guard");
+    if SHARED.get().is_some_and(|s| s.has(crate::settings::Fault::Ends)) {
+        end_the_program();
     }
     if let Some(shared) = SHARED.get() {
         shared.compiled.fetch_add(1, Relaxed);

@@ -4,12 +4,13 @@
 
 use super::shared::{lock, Shared, SHARED};
 use super::{clock, guard, memory, CAUGHT};
-use crate::counts::{ThreadCounts, UNKNOWN_METHOD};
+use crate::counts::ThreadCounts;
 use crate::limits;
 use crate::report::{self, End, MethodRecord, Record, Start};
 use crate::request::{self, Request, RequestError};
 use crate::settings::Calls;
 use crate::small::SmallMethods;
+use crate::who::{Class, ClassNumber, Method};
 use debrief_nettrace_writer::{system_time, TraceHeader};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -28,8 +29,8 @@ const SHARE: u32 = 20;
 /// How long the end of the program waits for a file that is being written.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// No method has the number of the unknown one.
-const _: () = assert!(UNKNOWN_METHOD > limits::METHODS);
+/// How long we go on trying while the program runs. A virus scanner often holds a new file for a moment.
+const MOMENT: Duration = Duration::from_millis(200);
 
 /// Held while a file is written. `true`: the last one is written, and nothing follows.
 static WRITING: Mutex<bool> = Mutex::new(false);
@@ -52,15 +53,24 @@ pub fn start() -> io::Result<()> {
 fn run() {
     let Some(shared) = SHARED.get() else { return };
     let (mut last, mut pause) = (Instant::now(), PERIOD);
+    // The request that was answered and could not be removed.
+    let mut stays: Option<String> = None;
     loop {
         std::thread::sleep(LOOK);
-        let asked = shared.settings.memory.pictures && guard(false, || answer(shared));
-        if asked || last.elapsed() >= pause {
+        let asked = if shared.settings.memory.pictures {
+            guard(None, || answer(shared, &mut stays))
+        } else {
+            None
+        };
+        if asked.is_some() || last.elapsed() >= pause {
             let begun = Instant::now();
             guard((), || write(shared, false));
-            if asked {
+            if let Some(request) = asked {
                 // Only now is the picture where Debrief looks for it.
-                remove(&beside(&shared.settings.out, request::SUFFIX));
+                if let Err(why) = remove(&beside(&shared.settings.out, request::SUFFIX), MOMENT) {
+                    failed(&why);
+                    stays = Some(request);
+                }
             }
             last = Instant::now();
             pause = PERIOD.max(begun.elapsed() * SHARE);
@@ -92,26 +102,54 @@ fn beside(out: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn remove(file: &Path) {
-    // It stays when somebody has it open. Then the same picture is taken again a moment later, and Debrief sees two of one name.
-    if let Err(why) = std::fs::remove_file(file) {
-        failed(&why);
+/// Tries something until it works or `patience` is over, and gives the last answer.
+fn until(patience: Duration, mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let begun = Instant::now();
+    loop {
+        match attempt() {
+            // clock: matter: somebody else has the file open, and how long is his matter.
+            Err(_) if begun.elapsed() < patience => std::thread::sleep(Duration::from_millis(20)),
+            done => return done,
+        }
     }
 }
 
-/// Looks for a request and takes the picture. `true`: there was one.
-fn answer(shared: &Shared) -> bool {
+/// Removes a file. One that is gone already is fine.
+fn remove(file: &Path, patience: Duration) -> io::Result<()> {
+    until(patience, || match std::fs::remove_file(file) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    })
+}
+
+/// Looks for a request that nobody has answered yet, and gives its text.
+///
+/// `stays` is one that was answered and could not be removed. It isn't answered twice: each picture stops the program for a moment.
+fn look(asked: &Path, stays: &mut Option<String>) -> Option<String> {
     let mut text = String::new();
     // No file means no request, and that is how it is nearly always.
-    let Ok(file) = std::fs::File::open(beside(&shared.settings.out, request::SUFFIX)) else {
-        return false;
+    let Ok(file) = std::fs::File::open(asked) else {
+        *stays = None;
+        return None;
     };
-    if file.take(limits::REQUEST).read_to_string(&mut text).is_err() {
-        return false;
+    // Somebody is still writing it; the next look comes in a moment.
+    file.take(limits::REQUEST).read_to_string(&mut text).ok()?;
+    if stays.as_ref() == Some(&text) {
+        // It failed before and was shown then. A new request can't come while the old one is there.
+        if remove(asked, Duration::ZERO).is_ok() {
+            *stays = None;
+        }
+        return None;
     }
+    Some(text)
+}
+
+/// Takes the picture that Debrief asks for. Gives the request's text when there was one.
+fn answer(shared: &Shared, stays: &mut Option<String>) -> Option<String> {
+    let text = look(&beside(&shared.settings.out, request::SUFFIX), stays)?;
     let request = match request::read(&text) {
         Ok(request) => request,
-        Err(RequestError::Unfinished) if text.len() < limits::REQUEST as usize => return false,
+        Err(RequestError::Unfinished) if text.len() < limits::REQUEST as usize => return None,
         // Nobody waits for ever: a request that can't be answered gives a picture of its own name, without holders.
         Err(why) => Request {
             label: why.to_string(),
@@ -120,11 +158,11 @@ fn answer(shared: &Shared) -> bool {
     };
     if lock(&shared.pictures).len() >= limits::PICTURES {
         shared.pictures_not_kept.fetch_add(1, Relaxed);
-        return true;
+        return Some(text);
     }
     let picture = memory::take_picture(shared, &request);
     lock(&shared.pictures).push(picture);
-    true
+    Some(text)
 }
 
 /// Writes the results, if nobody else does right now.
@@ -164,32 +202,22 @@ fn write_file(shared: &Shared, last: bool) -> io::Result<()> {
     };
     let file = io::BufWriter::new(std::fs::File::create(&unfinished)?);
     report::write(file, &header, at, records(shared, last))?;
-    replace(&unfinished, out, if last { PATIENCE } else { Duration::ZERO })
-}
-
-/// Puts the new file in the place of the old one. On Windows that fails while Debrief reads the old one; the last file waits for it.
-fn replace(new: &Path, old: &Path, patience: Duration) -> io::Result<()> {
-    let begun = Instant::now();
-    loop {
-        match std::fs::rename(new, old) {
-            Err(_) if begun.elapsed() < patience => std::thread::sleep(Duration::from_millis(20)),
-            done => return done,
-        }
-    }
+    // On Windows that fails while somebody reads the old one.
+    until(if last { PATIENCE } else { MOMENT }, || std::fs::rename(&unfinished, out))
 }
 
 /// All results as events.
 fn records(shared: &Shared, last: bool) -> Vec<Record> {
     let threads: Vec<Arc<ThreadCounts>> = lock(&shared.threads).all.clone();
-    let sums = crate::counts::Sums::of(threads.iter().map(Arc::as_ref));
+    let mut sums = crate::counts::Sums::of(threads.iter().map(Arc::as_ref));
     let pictures: Vec<Vec<Record>> = lock(&shared.pictures).clone();
     let mut all = vec![Record::Start(begin(shared))];
     {
         let melted = lock(&shared.melted).clone();
         let methods = lock(&shared.methods);
         for ((name, module), number) in methods.names.iter().zip(1..) {
-            let method = crate::stack::Method(number);
-            let sum = sums.methods.get(&method).copied().unwrap_or_default();
+            let Some(method) = Method::new(number) else { continue };
+            let sum = sums.methods.remove(&method).unwrap_or_default();
             let at_least = melted.contains(method);
             // A method that .NET looked at and never ran says nothing. One that was only ever melted says "at least 0".
             if sum.entered > 0 || at_least {
@@ -203,20 +231,34 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
             }
         }
     }
+    // Counts under a number that we never gave: shown, not dropped.
+    all.extend(sums.methods.iter().map(|(&method, &sum)| {
+        Record::Method(MethodRecord {
+            method,
+            name: "?".to_string(),
+            module: "?".to_string(),
+            sum,
+            at_least: false,
+        })
+    }));
     all.extend(
         sums.callers
             .iter()
             .map(|(&(caller, method), &calls)| Record::Caller { caller, method, calls }),
     );
-    let used: BTreeSet<u32> = (sums.allocations.keys().map(|k| k.1))
+    let used: BTreeSet<ClassNumber> = (sums.allocations.keys().map(|k| k.1))
         .chain(pictures.iter().flatten().filter_map(|r| match r {
             Record::Alive(a) => Some(a.class),
             _ => None,
         }))
+        .filter_map(|class| match class {
+            Class::Known(number) => Some(number),
+            Class::Unknown => None,
+        })
         .collect();
     {
         let classes = lock(&shared.classes);
-        let name = |class: u32| classes.names.get(class as usize).map_or("?", |c| c.0.as_str()).to_string();
+        let name = |class: ClassNumber| classes.names.get(class.place()).map_or("?", |c| c.0.as_str()).to_string();
         all.extend(used.into_iter().map(|class| Record::Class { class, name: name(class) }));
     }
     all.extend(
@@ -229,7 +271,7 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
     let (own, mut lost) = (sums.lost, shared.lost());
     lost.calls_too_deep = own.calls_too_deep;
     lost.callers = own.callers;
-    lost.allocations = own.allocations;
+    lost.allocations += own.allocations;
     lost.mismatches = own.mismatches;
     all.push(Record::Lost(lost));
     let (writes_failed, write_error) = lock(&FAILED).clone();
@@ -243,6 +285,7 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
         write_error,
         collections_not_listed: shared.memory.not_listed.load(Relaxed),
         pictures_not_kept: shared.pictures_not_kept.load(Relaxed),
+        modules_unloaded: shared.unloaded.load(Relaxed),
     }));
     all
 }
@@ -266,5 +309,81 @@ fn begin(shared: &Shared) -> Start {
             SmallMethods::KeepAll => 2,
         },
         memory: u8::from(s.memory.collections) | u8::from(s.memory.allocations) << 1 | u8::from(s.memory.pictures) << 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A virus scanner holds the file for the first three attempts.
+    #[test]
+    fn a_file_that_is_held_for_a_moment_is_no_fault() {
+        let mut attempts = 0;
+        let mut held_for = |n: u32, patience| {
+            attempts = 0;
+            let done = until(patience, || {
+                attempts += 1;
+                if attempts > n {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }
+            });
+            (done.is_ok(), attempts)
+        };
+        assert_eq!(held_for(3, Duration::MAX), (true, 4));
+        assert_eq!(held_for(3, Duration::ZERO), (false, 1), "without patience the first answer holds");
+    }
+
+    /// Somebody holds the request, so it can be read and not removed.
+    #[test]
+    fn a_request_that_stays_is_answered_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let asked = folder.path().join("run.picture");
+        std::fs::write(&asked, "one\nend\n").unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Others may read it (1), and nobody may delete it.
+            std::fs::OpenOptions::new().read(true).share_mode(1).open(&asked).unwrap()
+        };
+        #[cfg(unix)]
+        let rights = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        rights(0o555);
+        if remove(&asked, Duration::ZERO).is_ok() {
+            // An administrator may remove everything.
+            #[cfg(unix)]
+            rights(0o755);
+            paddock_testkit::not_measured!("this account may remove the file all the same");
+        }
+        let mut stays = None;
+        let first = look(&asked, &mut stays);
+        assert_eq!(first.as_deref(), Some("one\nend\n"));
+        stays = first;
+        assert_eq!((look(&asked, &mut stays), stays.is_some()), (None, true), "the same one again");
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        rights(0o755);
+        assert_eq!((look(&asked, &mut stays), stays.is_some()), (None, false), "now it can go");
+        assert!(!asked.exists());
+        std::fs::write(&asked, "one\nend\n").unwrap();
+        assert!(look(&asked, &mut stays).is_some(), "the same text in a new request is answered");
+    }
+
+    #[test]
+    fn a_file_that_is_gone_already_is_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("run.picture");
+        std::fs::write(&file, "x").unwrap();
+        for _ in 0..2 {
+            assert!(remove(&file, Duration::ZERO).is_ok() && !file.exists());
+        }
+        assert!(remove(folder.path(), Duration::ZERO).is_err(), "a folder isn't a request");
     }
 }

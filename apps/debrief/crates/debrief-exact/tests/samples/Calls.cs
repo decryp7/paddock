@@ -1,6 +1,7 @@
 // The program that the checker counts. It plants numbers; tests/it/calls.rs holds the same numbers, written down by hand.
 // C# 5 on purpose: the compiler that every Windows with .NET Framework has builds it, and so does the one of modern .NET.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -16,6 +17,47 @@ public class Box<T>
 
 public struct Pair { public long First, Second; }
 public struct Four { public float A, B, C, D; }
+
+// Arguments and results in every kind of register. A hook that loses one gives another number. The control damages results on purpose, and only in
+// this class: no method here gives back an object, so a damaged result can be wrong but can't hurt .NET's memory.
+public static class Values
+{
+    [MethodImpl(MethodImplOptions.NoInlining)] public static int Ints(int a, int b, int c, int d, int e, int f, int g, int h, int i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static long Longs(long a, long b, long c, long d, long e, long f, long g) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static float Floats(float a, float b, float c, float d, float e, float f, float g, float h, float i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static double Mixed(int a, double b, long c, double d, int e, double f, long g, double h, double i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static Pair Two(long x) { Pair p; p.First = x; p.Second = 3 * x; return p; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static Four Floating(float x) { Four f; f.A = x; f.B = x + 1; f.C = x + 2; f.D = x + 3; return f; }
+    [MethodImpl(MethodImplOptions.NoInlining)] public static decimal Money(decimal x, int n) { return x * n; }
+}
+
+public static class Checked
+{
+    static int wrong;
+    static List<string> where = new List<string>();
+
+    [MethodImpl(MethodImplOptions.NoInlining)] public static string Text(string a, string b) { return a + b; }
+
+    static void Wrong(string method) { wrong++; if (!where.Contains(method)) where.Add(method); }
+
+    /// Every result that isn't right, and every exception, is counted and named. Nothing leaves: a program that ends with an unhandled exception
+    /// would leave a report on Windows.
+    public static string Values(int rounds)
+    {
+        for (int r = 0; r < rounds; r++)
+        {
+            try { if (global::Values.Ints(1, 2, 3, 4, 5, 6, 7, 8, 9) != 285) Wrong("Ints"); } catch (Exception e) { Wrong("Ints:" + e.GetType().Name); }
+            try { if (global::Values.Longs(1L << 33, 2L << 33, 3L << 33, 4L << 33, 5L << 33, 6L << 33, 7L << 33) != 1202590842880L) Wrong("Longs"); } catch (Exception e) { Wrong("Longs:" + e.GetType().Name); }
+            try { if (global::Values.Floats(1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f) != 307.5f) Wrong("Floats"); } catch (Exception e) { Wrong("Floats:" + e.GetType().Name); }
+            try { if (global::Values.Mixed(1, 2.25, 3, 4.25, 5, 6.25, 7, 8.25, 9.25) != 292.25) Wrong("Mixed"); } catch (Exception e) { Wrong("Mixed:" + e.GetType().Name); }
+            try { Pair p = global::Values.Two(1L << 40); if (p.First != 1099511627776L || p.Second != 3298534883328L) Wrong("Two"); } catch (Exception e) { Wrong("Two:" + e.GetType().Name); }
+            try { Four f = global::Values.Floating(1.5f); if (f.A != 1.5f || f.B != 2.5f || f.C != 3.5f || f.D != 4.5f) Wrong("Floating"); } catch (Exception e) { Wrong("Floating:" + e.GetType().Name); }
+            try { if (global::Values.Money(1.1m, 3) != 3.3m) Wrong("Money"); } catch (Exception e) { Wrong("Money:" + e.GetType().Name); }
+            try { if (Text("ab", "cd") != "abcd") Wrong("Text"); } catch (Exception e) { Wrong("Text:" + e.GetType().Name); }
+        }
+        return wrong + (wrong == 0 ? "" : " in " + string.Join(", ", where));
+    }
+}
 
 public static class Workload
 {
@@ -46,35 +88,6 @@ public static class Workload
     [MethodImpl(MethodImplOptions.NoInlining)] public static int TinyKept(int x) { return x + 1; }
     [MethodImpl(MethodImplOptions.NoInlining)] public static int TinyRound() { int s = 0; for (int i = 0; i < 1000; i++) s = Tiny(s); return s; }
     [MethodImpl(MethodImplOptions.NoInlining)] public static int KeptRound() { int s = 0; for (int i = 0; i < 1000; i++) s = TinyKept(s); return s; }
-
-    // ---- values: arguments and results in every kind of register. A hook that loses one gives another number.
-    [MethodImpl(MethodImplOptions.NoInlining)] public static int Ints(int a, int b, int c, int d, int e, int f, int g, int h, int i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static long Longs(long a, long b, long c, long d, long e, long f, long g) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static float Floats(float a, float b, float c, float d, float e, float f, float g, float h, float i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static double Mixed(int a, double b, long c, double d, int e, double f, long g, double h, double i) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static Pair Two(long x) { Pair p; p.First = x; p.Second = 3 * x; return p; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static Four Floating(float x) { Four f; f.A = x; f.B = x + 1; f.C = x + 2; f.D = x + 3; return f; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static decimal Money(decimal x, int n) { return x * n; }
-    [MethodImpl(MethodImplOptions.NoInlining)] public static string Text(string a, string b) { return a + b; }
-
-    static int WrongValues(int rounds)
-    {
-        int wrong = 0;
-        for (int r = 0; r < rounds; r++)
-        {
-            if (Ints(1, 2, 3, 4, 5, 6, 7, 8, 9) != 285) wrong++;
-            if (Longs(1L << 33, 2L << 33, 3L << 33, 4L << 33, 5L << 33, 6L << 33, 7L << 33) != 1202590842880L) wrong++;
-            if (Floats(1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f, 9.5f) != 307.5f) wrong++;
-            if (Mixed(1, 2.25, 3, 4.25, 5, 6.25, 7, 8.25, 9.25) != 292.25) wrong++;
-            Pair p = Two(1L << 40);
-            if (p.First != 1099511627776L || p.Second != 3298534883328L) wrong++;
-            Four f = Floating(1.5f);
-            if (f.A != 1.5f || f.B != 2.5f || f.C != 3.5f || f.D != 4.5f) wrong++;
-            if (Money(1.1m, 3) != 3.3m) wrong++;
-            if (Text("ab", "cd") != "abcd") wrong++;
-        }
-        return wrong;
-    }
 
     // ---- time. No method below ends with a call: the compiler may make the last call a tail call, and the method's time would then end before the
     // work starts. One tick more: the first tick has partly passed already, and the work must never be shorter than planted.
@@ -163,7 +176,7 @@ public static class Workload
                 for (int i = 0; i < 1000; i++) if (Uri.CheckHostName("example.org") != UriHostNameType.Dns) return 3;
                 break;
             case "values":
-                Console.WriteLine("wrong " + WrongValues((int)n));
+                Console.WriteLine("wrong " + Checked.Values((int)n));
                 break;
             case "small": // Tiny = TinyKept = n, a multiple of 1000
             {

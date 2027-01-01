@@ -253,7 +253,8 @@ fn values(cell: &Cell) {
         20_000,
         look,
         &[
-            ("the hook damages results", 20_000, &[(FAULT, "damage")]),
+            // Only the methods of `Values`, which give back no object: a damaged one could end the program.
+            ("the hook damages results", 20_000, &[(FAULT, "damage"), (TYPES, "Values")]),
             ("no module fits", 20_000, NOTHING),
         ],
     );
@@ -359,38 +360,38 @@ fn refusals(cell: &Cell) {
         exactly(format!("{what}: the program runs on"), "ran on".to_string(), how.to_string())
     };
     let look = |_, broken: &[(&str, &str)]| {
-        let run = |variable: (&str, &str)| {
-            let all: Vec<_> = [variable].iter().chain(broken).copied().collect();
-            cell.run("basic", 5, &all)
+        // The last value of a variable holds, so the broken ways take the cause of each refusal away. Then all four are the same, and one start
+        // stands for them.
+        let ran: Vec<crate::runtimes::Ran> = match broken {
+            [] => [(PARENT, "1"), (CALLS, "many"), (FAULT, "fail"), (FAULT, "panic")]
+                .iter()
+                .map(|cause| cell.run("basic", 5, &[*cause]))
+                .collect(),
+            same => vec![cell.run("basic", 5, same)],
         };
-        let (stranger, unknown, failed, panicked) = (
-            run((PARENT, "1")),
-            run((CALLS, "many")),
-            run((FAULT, "fail")),
-            run((FAULT, "panic")),
-        );
+        let of = |i: usize| ran.get(i).or(ran.first()).expect("there is at least one");
+        let (stranger, unknown, failed, panicked) = (of(0), of(1), of(2), of(3));
         let silent = |r: &crate::runtimes::Ran| r.results.is_err();
         let says = |r: &crate::runtimes::Ran, word: &str| r.refused.as_deref().is_some_and(|t| t.contains(word));
         Ok(vec![
-            on(&stranger, "a program that the counted one started"),
+            on(stranger, "a program that the counted one started"),
             exactly(
                 "and the library writes nothing there",
                 (true, None),
-                (silent(&stranger), stranger.refused.clone()),
+                (silent(stranger), stranger.refused.clone()),
             ),
-            on(&unknown, "a setting that nobody knows"),
+            on(unknown, "a setting that nobody knows"),
             exactly(
                 "and the reason names it",
                 true,
-                silent(&unknown) && says(&unknown, CALLS) && says(&unknown, "many"),
+                silent(unknown) && says(unknown, CALLS) && says(unknown, "many"),
             ),
-            on(&failed, "a start that fails"),
-            exactly("and the reason says what", true, silent(&failed) && says(&failed, "planted fault")),
-            on(&panicked, "a fault of our own at the start"),
-            exactly("and there are no results", true, silent(&panicked)),
+            on(failed, "a start that fails"),
+            exactly("and the reason says what", true, silent(failed) && says(failed, "planted fault")),
+            on(panicked, "a fault of our own at the start"),
+            exactly("and there are no results", true, silent(panicked)),
         ])
     };
-    // The last value of a variable holds, so the broken ways take the cause of each refusal away.
     let me = std::process::id().to_string();
     group(
         "refusals",
@@ -399,9 +400,9 @@ fn refusals(cell: &Cell) {
         &[
             ("nothing is refused", 0, &[(PARENT, &me), (CALLS, "times"), (FAULT, "clock")]),
             (
-                "a fault of our own leaves our code",
+                "a fault of our own ends the program",
                 0,
-                &[(PARENT, &me), (CALLS, "times"), (FAULT, "abort")],
+                &[(PARENT, &me), (CALLS, "times"), (FAULT, "ends")],
             ),
         ],
     );

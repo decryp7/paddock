@@ -10,6 +10,7 @@
 //! | [`settings`] | the variables of this start | typed settings, or a refusal with its reason |
 //! | [`signature`] | the bytes that describe a method's parameters | their types, or why they can't be read |
 //! | [`names`] | type, outer types, arguments, method | one name, cut at a limit |
+//! | [`who`] | numbers of methods and types | the cases "outside", "not known" and "free" as types, never as numbers |
 //! | [`stack`] | enter and end of calls, with a time | the finished call with its total and own time |
 //! | [`counts`] | one call, caller or object | sums for each thread, added up; a full table says how much is missing |
 //! | [`recorder`] | what .NET reports on one thread | `stack` and `counts` put together |
@@ -36,6 +37,7 @@ pub mod settings;
 pub mod signature;
 pub mod small;
 pub mod stack;
+pub mod who;
 
 #[cfg(feature = "runtime")]
 pub mod runtime;

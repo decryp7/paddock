@@ -4,8 +4,8 @@
 //! Every event has a version. A reader refuses an event or a version that it doesn't know: a part left out without a word would look like a count.
 
 use crate::counts::{Lost, MethodSum, PairSum};
-use crate::heap::{Alive, Chain, FollowedSum, Link, RootKind, Summary};
-use crate::stack::Method;
+use crate::heap::{Alive, Chain, FollowedSum, Holding, Link, RootKind, Summary};
+use crate::who::{By, Class, ClassNumber, Method};
 use debrief_nettrace_writer::{utf16z, EventType, NetTraceWriter, TraceHeader};
 use std::fmt;
 use std::io::{self, Write};
@@ -24,8 +24,8 @@ pub enum Record {
     Method(MethodRecord),
     /// How often one method called another.
     Caller {
-        /// The caller; [`Method::OUTSIDE`] for whatever isn't counted.
-        caller: Method,
+        /// Who called.
+        caller: By,
         /// The called one.
         method: Method,
         /// How often.
@@ -34,16 +34,16 @@ pub enum Record {
     /// A type.
     Class {
         /// Its number in this file.
-        class: u32,
+        class: ClassNumber,
         /// Its name.
         name: String,
     },
     /// New objects of a type, made in a method.
     Allocation {
-        /// The method ([`crate::counts::UNKNOWN_METHOD`] when it isn't known).
-        by: u32,
+        /// Who made them.
+        by: By,
         /// The type.
-        class: u32,
+        class: Class,
         /// How many, and their bytes.
         sum: PairSum,
     },
@@ -57,8 +57,8 @@ pub enum Record {
     Holder {
         /// The type that was asked for.
         name: String,
-        /// The chain; `None`: nothing holds one.
-        chain: Option<NamedChain>,
+        /// What was found.
+        found: Holding<NamedChain>,
     },
     /// What isn't in the numbers.
     Lost(Lost),
@@ -111,11 +111,18 @@ pub struct Collection {
     pub start: u64,
     /// How long it took, in ticks.
     pub took: u64,
-    /// How long the program stood still for it, in ticks.
-    pub pause: u64,
-    /// Bytes in use after it: generation 0, 1, 2, large objects, pinned objects.
+    /// How long the program stood still for it, in ticks. `None`: .NET didn't say, or the program hasn't gone on yet.
+    pub pause: Option<u64>,
+    /// The memory after it. `None`: .NET didn't say.
+    pub after: Option<After>,
+}
+
+/// The memory after a collection, for generation 0, 1, 2, large objects and pinned objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct After {
+    /// Bytes in use.
     pub sizes: [u64; 5],
-    /// Bytes reserved after it, in the same order.
+    /// Bytes reserved.
     pub reserved: [u64; 5],
 }
 
@@ -148,17 +155,17 @@ pub struct NamedChain {
 /// One object of a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedLink {
-    /// Its type.
-    pub class: String,
-    /// The field that holds the next one; empty when it isn't known.
-    pub field: String,
+    /// Its type. `None`: it isn't known.
+    pub class: Option<String>,
+    /// The field or entry that holds the next one. `None`: it isn't known.
+    pub field: Option<String>,
     /// Its size.
     pub bytes: u32,
 }
 
 impl NamedChain {
     /// Puts names to a chain.
-    pub fn of(chain: &Chain, mut name: impl FnMut(&Link) -> (String, String)) -> NamedChain {
+    pub fn of(chain: &Chain, mut name: impl FnMut(&Link) -> (Option<String>, Option<String>)) -> NamedChain {
         NamedChain {
             root: chain.root,
             links: chain
@@ -199,6 +206,8 @@ pub struct End {
     pub collections_not_listed: u64,
     /// Pictures that are not in this file, because there were too many.
     pub pictures_not_kept: u64,
+    /// Modules that .NET unloaded. A number that it gives anew after that is asked about anew.
+    pub modules_unloaded: u64,
 }
 
 /// Why an event can't be read.
@@ -268,6 +277,32 @@ impl Fields {
     fn text(&mut self, v: &str) {
         utf16z(&mut self.0, &crate::names::clean(v));
     }
+    fn maybe(&mut self, v: Option<&String>) {
+        self.u8(u8::from(v.is_some()));
+        if let Some(v) = v {
+            self.text(v);
+        }
+    }
+    /// Which case it is, and its number where the case has one.
+    fn by(&mut self, v: By) {
+        match v {
+            By::Unknown => self.u8(0),
+            By::Outside => self.u8(1),
+            By::Method(m) => {
+                self.u8(2);
+                self.u32(m.number());
+            }
+        }
+    }
+    fn class(&mut self, v: Class) {
+        match v {
+            Class::Unknown => self.u8(0),
+            Class::Known(c) => {
+                self.u8(1);
+                self.u32(c.number());
+            }
+        }
+    }
 }
 
 /// Reads them back.
@@ -317,6 +352,30 @@ impl Payload<'_> {
                 unit => units.push(unit),
             }
         }
+    }
+    fn maybe(&mut self, field: &'static str) -> Result<Option<String>, ReportError> {
+        self.flag(field)?.then(|| self.text(field)).transpose()
+    }
+    fn method(&mut self) -> Result<Method, ReportError> {
+        Method::new(self.u32()?).ok_or(self.bad("method"))
+    }
+    fn class_number(&mut self) -> Result<ClassNumber, ReportError> {
+        ClassNumber::new(self.u32()?).ok_or(self.bad("type"))
+    }
+    fn by(&mut self) -> Result<By, ReportError> {
+        Ok(match self.u8()? {
+            0 => By::Unknown,
+            1 => By::Outside,
+            2 => By::Method(self.method()?),
+            _ => return Err(self.bad("maker or caller")),
+        })
+    }
+    fn class(&mut self) -> Result<Class, ReportError> {
+        Ok(match self.u8()? {
+            0 => Class::Unknown,
+            1 => Class::Known(self.class_number()?),
+            _ => return Err(self.bad("type")),
+        })
     }
     fn bad(&self, field: &'static str) -> ReportError {
         ReportError::BadValue { event: self.event, field }
@@ -375,7 +434,7 @@ impl Record {
                 [s.calls, s.small, s.memory].iter().for_each(|v| f.u8(*v));
             }
             Record::Method(m) => {
-                f.u32(m.method.0);
+                f.u32(m.method.number());
                 f.u8(u8::from(m.at_least));
                 let s = &m.sum;
                 f.numbers(&[s.entered, s.left, s.tail, s.unwound, s.open, s.total, s.own]);
@@ -383,26 +442,31 @@ impl Record {
                 f.text(&m.module);
             }
             Record::Caller { caller, method, calls } => {
-                f.u32(caller.0);
-                f.u32(method.0);
+                f.by(*caller);
+                f.u32(method.number());
                 f.u64(*calls);
             }
             Record::Class { class, name } => {
-                f.u32(*class);
+                f.u32(class.number());
                 f.text(name);
             }
             Record::Allocation { by, class, sum } => {
-                f.u32(*by);
-                f.u32(*class);
+                f.by(*by);
+                f.class(*class);
                 f.numbers(&[sum.count, sum.amount]);
             }
             Record::Collection(c) => {
                 f.u64(c.number);
                 f.u32(c.reason);
                 f.u32(c.generations);
-                f.numbers(&[c.start, c.took, c.pause]);
-                f.numbers(&c.sizes);
-                f.numbers(&c.reserved);
+                f.numbers(&[c.start, c.took]);
+                f.u8(u8::from(c.pause.is_some()));
+                c.pause.iter().for_each(|v| f.u64(*v));
+                f.u8(u8::from(c.after.is_some()));
+                if let Some(after) = &c.after {
+                    f.numbers(&after.sizes);
+                    f.numbers(&after.reserved);
+                }
             }
             Record::Picture(p) => {
                 f.text(&p.label);
@@ -414,20 +478,24 @@ impl Record {
                 f.numbers(&[w.made, w.alive, w.moves, w.gone, w.missing]);
             }
             Record::Alive(a) => {
-                f.u32(a.class);
+                f.class(a.class);
                 f.numbers(&[a.objects, a.bytes]);
             }
-            Record::Holder { name, chain } => {
+            Record::Holder { name, found } => {
                 f.text(name);
-                f.u8(u8::from(chain.is_some()));
-                if let Some(c) = chain {
+                f.u8(match found {
+                    Holding::Unknown => 0,
+                    Holding::NoneAlive => 1,
+                    Holding::Chain(_) => 2,
+                });
+                if let Holding::Chain(c) = found {
                     f.u8(root_number(c.root));
                     f.u64(c.left_out);
                     f.u32(c.links.len() as u32);
                     for link in &c.links {
                         f.u32(link.bytes);
-                        f.text(&link.class);
-                        f.text(&link.field);
+                        f.maybe(link.class.as_ref());
+                        f.maybe(link.field.as_ref());
                     }
                 }
             }
@@ -438,11 +506,13 @@ impl Record {
                 l.allocations,
                 l.mismatches,
                 l.methods,
+                l.methods_not_known,
+                l.sizes,
             ]),
             Record::End(e) => {
                 f.u8(u8::from(e.last));
                 f.numbers(&[e.exceptions, e.compiled, u64::from(e.threads), e.caught]);
-                f.numbers(&[e.writes_failed, e.collections_not_listed, e.pictures_not_kept]);
+                f.numbers(&[e.writes_failed, e.collections_not_listed, e.pictures_not_kept, e.modules_unloaded]);
                 f.text(&e.write_error);
             }
         }
@@ -468,7 +538,7 @@ impl Record {
                 memory: p.u8()?,
             }),
             id::METHOD => {
-                let (method, at_least) = (Method(p.u32()?), p.flag("mark")?);
+                let (method, at_least) = (p.method()?, p.flag("mark")?);
                 let [entered, left, tail, unwound, open, total, own] = p.numbers()?;
                 Record::Method(MethodRecord {
                     method,
@@ -487,17 +557,17 @@ impl Record {
                 })
             }
             id::CALLER => Record::Caller {
-                caller: Method(p.u32()?),
-                method: Method(p.u32()?),
+                caller: p.by()?,
+                method: p.method()?,
                 calls: p.u64()?,
             },
             id::CLASS => Record::Class {
-                class: p.u32()?,
+                class: p.class_number()?,
                 name: p.text("name")?,
             },
             id::ALLOCATION => Record::Allocation {
-                by: p.u32()?,
-                class: p.u32()?,
+                by: p.by()?,
+                class: p.class()?,
                 sum: PairSum {
                     count: p.u64()?,
                     amount: p.u64()?,
@@ -509,9 +579,14 @@ impl Record {
                 generations: p.u32()?,
                 start: p.u64()?,
                 took: p.u64()?,
-                pause: p.u64()?,
-                sizes: p.numbers()?,
-                reserved: p.numbers()?,
+                pause: p.flag("mark")?.then(|| p.u64()).transpose()?,
+                after: match p.flag("mark")? {
+                    true => Some(After {
+                        sizes: p.numbers()?,
+                        reserved: p.numbers()?,
+                    }),
+                    false => None,
+                },
             }),
             id::PICTURE => {
                 let (label, taken, answer) = (p.text("label")?, p.u64()?, i32::from_le_bytes(p.bytes()?));
@@ -540,16 +615,22 @@ impl Record {
                 })
             }
             id::ALIVE => Record::Alive(Alive {
-                class: p.u32()?,
+                class: p.class()?,
                 objects: p.u64()?,
                 bytes: p.u64()?,
             }),
             id::HOLDER => Record::Holder {
                 name: p.text("name")?,
-                chain: if p.flag("mark")? { Some(chain(&mut p)?) } else { None },
+                found: match p.u8()? {
+                    0 => Holding::Unknown,
+                    1 => Holding::NoneAlive,
+                    2 => Holding::Chain(chain(&mut p)?),
+                    _ => return Err(p.bad("case")),
+                },
             },
             id::LOST => {
-                let [calls_without_table, calls_too_deep, callers, allocations, mismatches, methods] = p.numbers()?;
+                let [calls_without_table, calls_too_deep, callers, allocations, mismatches, methods, methods_not_known, sizes] =
+                    p.numbers()?;
                 Record::Lost(Lost {
                     calls_without_table,
                     calls_too_deep,
@@ -557,11 +638,14 @@ impl Record {
                     allocations,
                     mismatches,
                     methods,
+                    methods_not_known,
+                    sizes,
                 })
             }
             _ => {
                 let last = p.flag("mark")?;
-                let [exceptions, compiled, threads, caught, writes_failed, collections_not_listed, pictures_not_kept] = p.numbers()?;
+                let [exceptions, compiled, threads, caught, writes_failed, collections_not_listed, pictures_not_kept, modules_unloaded] =
+                    p.numbers()?;
                 Record::End(End {
                     last,
                     exceptions,
@@ -571,6 +655,7 @@ impl Record {
                     writes_failed,
                     collections_not_listed,
                     pictures_not_kept,
+                    modules_unloaded,
                     write_error: p.text("reason")?,
                 })
             }
@@ -596,8 +681,8 @@ fn chain(p: &mut Payload<'_>) -> Result<NamedChain, ReportError> {
     for _ in 0..count {
         links.push(NamedLink {
             bytes: p.u32()?,
-            class: p.text("type")?,
-            field: p.text("field")?,
+            class: p.maybe("type")?,
+            field: p.maybe("field")?,
         });
     }
     Ok(NamedChain { root, links, left_out })
@@ -623,6 +708,9 @@ pub fn write<W: Write>(out: W, header: &TraceHeader, at: i64, records: impl Into
 mod tests {
     use super::*;
 
+    const ONE: Method = Method::new(1).unwrap();
+    const THREE: ClassNumber = ClassNumber::new(3).unwrap();
+
     fn one_of_each() -> Vec<Record> {
         vec![
             Record::Start(Start {
@@ -634,7 +722,7 @@ mod tests {
                 memory: 7,
             }),
             Record::Method(MethodRecord {
-                method: Method(1),
+                method: ONE,
                 name: "Shop.Orders.Save(System.Int32)".into(),
                 module: "Shop.dll".into(),
                 sum: MethodSum {
@@ -649,28 +737,41 @@ mod tests {
                 at_least: true,
             }),
             Record::Caller {
-                caller: Method::OUTSIDE,
-                method: Method(1),
+                caller: By::Outside,
+                method: ONE,
                 calls: u64::MAX,
             },
+            Record::Caller {
+                caller: By::Method(ONE),
+                method: ONE,
+                calls: 1,
+            },
             Record::Class {
-                class: 3,
+                class: THREE,
                 name: "Shop.Größe".into(),
             },
             Record::Allocation {
-                by: u32::MAX,
-                class: 3,
+                by: By::Unknown,
+                class: Class::Known(THREE),
                 sum: PairSum { count: 8, amount: 9 },
             },
+            Record::Allocation {
+                by: By::Outside,
+                class: Class::Unknown,
+                sum: PairSum { count: 8, amount: 9 },
+            },
+            Record::Collection(Collection::default()),
             Record::Collection(Collection {
                 number: 1,
                 reason: 1,
                 generations: 7,
                 start: 10,
                 took: 11,
-                pause: 12,
-                sizes: [1, 2, 3, 4, 5],
-                reserved: [6, 7, 8, 9, 10],
+                pause: Some(12),
+                after: Some(After {
+                    sizes: [1, 2, 3, 4, 5],
+                    reserved: [6, 7, 8, 9, 10],
+                }),
             }),
             Record::Picture(PictureRecord {
                 label: "round 1".into(),
@@ -693,25 +794,36 @@ mod tests {
                 },
             }),
             Record::Alive(Alive {
-                class: 3,
+                class: Class::Known(THREE),
                 objects: 4,
                 bytes: 5,
             }),
             Record::Holder {
                 name: "Shop.Order".into(),
-                chain: Some(NamedChain {
+                found: Holding::Chain(NamedChain {
                     root: RootKind::Handle,
-                    links: vec![NamedLink {
-                        class: "Shop.Cache".into(),
-                        field: "_items".into(),
-                        bytes: 24,
-                    }],
+                    links: vec![
+                        NamedLink {
+                            class: Some("Shop.Cache".into()),
+                            field: Some("_items".into()),
+                            bytes: 24,
+                        },
+                        NamedLink {
+                            class: None,
+                            field: None,
+                            bytes: 24,
+                        },
+                    ],
                     left_out: 6,
                 }),
             },
             Record::Holder {
                 name: "Shop.Nothing".into(),
-                chain: None,
+                found: Holding::NoneAlive,
+            },
+            Record::Holder {
+                name: "Shop.Hidden".into(),
+                found: Holding::Unknown,
             },
             Record::Lost(Lost {
                 calls_without_table: 1,
@@ -720,6 +832,8 @@ mod tests {
                 allocations: 4,
                 mismatches: 5,
                 methods: 6,
+                methods_not_known: 7,
+                sizes: 8,
             }),
             Record::End(End {
                 last: true,
@@ -730,6 +844,7 @@ mod tests {
                 writes_failed: 5,
                 collections_not_listed: 6,
                 pictures_not_kept: 7,
+                modules_unloaded: 8,
                 write_error: "no space left".into(),
             }),
         ]
@@ -750,11 +865,8 @@ mod tests {
         for r in one_of_each() {
             let (event, mut bytes) = (r.event().0, r.payload());
             for n in 0..bytes.len() {
-                assert_eq!(
-                    Record::read(event, VERSION, &bytes[..n]),
-                    Err(ReportError::Cut(event)),
-                    "{n} of {r:?}"
-                );
+                let cut = Record::read(event, VERSION, &bytes[..n]);
+                assert_eq!(cut, Err(ReportError::Cut(event)), "{n} of {r:?}");
             }
             bytes.push(0);
             assert_eq!(Record::read(event, VERSION, &bytes), Err(ReportError::TooLong(event)));
@@ -778,7 +890,14 @@ mod tests {
         assert_eq!(Record::read(id::END, VERSION, &end), bad(id::END, "mark"));
         let half = [1, 0, 0, 0, 0x00, 0xd8, 0, 0];
         assert_eq!(Record::read(id::CLASS, VERSION, &half), bad(id::CLASS, "name"), "half a letter");
-        let class = [vec![0; 4], [b'a', 0].repeat(2 * crate::limits::NAME + 1), vec![0, 0]].concat();
+        let none = [1, 1, 0, 0, 0, 0];
+        assert_eq!(
+            Record::read(id::ALLOCATION, VERSION, &none),
+            bad(id::ALLOCATION, "type"),
+            "no type has number 0"
+        );
+        assert_eq!(Record::read(id::ALLOCATION, VERSION, &[3]), bad(id::ALLOCATION, "maker or caller"));
+        let class = [vec![1, 0, 0, 0], [b'a', 0].repeat(2 * crate::limits::NAME + 1), vec![0, 0]].concat();
         assert_eq!(
             Record::read(id::CLASS, VERSION, &class),
             bad(id::CLASS, "name"),

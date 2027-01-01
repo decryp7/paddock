@@ -1,23 +1,15 @@
 //! The calls that are open on one thread, and how long each took. No clock inside: the time comes in as a number.
 
 use crate::limits;
-
-/// A counted method. Number 0 stands for "no counted method": the program outside of what is counted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Method(pub u32);
-
-impl Method {
-    /// Whoever called the outermost counted method.
-    pub const OUTSIDE: Method = Method(0);
-}
+use crate::who::{By, Method};
 
 /// What became of an enter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entered {
-    /// It is open now; `caller` is the method around it, or [`Method::OUTSIDE`].
+    /// It is open now.
     Under {
         /// The method around it.
-        caller: Method,
+        caller: By,
     },
     /// The stack is full. The call counts, but it has no time and no caller.
     TooDeep,
@@ -74,7 +66,7 @@ impl CallStack {
             self.beyond += 1;
             return Entered::TooDeep;
         }
-        let caller = self.frames.last().map_or(Method::OUTSIDE, |f| f.method);
+        let caller = self.around();
         self.frames.push(Frame {
             method,
             start: 0,
@@ -108,9 +100,17 @@ impl CallStack {
         }
     }
 
-    /// The method that runs now. `None`: the stack is too deep to know.
-    pub fn innermost(&self) -> Option<Method> {
-        (self.beyond == 0).then(|| self.frames.last().map_or(Method::OUTSIDE, |f| f.method))
+    /// The method that runs now. Not known when the stack is too deep.
+    pub fn innermost(&self) -> By {
+        if self.beyond == 0 {
+            self.around()
+        } else {
+            By::Unknown
+        }
+    }
+
+    fn around(&self) -> By {
+        self.frames.last().map_or(By::Outside, |f| By::Method(f.method))
     }
 
     /// How many calls are open.
@@ -123,8 +123,8 @@ impl CallStack {
 mod tests {
     use super::*;
 
-    const A: Method = Method(1);
-    const B: Method = Method(2);
+    const A: Method = Method::new(1).unwrap();
+    const B: Method = Method::new(2).unwrap();
 
     fn call(method: Method, total: u64, own: u64) -> Ended {
         Ended::Call {
@@ -138,14 +138,14 @@ mod tests {
     #[test]
     fn total_and_own_time() {
         let mut s = CallStack::new(8);
-        assert_eq!(s.enter(A, || 100), Entered::Under { caller: Method::OUTSIDE });
-        assert_eq!(s.enter(B, || 110), Entered::Under { caller: A });
-        assert_eq!(s.innermost(), Some(B));
+        assert_eq!(s.enter(A, || 100), Entered::Under { caller: By::Outside });
+        assert_eq!(s.enter(B, || 110), Entered::Under { caller: By::Method(A) });
+        assert_eq!(s.innermost(), By::Method(B));
         assert_eq!(s.end(B, 130), call(B, 20, 20));
-        assert_eq!(s.enter(B, || 140), Entered::Under { caller: A });
+        assert_eq!(s.enter(B, || 140), Entered::Under { caller: By::Method(A) });
         assert_eq!(s.end(B, 145), call(B, 5, 5));
         assert_eq!(s.end(A, 200), call(A, 100, 75));
-        assert_eq!((s.open(), s.innermost()), (0, Some(Method::OUTSIDE)));
+        assert_eq!((s.open(), s.innermost()), (0, By::Outside));
     }
 
     #[test]
@@ -155,7 +155,7 @@ mod tests {
         s.enter(B, || 10);
         // B ends with a tail call to itself: .NET reports the end first, then the new enter.
         assert_eq!(s.end(B, 20), call(B, 10, 10));
-        assert_eq!(s.enter(B, || 20), Entered::Under { caller: A });
+        assert_eq!(s.enter(B, || 20), Entered::Under { caller: By::Method(A) });
     }
 
     #[test]
@@ -165,7 +165,7 @@ mod tests {
         s.enter(A, || 0);
         s.enter(A, || 1);
         assert_eq!(s.enter(B, || 2), Entered::TooDeep);
-        assert_eq!((s.innermost(), s.open()), (None, 3), "B runs, but the stack doesn't hold it");
+        assert_eq!((s.innermost(), s.open()), (By::Unknown, 3), "B runs, but the stack doesn't hold it");
         assert_eq!(s.end(B, 9), Ended::TooDeep);
         assert_eq!(
             s.end(B, 11),

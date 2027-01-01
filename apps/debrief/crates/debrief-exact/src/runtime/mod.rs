@@ -151,7 +151,8 @@ fn start(settings: Settings, unknown: Object) -> Result<(), NoStart> {
 
 /// What .NET shall report. Nothing that isn't asked for: each of these costs the program time.
 fn events_for(s: &Settings) -> u32 {
-    let mut mask = 0;
+    // Always: after an unload .NET gives its numbers anew.
+    let mut mask = events::MODULES;
     if s.calls != Calls::Off {
         mask |= events::CALLS | events::COMPILED | events::EXCEPTIONS;
         if s.small == SmallMethods::KeepAll {

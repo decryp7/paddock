@@ -56,6 +56,7 @@ public static class Memory
 {
     public static object Sink;
     public static Holder Kept;
+    public static WeakReference Watch;
 
     [MethodImpl(MethodImplOptions.NoInlining)] static void MakeSmall(int n) { for (int i = 0; i < n; i++) Sink = new Small(i); }
     [MethodImpl(MethodImplOptions.NoInlining)] static void MakeSmallArrays(int n) { for (int i = 0; i < n; i++) Sink = new Slot[8]; }
@@ -67,8 +68,9 @@ public static class Memory
     [MethodImpl(MethodImplOptions.NoInlining)] static void AllocB(int n) { for (int i = 0; i < n; i++) Sink = new ByB(); }
     [MethodImpl(MethodImplOptions.NoInlining)] static void ThreadWork(int n) { for (int i = 0; i < n; i++) Sink = new ThreadObj(); }
 
+    // A weak reference looks at one of them too. It is the shortest way there, and it holds nothing.
     // In a method of its own: once it has ended, nothing on the stack holds its objects any more.
-    [MethodImpl(MethodImplOptions.NoInlining)] static void MakeHolder() { Kept = new Holder(); Kept.Items[2] = new InList(); }
+    [MethodImpl(MethodImplOptions.NoInlining)] static void MakeHolder() { Kept = new Holder(); Kept.Items[2] = new InList(); Watch = new WeakReference(Kept.Second); }
 
     /// Asks the library for a picture, as Debrief does, and waits until the library has removed the request.
     static void Picture(string label, params string[] types)
@@ -80,6 +82,20 @@ public static class Memory
         File.WriteAllText(request, text + "end\n");
         DateTime end = DateTime.UtcNow.AddSeconds(120);
         while (File.Exists(request)) { if (DateTime.UtcNow > end) throw new TimeoutException("the library did not answer the request for a picture"); Thread.Sleep(1); }
+    }
+
+    /// A type of its own in a module of its own that .NET unloads when nobody uses it any more: "Plug7" with 7 objects and 14 calls of Hit.
+    [MethodImpl(MethodImplOptions.NoInlining)] static void Plug(int i)
+    {
+        AssemblyBuilder a = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Plug" + i), AssemblyBuilderAccess.RunAndCollect);
+        TypeBuilder t = a.DefineDynamicModule("Plug" + i).DefineType("Plug" + i, TypeAttributes.Public);
+        t.DefineDefaultConstructor(MethodAttributes.Public);
+        t.DefineMethod("Hit", MethodAttributes.Public | MethodAttributes.Static, typeof(void), new Type[0]).GetILGenerator().Emit(OpCodes.Ret);
+        Type made = t.CreateType();
+        for (int k = 0; k < i; k++) Sink = Activator.CreateInstance(made);
+        Action hit = (Action)Delegate.CreateDelegate(typeof(Action), made.GetMethod("Hit"));
+        for (int k = 0; k < 2 * i; k++) hit();
+        Sink = null;
     }
 
     /// What modern .NET itself says about its last collection: its number, and the bytes of each generation after it. .NET Framework can't say it.
@@ -155,6 +171,13 @@ public static class Memory
                 MakeHolder();
                 if (n == 1) Kept = null;
                 Picture("fields", "InField", "InBase", "InList");
+                break;
+            case "plugins": // n modules, one after the other, each unloaded before the next but one comes
+                for (int i = 1; i <= n; i++)
+                {
+                    Plug(i);
+                    for (int k = 0; k < 3; k++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+                }
                 break;
             case "follow": // 100,000 made, every tenth kept: 10,000
             {

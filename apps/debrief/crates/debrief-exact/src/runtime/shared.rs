@@ -8,10 +8,13 @@ use crate::limits;
 use crate::report::Record;
 use crate::settings::Settings;
 use crate::small::Melted;
-use crate::stack::Method;
+use crate::who::{self, ClassNumber, Method};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Relaxed, Release},
+};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 /// Everything that is shared. Set once, by the start.
 pub static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -37,30 +40,72 @@ pub struct Shared {
     pub exceptions: AtomicU64,
     pub compiled: AtomicU64,
     pub calls_without_table: AtomicU64,
+    pub objects_without_table: AtomicU64,
     pub methods_left_out: AtomicU64,
+    pub methods_not_known: AtomicU64,
+    pub sizes_not_known: AtomicU64,
+    /// How many modules .NET unloaded. A thread that remembers types looks here whether what it remembers still holds.
+    pub unloaded: AtomicU64,
 }
 
 /// A file with code.
 #[derive(Debug)]
 pub struct Module {
     pub name: String,
-    pub counted: bool,
+    /// Whether it was chosen. `None`: .NET doesn't say its name.
+    pub counted: Option<bool>,
+}
+
+/// What became of the question about a method.
+enum Look {
+    Counted {
+        name: String,
+        module: Arc<Module>,
+        modules: Vec<usize>,
+    },
+    NotChosen(Vec<usize>),
+    /// .NET didn't answer.
+    NotKnown,
+}
+
+/// What is known under .NET's numbers. .NET gives a number anew once the code behind it is gone, so each entry knows the modules that it rests on,
+/// and it goes with the first of them.
+#[derive(Debug)]
+pub struct ById<T>(HashMap<usize, (T, Box<[usize]>)>);
+
+impl<T> Default for ById<T> {
+    fn default() -> ById<T> {
+        ById(HashMap::new())
+    }
+}
+
+impl<T: Copy> ById<T> {
+    fn get(&self, id: usize) -> Option<T> {
+        self.0.get(&id).map(|(known, _)| *known)
+    }
+
+    fn insert(&mut self, id: usize, known: T, modules: Vec<usize>) {
+        self.0.insert(id, (known, modules.into()));
+    }
+
+    fn forget(&mut self, module: usize) {
+        self.0.retain(|_, (_, modules)| !modules.contains(&module));
+    }
 }
 
 /// The counted methods, and the ones that are known not to be.
 #[derive(Debug, Default)]
 pub struct Methods {
-    by_id: HashMap<usize, Option<Method>>,
-    /// Number 1 stands first.
+    by_id: ById<Option<Method>>,
+    /// The first method stands first.
     pub names: Vec<(String, Arc<Module>)>,
-    left_out: usize,
 }
 
 /// The types that were met.
 #[derive(Debug, Default)]
 pub struct Classes {
-    by_id: HashMap<usize, Class>,
-    /// Name and .NET's number, by our own number.
+    by_id: ById<Class>,
+    /// Name and .NET's number, the first type first.
     pub names: Vec<(String, usize)>,
 }
 
@@ -68,7 +113,7 @@ pub struct Classes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
     /// Our own number.
-    pub number: u32,
+    pub number: ClassNumber,
     /// Objects of this type may differ in size: arrays and texts.
     pub sizes_differ: bool,
     /// Its objects are followed.
@@ -98,7 +143,11 @@ impl Shared {
             exceptions: AtomicU64::new(0),
             compiled: AtomicU64::new(0),
             calls_without_table: AtomicU64::new(0),
+            objects_without_table: AtomicU64::new(0),
             methods_left_out: AtomicU64::new(0),
+            methods_not_known: AtomicU64::new(0),
+            sizes_not_known: AtomicU64::new(0),
+            unloaded: AtomicU64::new(0),
         }
     }
 
@@ -119,85 +168,135 @@ impl Shared {
 
     /// The number of a method, or `None` when it isn't counted. The first question about a method decides.
     pub fn method(&self, id: usize) -> Option<Method> {
-        if let Some(known) = lock(&self.methods).by_id.get(&id) {
-            return *known;
+        if let Some(known) = lock(&self.methods).by_id.get(id) {
+            return known;
         }
-        let found = self.look_up(id);
+        let (name, modules) = match self.look_up(id) {
+            Look::Counted { name, module, modules } => (Some((name, module)), modules),
+            Look::NotChosen(modules) => (None, modules),
+            Look::NotKnown => {
+                self.methods_not_known.fetch_add(1, Relaxed);
+                return None;
+            }
+        };
         let mut methods = lock(&self.methods);
         // Another thread may have been faster; then its answer holds.
-        if let Some(known) = methods.by_id.get(&id) {
-            return *known;
+        if let Some(known) = methods.by_id.get(id) {
+            return known;
         }
-        let Some(found) = found else {
-            if methods.left_out < limits::LEFT_OUT {
-                methods.left_out += 1;
-                methods.by_id.insert(id, None);
+        let Some(name) = name else {
+            if methods.by_id.0.len() < methods.names.len() + limits::LEFT_OUT {
+                methods.by_id.insert(id, None, modules);
             }
             return None;
         };
-        // Number 0 stands for the outside, so the last one is one below the limit.
-        let number = methods.names.len() + 1;
-        let method = (number < limits::METHODS as usize).then_some(Method(number as u32));
+        let method = Some(methods.names.len() + 1)
+            .filter(|n| *n <= limits::METHODS as usize)
+            .and_then(|n| Method::new(n as u32));
         if method.is_some() {
-            methods.names.push(found);
+            methods.names.push(name);
         } else {
             self.methods_left_out.fetch_add(1, Relaxed);
         }
-        methods.by_id.insert(id, method);
+        methods.by_id.insert(id, method, modules);
         method
     }
 
     /// The number of a method that was asked about before. Never asks .NET.
     pub fn known_method(&self, id: usize) -> Option<Method> {
-        lock(&self.methods).by_id.get(&id).copied().flatten()
+        lock(&self.methods).by_id.get(id).flatten()
     }
 
-    /// Name and module of a method that is to be counted.
-    fn look_up(&self, id: usize) -> Option<(String, Arc<Module>)> {
-        let function = self.info.function(id)?;
+    /// .NET unloads a module. What was known under the numbers of its methods and types is forgotten; names and sums stay.
+    pub fn unloads(&self, module: usize) {
+        lock(&self.modules).remove(&module);
+        lock(&self.methods).by_id.forget(module);
+        lock(&self.classes).by_id.forget(module);
+        // Last: a thread that sees the new count finds the tables without the old entries.
+        self.unloaded.fetch_add(1, Release);
+    }
+
+    /// Whether a method is counted, and its name.
+    fn look_up(&self, id: usize) -> Look {
+        let Some(function) = self.info.function(id) else {
+            return Look::NotKnown;
+        };
         let known = lock(&self.modules).get(&function.module).cloned();
-        let module = known.unwrap_or_else(|| {
-            let path = metadata::module_name(self.info, function.module);
-            let module = Arc::new(Module {
-                counted: self.settings.counts_module(&path),
-                name: path,
-            });
-            lock(&self.modules).entry(function.module).or_insert(module).clone()
-        });
-        if !module.counted {
-            return None;
+        let module = match known {
+            Some(module) => module,
+            None => {
+                let path = metadata::module_name(self.info, function.module);
+                let module = Arc::new(Module {
+                    counted: path.as_deref().map(|p| self.settings.counts_module(p)),
+                    name: path.unwrap_or_else(|| "?".to_string()),
+                });
+                Arc::clone(lock(&self.modules).entry(function.module).or_insert(module))
+            }
+        };
+        match module.counted {
+            Some(true) => {}
+            Some(false) => return Look::NotChosen(vec![function.module]),
+            // Without a name nobody can say whether it was chosen. When all are, it is.
+            None if self.settings.modules.is_empty() => {}
+            None => return Look::NotKnown,
         }
-        let name = metadata::method_name(self.info, &function);
-        self.settings.counts_type(&name.of).then_some((name.name, module))
+        let found = metadata::method_name(self.info, &function);
+        if self.settings.counts_type(&found.of) {
+            Look::Counted {
+                name: found.name,
+                module,
+                modules: found.modules,
+            }
+        } else {
+            Look::NotChosen(found.modules)
+        }
     }
 
     /// A type. `None`: there are too many.
     pub fn class(&self, id: usize) -> Option<Class> {
-        if let Some(known) = lock(&self.classes).by_id.get(&id) {
-            return Some(*known);
+        if let Some(known) = lock(&self.classes).by_id.get(id) {
+            return Some(known);
         }
-        let name = metadata::class_name(self.info, id);
+        let mut modules = Vec::new();
+        let name = metadata::class_name(self.info, id, &mut modules);
         let sizes_differ = name.ends_with(']') || name == "System.String";
         let followed = self.settings.follow.as_deref() == Some(name.as_str());
         let mut classes = lock(&self.classes);
-        if let Some(known) = classes.by_id.get(&id) {
-            return Some(*known);
+        if let Some(known) = classes.by_id.get(id) {
+            return Some(known);
         }
         if classes.names.len() >= limits::CLASSES {
             return None;
         }
         let class = Class {
-            number: classes.names.len() as u32,
+            number: ClassNumber::new(classes.names.len() as u32 + 1)?,
             sizes_differ,
             followed,
         };
         classes.names.push((name, id));
-        classes.by_id.insert(id, class);
+        classes.by_id.insert(id, class, modules);
         Some(class)
+    }
+
+    /// The type of an object, as the tables and the file name it.
+    pub fn class_of(&self, id: usize) -> who::Class {
+        self.class(id).map_or(who::Class::Unknown, |c| who::Class::Known(c.number))
+    }
+
+    /// An object's size. One that .NET doesn't say counts as 0 bytes, and the results tell how often that was.
+    pub fn bytes(&self, object: usize) -> u32 {
+        self.info.object_bytes(object).unwrap_or_else(|| {
+            self.sizes_not_known.fetch_add(1, Relaxed);
+            0
+        })
     }
 
     /// Sums for a new thread. `None`: there are too many threads at once.
     pub fn take_counts(&self) -> Option<Arc<ThreadCounts>> {
+        #[cfg(feature = "red-proof")]
+        if self.has(crate::settings::Fault::NoTable) {
+            return None;
+        }
         #[cfg(feature = "red-proof")]
         if self.has(crate::settings::Fault::OneTable) {
             let mut threads = lock(&self.threads);
@@ -231,15 +330,42 @@ impl Shared {
         if self.has(crate::settings::Fault::OneTable) {
             return;
         }
-        lock(&self.threads).free.push(counts);
+        // While Windows ends a process it also runs this, and the other threads are gone by then. One of them may have held the lock, so nobody waits
+        // here without an end. Without the lock the table is simply not used again; its sums stay.
+        for _ in 0..1000 {
+            match self.threads.try_lock() {
+                Ok(mut threads) => return threads.free.push(counts),
+                Err(TryLockError::Poisoned(threads)) => return threads.into_inner().free.push(counts),
+                Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+            }
+        }
     }
 
     /// What is missing outside the threads' own tables.
     pub fn lost(&self) -> Lost {
         Lost {
             calls_without_table: self.calls_without_table.load(Relaxed),
+            allocations: self.objects_without_table.load(Relaxed),
             methods: self.methods_left_out.load(Relaxed),
+            methods_not_known: self.methods_not_known.load(Relaxed),
+            sizes: self.sizes_not_known.load(Relaxed),
             ..Lost::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// .NET gives the number 7 to a method of module 1, unloads that, and gives 7 to another one.
+    #[test]
+    fn what_rests_on_an_unloaded_module_is_forgotten() {
+        let mut known = ById::default();
+        known.insert(7, "a method of 1", vec![1]);
+        known.insert(8, "List<a type of 1>", vec![2, 1]);
+        known.insert(9, "a method of 2", vec![2]);
+        known.forget(1);
+        assert_eq!((known.get(7), known.get(8), known.get(9)), (None, None, Some("a method of 2")));
     }
 }

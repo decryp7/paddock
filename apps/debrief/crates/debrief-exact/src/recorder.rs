@@ -3,7 +3,8 @@
 use crate::counts::{End, ThreadCounts};
 use crate::limits;
 use crate::settings::Calls;
-use crate::stack::{CallStack, Ended, Entered, Method};
+use crate::stack::{CallStack, Ended, Entered};
+use crate::who::{By, Class, Method};
 use std::ops::Deref;
 
 /// Records one thread. `C` is how the sums are held: borrowed in tests, shared with the writer of the report in the library.
@@ -76,8 +77,14 @@ impl<C: Deref<Target = ThreadCounts>> Recorder<C> {
     }
 
     /// A new object.
-    pub fn allocated(&mut self, class: u32, bytes: u64) {
-        self.counts.allocated(self.stack.innermost(), class, bytes);
+    pub fn allocated(&mut self, class: Class, bytes: u64) {
+        // Without the open calls an empty stack says nothing about who made it.
+        let by = if self.level.follows_the_stack() {
+            self.stack.innermost()
+        } else {
+            By::Unknown
+        };
+        self.counts.allocated(by, class, bytes);
     }
 
     fn close(&mut self, method: Method, now: u64) {
@@ -105,11 +112,13 @@ impl<C: Deref<Target = ThreadCounts>> Recorder<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::counts::{MethodSum, Sums, UNKNOWN_METHOD};
+    use crate::counts::{MethodSum, Sums};
+    use crate::who::ClassNumber;
 
-    const OUTER: Method = Method(1);
-    const MIDDLE: Method = Method(2);
-    const THROWER: Method = Method(3);
+    const OUTER: Method = Method::new(1).unwrap();
+    const MIDDLE: Method = Method::new(2).unwrap();
+    const THROWER: Method = Method::new(3).unwrap();
+    const TYPE: Class = Class::Known(ClassNumber::new(9).unwrap());
 
     fn sum(entered: u64, left: u64, unwound: u64, total: u64, own: u64) -> MethodSum {
         MethodSum {
@@ -177,24 +186,41 @@ mod tests {
     fn objects_belong_to_the_method_that_runs() {
         let counts = ThreadCounts::default();
         let mut r = Recorder::new(&counts, Calls::Stack);
-        r.allocated(9, 24);
+        r.allocated(TYPE, 24);
         assert!(r.enter(OUTER, || 0));
-        r.allocated(9, 24);
+        r.allocated(TYPE, 24);
         for _ in 0..limits::DEPTH {
             assert!(r.enter(MIDDLE, || 0));
         }
-        r.allocated(9, 24);
+        r.allocated(TYPE, 24);
         let sums = Sums::of([&counts]);
-        let makers: Vec<u32> = sums.allocations.keys().map(|(m, _)| *m).collect();
-        assert_eq!(makers, [0, OUTER.0, UNKNOWN_METHOD], "too deep to know is not the last known one");
+        let makers: Vec<By> = sums.allocations.keys().map(|(by, _)| *by).collect();
+        assert_eq!(
+            makers,
+            [By::Method(OUTER), By::Outside, By::Unknown],
+            "too deep to know is not the last known one"
+        );
         assert_eq!(sums.lost.calls_too_deep, 1);
+    }
+
+    /// Without the open calls nobody knows who made an object; "outside" would be a claim.
+    #[test]
+    fn without_a_stack_the_maker_is_not_known() {
+        for level in [Calls::Off, Calls::Count] {
+            let counts = ThreadCounts::default();
+            let mut r = Recorder::new(&counts, level);
+            assert!(r.enter(OUTER, || 0));
+            r.allocated(TYPE, 24);
+            let makers: Vec<By> = Sums::of([&counts]).allocations.keys().map(|(by, _)| *by).collect();
+            assert_eq!(makers, [By::Unknown], "{level:?}");
+        }
     }
 
     #[test]
     fn a_method_beyond_the_table_is_not_recorded() {
         let counts = ThreadCounts::default();
         let mut r = Recorder::new(&counts, Calls::Times);
-        assert!(!r.enter(Method(limits::METHODS), || 0));
+        assert!(!r.enter(Method::new(limits::METHODS + 1).unwrap(), || 0));
         assert!(Sums::of([&counts]).methods.is_empty());
     }
 }

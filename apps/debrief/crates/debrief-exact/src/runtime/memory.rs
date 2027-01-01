@@ -1,14 +1,18 @@
 //! New objects, collections and pictures. The sums are made by the pure [`heap`](crate::heap).
 
 use super::calls::with_thread;
-use super::com::{Hr, Info, Object, S_OK};
+use super::com::{Hr, Info, Object, Range, S_OK};
 use super::guard;
 use super::shared::{lock, Shared, SHARED};
-use crate::heap::{Cleared, Followed, Link, Picture, RootKind, NO_PLACE};
+use crate::heap::{Cleared, Followed, Holding, Link, Picture, RootKind};
 use crate::limits;
-use crate::report::{Collection, NamedChain, PictureRecord, Record};
+use crate::report::{After, Collection, NamedChain, PictureRecord, Record};
 use crate::request::Request;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use crate::who::{self, ClassNumber, Place};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Acquire, Relaxed},
+};
 use std::sync::Mutex;
 
 const WORD: usize = size_of::<usize>();
@@ -51,17 +55,21 @@ pub unsafe extern "system" fn allocated(_: Object, object: usize, id: usize) -> 
             return S_OK;
         }
         let seen = with_thread(shared, |t| {
+            t.forget_after(shared.unloaded.load(Acquire));
             let known = match t.remembered(id) {
                 Some((known, Some(class), bytes)) if *known == id => Some((*class, *bytes)),
                 _ => None,
             };
-            let Some((class, bytes)) = known.or_else(|| Some((shared.class(id)?, 0))) else {
-                t.recorder.counts().allocation_lost();
-                return false;
+            let asked = known.or_else(|| Some((shared.class(id)?, 0)));
+            let bytes = match asked {
+                Some((_, bytes)) if bytes > 0 => bytes,
+                _ => shared.bytes(object),
             };
-            let bytes = match bytes {
-                0 => shared.info.object_bytes(object).unwrap_or(0),
-                bytes => bytes,
+            let Some((class, _)) = asked else {
+                if shared.settings.memory.allocations {
+                    t.recorder.allocated(who::Class::Unknown, u64::from(bytes));
+                }
+                return false;
             };
             if known.is_none() {
                 if let Some(place) = t.remembered(id) {
@@ -69,11 +77,18 @@ pub unsafe extern "system" fn allocated(_: Object, object: usize, id: usize) -> 
                 }
             }
             if shared.settings.memory.allocations {
-                t.recorder.allocated(class.number, u64::from(bytes));
+                t.recorder.allocated(who::Class::Known(class.number), u64::from(bytes));
             }
             class.followed
         });
-        if seen == Some(true) {
+        let followed = seen.unwrap_or_else(|| {
+            // This thread has no table. Its objects are missing in the sums, and the results say how many; following them needs no table.
+            if shared.settings.memory.allocations {
+                shared.objects_without_table.fetch_add(1, Relaxed);
+            }
+            shared.settings.follow.is_some() && shared.class(id).is_some_and(|c| c.followed)
+        });
+        if followed {
             lock(&shared.memory.followed).made(object as u64);
         }
         S_OK
@@ -96,8 +111,8 @@ pub unsafe extern "system" fn runs_again(_: Object) -> Hr {
         let Some(shared) = SHARED.get() else { return S_OK };
         if let Some(since) = lock(&shared.memory.stopped).take() {
             let pause = shared.now().saturating_sub(since);
-            if let Some(last) = lock(&shared.memory.collections).last_mut().filter(|c| c.pause == 0) {
-                last.pause = pause;
+            if let Some(last) = lock(&shared.memory.collections).last_mut().filter(|c| c.pause.is_none()) {
+                last.pause = Some(pause);
             }
         }
         S_OK
@@ -126,14 +141,12 @@ pub unsafe extern "system" fn collection_begins(_: Object, count: usize, collect
             };
         }
         if shared.settings.follow.is_some() {
-            let ranges = shared.info.ranges().unwrap_or_default();
-            let mut cleared = lock(&shared.memory.cleared);
-            *cleared = Cleared::default();
-            cleared.collected = ranges
-                .iter()
-                .filter(|r| generations.checked_shr(r.generation).unwrap_or(0) & 1 != 0)
-                .map(|r| (r.start as u64, r.length as u64))
-                .collect();
+            let of_these = |r: &Range| generations.checked_shr(r.generation).unwrap_or(0) & 1 != 0;
+            let collected = shared.info.ranges().map(|ranges| {
+                let ranges = ranges.iter().filter(|r| of_these(r));
+                ranges.map(|r| (r.start as u64, r.length as u64)).collect()
+            });
+            *lock(&shared.memory.cleared) = Cleared::begins(collected);
         }
         S_OK
     })
@@ -150,7 +163,7 @@ pub unsafe extern "system" fn moved(_: Object, count: usize, from: usize, to: us
         let (from, to, lengths) = unsafe { (slice::<usize>(from, count), slice::<usize>(to, count), slice::<u32>(lengths, count)) };
         let mut cleared = lock(&shared.memory.cleared);
         for ((from, to), length) in from.iter().zip(to).zip(lengths) {
-            cleared.moves(*from as u64, u64::from(*length), *to as u64);
+            cleared.moves(*from as u64, *length, *to as u64);
         }
         S_OK
     })
@@ -167,7 +180,7 @@ pub unsafe extern "system" fn stayed(_: Object, count: usize, starts: usize, len
         let (starts, lengths) = unsafe { (slice::<usize>(starts, count), slice::<u32>(lengths, count)) };
         let mut cleared = lock(&shared.memory.cleared);
         for (start, length) in starts.iter().zip(lengths) {
-            cleared.stays(*start as u64, u64::from(*length));
+            cleared.stays(*start as u64, *length);
         }
         S_OK
     })
@@ -180,13 +193,17 @@ pub unsafe extern "system" fn collection_ends(_: Object) -> Hr {
         let end = shared.now();
         let mut collection = *lock(&shared.memory.current);
         collection.took = end.saturating_sub(collection.start);
-        for r in shared.info.ranges().unwrap_or_default() {
-            let generation = r.generation as usize;
-            if let (Some(size), Some(reserved)) = (collection.sizes.get_mut(generation), collection.reserved.get_mut(generation)) {
-                *size += r.length as u64;
-                *reserved += r.reserved as u64;
+        collection.after = shared.info.ranges().map(|ranges| {
+            let mut after = After::default();
+            for r in ranges {
+                let generation = r.generation as usize;
+                if let (Some(size), Some(reserved)) = (after.sizes.get_mut(generation), after.reserved.get_mut(generation)) {
+                    *size += r.length as u64;
+                    *reserved += r.reserved as u64;
+                }
             }
-        }
+            after
+        });
         if shared.settings.memory.collections {
             let mut all = lock(&shared.memory.collections);
             if all.len() < limits::COLLECTIONS {
@@ -214,8 +231,8 @@ pub unsafe extern "system" fn references(_: Object, object: usize, id: usize, co
         let Some(with_places) = lock(&shared.memory.picture).as_ref().map(Picture::with_places) else {
             return S_OK;
         };
-        let class = shared.class(id).map_or(u32::MAX, |c| c.number);
-        let bytes = shared.info.object_bytes(object).unwrap_or(0);
+        let class = shared.class_of(id);
+        let bytes = shared.bytes(object);
         // SAFETY: .NET hands over `count` references.
         let to = unsafe { slice::<usize>(to, count as u32 as usize) };
         // .NET doesn't say where in the object a reference stands. So we look for it, behind the first word, which names the type.
@@ -229,11 +246,11 @@ pub unsafe extern "system" fn references(_: Object, object: usize, id: usize, co
             (1..words.saturating_sub(1))
                 // SAFETY: the place lies inside the object, and the program stands still.
                 .find(|w| unsafe { ((object + w * WORD) as *const usize).read_volatile() } == reference)
-                .map_or(NO_PLACE, |w| (w * WORD) as u32)
+                .map_or(Place::Unknown, |w| Place::at(w * WORD))
         };
-        let found: Vec<(u64, u32)> = to
+        let found: Vec<(u64, Place)> = to
             .iter()
-            .map(|&r| (r as u64, if words > 0 { place(r) } else { NO_PLACE }))
+            .map(|&r| (r as u64, if words > 0 { place(r) } else { Place::Unknown }))
             .collect();
         if let Some(picture) = lock(&shared.memory.picture).as_mut() {
             picture.object(object as u64, class, bytes, found.into_iter());
@@ -243,15 +260,21 @@ pub unsafe extern "system" fn references(_: Object, object: usize, id: usize, co
 }
 
 /// What keeps objects alive, while a picture is taken (`RootReferences2`).
-pub unsafe extern "system" fn roots(_: Object, count: usize, objects: usize, kinds: usize, _flags: usize, _ids: usize) -> Hr {
+pub unsafe extern "system" fn roots(_: Object, count: usize, objects: usize, kinds: usize, marks: usize, _ids: usize) -> Hr {
     guard(S_OK, || {
         let Some(shared) = SHARED.get() else { return S_OK };
         if let Some(picture) = lock(&shared.memory.picture).as_mut() {
             let count = count as u32 as usize;
             // SAFETY: .NET hands over lists of `count` values.
-            let (objects, kinds) = unsafe { (slice::<usize>(objects, count), slice::<u32>(kinds, count)) };
-            for (object, kind) in objects.iter().zip(kinds) {
-                picture.root(*object as u64, RootKind::of(*kind));
+            let (objects, kinds, marks) = unsafe {
+                (
+                    slice::<usize>(objects, count),
+                    slice::<u32>(kinds, count),
+                    slice::<u32>(marks, count),
+                )
+            };
+            for ((object, kind), marks) in objects.iter().zip(kinds).zip(marks) {
+                picture.root(*object as u64, RootKind::of(*kind), *marks);
             }
         }
         S_OK
@@ -262,9 +285,9 @@ pub unsafe extern "system" fn roots(_: Object, count: usize, objects: usize, kin
 pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
     *lock(&shared.memory.picture) = Some(Picture::new(!request.types.is_empty()));
     let answer = shared.info.collect();
-    let picture = lock(&shared.memory.picture).take().unwrap_or_default();
+    let mut picture = lock(&shared.memory.picture).take().unwrap_or_default();
     let mut summary = picture.summary();
-    let types = std::mem::take(&mut summary.types);
+    let (types, missing) = (std::mem::take(&mut summary.types), summary.missing);
     // A copy, because .NET is asked below and no lock may be held then.
     let names: Vec<(String, usize)> = lock(&shared.classes).names.clone();
     let mut records = vec![Record::Picture(PictureRecord {
@@ -276,44 +299,49 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
     })];
     records.extend(types.into_iter().map(Record::Alive));
     // Two types may have one name, when two files hold it. Each is looked for.
-    let wanted: Vec<(usize, u32)> = request
+    let wanted: Vec<(usize, who::Class)> = request
         .types
         .iter()
         .enumerate()
         .flat_map(|(i, t)| {
             names
                 .iter()
-                .zip(0..)
+                .zip(1..)
                 .filter(move |((n, _), _)| n == t)
-                .map(move |(_, class)| (i, class))
+                .filter_map(move |(_, n)| Some((i, who::Class::Known(ClassNumber::new(n)?))))
         })
         .collect();
     let chains = picture.holders(&wanted.iter().map(|w| w.1).collect::<Vec<_>>());
     for (i, name) in request.types.iter().enumerate() {
-        let chain = wanted
-            .iter()
-            .zip(&chains)
-            .find_map(|((of, _), chain)| chain.as_ref().filter(|_| *of == i));
-        records.push(Record::Holder {
-            name: name.clone(),
-            chain: chain.map(|c| NamedChain::of(c, |link| named(shared.info, &names, link))),
+        let mut of_this = wanted.iter().zip(&chains).filter(|((of, _), _)| *of == i).map(|(_, chain)| chain);
+        let chain = of_this.clone().find_map(|found| match found {
+            Holding::Chain(chain) => Some(chain),
+            Holding::NoneAlive | Holding::Unknown => None,
         });
+        let found = match chain {
+            Some(chain) => Holding::Chain(NamedChain::of(chain, |link| named(shared.info, &names, link))),
+            // A type that was never met has no entry here, so nothing in the list speaks against "none alive" but a picture that isn't whole.
+            None if answer >= 0 && missing == 0 && of_this.all(|found| *found == Holding::NoneAlive) => Holding::NoneAlive,
+            None => Holding::Unknown,
+        };
+        records.push(Record::Holder { name: name.clone(), found });
     }
     records
 }
 
 /// The names of a link: its type, and the field or the place in the list that holds the next one.
-fn named(info: Info, names: &[(String, usize)], link: &Link) -> (String, String) {
-    let Some((name, id)) = names.get(link.class as usize) else {
-        return ("?".to_string(), String::new());
+fn named(info: Info, names: &[(String, usize)], link: &Link) -> (Option<String>, Option<String>) {
+    let who::Class::Known(class) = link.class else {
+        return (None, None);
     };
-    let field = if link.place == NO_PLACE {
-        String::new()
-    } else if name.ends_with(']') {
+    let Some((name, id)) = names.get(class.place()) else {
+        return (None, None);
+    };
+    let field = match link.place {
+        Place::Unknown => None,
         // Before the first entry stand the type and the length, a word each.
-        format!("[{}]", (link.place as usize / WORD).saturating_sub(2))
-    } else {
-        super::metadata::field_name(info, *id, link.place).unwrap_or_default()
+        Place::At(bytes) if name.ends_with(']') => Some(format!("[{}]", (bytes.get() as usize / WORD).saturating_sub(2))),
+        Place::At(bytes) => super::metadata::field_name(info, *id, bytes.get()),
     };
-    (name.clone(), field)
+    (Some(name.clone()), field)
 }

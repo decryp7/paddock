@@ -28,6 +28,14 @@ pub struct Cell {
     unoptimised: Vec<PathBuf>,
     library: PathBuf,
     work: TempDir,
+    /// Starts with the library. .NET Framework leaves an entry in the event log of Windows for each of them.
+    starts: std::cell::Cell<u32>,
+}
+
+impl Drop for Cell {
+    fn drop(&mut self) {
+        println!("STARTS {:?}: {} with the library", self.runtime, self.starts.get());
+    }
 }
 
 /// One run of the sample.
@@ -174,6 +182,22 @@ fn compile(runtime: Runtime, dotnet: Option<&Path>, to: &Path, optimise: bool) -
     text(c).map(|_warnings| ())
 }
 
+/// Tells Windows to show no window and to keep no report when a program that we start from here crashes. The planted faults don't crash; this is for
+/// a real one. The programs inherit it. What .NET Framework or a fail-fast reports on its own isn't covered.
+fn no_windows_of_the_system() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetErrorMode(mode: u32) -> u32;
+        }
+        // No box for critical errors (1), none for crashes (2), none for a missing file (0x8000).
+        #[allow(unsafe_code, reason = "one call of Windows with a number, and no pointer")]
+        // SAFETY: it changes a setting of this test process only.
+        let _before = unsafe { SetErrorMode(0x8003) };
+    }
+}
+
 /// The library for a runtime: the one that was built with this test, or for 32 bits the one that a variable names.
 fn library(runtime: Runtime) -> Result<PathBuf, String> {
     #[cfg(windows)]
@@ -195,6 +219,7 @@ impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
         paddock_testkit::build_cost::charge("the C# compiler");
+        no_windows_of_the_system();
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
         let host = if runtime == Runtime::Modern { Some(dotnet()?) } else { None };
@@ -211,13 +236,14 @@ impl Cell {
             starts.push(host.iter().cloned().chain([program]).collect::<Vec<_>>());
         }
         let unoptimised = starts.pop().unwrap_or_default();
-        let cell = Cell {
+        let mut cell = Cell {
             runtime,
             word: 8,
             start: starts.pop().unwrap_or_default(),
             unoptimised,
             library,
             work,
+            starts: std::cell::Cell::new(0),
         };
         // Without the library first: what fails here is the machine's or the sample's fault, not the library's.
         let plain = cell.plain("basic", 1)?;
@@ -231,7 +257,8 @@ impl Cell {
         if runtime != Runtime::Modern && word != if runtime == Runtime::Framework32 { 4 } else { 8 } {
             return Err(format!("the sample runs with {} bits", word * 8));
         }
-        Ok(Cell { word, ..cell })
+        cell.word = word;
+        Ok(cell)
     }
 
     /// Runs the sample without the library and gives what it prints.
@@ -257,6 +284,7 @@ impl Cell {
     }
 
     fn run_this(&self, start: &[PathBuf], library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
+        self.starts.set(self.starts.get() + 1);
         // A folder of its own for each run, as Debrief makes one.
         let folder = tempfile::tempdir_in(self.work.path()).unwrap();
         let out = folder.path().join("run.nettrace");
@@ -325,12 +353,11 @@ pub fn group(name: &str, n: u64, look: impl Fn(u64, &[(&str, &str)]) -> Result<V
     }
     for c in &controls {
         match &c.rows {
-            Ok(all) => println!(
-                "  broken: {}: {} of {} checks red",
-                c.broken,
-                all.iter().filter(|r| !r.ok).count(),
-                all.len()
-            ),
+            Ok(all) => {
+                let red: Vec<&Row> = all.iter().filter(|r| !r.ok).collect();
+                let example = red.first().map_or(String::new(), |r| format!("; {}: {}", r.what, r.measured));
+                println!("  broken: {}: {} of {} checks red{example}", c.broken, red.len(), all.len());
+            }
             Err(why) => println!("  broken: {}: {why}", c.broken),
         }
     }

@@ -3,7 +3,7 @@
 //! A number is written by one thread only, so "read, add, write" can't lose anything. A table that is full says how much it didn't take.
 
 use crate::limits;
-use crate::stack::Method;
+use crate::who::{By, Class, Code, Method, Pair};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -68,12 +68,13 @@ impl MethodSum {
 
 #[derive(Debug, Default)]
 struct Slot {
+    /// A [`Pair`], or 0 while the place is free.
     key: AtomicU64,
     count: AtomicU64,
     amount: AtomicU64,
 }
 
-/// Sums for pairs of numbers, such as caller and method. Open addressing in a fixed table.
+/// Sums for pairs, such as caller and method. Open addressing in a fixed table.
 #[derive(Debug)]
 pub struct PairTable {
     slots: Box<[Slot]>,
@@ -93,10 +94,10 @@ impl PairTable {
         }
     }
 
-    /// Adds one and `amount` to a pair. `false`: the table is full and nothing was added. The second number is never 0.
+    /// Adds one and `amount` to a pair. `false`: the table is full and nothing was added.
     #[must_use]
-    pub fn add(&self, first: u32, second: u32, amount: u64) -> bool {
-        let key = (u64::from(first) << 32) | u64::from(second);
+    pub fn add(&self, pair: Pair, amount: u64) -> bool {
+        let key = pair.number();
         let mask = self.slots.len() - 1;
         let start = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as usize;
         for step in 0..TRIES.min(self.slots.len()) {
@@ -125,11 +126,10 @@ impl PairTable {
         false
     }
 
-    fn gather(&self, into: &mut BTreeMap<(u32, u32), PairSum>) {
+    fn gather<A: Code + Ord, B: Code + Ord>(&self, into: &mut BTreeMap<(A, B), PairSum>) {
         for slot in &self.slots {
-            let key = slot.key.load(Relaxed);
-            if key != 0 {
-                let sum = into.entry(((key >> 32) as u32, key as u32)).or_default();
+            if let Some(pair) = Pair::read(slot.key.load(Relaxed)) {
+                let sum = into.entry(pair).or_default();
                 sum.count += slot.count.load(Relaxed);
                 sum.amount += slot.amount.load(Relaxed);
             }
@@ -155,18 +155,55 @@ pub struct Lost {
     pub calls_too_deep: u64,
     /// Calls whose caller wasn't recorded, because the table was full.
     pub callers: u64,
-    /// New objects that weren't recorded.
+    /// New objects that weren't recorded: the table was full, or their thread had none.
     pub allocations: u64,
     /// Ends of calls that didn't fit to the open one.
     pub mismatches: u64,
     /// Methods that were left out, because there were too many.
     pub methods: u64,
+    /// Methods that were left out, because .NET didn't say what or where they are.
+    pub methods_not_known: u64,
+    /// Objects whose size .NET didn't say. They are counted, and their bytes are missing.
+    pub sizes: u64,
 }
 
 impl Lost {
     /// Whether every count is whole.
     pub fn nothing(&self) -> bool {
         *self == Lost::default()
+    }
+
+    /// What is missing, a sentence for each. Empty when every count is whole.
+    pub fn sentences(&self) -> Vec<String> {
+        let all = [
+            (
+                self.calls_without_table,
+                "calls are not counted: more threads ran at once than the library has tables for",
+            ),
+            (
+                self.calls_too_deep,
+                "calls have no time and no caller: too many calls were open inside each other",
+            ),
+            (self.callers, "calls have no caller: the table of callers was full"),
+            (
+                self.allocations,
+                "new objects are not in the sums: their thread had no table, or it was full",
+            ),
+            (
+                self.mismatches,
+                "ends of calls did not fit to the open call, so the times there are not sure",
+            ),
+            (self.methods, "methods are not counted: there were too many"),
+            (
+                self.methods_not_known,
+                "methods are not counted: .NET didn't say which ones they are",
+            ),
+            (
+                self.sizes,
+                "objects are counted without their bytes: .NET didn't say how large they are",
+            ),
+        ];
+        all.iter().filter(|(n, _)| *n > 0).map(|(n, text)| format!("{n} {text}")).collect()
     }
 }
 
@@ -205,7 +242,7 @@ impl ThreadCounts {
     }
 
     fn row(&self, method: Method) -> Option<&Row> {
-        let n = method.0 as usize;
+        let n = method.place();
         let chunk = self.rows.get(n / CHUNK)?;
         chunk.get_or_init(|| (0..CHUNK).map(|_| Row::default()).collect()).get(n % CHUNK)
     }
@@ -250,24 +287,19 @@ impl ThreadCounts {
     }
 
     /// Who called whom.
-    pub fn called(&self, caller: Method, method: Method) {
+    pub fn called(&self, caller: By, method: Method) {
         let table = self.callers.get_or_init(|| PairTable::new(self.callers_limit));
-        if !table.add(caller.0, method.0, 0) {
+        if !table.add(Pair::new(caller, method), 0) {
             add(&self.callers_lost, 1);
         }
     }
 
-    /// A new object of a type, made in a method. `None`: the method isn't known.
-    pub fn allocated(&self, by: Option<Method>, class: u32, bytes: u64) {
+    /// A new object of a type.
+    pub fn allocated(&self, by: By, class: Class, bytes: u64) {
         let table = self.allocations.get_or_init(|| PairTable::new(limits::ALLOCATIONS));
-        if !table.add(by.map_or(UNKNOWN_METHOD, |m| m.0), class, bytes) {
+        if !table.add(Pair::new(by, class), bytes) {
             add(&self.allocations_lost, 1);
         }
-    }
-
-    /// A new object that could not be taken down.
-    pub fn allocation_lost(&self) {
-        add(&self.allocations_lost, 1);
     }
 
     /// A call deeper than the stack.
@@ -281,18 +313,15 @@ impl ThreadCounts {
     }
 }
 
-/// The method number of an object whose maker isn't known.
-pub const UNKNOWN_METHOD: u32 = u32::MAX;
-
 /// The sums of all threads together.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Sums {
     /// By method.
     pub methods: BTreeMap<Method, MethodSum>,
     /// By caller and method.
-    pub callers: BTreeMap<(Method, Method), u64>,
-    /// Objects and bytes, by the method that made them ([`UNKNOWN_METHOD`]) and by type.
-    pub allocations: BTreeMap<(u32, u32), PairSum>,
+    pub callers: BTreeMap<(By, Method), u64>,
+    /// Objects and bytes, by who made them and by type.
+    pub allocations: BTreeMap<(By, Class), PairSum>,
     /// What is missing.
     pub lost: Lost,
 }
@@ -305,10 +334,10 @@ impl Sums {
             for (n, chunk) in t.rows.iter().enumerate() {
                 for (i, r) in chunk.get().into_iter().flatten().enumerate() {
                     let entered = r.entered.load(Relaxed);
-                    if entered == 0 {
+                    let Some(method) = Method::new((n * CHUNK + i + 1) as u32).filter(|_| entered > 0) else {
                         continue;
-                    }
-                    let sum = sums.methods.entry(Method((n * CHUNK + i) as u32)).or_default();
+                    };
+                    let sum = sums.methods.entry(method).or_default();
                     sum.entered += entered;
                     sum.left += r.left.load(Relaxed);
                     sum.tail += r.tail.load(Relaxed);
@@ -329,10 +358,7 @@ impl Sums {
             sums.lost.allocations += t.allocations_lost.load(Relaxed);
             sums.lost.mismatches += t.mismatches.load(Relaxed);
         }
-        sums.callers = callers
-            .into_iter()
-            .map(|((c, m), sum)| ((Method(c), Method(m)), sum.count))
-            .collect();
+        sums.callers = callers.into_iter().map(|(pair, sum): (_, PairSum)| (pair, sum.count)).collect();
         sums
     }
 }
@@ -341,8 +367,17 @@ impl Sums {
 mod tests {
     use super::*;
 
-    const A: Method = Method(1);
-    const B: Method = Method(300);
+    use crate::who::ClassNumber;
+
+    const A: Method = method(1);
+    const B: Method = method(300);
+
+    const fn method(n: u32) -> Method {
+        Method::new(n).unwrap()
+    }
+    fn class(n: u32) -> Class {
+        Class::Known(ClassNumber::new(n).unwrap())
+    }
 
     #[test]
     fn threads_are_added_up() {
@@ -351,12 +386,12 @@ mod tests {
             for _ in 0..3 {
                 assert!(t.entered(B));
                 t.opened(B);
-                t.called(A, B);
+                t.called(By::Method(A), B);
                 t.closed(B, 10, 4);
                 t.ended(B, End::Left);
             }
-            t.allocated(Some(B), 7, 24);
-            t.allocated(None, 7, 24);
+            t.allocated(By::Method(B), class(7), 24);
+            t.allocated(By::Unknown, class(7), 24);
         }
         let sums = Sums::of(&threads);
         let expected = MethodSum {
@@ -368,9 +403,31 @@ mod tests {
         };
         assert_eq!(sums.methods, BTreeMap::from([(B, expected)]));
         assert!(expected.is_balanced());
-        assert_eq!(sums.callers, BTreeMap::from([((A, B), 6)]));
+        assert_eq!(sums.callers, BTreeMap::from([((By::Method(A), B), 6)]));
         let two = PairSum { count: 2, amount: 48 };
-        assert_eq!(sums.allocations, BTreeMap::from([((300, 7), two), ((UNKNOWN_METHOD, 7), two)]));
+        assert_eq!(
+            sums.allocations,
+            BTreeMap::from([((By::Method(B), class(7)), two), ((By::Unknown, class(7)), two)])
+        );
+        assert!(sums.lost.nothing());
+    }
+
+    /// Each object is in the sums or in "lost", whoever made it and whatever it is (finding 2103: the first type, made outside, was in neither).
+    #[test]
+    fn no_pair_looks_like_a_free_place() {
+        let t = ThreadCounts::default();
+        let pairs = [
+            (By::Outside, class(1)),
+            (By::Unknown, class(1)),
+            (By::Outside, Class::Unknown),
+            (By::Method(A), Class::Unknown),
+        ];
+        for (by, class) in pairs {
+            t.allocated(by, class, 24);
+        }
+        let sums = Sums::of([&t]);
+        let one = PairSum { count: 1, amount: 24 };
+        assert_eq!(sums.allocations, pairs.into_iter().map(|p| (p, one)).collect());
         assert!(sums.lost.nothing());
     }
 
@@ -392,8 +449,8 @@ mod tests {
     fn a_full_table_says_how_much_is_missing() {
         let t = ThreadCounts::new(2);
         for n in 1..=5 {
-            t.called(Method::OUTSIDE, Method(n));
-            t.called(Method::OUTSIDE, Method(n));
+            t.called(By::Outside, method(n));
+            t.called(By::Outside, method(n));
         }
         let sums = Sums::of([&t]);
         assert_eq!(sums.callers.len(), 2);
@@ -404,22 +461,24 @@ mod tests {
         );
         assert!(!sums.lost.nothing());
         let none = ThreadCounts::new(0);
-        none.called(Method::OUTSIDE, A);
+        none.called(By::Outside, A);
         assert_eq!(Sums::of([&none]).lost.callers, 1);
     }
 
     #[test]
     fn a_method_beyond_the_table_is_refused() {
         let t = ThreadCounts::default();
-        assert!(t.entered(Method(limits::METHODS - 1)));
-        assert!(!t.entered(Method(limits::METHODS)));
-        assert!(!t.entered(Method(u32::MAX)));
+        assert!(t.entered(method(limits::METHODS)));
+        assert!(!t.entered(method(limits::METHODS + 1)));
+        assert!(!t.entered(method(u32::MAX)));
     }
 
     #[test]
     fn every_pair_up_to_the_limit_finds_a_place() {
         let t = PairTable::new(limits::CALLERS);
-        let taken = (1..=limits::CALLERS as u32).filter(|&n| t.add(n / 64, n, 1)).count();
+        let taken = (1..=limits::CALLERS as u32)
+            .filter(|&n| t.add(Pair::new(method(1 + n / 64), method(n)), 1))
+            .count();
         // Sixteen tries in a half empty table: a few may go without a place, and they are counted as missing.
         assert!(taken >= limits::CALLERS * 999 / 1000, "{taken}");
     }
@@ -431,7 +490,7 @@ mod tests {
             let writer = s.spawn(|| {
                 for n in 0..200_000u32 {
                     assert!(t.entered(A));
-                    t.called(A, Method(1 + n % 50));
+                    t.called(By::Method(A), method(1 + n % 50));
                 }
             });
             let mut before = 0;
@@ -440,7 +499,10 @@ mod tests {
                 let now = sums.methods.get(&A).map_or(0, |m| m.entered);
                 assert!(now >= before, "a count never goes back");
                 before = now;
-                assert!(sums.callers.keys().all(|(c, m)| *c == A && (1..=50).contains(&m.0)));
+                assert!(sums
+                    .callers
+                    .keys()
+                    .all(|(c, m)| *c == By::Method(A) && (1..=50).contains(&m.number())));
             }
         });
         let sums = Sums::of([&t]);

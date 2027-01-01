@@ -37,6 +37,7 @@ const IID_IMPORT: Guid = Guid(0x7DAC_8207, 0xD3AE, 0x4C75, [0x9B, 0x67, 0x92, 0x
 
 /// What .NET shall report (`COR_PRF_MONITOR`).
 pub mod events {
+    pub const MODULES: u32 = 0x4;
     pub const COMPILED: u32 = 0x20;
     pub const EXCEPTIONS: u32 = 0x40;
     pub const COLLECTIONS: u32 = 0x80;

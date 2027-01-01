@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::stack::Method;
+use crate::who::Method;
 
 /// What the person chose at the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn the_answer_and_the_note() {
-        let m = Some(Method(4));
+        let m = Method::new(4);
         for (choice, method, answer, noted) in [
             (SmallMethods::AsAlways, m, true, true),
             (SmallMethods::AsAlways, None, true, false),
@@ -70,7 +70,7 @@ mod tests {
         ] {
             let mut melted = Melted::default();
             assert_eq!(melted.asked(choice, method), answer, "{choice:?} {method:?}");
-            assert_eq!(melted.contains(Method(4)), noted, "{choice:?} {method:?}");
+            assert_eq!(melted.contains(Method::new(4).unwrap()), noted, "{choice:?} {method:?}");
             assert_eq!(melted.iter().count(), usize::from(noted));
         }
     }
