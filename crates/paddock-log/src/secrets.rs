@@ -9,6 +9,7 @@ mod named;
 pub use named::{is_secret_key, is_signature_key};
 
 use paddock_env::secret_names::mask_sign_in;
+use paddock_env::{Login, login_of};
 use regex::{Captures, Regex};
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -41,8 +42,8 @@ struct Patterns {
     /// Gitea-style 40 hex digit tokens and the like.
     long_hex: Regex,
     jwt: Regex,
-    /// `https://user:pass@host`, `https://token@host`: keeps the scheme (group 1).
-    url_credentials: Regex,
+    /// An address and its scheme (group 1). Where its login ends says [`login_of`].
+    address: Regex,
     /// 13 to 19 digits that pass the Luhn check.
     card: Regex,
     /// `password: correct horse`: the rest of the line after a colon.
@@ -64,7 +65,7 @@ fn build() -> Result<Patterns, regex::Error> {
     let compile = Regex::new;
     Ok(Patterns {
         hint: compile(
-            r"(?i)token|pass|pw|secret|credential|key|auth|cookie|bearer|otp|pat(?:[^a-z]|$)|(?-i:[Pp]at[A-Z])|redis|git_config|sharedaccess|eyj|-----begin|gh[pousr]_|akia|asia|sk-|sig|@|pmk_|negotiate|ntlm|authenticate",
+            r"(?i)token|pass|pw|secret|credential|key|auth|cookie|bearer|otp|pat(?:[^a-z]|$)|(?-i:[Pp]at[A-Z])|redis|git_config|sharedaccess|eyj|-----begin|gh[pousr]_|akia|asia|sk-|sig|@|%40|pmk_|negotiate|ntlm|authenticate",
         )?,
         names: compile(named::NAME)?,
         bearer: compile(
@@ -75,9 +76,7 @@ fn build() -> Result<Patterns, regex::Error> {
         )?,
         long_hex: compile(r"\b[0-9A-Fa-f]{32,}\b")?,
         jwt: compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")?,
-        url_credentials: compile(
-            r#"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^/\s:@]+:[^/\s@]+|[^/\s:@?#"']+)@"#,
-        )?,
+        address: compile(r#"(?i)\b([a-z][a-z0-9+.-]*://)([^\s"<>]+)"#)?,
         card: compile(r"\b\d(?:[ -]?\d){12,18}\b")?,
         password_line: compile(
             r#"(?i)(\b(?:password|passwd)\s*:\s*\[redacted\])[ \t]+[^\r\n"']+"#,
@@ -160,8 +159,14 @@ fn redact(p: &Patterns, text: &str, goes_to: Use) -> (String, u32) {
     let mut out = text.to_string();
     let after_key =
         |c: &Captures<'_>| (!c[0].ends_with(REDACTED)).then(|| format!("{}{REDACTED}", &c[1]));
-    out = replace(&p.url_credentials, out, &mut n, |c| {
-        Some(format!("{}{REDACTED}@", &c[1]))
+    // First what goes over several lines: any other rule could take away the line that it begins with.
+    out = replace(&p.pem, out, &mut n, |_| Some(REDACTED.into()));
+    out = replace(&p.address, out, &mut n, |c| {
+        let rest = &c[2];
+        let (Login::Until(at) | Login::Unclear(at)) = login_of(rest) else {
+            return None;
+        };
+        (&rest[..at] != REDACTED).then(|| format!("{}{REDACTED}{}", &c[1], &rest[at..]))
     });
     // Before the names and their next word: the value of such a header has as many words as its scheme likes.
     let (masked, headers) = mask_sign_in(&out, REDACTED);
@@ -173,7 +178,6 @@ fn redact(p: &Patterns, text: &str, goes_to: Use) -> (String, u32) {
     let (masked, named) = named::mask(&p.names, &out, goes_to);
     (out, n) = (masked, n + named);
     out = replace(&p.password_line, out, &mut n, |c| Some(c[1].to_string()));
-    out = replace(&p.pem, out, &mut n, |_| Some(REDACTED.into()));
     out = replace(&p.prefixed, out, &mut n, |_| Some(REDACTED.into()));
     out = replace(&p.connection, out, &mut n, after_key);
     out = replace(&p.jwt, out, &mut n, |_| Some(REDACTED.into()));
@@ -290,6 +294,63 @@ mod tests {
             r#""tool" "--token=HIDE" "-v""#,
             None,
         ),
+        // Other signs between a name and its value.
+        (
+            "password => \"hunter2\", x",
+            "password => \"HIDE\", x",
+            None,
+        ),
+        ("password := hunter2 x", "password := HIDE x", None),
+        ("password == hunter2 x", "password == HIDE x", None),
+        ("a[password]=hunter2 x", "a[password]=HIDE x", None),
+        (
+            r#"a["password"] = "hunter2" x"#,
+            r#"a["password"] = "HIDE" x"#,
+            None,
+        ),
+        (
+            "at /x?password%3Dhunter2 x",
+            "at /x?password%3DHIDE x",
+            None,
+        ),
+        (
+            "<user>x</user><password>hunt er2</password>",
+            "<user>x</user><password>HIDE</password>",
+            None,
+        ),
+        ("a Vec<Token> of 3", "a Vec<Token> of 3", None),
+        // A value with a sign in it, without quotation marks and with them.
+        ("password=hunt,er2 x", "password=HIDE x", None),
+        ("password=hunt;er2 x", "password=HIDE x", None),
+        ("token=hunt&er2 x", "token=HIDE x", None),
+        ("password=hunt'er2 x", "password=HIDE x", None),
+        ("password=hunter2,user=x", "password=HIDE,user=x", None),
+        ("{password:hunter2,user:x}", "{password:HIDE,user:x}", None),
+        ("password='hunt''er2' x", "password='HIDE' x", None),
+        ("password='' x", "password='' x", None),
+        ("password=\"hunt\ner2\" x", "password=\"HIDE\" x", None),
+        ("password=\"hunter2\nx", "password=\"HIDE\nx", None),
+        // A private key behind a name: over several lines, and in a text inside a text.
+        (
+            "private_key=PEM-BEGINS\nhunt\ner2\nPEM-ENDS x",
+            "private_key=HIDE x",
+            None,
+        ),
+        (
+            "private_key=\"PEM-BEGINS\nhunt\ner2\nPEM-ENDS\" x",
+            "private_key=\"HIDE\" x",
+            None,
+        ),
+        (
+            r#"{"private_key":"PEM-BEGINS\nhunt\nPEM-ENDS\n","x":1}"#,
+            r#"{"private_key":"HIDE","x":1}"#,
+            None,
+        ),
+        (
+            "private_key: PEM-BEGINS\nhunt\ner2",
+            "private_key: HIDE",
+            None,
+        ),
         // A flag.
         ("tool --token hunter2 -v", "tool --token HIDE -v", None),
         (
@@ -319,6 +380,29 @@ mod tests {
             "GET https://HIDE@host/x",
             None,
         ),
+        // Without a user, and with a password that holds the sign of the end.
+        (
+            "to redis://:hunter2@host:6379",
+            "to redis://HIDE@host:6379",
+            None,
+        ),
+        (
+            "GET https://me:hunt@er2@host/x",
+            "GET https://HIDE@host/x",
+            None,
+        ),
+        (
+            "GET https://me:hunt/er2@host/x",
+            "GET https://HIDE@host/x",
+            None,
+        ),
+        (
+            "GET https://me:hunter2%40host/x",
+            "GET https://HIDE%40host/x",
+            None,
+        ),
+        // Where a login ends isn't clear, so nothing in front of the sign stays.
+        ("GET https://host:80/x?mail=a@b", "GET https://HIDE@b", None),
         (
             "GET https://host/x?token=a&page=2",
             "GET https://host/x?token=HIDE&page=2",
@@ -330,8 +414,8 @@ mod tests {
             None,
         ),
         (
-            "GET https://host/x?mail=a@b",
-            "GET https://host/x?mail=a@b",
+            "GET https://host.example/x?mail=a@b",
+            "GET https://host.example/x?mail=a@b",
             None,
         ),
         // A value that tells by itself what it is: no word of the quick look beside it.
@@ -378,6 +462,11 @@ mod tests {
     fn each_line_loses_its_secret_and_nothing_else() {
         for (line, log, report) in LINES {
             let shown = |want: &str| want.replace("HIDE", REDACTED);
+            // Put together here, so that no search for real keys finds one in this file.
+            let mark = |word| format!("-----{word} PRIVATE KEY-----");
+            let line = &line
+                .replace("PEM-BEGINS", &mark("BEGIN"))
+                .replace("PEM-ENDS", &mark("END"));
             assert_eq!(for_log(line), shown(log), "log: {line}");
             assert_eq!(
                 redact_secrets(line).0,
@@ -619,7 +708,9 @@ mod tests {
                 "call with Bearer [redacted]",
             ),
             ("Passphrase=abc;", "Passphrase=[redacted];"),
-            ("AccountKey=abc==;x", "AccountKey=[redacted];x"),
+            ("AccountKey=abc==;x=1", "AccountKey=[redacted];x=1"),
+            // A value may hold such a sign. Only behind a name something new begins.
+            ("AccountKey=abc==;x", "AccountKey=[redacted]"),
             ("GET https://u:p@h/x", "GET https://[redacted]@h/x"),
             ("jwt eyJhbGciOiJI.eyJzdWIiOiIx.SflKxw", "jwt [redacted]"),
             ("key pmk_Q2xpZW50S2V5", "key [redacted]"),
