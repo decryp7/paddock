@@ -33,7 +33,7 @@ const TRIES: usize = 300;
 /// At most this many commits of a branch are looked at for the older file versions a CI job needs ([`older_versions`]).
 const COMMITS: usize = 60;
 /// So many commits of main are read in full with one call, for which git prints about 60 MB here ([`in_full`]).
-const AT_ONCE: usize = 2000;
+const AT_ONCE: usize = 1;
 
 /// What a finding says about the way to undo a landing.
 pub const HOW_TO_UNDO: &str = "If this brings back what a landing took out, it needs no approval when each commit undoes one commit of main exactly. \
