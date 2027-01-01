@@ -272,11 +272,18 @@ fn a_release_asks_strictly_in_each_job_with_a_deny() {
     };
     let ci = text("ci.yml");
     assert_eq!(deny_without_the_release(&ci), Vec::<String>::new());
-    let doc = crate::workflow_steps::parse(&text("app-release.yml"));
-    let calls = doc["jobs"].as_hash().unwrap().values();
-    let calls: Vec<_> = calls.filter(|j| j["uses"].as_str() == Some("./.gitea/workflows/ci.yml")).collect();
-    assert!(!calls.is_empty() && calls.iter().all(|j| j["with"]["release"].as_bool() == Some(true)));
-    // The control: the job of the kit without its line.
+    let calls_it_strictly = |release: &str| {
+        let doc = crate::workflow_steps::parse(release);
+        let calls = doc["jobs"].as_hash().unwrap().values();
+        let calls: Vec<_> = calls.filter(|j| j["uses"].as_str() == Some("./.gitea/workflows/ci.yml")).collect();
+        assert!(!calls.is_empty(), "the release calls ci.yml");
+        calls.iter().all(|j| j["with"]["release"].as_bool() == Some(true))
+    };
+    let release = text("app-release.yml");
+    assert!(calls_it_strictly(&release));
+    // The controls: the release without its line, and the job of the kit without its own.
+    assert_eq!(release.matches("release: true").count(), 1);
+    assert!(!calls_it_strictly(&release.replace("release: true", "")));
     let (before, kit) = ci.split_at(ci.find("\n  kit:\n").unwrap());
     let line = kit.lines().find(|l| l.trim_start().starts_with("PLAN_RELEASE:")).unwrap();
     let broken = format!("{before}{}", kit.replacen(line, "", 1));
