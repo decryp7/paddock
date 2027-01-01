@@ -132,8 +132,8 @@ impl Coming {
             })
         };
         if let Some(stands) = stands {
-            // The sender is dropped to let it in, so this is never more than "go on".
-            drop(stands.await);
+            // conformance: dropped-error — the sender is dropped to let it in, so this is never more than "go on"
+            let (Ok(()) | Err(_)) = stands.await;
         }
     }
 }

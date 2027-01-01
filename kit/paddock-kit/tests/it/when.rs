@@ -31,7 +31,7 @@ fn at(utc: &str) -> Timestamp {
 #[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
 fn open(cx: &mut App) {
     let clock = || Clock::of(TimeZone::get("Europe/Berlin").unwrap());
-    cx.open_window(WindowOptions::default(), |window, cx| {
+    cx.open_window(WindowOptions::default(), move |window, cx| {
         let from = cx.new(|cx| When::new(Some(at("2027-01-01T14:04:30Z")), clock(), window, cx));
         let to = cx.new(|cx| When::new(None, clock(), window, cx));
         cx.new(|cx: &mut Context<Range>| {
