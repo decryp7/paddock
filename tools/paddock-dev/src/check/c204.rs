@@ -67,7 +67,7 @@ fn literal(e: &syn::Expr) -> Option<(String, usize)> {
 fn is_question(first: &str, rest: &[Option<(String, usize)>]) -> bool {
     let with = |such: &dyn Fn(&str) -> bool| rest.iter().flatten().any(|(word, _)| such(word));
     match first {
-        "merge-base" | "symbolic-ref" | "check-ignore" | MERGE => true,
+        "merge-base" | "symbolic-ref" | "check-ignore" => true,
         "rev-parse" => with(&|w| matches!(w, "--verify" | "--is-shallow-repository")),
         "config" => with(&|w| w.starts_with("--get")),
         "cat-file" => with(&|w| w == "-e"),
