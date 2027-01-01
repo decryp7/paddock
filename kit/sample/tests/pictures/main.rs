@@ -55,7 +55,7 @@ fn main() {
                 "the_question_when_the_disk_does_not_answer_looks_as_stored",
                 the_question_when_the_disk_does_not_answer_looks_as_stored,
             ),
-            ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
+            ("about_looks_as_stored", about_looks_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
@@ -384,8 +384,8 @@ fn the_question_when_the_disk_does_not_answer_looks_as_stored() -> Result<(), No
     Ok(())
 }
 
-/// With the licence of a font open, and what is new.
-fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
+/// With the licence of a font open.
+fn about_looks_as_stored() -> Result<(), NotMeasured> {
     for (end, scheme) in [("", Scheme::Dark), ("-light", Scheme::Light)] {
         let look = Look {
             scheme,
@@ -399,12 +399,7 @@ fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
         // "IBM Plex Sans".
         studio.click(window, 80.0, 288.0);
         is_as_stored(&format!("about{end}"), &studio.picture(window)?)?;
-        studio.update(|cx| drop(paddock_desktop::about::show_news(cx)));
-        let window = studio.update(|cx| windows::get("news", cx)).unwrap();
-        is_as_stored(&format!("news{end}"), &studio.picture(window)?)?;
-        for name in ["about", "news"] {
-            studio.update(|cx| windows::close(name, cx));
-        }
+        studio.update(|cx| windows::close("about", cx));
     }
     Ok(())
 }

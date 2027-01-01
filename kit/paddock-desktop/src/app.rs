@@ -590,6 +590,27 @@ mod tests {
         );
     }
 
+    /// The page of "What's new" comes from the address that the updater reads, and from nowhere else.
+    #[test]
+    fn what_is_new_stands_on_the_page_of_this_versions_release() {
+        let spec = |key, from| Spec {
+            id: "test",
+            name: "Test",
+            version: "1.2.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+            updates: Published::new("net.example.test", key, from),
+        };
+        let list = "https://test.test/we/ours/releases/download/paddock-test-latest/latest.json";
+        let page = "https://test.test/we/ours/releases/tag/test-v1.2.0";
+        assert_eq!(crate::updates::release_page(&spec(Some(KEY), list)).as_deref(), Some(page));
+        assert!(crate::about::news(&spec(Some(KEY), list)).is_some());
+        // No release has no key, and an address that isn't a release's leads to no page.
+        for other in [spec(None, list), spec(Some(KEY), "https://test.test/latest.json")] {
+            assert!(crate::updates::release_page(&other).is_none() && crate::about::news(&other).is_none());
+        }
+    }
+
     /// The updater works with what the self-test says.
     #[test]
     fn the_updater_gets_everything_from_the_spec() {
