@@ -73,6 +73,7 @@ impl CompletionProvider for Provider {
             // The editor itself makes an empty list of a failure, so it is said here.
             let count = answer.as_ref().map(Vec::len).map_err(String::as_str);
             if_there(code.update(cx, |code, cx| code.answered(by_key, at, count, cx)));
+            // conformance: dropped-error — `answered` has just told the person why; the list itself is then empty.
             let items = answer.unwrap_or_default();
             Ok(CompletionResponse::Array(rows(items, &text, &rope)))
         })
