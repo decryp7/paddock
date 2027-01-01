@@ -451,6 +451,10 @@ impl<'a> Git<'a> {
             .take_while(|t| !t.is_empty())
             .filter_map(|t| t.split_once('\t').map(|(_, path)| path.to_string()))
             .collect();
+        let clean = clean || tree.is_empty() || {
+            let named: &std::collections::HashSet<String> = &conflicted;
+            named.is_empty()
+        };
         Ok(MergeProbe { clean, tree, conflicted })
     }
 
