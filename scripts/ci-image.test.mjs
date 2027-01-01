@@ -29,7 +29,7 @@ describe('pins', () => {
     const sums = [...dockerfile.matchAll(/^ARG (\w+_SHA256_(AMD64|ARM64))=(\S+)$/gm)];
     assert.ok(sums.length >= 9, `only ${sums.length} checksums found`);
     for (const [, name, , value] of sums) assert.match(value, /^[0-9a-f]{64}$/, name);
-    for (const tool of ['SCCACHE', 'HAKARI', 'MACHETE', 'DUCKDB', 'SHELLCHECK']) {
+    for (const tool of ['SCCACHE', 'HAKARI', 'MACHETE', 'XWIN', 'SHELLCHECK']) {
       assert.ok(dockerfile.includes(`ARG ${tool}_SHA256_AMD64=`) && dockerfile.includes(`ARG ${tool}_SHA256_ARM64=`), tool);
       assert.match(arg(`${tool}_VERSION`), /^\d+\.\d+\.\d+$/);
     }
@@ -56,12 +56,20 @@ describe('pins', () => {
     assert.equal(arg('NODE_MAJOR'), nvmrc);
   });
 
-  // No package of the workspace needs Playwright any more (roadmap 1706), so no lock file names its version.
-  test('Playwright is one version in both stages', () => {
-    const all = [...dockerfile.matchAll(/^ARG PLAYWRIGHT_VERSION=(\S+)$/gm)].map((m) => m[1]);
-    assert.ok(all.length >= 2);
-    assert.equal(new Set(all).size, 1, `the stages name different versions: ${all}`);
-    assert.match(arg('CHROME_VERSION'), /^\d+\.\d+\.\d+\.\d+$/);
+  // Roadmap 1967: no app has a web part any more (1706), and Debrief fetches its DuckDB itself because the image's was another one.
+  test('the web parts and DuckDB are out, and what came along with them is named', () => {
+    const text = dockerfile.replace(/^#.*$/gm, '');
+    for (const gone of [/playwright/i, /webkit/i, /gtk/i, /tauri/i, /duckdb/i]) assert.doesNotMatch(text, gone);
+    for (const p of ['libwayland-dev', 'libxcb1-dev', 'libfontconfig-dev', 'libnss3', 'libgbm1', 'libasound2t64', 'fonts-liberation', 'fonts-noto-color-emoji', 'mesa-vulkan-drivers', 'xvfb', 'dbus', 'lsof']) {
+      assert.match(text, new RegExp(`^ +(?:.* )?${p}(?: |$)`, 'm'), p);
+    }
+  });
+
+  test('the checks for Windows find their tools, and nothing of Microsoft is fetched (roadmap 2062)', () => {
+    const text = dockerfile.replace(/^#.*$/gm, '');
+    assert.match(text, /^ +(?:.* )?clang llvm(?: |$)/m);
+    assert.match(text, /rustup target add x86_64-pc-windows-msvc --toolchain "\$\{RUST_VERSION\}"/);
+    assert.doesNotMatch(text, /xwin (cache|clippy|build|check)|cargo xwin|microsoft/i);
   });
 
   test('Rust is the channel of the root rust-toolchain.toml, so the image names it and setup-rust downloads nothing', () => {
@@ -78,7 +86,7 @@ describe('pins', () => {
 
   test('the base is the garage image and the stage-2 copies of the version ARGs agree', () => {
     assert.match(arg('GARAGE_IMAGE').replace('dev.decryptology.net/decryp7/', ''), /^garage:ubuntu-24\.04-\d{8}-r\d+$/);
-    for (const name of ['CHROME_VERSION', 'DUCKDB_VERSION', 'SCCACHE_VERSION', 'SHELLCHECK_VERSION']) {
+    for (const name of ['CHROME_VERSION', 'SCCACHE_VERSION', 'SHELLCHECK_VERSION', 'XWIN_VERSION', 'DRAWIO_VERSION']) {
       const values = new Set([...dockerfile.matchAll(new RegExp(`^ARG ${name}=(\\S+)$`, 'gm'))].map((m) => m[1]));
       assert.equal(values.size, 1, `${name} differs between stages`);
     }
@@ -89,7 +97,7 @@ describe('pins', () => {
     assert.ok(!/\|\s*(ba)?sh\b/.test(dockerfile.replace(/^#.*$/gm, '')), 'a download piped into a shell');
     const last = dockerfile.lastIndexOf('paddock-ci-verify');
     assert.ok(last > dockerfile.indexOf('COPY verify.sh'), 'verify.sh is copied and then run');
-    for (const e of ['EXPECT_RUST', 'EXPECT_NODE_MAJOR', 'EXPECT_SCCACHE', 'EXPECT_PLAYWRIGHT', 'EXPECT_DUCKDB', 'EXPECT_SHELLCHECK', 'EXPECT_CHROME']) assert.ok(dockerfile.includes(e), e);
+    for (const e of ['EXPECT_RUST', 'EXPECT_NODE_MAJOR', 'EXPECT_SCCACHE', 'EXPECT_SHELLCHECK', 'EXPECT_CHROME', 'EXPECT_DRAWIO', 'EXPECT_GPUI', 'EXPECT_XWIN']) assert.ok(dockerfile.includes(e), e);
   });
 });
 
@@ -269,30 +277,31 @@ describe('verify.sh', () => {
     const m = mkdtempSync(join(scratch, 'm-'));
     const bin = join(m, 'bin');
     mkdirSync(bin);
-    for (const real of ['head', 'ls', 'date', 'cat', 'dirname']) {
+    for (const real of ['head', 'ls', 'date', 'cat', 'dirname', 'mktemp', 'rm']) {
       for (const d of ['/usr/bin', '/bin']) if (existsSync(join(d, real))) { symlinkSync(join(d, real), join(bin, real)); break; }
     }
     const put = (name, text) => { writeFileSync(join(bin, name), `#!/bin/bash\n${text}\n`); chmodSync(join(bin, name), 0o755); };
     const tools = {
-      rustc: 'echo "rustc 1.100.0 (x 2026-11-09)"', cargo: 'case "$1" in clippy) echo "clippy 0.1.99";; nextest) echo "cargo-nextest 0.9.149";; llvm-cov) echo "cargo-llvm-cov 0.9.1";; deny) echo "cargo-deny 0.20.2";; hakari) echo "cargo-hakari 0.9.39";; machete) echo "0.9.2";; *) echo "cargo 1.100.0";; esac',
+      rustc: 'echo "rustc 1.100.0 (x 2026-11-09)"', cargo: 'case "$1" in clippy) echo "clippy 0.1.99";; nextest) echo "cargo-nextest 0.9.149";; llvm-cov) echo "cargo-llvm-cov 0.9.1";; deny) echo "cargo-deny 0.20.2";; hakari) echo "cargo-hakari 0.9.39";; machete) echo "0.9.2";; xwin) echo "cargo-xwin-xwin 0.23.1";; *) echo "cargo 1.100.0";; esac',
       rustfmt: 'echo "rustfmt 1.10.0-stable"', sccache: 'echo "sccache 0.18.0"', shellcheck: 'printf "ShellCheck - tool\\nversion: 0.11.0\\n"', node: 'echo "v24.19.0"', npm: 'echo "11.17.0"', 'xvfb-run': 'true',
-      'pkg-config': 'case "$2" in webkit2gtk-4.1) [ "$1" = "--modversion" ] && echo 2.52.6; exit 0;; gtk+-3.0) exit 0;; esac; exit 1',
+      'pkg-config': 'case "$2" in xkbcommon|xkbcommon-x11|xcb|wayland-client|fontconfig) echo 1.0;; *) exit 1;; esac',
+      ldconfig: 'for l in libvulkan.so.1 libEGL.so.1 libGL.so.1 libwayland-client.so.0 libfontconfig.so.1; do echo "$l (libc6,x86-64) => /usr/lib/$l"; done',
+      'dbus-daemon': 'true', lsof: 'true', clang: 'echo "Ubuntu clang version 18.1.3"', 'llvm-rc': 'true',
+      'fc-list': 'echo "Liberation Sans"; echo "Noto Color Emoji"', find: 'true',
+      rustup: 'echo x86_64-pc-windows-msvc; echo x86_64-unknown-linux-gnu',
       ...over.tools,
     };
     for (const [n, t] of Object.entries(tools)) if (t !== null) put(n, t);
-    const pw = join(m, 'pw');
-    mkdirSync(join(pw, 'chromium-1248'), { recursive: true });
-    mkdirSync(join(pw, 'webkit-2370'), { recursive: true });
-    const duck = join(m, 'duck');
-    mkdirSync(duck);
-    if (!over.noDuck) writeFileSync(join(duck, 'libduckdb.so'), '');
+    const drivers = join(m, 'icd.d');
+    mkdirSync(drivers);
+    if (!over.noDriver) writeFileSync(join(drivers, 'lvp_icd.x86_64.json'), '{}');
     const chrome = join(m, 'chrome');
-    put('chrome', over.chrome ?? 'echo "Google Chrome for Testing 156.0.8078.47 "');
+    put('chrome', over.chrome ?? `case "$*" in *--screenshot=*) for a in "$@"; do case "$a" in --screenshot=*) echo png > "\${a#--screenshot=}";; esac; done;; *) echo "Google Chrome for Testing 156.0.8078.47 ";; esac`);
     writeFileSync(chrome, readFileSync(join(bin, 'chrome')));
     chmodSync(chrome, 0o755);
     const env = {
-      PATH: bin, PLAYWRIGHT_BROWSERS_PATH: pw, DUCKDB_LIB_DIR: duck, CHROMIUM_TEST_PATH: chrome,
-      EXPECT_RUST: '1.100.0', EXPECT_NODE_MAJOR: '24', EXPECT_SCCACHE: '0.18.0', EXPECT_PLAYWRIGHT: '1.64.1', EXPECT_DUCKDB: '1.5.6', EXPECT_SHELLCHECK: '0.11.0', EXPECT_CHROME: '156.0.8078.47', ...over.env,
+      PATH: bin, TMPDIR: m, VULKAN_DRIVERS: drivers, CHROMIUM_TEST_PATH: chrome,
+      EXPECT_RUST: '1.100.0', EXPECT_NODE_MAJOR: '24', EXPECT_SCCACHE: '0.18.0', EXPECT_GPUI: '1', EXPECT_XWIN: '0.23.1', EXPECT_SHELLCHECK: '0.11.0', EXPECT_CHROME: '156.0.8078.47', ...over.env,
     };
     return { m, env, manifest: join(m, 'release') };
   }
@@ -303,7 +312,7 @@ describe('verify.sh', () => {
     const r = run(mc);
     assert.equal(r.code, 0, r.out);
     const text = readFileSync(mc.manifest, 'utf8');
-    for (const s of ['rustc 1.100.0', 'cargo-nextest 0.9.149', 'cargo-hakari 0.9.39', 'cargo-machete: 0.9.2', 'sccache: sccache 0.18.0', 'node: v24.19.0', 'chrome for testing: Google Chrome for Testing 156.0.8078.47', 'libduckdb 1.5.6', 'shellcheck: 0.11.0', 'playwright chromium', 'webkit2gtk-4.1: 2.52.6']) {
+    for (const s of ['rustc 1.100.0', 'cargo-nextest 0.9.149', 'cargo-hakari 0.9.39', 'cargo-machete: 0.9.2', 'sccache: sccache 0.18.0', 'node: v24.19.0', 'chrome for testing: Google Chrome for Testing 156.0.8078.47', 'draws a page', 'shellcheck: 0.11.0', 'xkbcommon-x11: 1.0', 'cargo-xwin: cargo-xwin-xwin 0.23.1', 'no file of Microsoft']) {
       assert.ok(text.includes(s), `${s}\n${text}`);
     }
   });
@@ -336,16 +345,30 @@ describe('verify.sh', () => {
     assert.match(run(machine({ tools: { shellcheck: 'printf "ShellCheck\\nversion: 0.9.0\\n"' } })).out, /shellcheck is '0\.9\.0', the image pins 0\.11\.0/);
   });
 
-  test('missing Chrome, libduckdb, browsers and Tauri libraries are each reported', () => {
-    const mc = machine({ noDuck: true, env: { CHROMIUM_TEST_PATH: '/nonexistent/chrome' }, tools: { 'pkg-config': 'exit 1' } });
-    const r = run(mc);
+  test('missing Chrome, libraries, drivers and fonts are each reported', () => {
+    const r = run(machine({ noDriver: true, env: { CHROMIUM_TEST_PATH: '/nonexistent/chrome' }, tools: { 'pkg-config': 'exit 1', ldconfig: 'true', 'dbus-daemon': null, lsof: null, 'fc-list': 'echo "DejaVu Sans"' } }));
     assert.equal(r.code, 1);
-    assert.match(r.out, /Chrome for Testing is missing/);
-    assert.match(r.out, /libduckdb\.so is missing/);
-    assert.match(r.out, /webkit2gtk-4\.1 \(Tauri's Linux libraries\) is missing/);
-    assert.match(r.out, /gtk\+-3\.0/);
-    const nobrowsers = machine({ env: { PLAYWRIGHT_BROWSERS_PATH: join(scratch, 'empty-pw') } });
-    assert.match(run(nobrowsers).out, /Playwright chromium is missing/);
+    for (const said of [/Chrome for Testing is missing/, /xkbcommon-x11 \(to link GPUI\) is missing/, /libvulkan\.so\.1 \(GPUI loads it\) is missing/, /software Vulkan driver is missing/, /dbus-daemon is missing/, /lsof is missing/, /font Liberation Sans is missing/, /font Noto Color Emoji is missing/]) assert.match(r.out, said);
+  });
+
+  test('a Chrome that says its version but draws no page fails', () => {
+    const r = run(machine({ chrome: 'case "$*" in *--screenshot=*) echo "error while loading shared libraries: libgbm.so.1" >&2; exit 127;; *) echo "Google Chrome for Testing 156.0.8078.47";; esac' }));
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Chrome for Testing draws no page: .*libgbm\.so\.1/);
+  });
+
+  test('what the checks for Windows need is there, and no file of Microsoft is', () => {
+    const r = run(machine({ tools: { clang: null, 'llvm-rc': null, rustup: 'echo x86_64-unknown-linux-gnu' } }));
+    assert.equal(r.code, 1);
+    for (const said of [/clang is missing/, /llvm-rc is missing/, /the Rust target x86_64-pc-windows-msvc is missing/]) assert.match(r.out, said);
+    assert.match(run(machine({ env: { EXPECT_XWIN: '0.24.0' } })).out, /cargo-xwin is 'cargo-xwin-xwin 0\.23\.1', the image pins 0\.24\.0/);
+    // The images can be fetched without a login, and the licence doesn't allow to hand these files on.
+    const files = run(machine({ tools: { find: 'echo /opt/xwin/sdk/lib/um/x86_64/kernel32.lib' } }));
+    assert.equal(files.code, 1);
+    assert.match(files.out, /Microsoft's files are in the image: \/opt\/xwin\/sdk\/lib\/um\/x86_64\/kernel32\.lib/);
+    const unread = run(machine({ tools: { find: 'echo "find: /opt: Input/output error" >&2; exit 1' } }));
+    assert.equal(unread.code, 1);
+    assert.match(unread.out, /whether Microsoft's files are in the image is not known/);
   });
 
   test('garage\'s cargo tools off a pin the image sets fail (the arm64 stand-in sets EXPECT_NEXTEST, EXPECT_LLVM_COV, EXPECT_DENY)', () => {
@@ -359,7 +382,7 @@ describe('verify.sh', () => {
   });
 
   test('an expectation that is not set is not checked', () => {
-    const mc = machine({ env: { EXPECT_CHROME: '', EXPECT_DUCKDB: '', EXPECT_SCCACHE: '', EXPECT_NODE_MAJOR: '' }, tools: { sccache: 'echo "sccache 9.9.9"', node: 'echo v1.0.0' } });
+    const mc = machine({ env: { EXPECT_CHROME: '', EXPECT_GPUI: '', EXPECT_XWIN: '', EXPECT_SCCACHE: '', EXPECT_NODE_MAJOR: '' }, tools: { lsof: null, clang: null, sccache: 'echo "sccache 9.9.9"', node: 'echo v1.0.0' } });
     assert.equal(run(mc).code, 0);
   });
 });

@@ -5,7 +5,7 @@
 #   paddock-ci-verify [--manifest FILE]
 #
 # Expected values come from the environment the Dockerfile sets: EXPECT_NODE_MAJOR, EXPECT_SCCACHE, EXPECT_CHROME,
-# EXPECT_RUST (the rustc version), EXPECT_PLAYWRIGHT, EXPECT_DUCKDB, EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_NEXTEST, EXPECT_LLVM_COV,
+# EXPECT_RUST (the rustc version), EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_GPUI, EXPECT_XWIN, EXPECT_NEXTEST, EXPECT_LLVM_COV,
 # EXPECT_DENY (an expectation is checked only where an image sets it). An expectation that is not set is not checked.
 set -uo pipefail
 
@@ -46,8 +46,6 @@ for t in nextest llvm-cov deny hakari machete; do
   fi
 done
 command -v xvfb-run >/dev/null 2>&1 && note "xvfb-run: present" || bad "xvfb-run (xvfb) is missing"
-pkg-config --exists webkit2gtk-4.1 2>/dev/null && note "webkit2gtk-4.1: $(pkg-config --modversion webkit2gtk-4.1)" || bad "webkit2gtk-4.1 (Tauri's Linux libraries) is missing"
-pkg-config --exists gtk+-3.0 2>/dev/null || bad "gtk+-3.0 (Tauri's Linux libraries) is missing"
 
 if tool sccache sccache --version && [ -n "${EXPECT_SCCACHE:-}" ]; then
   case "$OUT" in *" ${EXPECT_SCCACHE}") ;; *) bad "sccache is '$OUT', the image pins ${EXPECT_SCCACHE}" ;; esac
@@ -59,7 +57,7 @@ if tool node node --version && [ -n "${EXPECT_NODE_MAJOR:-}" ]; then
 fi
 tool npm npm --version
 
-# shellcheck prints its version on the second line ("version: 0.11.0").
+# The version of shellcheck stands on its second line ("version: 0.11.0").
 if command -v shellcheck >/dev/null 2>&1; then
   scv=
   while IFS= read -r l; do case "$l" in "version: "*) scv=${l#version: }; break ;; esac; done < <(shellcheck --version 2>&1)
@@ -69,12 +67,6 @@ else
   bad "shellcheck is missing"
 fi
 
-pw=${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}
-for b in chromium webkit; do
-  if ls -d "$pw/$b"-* >/dev/null 2>&1; then note "playwright $b: $(ls -d "$pw/$b"-* | sed -n 1p)"; else bad "Playwright $b is missing in $pw"; fi
-done
-[ -z "${EXPECT_PLAYWRIGHT:-}" ] || note "playwright pinned: $EXPECT_PLAYWRIGHT"
-
 chrome=${CHROMIUM_TEST_PATH:-}
 if [ -n "${EXPECT_CHROME:-}" ]; then
   if [ -z "$chrome" ] || [ ! -x "$chrome" ]; then
@@ -82,6 +74,11 @@ if [ -n "${EXPECT_CHROME:-}" ]; then
   else
     cv=$("$chrome" --version 2>&1); cv=${cv%%$'\n'*}
     case "$cv" in *"$EXPECT_CHROME"*) note "chrome for testing: $cv" ;; *) bad "Chrome for Testing is '$cv', the image pins $EXPECT_CHROME" ;; esac
+    # Its version is printed without most of its libraries: only a drawn page shows that they are there.
+    page=$(mktemp -d)
+    said=$("$chrome" --headless --no-sandbox --disable-gpu --screenshot="$page/page.png" 'data:text/html,<p>drawn</p>' 2>&1)
+    if [ -s "$page/page.png" ]; then note "chrome for testing: draws a page"; else bad "Chrome for Testing draws no page: ${said:-it said nothing}"; fi
+    rm -rf "$page"
   fi
 fi
 
@@ -90,9 +87,38 @@ if [ -n "${EXPECT_DRAWIO:-}" ]; then
   if dv=$(xvfb-run -a drawio --version --no-sandbox 2>&1 | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | tail -1) && [ "$dv" = "$EXPECT_DRAWIO" ]; then note "draw.io: $dv"; else bad "draw.io is '${dv:-missing}', the image pins ${EXPECT_DRAWIO}"; fi
 fi
 
-duck=${DUCKDB_LIB_DIR:-}
-if [ -n "${EXPECT_DUCKDB:-}" ]; then
-  if [ -n "$duck" ] && [ -e "$duck/libduckdb.so" ]; then note "libduckdb $EXPECT_DUCKDB: $duck"; else bad "libduckdb.so is missing in '$duck'"; fi
+# What the programs made with GPUI link and load, and the software driver they draw with.
+if [ -n "${EXPECT_GPUI:-}" ]; then
+  for p in xkbcommon xkbcommon-x11 xcb wayland-client fontconfig; do
+    if v=$(pkg-config --modversion "$p" 2>/dev/null); then note "$p: $v"; else bad "$p (to link GPUI) is missing"; fi
+  done
+  libraries=$(ldconfig -p)
+  for l in libvulkan.so.1 libEGL.so.1 libGL.so.1 libwayland-client.so.0 libfontconfig.so.1; do
+    case "$libraries" in *"$l "*) note "$l: present" ;; *) bad "$l (GPUI loads it) is missing" ;; esac
+  done
+  if ls "${VULKAN_DRIVERS:-/usr/share/vulkan/icd.d}"/lvp_icd*.json >/dev/null 2>&1; then note "Mesa's software Vulkan driver: present"; else bad "Mesa's software Vulkan driver is missing"; fi
+  command -v dbus-daemon >/dev/null 2>&1 && note "dbus-daemon: present" || bad "dbus-daemon is missing"
+  command -v lsof >/dev/null 2>&1 && note "lsof: present" || bad "lsof is missing"
+  fonts=$(fc-list : family 2>&1)
+  for f in "Liberation Sans" "Noto Color Emoji"; do
+    case "$fonts" in *"$f"*) note "font $f: present" ;; *) bad "font $f is missing" ;; esac
+  done
+fi
+
+# Clippy for Windows on Linux (roadmap 2062). Microsoft's own files must never be in an image: it can be fetched without a login.
+if [ -n "${EXPECT_XWIN:-}" ]; then
+  if tool cargo-xwin cargo xwin --version; then
+    case "$OUT " in *" $EXPECT_XWIN "*) ;; *) bad "cargo-xwin is '$OUT', the image pins $EXPECT_XWIN" ;; esac
+  fi
+  tool clang clang --version
+  command -v llvm-rc >/dev/null 2>&1 && note "llvm-rc: present" || bad "llvm-rc is missing"
+  targets=$(rustup target list --installed 2>&1)
+  case "$targets" in *x86_64-pc-windows-msvc*) note "Rust target x86_64-pc-windows-msvc: present" ;; *) bad "the Rust target x86_64-pc-windows-msvc is missing" ;; esac
+  if files=$(find / -xdev \( -iname kernel32.lib -o -iname windows.h -o -iname vcruntime.h -o -iname msvcrt.lib \) 2>&1); then
+    if [ -n "$files" ]; then bad "Microsoft's files are in the image: ${files%%$'\n'*}"; else note "no file of Microsoft's"; fi
+  else
+    bad "whether Microsoft's files are in the image is not known: ${files%%$'\n'*}"
+  fi
 fi
 
 if [ "${#problems[@]}" -gt 0 ]; then
