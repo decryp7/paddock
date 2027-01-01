@@ -124,7 +124,7 @@ describe('the workflow and ci.yml', () => {
   // The next app would be forgotten. Should an app ever need an image of its own, its paddock.ci.json says so.
   test('no name of an app or a workspace chooses the image of a job', () => {
     const choosing = (text) => text.split('\n').filter((l) => /^ {4,}(container|image):/.test(l) && /(matrix\.app|inputs\.(app|workspace))\b/.test(l));
-    const files = readdirSync(join(root, '.gitea/workflows')).filter((f) => f.endsWith('.yml'));
+    const files = workflowFiles(root);
     assert.ok(files.length >= 10, `${files.length} workflows`);
     for (const f of files) assert.deepEqual(choosing(read(`.gitea/workflows/${f}`)), [], f);
     assert.equal(choosing(`    container: \${{ matrix.app == 'dyno' && 'a:v4' || 'a:v3' }}`).length, 1, 'the search finds what it looks for');

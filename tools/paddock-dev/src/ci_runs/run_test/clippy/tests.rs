@@ -27,7 +27,11 @@ fn ran(files: &[(&str, &str)], conclusion: &str) -> Fake {
         conclusion,
         true,
     );
-    let files: Vec<(&str, &[u8])> = files.iter().map(|(n, t)| (*n, t.as_bytes())).collect();
+    let mut files: Vec<(&str, &[u8])> = files.iter().map(|(n, t)| (*n, t.as_bytes())).collect();
+    // The job always says whether it left out Windows.
+    if files.iter().all(|(n, _)| *n != LOOKS_LEFT_OUT) {
+        files.push((LOOKS_LEFT_OUT, b""));
+    }
     f.zip(
         "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
         zip_of_all(&files, true),

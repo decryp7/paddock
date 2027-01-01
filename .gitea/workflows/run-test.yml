@@ -346,9 +346,11 @@ jobs:
           whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"
           [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ] || whose="main's tool $tool"
           echo "::notice::run-test: ./dev is $whose"
+          why=''
           if [ "$WINDOWS_FILES" = no-tool ]; then
-            echo "cargo-xwin isn't in the image of this job yet (roadmap 1967). The push check on the Mac and CI look at it" > "$results/clippy-windows-left-out.txt"
+            why="cargo-xwin isn't in the image of this job yet (roadmap 1967). The push check on the Mac and CI look at it"
           fi
+          printf '%s' "$why" > "$results/clippy-windows-left-out.txt" || exit 1
           red=0
           while read -r look args; do
             case "$look:$WINDOWS_FILES" in

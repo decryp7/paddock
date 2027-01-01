@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `<its name>.json`, or [`LOOKS_LEFT_OUT`] says why it was left out.
 pub const LOOKS: &str = "clippy-looks.txt";
 
-/// The entry of [`ARTIFACT`] that is there when the job left out every look for Windows: why.
+/// The entry of [`ARTIFACT`] that says why the job left out every look for Windows. Empty: it didn't.
 pub const LOOKS_LEFT_OUT: &str = "clippy-windows-left-out.txt";
 
 /// The entry of [`ARTIFACT`] with `cargo metadata` of the workspace: its packages, as the messages of Clippy name them.
@@ -258,14 +258,13 @@ fn said_in(zip: &[u8], ws: &str) -> Result<Said, String> {
         .filter(|p| own.contains(&p["id"]))
         .filter_map(name_of)
         .collect();
-    // Without it a look that is missing has no answer, which is never green.
-    let left_out = text(LOOKS_LEFT_OUT).ok().map(|t| t.trim().to_string());
+    let why = text(LOOKS_LEFT_OUT).map_err(unknown)?.trim().to_string();
     let look = |line: &str| {
         let name = line.split_whitespace().next()?.to_string();
         let for_windows = line.split_whitespace().any(|a| a == crate::clippy_forms::WINDOWS);
         Some(OneLook {
             system: if for_windows { WINDOWS } else { LINUX },
-            left_out: left_out.clone().filter(|_| for_windows),
+            left_out: (for_windows && !why.is_empty()).then(|| why.clone()),
             answer: text(&format!("{name}.json")).and_then(|t| Look::read(ws, &t)),
             name,
         })
