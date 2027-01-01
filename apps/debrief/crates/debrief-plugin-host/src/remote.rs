@@ -9,11 +9,12 @@
 //! and stops its process; the supervisor starts a fresh one, with backoff, on the next call. A typed error of the
 //! plugin's code is just an error.
 
-use crate::process::{Lent, PluginProcess};
+use crate::process::{Importing, Lent, PluginProcess};
 use anyhow::{anyhow, Result};
 use debrief_core::config::{ConfigError, ConfigParser, ConfigTree, Limits, PARSERS_POINT};
 use debrief_core::guard::Health;
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer};
+use debrief_core::ingest::ImportCancelled;
 use debrief_core::model::Record;
 use debrief_core::plugin::annotate::{Annotation, AnnotationView, Annotator, RecordCursor};
 use debrief_core::plugin::tools::{Tool, ToolCtx, ToolFailure, ToolInfo};
@@ -71,6 +72,7 @@ impl Ctx {
         match e {
             IpcError::Remote(r) if r.code != code::PANIC => anyhow!("plugin \"{id}\" ({what}): {}", r.message),
             IpcError::Denied(m) => anyhow::Error::new(ToolFailure::denied(m)),
+            IpcError::Cancelled => anyhow::Error::new(ImportCancelled),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),
@@ -105,8 +107,8 @@ impl Ctx {
         }
     }
 
-    fn call<Rep: serde::de::DeserializeOwned>(&self, what: &str, req: PluginRequest) -> Result<Rep> {
-        let reply = self.process.ask(req).map_err(|e| self.fail(what, None, e));
+    fn call<Rep: serde::de::DeserializeOwned>(&self, what: &str, req: PluginRequest, import: Option<Importing>) -> Result<Rep> {
+        let reply = self.process.ask(req, import).map_err(|e| self.fail(what, None, e));
         // The process may have started for this call: what its launcher reported joins the plugin's status.
         self.note_sandbox();
         reply
@@ -143,11 +145,16 @@ impl Ctx {
     fn import_call<Rep: serde::de::DeserializeOwned>(
         &self,
         what: &str,
+        ctx: &ImportCtx,
         files: Vec<&[u8]>,
         make: impl FnOnce(&[HostFileRef]) -> PluginRequest,
     ) -> Result<(Rep, Vec<Record>)> {
         let mut records = Vec::new();
-        let lent = Lent { files, ..Lent::default() };
+        let lent = Lent {
+            import: importing(ctx),
+            files,
+            ..Lent::default()
+        };
         let rep = self
             .process
             .call_lending(
@@ -163,6 +170,14 @@ impl Ctx {
         self.note_sandbox();
         Ok((rep?, records))
     }
+}
+
+/// The import that reads `ctx`, for the calls that wait for a plugin.
+fn importing<'a>(ctx: &ImportCtx<'a>) -> Option<Importing<'a>> {
+    ctx.progress.map(|progress| Importing {
+        progress,
+        file: ctx.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+    })
 }
 
 struct RemoteImporter {
@@ -181,19 +196,19 @@ impl Importer for RemoteImporter {
             file: self.ctx.file_info(ctx),
             head: head.as_bytes().to_vec(),
         };
-        self.ctx.call("sniff", req).unwrap_or(0)
+        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
     }
 
     fn import(&self, ctx: &ImportCtx, content: &str) -> Result<Imported> {
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let (done, records): (ImportDone, _) = self
-            .ctx
-            .import_call("import", vec![content.as_bytes()], |refs| PluginRequest::Import {
-                importer,
-                file,
-                content: refs[0],
-            })?;
+        let (done, records): (ImportDone, _) =
+            self.ctx
+                .import_call("import", ctx, vec![content.as_bytes()], |refs| PluginRequest::Import {
+                    importer,
+                    file,
+                    content: refs[0],
+                })?;
         Ok(Imported {
             records,
             skipped: done.skipped as usize,
@@ -207,14 +222,16 @@ impl Importer for RemoteImporter {
         }
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let r: Result<(TailDone, Vec<Record>)> = self.ctx.import_call("import_tail", vec![head.as_bytes(), tail.as_bytes()], |refs| {
-            PluginRequest::ImportTail {
-                importer,
-                file,
-                head: refs[0],
-                tail: refs[1],
-            }
-        });
+        let r: Result<(TailDone, Vec<Record>)> = self
+            .ctx
+            .import_call("import_tail", ctx, vec![head.as_bytes(), tail.as_bytes()], |refs| {
+                PluginRequest::ImportTail {
+                    importer,
+                    file,
+                    head: refs[0],
+                    tail: refs[1],
+                }
+            });
         match r {
             Ok((done, _)) if !done.supported => None,
             Ok((done, records)) => Some(Ok(Imported {
@@ -255,13 +272,13 @@ impl BinaryImporter for RemoteBinaryImporter {
             file: self.ctx.file_info(ctx),
             head: head.to_vec(),
         };
-        self.ctx.call("sniff", req).unwrap_or(0)
+        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
     }
 
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported> {
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let (done, records): (ImportDone, _) = self.ctx.import_call("import", vec![bytes], |refs| PluginRequest::Import {
+        let (done, records): (ImportDone, _) = self.ctx.import_call("import", ctx, vec![bytes], |refs| PluginRequest::Import {
             importer,
             file,
             content: refs[0],
@@ -298,7 +315,7 @@ impl ConfigParser for RemoteConfigParser {
             file_name: file_name.into(),
             head: head.into(),
         };
-        self.ctx.call("sniff", req).unwrap_or(0)
+        self.ctx.call("sniff", req, None).unwrap_or(0)
     }
 
     fn parse(&self, content: &str, limits: &Limits) -> Result<ConfigTree, ConfigError> {
@@ -417,7 +434,11 @@ impl RecordTransform for RemoteTransform {
             source_name: ctx.source_name.into(),
             rows: records.iter().map(WireEvent::of).collect(),
         };
-        let out: TransformOut = match self.ctx.call("transform", req) {
+        let import = ctx.progress().map(|progress| Importing {
+            progress,
+            file: ctx.source_name.into(),
+        });
+        let out: TransformOut = match self.ctx.call("transform", req, import) {
             Ok(o) => o,
             // A failed step keeps every record unchanged (the failure is counted and noted on the plugin).
             Err(_) => return vec![Verdict::Keep; records.len()],
@@ -521,7 +542,8 @@ impl Configurable for RemoteSettings {
     fn apply_settings(&self, values: &ValidValues) -> Result<()> {
         let json = values.to_json();
         self.ctx.process.remember_settings(json.clone());
-        self.ctx.call::<()>("settings", PluginRequest::ApplySettings { values: Json(json) })
+        self.ctx
+            .call::<()>("settings", PluginRequest::ApplySettings { values: Json(json) }, None)
     }
 }
 

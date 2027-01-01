@@ -727,6 +727,7 @@ impl Workspace {
             profile,
             path: &st.path,
             file_date,
+            progress: None,
         };
         let parsed = self
             .registry

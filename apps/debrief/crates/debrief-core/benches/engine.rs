@@ -84,6 +84,7 @@ fn import(c: &mut Criterion) {
             profile: &profile,
             path: Path::new(rel),
             file_date: None,
+            progress: None,
         };
         group.throughput(Throughput::Bytes(content.len() as u64));
         group.bench_with_input(BenchmarkId::new(name, n), &content, |b, content| {

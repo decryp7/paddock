@@ -169,6 +169,7 @@ mod tests {
             profile,
             path: Path::new("x.log"),
             file_date: debrief_plugin_api::time::ymd(2026, 10, 14),
+            progress: None,
         };
         let fmt = crate::importers::lines::best_format(profile, content).unwrap();
         let mut src = ReaderChunks::with_limits(content.as_bytes(), Encoding::Utf8, 0, block, crate::importers::MAX_LINE_LEN);
@@ -190,6 +191,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.log"),
             file_date: debrief_plugin_api::time::ymd(2026, 10, 14),
+            progress: None,
         };
         let old = TextImporter.import(&ctx, LOG).unwrap();
         for block in [7, 64, 1 << 20] {
@@ -219,6 +221,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.log"),
             file_date: None,
+            progress: None,
         };
         let content = "just text
 Oct 14 10:00:00 host app: no format reads this

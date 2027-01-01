@@ -254,6 +254,7 @@ mod tests {
             profile: &profile,
             path: Path::new("checkout.mp4.frames"),
             file_date: None,
+            progress: None,
         };
         assert_eq!(
             VideoFramesImporter.sniff(&ctx, text),

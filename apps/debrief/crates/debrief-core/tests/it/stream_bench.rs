@@ -82,7 +82,7 @@ fn first_event_and_total_time_of_the_streaming_import_against_gather_first() {
             importers: &importers,
             parsers: &parsers,
             schema: Arc::new(EventSchema::plain()),
-            cancel: progress.cancel_flag(),
+            progress: &progress,
             window: None,
         };
         let sink = Clock {
@@ -107,7 +107,7 @@ fn first_event_and_total_time_of_the_streaming_import_against_gather_first() {
         let progress = ImportProgress::default();
         let _run = progress.begin();
         let env = ImportEnv {
-            cancel: progress.cancel_flag(),
+            progress: &progress,
             ..env
         };
         let sink = Clock {

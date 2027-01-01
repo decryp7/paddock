@@ -106,6 +106,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.csv"),
             file_date: None,
+            progress: None,
         };
         let content =
             "Time,Level,Message\n2026-10-14 10:00:00,Info,first\n2026-10-14 10:00:01,Error,second\n2026-10-14 10:00:02,Info,third\n";
@@ -166,6 +167,7 @@ mod tests {
             profile: &p,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         let mut out = Events::default();
         let skipped = import_text_whole(&Fixed(vec![2, 1, 9]), &ctx, "aé\nbb\n", 0, &mut out).unwrap();

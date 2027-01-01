@@ -74,6 +74,30 @@ struct ProgressDetail {
     stage: Option<String>,
     started: Option<Instant>,
     finished_ms: Option<u64>,
+    /// The plugins from which nothing has come for a while, the longest wait first.
+    waits: Vec<(u64, PluginWait)>,
+    next_wait: u64,
+}
+
+/// A plugin from which nothing has come for a while, and the file it has.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginWait {
+    pub plugin: String,
+    /// The file's name, no path.
+    pub file: String,
+}
+
+/// Names a wait for a plugin in the import's progress until it is dropped (see [`ImportProgress::waits_for`]).
+pub struct WaitShown<'a> {
+    progress: &'a ImportProgress,
+    id: u64,
+}
+
+impl Drop for WaitShown<'_> {
+    fn drop(&mut self) {
+        self.progress.detail().waits.retain(|(id, _)| *id != self.id);
+    }
 }
 
 /// What an import is doing, in order: `Finding` (a growing count), `Importing` (files are read while the walk goes
@@ -128,6 +152,9 @@ pub struct ProgressSnapshot {
     /// Files are still being found while others are read: `total` only counts what was found so far and grows.
     #[serde(default)]
     pub finding: bool,
+    /// The plugin the import has waited for longest, when nothing has come from it for a while.
+    #[serde(default)]
+    pub waiting: Option<PluginWait>,
 }
 
 impl ProgressSnapshot {
@@ -146,6 +173,7 @@ impl ProgressSnapshot {
             eta_ms: None,
             stage: None,
             finding: false,
+            waiting: None,
         }
     }
 }
@@ -167,14 +195,14 @@ impl ImportProgress {
     pub fn snapshot(&self) -> ProgressSnapshot {
         use std::sync::atomic::Ordering::SeqCst;
         let running = self.running.load(SeqCst);
-        let (current, stage, elapsed_ms) = {
+        let (current, stage, elapsed_ms, waiting) = {
             let d = self.detail();
             let elapsed = match (d.finished_ms, d.started) {
                 (Some(ms), _) => ms,
                 (None, Some(t)) => t.elapsed().as_millis() as u64,
                 (None, None) => 0,
             };
-            (d.current.clone(), d.stage.clone(), elapsed)
+            (d.current.clone(), d.stage.clone(), elapsed, d.waits.first().map(|(_, w)| w.clone()))
         };
         let (bytes_done, bytes_total) = (self.bytes_done.load(SeqCst), self.bytes_total.load(SeqCst));
         let finding = running && stage.is_none() && self.finding.load(SeqCst);
@@ -207,6 +235,7 @@ impl ImportProgress {
             },
             stage: if running { stage } else { None },
             finding,
+            waiting: if running { waiting } else { None },
         }
     }
 
@@ -225,7 +254,7 @@ impl ImportProgress {
             current: None,
             stage: None,
             started: Some(Instant::now()),
-            finished_ms: None,
+            ..ProgressDetail::default()
         };
         self.phase.store(ImportPhase::Finding as u8, SeqCst);
         self.running.store(true, SeqCst);
@@ -291,7 +320,7 @@ impl ImportProgress {
                 current: None,
                 stage: None,
                 started: Some(Instant::now()),
-                finished_ms: None,
+                ..ProgressDetail::default()
             };
         }
         self.reset_counts();
@@ -305,6 +334,19 @@ impl ImportProgress {
     /// Names the step of the `Finishing` phase once the files are read (`None` clears it).
     pub fn set_stage(&self, stage: Option<&str>) {
         self.detail().stage = stage.map(str::to_string);
+    }
+
+    /// Shows that nothing has come from `plugin` for a while, and that it has `file`, until the answer is dropped.
+    pub fn waits_for(&self, plugin: &str, file: &str) -> WaitShown<'_> {
+        let mut d = self.detail();
+        let id = d.next_wait;
+        d.next_wait += 1;
+        let wait = PluginWait {
+            plugin: plugin.into(),
+            file: file.into(),
+        };
+        d.waits.push((id, wait));
+        WaitShown { progress: self, id }
     }
 
     pub(crate) fn reading(&self, path: &Path) {
@@ -762,7 +804,7 @@ impl Workspace {
                     vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.to_string()))]
                 } else {
                     progress.reading(&path);
-                    import_file(importers, &parsers, &path, &name, removed)
+                    import_file(importers, &parsers, &path, &name, removed, Some(&progress))
                 };
                 progress.file_done(size);
                 out
@@ -1146,6 +1188,7 @@ fn import_file(
     path: &Path,
     name: &str,
     removed: &HashSet<PathBuf>,
+    progress: Option<&ImportProgress>,
 ) -> Vec<(String, String, ImportResult)> {
     let path_s = path.to_string_lossy().into_owned();
     let bytes = match read_with_retry(path) {
@@ -1188,8 +1231,15 @@ fn import_file(
                     path,
                     name: &source_name,
                     file_date,
+                    progress,
                 };
-                Ok(import_bytes(importers, parsers, &file, &entry.bytes, plain))
+                let result = import_bytes(importers, parsers, &file, &entry.bytes, plain);
+                // A plugin that was stopped did not read the file, whatever came of it.
+                Ok(if progress.is_some_and(ImportProgress::is_cancelled) {
+                    Err(NOT_IMPORTED.to_string())
+                } else {
+                    result
+                })
             })
             .unwrap_or_else(|e| Err(format!("{e:#} (please report this file)")))
             .map(|mut loaded| {
@@ -1217,6 +1267,7 @@ struct FileRef<'a> {
     path: &'a Path,
     name: &'a str,
     file_date: Option<jiff::civil::Date>,
+    progress: Option<&'a ImportProgress>,
 }
 
 fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file: &FileRef, bytes: &[u8], plain: bool) -> ImportResult {
@@ -1233,6 +1284,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         file_date,
         bytes: &head[..head.len().min(crate::parser::set::SCORE_CHARS)],
         text: score_text.as_deref(),
+        progress: file.progress,
     };
     let choice = match parsers.choose(&candidate, importers) {
         Ok(c) => c,
@@ -1240,7 +1292,12 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         Err(reason) => return Err(reason),
     };
     let profile: &CompiledProfile = choice.profile;
-    let ctx = ImportCtx { profile, path, file_date };
+    let ctx = ImportCtx {
+        profile,
+        path,
+        file_date,
+        progress: file.progress,
+    };
     let mut append = None;
     let mut file_kind = FileKind::Text;
     let mut text = None;
@@ -1282,7 +1339,7 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         };
         tail::TailSeed::append(path, bytes, &info, &stats_from)
     });
-    let (records, stats) = profile.ingest(std::mem::take(&mut imported.records), source_name);
+    let (records, stats) = profile.ingest_during(std::mem::take(&mut imported.records), source_name, file.progress);
     let timestamp_issue = text.and_then(|t| crate::timestamp_issue::assess(&id, &records, &t, &profile.timestamps));
     let split = crate::route::split(&profile.routes, records, source_name);
     imported.records = split.unrouted;
@@ -1421,7 +1478,7 @@ mod progress_tests {
     fn a_file_that_cannot_be_read_is_one_failed_result_with_its_name() {
         let ws = Workspace::new(Profile::default_profile()).unwrap();
         let path = Path::new("/definitely/not/here.log");
-        let results = import_file(&ws.registry.importers, &ws.parsers, path, "here.log", &HashSet::new());
+        let results = import_file(&ws.registry.importers, &ws.parsers, path, "here.log", &HashSet::new(), None);
         assert_eq!(results.len(), 1);
         let (p, name, result) = &results[0];
         assert_eq!((p.as_str(), name.as_str()), ("/definitely/not/here.log", "here.log"));

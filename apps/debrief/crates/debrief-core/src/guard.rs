@@ -575,6 +575,8 @@ fn import_owned<T>(
         profile: &profile,
         path,
         file_date,
+        // This copy runs on a helper thread that can outlive the import; only plugins in this process run here.
+        progress: None,
     })
 }
 

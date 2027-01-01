@@ -499,6 +499,7 @@ reason (`debrief-tool-unavailable`).
 A call to a plugin's process ends when the plugin answers, or when the process no longer works on it: nothing moves for 5 minutes (no
 answer, no processor time, no bytes read or written), or it uses 15 minutes of processor time and nothing else moves. These are the hang
 detector and the limits of every outside program (`paddock_proc::hang`, `debrief-plugin-host/src/working.rs`). A slow call is no failure.
+When nothing comes from a plugin for 10 seconds, the import's job names the plugin and its file.
 Only an operation of a tool has a time of its own: 30 s, unless the op sets its own `budget`; the host's deadline is 90% of it. The time
 budgets per kind (`guard::Budgets`) hold for plugins that run in Debrief's own process. Because every other plugin is a process, a hang
 or a crash is contained:
@@ -506,6 +507,7 @@ or a crash is contained:
 | Failure | What happens |
 |---|---|
 | The plugin panics or the process dies (abort, stack overflow, out of memory, killed by the sandbox's limits) | the call fails with an error attributed to the plugin; the supervisor restarts the process on next use with exponential backoff (500 ms, doubling, at most 8 s) and re-applies the plugin's settings |
+| The import that waits for a call is cancelled | the plugin is asked to stop. When it has not after 2 seconds, the next call gets a fresh process, and the old one ends with the last call on it: an import of another window goes on. It is no failure of the plugin |
 | The process no longer works on a call (a hang or an endless loop), or an operation of a tool overruns its deadline | the call fails and counts as a failure, the process is killed and replaced |
 | A frame is larger than the connection's limit (16 MiB) or malformed | the frame is refused and the connection is closed; counted as a failure |
 | Repeated failures (three within ten minutes) | the plugin is **quarantined**: no more restarts and its contributions are hidden until the user resets it in the Plugins view |

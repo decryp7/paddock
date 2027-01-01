@@ -29,13 +29,19 @@ pub fn progress_line(p: &ProgressSnapshot) -> String {
     match p.phase {
         ImportPhase::Idle => String::new(),
         ImportPhase::Finding => format!("Finding files: {} found ({})", p.done, size(p.bytes_total)),
-        ImportPhase::Importing => format!(
-            "Importing {} of {} files, {} of {}",
-            p.done,
-            p.total,
-            size(p.bytes_done),
-            size(p.bytes_total)
-        ),
+        ImportPhase::Importing => {
+            let waits = p
+                .waiting
+                .as_ref()
+                .map_or(String::new(), |w| format!(", waiting for the plugin \"{}\" ({})", w.plugin, w.file));
+            format!(
+                "Importing {} of {} files, {} of {}{waits}",
+                p.done,
+                p.total,
+                size(p.bytes_done),
+                size(p.bytes_total)
+            )
+        }
         ImportPhase::Finishing => p.stage.clone().unwrap_or_else(|| "Finishing".into()),
     }
 }

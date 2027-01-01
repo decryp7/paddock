@@ -248,6 +248,7 @@ pub fn preview_parse(
                 file_date: None,
                 bytes: req.sample.as_bytes(),
                 text: text.as_deref(),
+                progress: None,
             };
             let choice = set.choose(&candidate, &registry.importers).map_err(|e| anyhow::anyhow!(e))?;
             let parser = choice.parser.clone();
@@ -260,6 +261,7 @@ pub fn preview_parse(
             profile: &compiled,
             path,
             file_date: None,
+            progress: None,
         };
         let head: String = req.sample.chars().take(64 * 1024).collect();
         let importer = registry
