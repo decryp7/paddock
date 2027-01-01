@@ -186,12 +186,6 @@ pub trait ScreenPages: Send + Sync {
     fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
 }
 
-impl ScreenPages for dyn crate::ports::Store {
-    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
-        Err(StoreError::Cancelled)
-    }
-}
-
 /// The question of a reader in the program.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

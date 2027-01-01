@@ -61,7 +61,6 @@ fn judge(looked_in: TextIn, answer: StoreResult<ReadReply>) -> InLogs {
         return InLogs::Found;
     }
     match reply.matches {
-        Total::Exact { n: 0 } if reply.reading_in => InLogs::NotKnown("logs are still being read in".into()),
         Total::Exact { n: 0 } => match looked_in {
             TextIn::TextAndFields => InLogs::NotInLogs(AllLooked(())),
             TextIn::Text => InLogs::NotKnown("the values of fields can't be searched yet".into()),
