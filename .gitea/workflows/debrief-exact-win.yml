@@ -5,7 +5,8 @@
 #
 # When it stops (the script is COUNT below; the limit and the faults are in tests/it/guard.rs):
 # - One width can't be built: nothing is started at all.
-# - First one small group on each runtime, then the others, then what a call costs, one test at a time. A red one ends that runtime.
+# - First one small group on each runtime, then the others, then what a call costs, one test at a time. A red first
+#   group ends that runtime; a wrong number later leaves the job red and the others run.
 # - Last come the two groups where something fails on purpose. .NET should write informations about them too. If it writes an error, the run ends.
 # - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So the event log
 #   gets at most one fault of ours. .NET and Windows may each write an entry about it.
@@ -68,25 +69,29 @@ env:
     }
     group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::a test of what guards the run is red or could not look, so no .NET was started"; exit 1; }
     red=0
-    green="modern_dotnet framework_with_64_bits framework_with_32_bits"
+    runtimes="modern_dotnet framework_with_64_bits framework_with_32_bits"
+    red_on=""
     part() {
-      local on still=""
-      for on in $green; do
+      local on
+      for on in $runtimes; do
         [ -e "$run/stopped.txt" ] && return
-        if group "$on, $1" "test(/::build_and_check_on_$on\$/) and $2"; then
-          still="$still $on"
-        else
-          red=1
-          echo "::error::$on ends here: \"$1\" is red or could not look, so its later groups are not started"
-        fi
+        group "$on, $1" "test(/::build_and_check_on_$on\$/) and $2" && continue
+        red=1
+        red_on="$red_on $on"
+        echo "::error::$on: \"$1\" is red or could not look"
       done
-      green="$still"
     }
     part "the first group" 'test(/::basic::/)'
+    # Only a red first group ends a runtime. Later a wrong number must not take the other answers away, above all "values" with 32 bits.
+    for on in $red_on; do
+      echo "::error::$on ends here: nothing more is started on it"
+      runtimes=" $runtimes "
+      runtimes="${runtimes/ $on / }"
+    done
     part "the other groups" 'not test(/::(basic|cost|values|refusals)::/)'
     part "what a call costs" 'test(/::cost::/)'
-    # These two come last of all. If one of them leaves an error in the event log against our expectation, the stop takes no other answer away: in
-    # the first a hook damages values on purpose, and in the second the library refuses on purpose.
+    # These two come last of all. If one of them leaves an error in the event log against our expectation, the answers of all
+    # groups before it are there: in the first a hook damages values on purpose, and in the second the library refuses on purpose.
     part "values" 'test(/::values::/)'
     part "refusals" 'test(/::refusals::/)'
     if [ -e "$run/stopped.txt" ]; then
