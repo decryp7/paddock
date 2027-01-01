@@ -56,7 +56,7 @@ impl Log {
         String::from_utf8_lossy(&text)
             .lines()
             .filter_map(|line| failed_for_good(&crate::log_text::plain(line)))
-            .filter(|test| self.named.insert(test.clone()))
+            .filter(|test| self.named.insert(test.clone()) || true)
             .collect()
     }
 }
