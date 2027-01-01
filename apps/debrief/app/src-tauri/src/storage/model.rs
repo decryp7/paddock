@@ -126,6 +126,9 @@ pub struct CategoryClearResult {
     pub skipped_count: u64,
     /// The category could not be cleared at all.
     pub error: Option<String>,
+    /// Cancel came before all of it was done.
+    #[serde(skip)]
+    pub cut_short: bool,
 }
 
 /// How many skipped items one result lists.
@@ -140,6 +143,7 @@ impl CategoryClearResult {
             skipped: Vec::new(),
             skipped_count: 0,
             error: None,
+            cut_short: false,
         }
     }
 

@@ -2,7 +2,7 @@
 //! folders resolved by the caller ([`Folders`]), so it is tested with temporary folders.
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
-use super::walk::{confined, reason, remove, size_of, Budget};
+use super::walk::{confined, reason, remove, size_of, whole, Budget, Stays};
 use crate::lifecycle::{NeededSources, SessionUnread};
 use crate::paths::resolved;
 use paddock_env::{there, There};
@@ -429,9 +429,17 @@ pub fn usage(c: &Category, budget: &mut Budget) -> StorageCategory {
     }
 }
 
-/// Clears one category: every unprotected item, confined to the canonical root. `step` is called after
-/// each item (progress). Things that stay are reported in the result.
-pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> CategoryClearResult {
+/// How far a clean-up is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// So many files and folders of the next item were looked at.
+    Looked(u64),
+    /// An item is done: removed, or it stays.
+    Item,
+}
+
+/// Clears one category: every unprotected item, confined to the canonical root. Things that stay are reported in the result.
+pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> CategoryClearResult {
     if let Err(e) = &c.clearable {
         return CategoryClearResult::failed(c.id, e.clone());
     }
@@ -447,6 +455,7 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
     };
     for item in &c.items {
         if cancel.load(Ordering::Relaxed) {
+            out.cut_short = true;
             break;
         }
         if let Some(reason) = &item.protect {
@@ -454,15 +463,19 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
         } else {
             match confined(&root, &item.path) {
                 Err(e) => out.skip(&item.path, e),
-                Ok(path) if size_of(&path, &mut Budget::standard()).unread > 0 => {
-                    out.skip(&item.path, "a part of it could not be read, so all of it stays");
-                }
-                Ok(path) => {
-                    remove(&path, cancel, &mut out);
-                }
+                Ok(path) => match whole(&path, cancel, &mut |n| step(Step::Looked(n))) {
+                    Ok(path) => {
+                        remove(&path, cancel, &mut out);
+                    }
+                    Err(Stays::Cancelled) => {
+                        out.cut_short = true;
+                        break;
+                    }
+                    Err(stays) => out.skip(&item.path, stays.reason()),
+                },
             }
         }
-        step();
+        step(Step::Item);
     }
     out
 }

@@ -3,12 +3,11 @@
 //! attack techniques). The corpus is downloaded at test time, at a pinned commit and checked against a pinned
 //! SHA-256, into a temporary folder; it is never committed or redistributed.
 //!
-//! Off by default (it needs the network): the test does nothing unless `DEBRIEF_EVTX_CORPUS=1` is set, which the
-//! nightly `corpus` workflow does. `DEBRIEF_CORPUS_CACHE` names a folder that keeps the verified archive between runs
+//! Ignored by default (it needs the network): the nightly `corpus` workflow asks for it. `DEBRIEF_CORPUS_CACHE` names a folder that keeps the verified archive between runs
 //! (the workflow caches it), so a night without a change downloads nothing:
 //!
 //! ```sh
-//! DEBRIEF_EVTX_CORPUS=1 cargo test -p debrief-plugins --test it evtx_corpus::
+//! cargo nextest run -p debrief-plugins --test it --run-ignored all evtx_corpus::
 //! ```
 //!
 //! The corpus is licensed GPL-3.0 (`LICENSE.GPL` in the repository): it is fetched for the test run and never
@@ -162,11 +161,8 @@ fn check(path: &Path) -> Option<String> {
 }
 
 #[test]
+#[ignore = "downloads the EVTX-ATTACK-SAMPLES corpus: run by debrief-corpus.yml"]
 fn every_real_world_evtx_file_imports() {
-    if std::env::var_os("DEBRIEF_EVTX_CORPUS").is_none() {
-        eprintln!("skipped: set DEBRIEF_EVTX_CORPUS=1 to download the EVTX-ATTACK-SAMPLES corpus and import it");
-        return;
-    }
     let dir = TempDir(tempfile::Builder::new().prefix("debrief-evtx-corpus-").tempdir().unwrap().keep());
     let files = extract(&archive(), &dir.0);
     assert!(files.len() >= MIN_FILES, "only {} .evtx files in the archive", files.len());

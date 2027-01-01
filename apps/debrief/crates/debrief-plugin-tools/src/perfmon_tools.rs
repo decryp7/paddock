@@ -315,6 +315,11 @@ mod tests {
         let fake = Arc::new(FakeRunner::new(|_, args| match args[0].as_str() {
             "query" if args[1] == "Missing" => fail(1, "", "Data Collector Set was not found."),
             "query" => ok("Name: Debrief\nStatus: Running\nRoot Path: C:\\none\n"),
+            "export" => {
+                let made = crate::perfmon_template::CollectorTemplate::default().to_xml().unwrap();
+                std::fs::write(&args[4], made).unwrap();
+                ok("")
+            }
             _ => ok(""),
         }));
         let tool = sets(&fake, true);

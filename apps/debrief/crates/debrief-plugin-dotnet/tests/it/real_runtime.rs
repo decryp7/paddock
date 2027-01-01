@@ -1,7 +1,7 @@
 //! Real-runtime tests: the C# fixture (`tests/fixtures/Busy`) built with the installed .NET SDK,
 //! recorded for real and opened with the nettrace importer.
 //!
-//! - EventPipe (no elevation): run with every `cargo test`; skipped (not failed) when no `dotnet`
+//! - EventPipe (no elevation): run with every `cargo test`; not measured when no `dotnet`
 //!   is found (`$DEBRIEF_DOTNET`, then `dotnet` on PATH, then `~/.dotnet/dotnet`).
 //! - ETW (Windows, elevated): `#[ignore]`d; run once from an elevated prompt with
 //!   `DEBRIEF_ETW_TESTS=1 cargo test -p debrief-plugin-dotnet --test it real_runtime:: -- --ignored --nocapture`.
@@ -55,7 +55,11 @@ fn fixture(tfm: &str, x86: bool) -> Option<PathBuf> {
     }
     let built = (|| {
         let dotnet = dotnet().or_else(|| {
-            eprintln!("skipped: no dotnet found (set DEBRIEF_DOTNET)");
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                "no dotnet was found",
+                "install the .NET SDK or set DEBRIEF_DOTNET",
+            );
             None
         })?;
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Busy");

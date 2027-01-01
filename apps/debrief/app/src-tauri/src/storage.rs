@@ -25,7 +25,7 @@ use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
 use crate::lifecycle::{Lifecycle, NeededStores, SessionUnread};
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
-use plan::{Category, Folders};
+use plan::{Category, Folders, Step};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,21 +65,55 @@ fn usage_of(categories: &[Category], budget: &mut Budget) -> StorageUsage {
     }
 }
 
-/// Clears `ids` among `categories` in order; `progress` gets the fraction done after each item.
-fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> StorageClearResult {
-    let chosen: Vec<&Category> = ids.iter().filter_map(|id| categories.iter().find(|c| c.id == *id)).collect();
-    let total = chosen.iter().map(|c| c.items.len()).sum::<usize>().max(1);
+/// Shows how far a clean-up of `total` items is: the part that is done, and in words what it is looking at meanwhile.
+fn steps(ctx: &crate::jobs::JobCtx, total: usize) -> impl FnMut(Step) + '_ {
     let mut done = 0usize;
-    let mut results = Vec::new();
+    let mut looked = Looked::default();
+    move |step| match step {
+        Step::Looked(n) => ctx.message(&format!(
+            "Looking at what goes: {} files and folders so far",
+            debrief_plugin_api::units::count(looked.in_all(n))
+        )),
+        Step::Item => {
+            done += 1;
+            ctx.progress(JobProgress::fraction(done as f32 / total.max(1) as f32));
+        }
+    }
+}
+
+/// Counts on over the items of a clean-up, each of which counts from its own beginning.
+#[derive(Default)]
+struct Looked {
+    before: u64,
+    now: u64,
+}
+
+impl Looked {
+    fn in_all(&mut self, n: u64) -> u64 {
+        if n <= self.now {
+            self.before += self.now;
+        }
+        self.now = n;
+        self.before + n
+    }
+}
+
+/// How many items clearing `ids` goes through.
+fn items_of(categories: &[Category], ids: &[CategoryId]) -> usize {
+    categories.iter().filter(|c| ids.contains(&c.id)).map(|c| c.items.len()).sum()
+}
+
+/// Clears `ids` among `categories` in order; `step` says how far it is.
+fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> StorageClearResult {
+    let mut results: Vec<CategoryClearResult> = Vec::new();
+    let mut cancelled = false;
     for id in ids {
         if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
             break;
         }
-        let result = match chosen.iter().find(|c| c.id == *id) {
-            Some(c) => plan::clear(c, cancel, &mut || {
-                done += 1;
-                progress(done as f32 / total as f32);
-            }),
+        let result = match categories.iter().find(|c| c.id == *id) {
+            Some(c) => plan::clear(c, cancel, step),
             // Not on this computer (e.g. no stores yet): nothing to clear.
             None => CategoryClearResult::new(*id),
         };
@@ -87,8 +121,8 @@ fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, p
     }
     StorageClearResult {
         freed_bytes: results.iter().map(|r| r.freed_bytes).sum(),
+        cancelled: cancelled || results.iter().any(|r| r.cut_short),
         categories: results,
-        cancelled: cancel.load(Ordering::Relaxed),
     }
 }
 
@@ -155,9 +189,8 @@ pub async fn storage_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<u6
             Controls::cancel(move || flag.store(true, Ordering::Relaxed)),
             move |ctx| {
                 let folders = folders(&job.app);
-                let r = clear_all(&plan::categories(&folders), &ids, &job.cancel, &mut |f| {
-                    ctx.progress(JobProgress::fraction(f))
-                });
+                let categories = plan::categories(&folders);
+                let r = clear_all(&categories, &ids, &job.cancel, &mut steps(ctx, items_of(&categories, &ids)));
                 let freed = r.freed_bytes.to_string();
                 let skipped = r.categories.iter().map(|c| c.skipped_count).sum::<u64>();
                 let ms = started.elapsed().as_millis().to_string();
@@ -274,34 +307,43 @@ pub async fn storage_stores(app: App) -> CmdResult<stores::StoreFolders> {
     .await
 }
 
-/// Removes the orphaned store folders `ids` (folder names from `storage_stores`); anything still needed stays, with why.
-pub async fn storage_stores_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<stores::StoreClearResult> {
+/// Starts removing the orphaned store folders `ids` (folder names from `storage_stores`) as a background maintenance job, which can be
+/// cancelled, and returns it at once. Anything still needed stays, with why: the job's value is the [`stores::StoreClearResult`].
+pub async fn storage_stores_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<u64> {
     let job = Job::begin(&app)?;
-    let Some(root) = store_root_of(&app) else {
-        return Ok(stores::StoreClearResult::default());
-    };
-    let (open, kept) = (open_stores(&app), kept_stores(&app));
-    let result = crate::sync::blocking("removing the stores", move || {
-        let needs = stores::Needs {
-            root: &root,
-            open: open.as_deref(),
-            kept: kept.as_ref(),
-            alive: &process_alive,
-        };
-        let r = stores::clear(&needs, &ids, &job.cancel);
-        drop(job);
-        Ok::<_, crate::CmdError>(r)
-    })
-    .await?;
-    domain_event(
-        "storage.stores-cleared",
-        op.as_deref(),
-        &[
-            ("Removed", &result.removed.len().to_string()),
-            ("FreedBytes", &result.freed_bytes.to_string()),
-        ],
-    );
-    Ok(result)
+    let flag = job.cancel.clone();
+    let spec = JobSpec::new(JobKind::Maintenance, "Remove unused stores");
+    crate::jobs::start_value(
+        &app,
+        spec,
+        Controls::cancel(move || flag.store(true, Ordering::Relaxed)),
+        move |ctx| {
+            let result = match store_root_of(&job.app) {
+                None => stores::StoreClearResult::default(),
+                Some(root) => {
+                    let (open, kept) = (open_stores(&job.app), kept_stores(&job.app));
+                    let needs = stores::Needs {
+                        root: &root,
+                        open: open.as_deref(),
+                        kept: kept.as_ref(),
+                        alive: &process_alive,
+                    };
+                    stores::clear(&needs, &ids, &job.cancel, &mut steps(ctx, ids.len()))
+                }
+            };
+            domain_event(
+                "storage.stores-cleared",
+                op.as_deref(),
+                &[
+                    ("Removed", &result.removed.len().to_string()),
+                    ("FreedBytes", &result.freed_bytes.to_string()),
+                ],
+            );
+            ctx.message(&cleared_line(result.freed_bytes, result.skipped.len() as u64));
+            let cancelled = result.cancelled;
+            Ok(Done::new(result).cancelled_if(cancelled))
+        },
+    )
 }
 
 fn policy_store(app: &App) -> crate::config_store::ConfigStore {

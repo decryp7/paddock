@@ -565,8 +565,8 @@ mod tests {
     #[test]
     fn a_recovered_crash_and_safe_mode_are_app_messages() {
         let app = crate::test_support::test_app(None);
-        crate::start::session_notices(app.handle(), true, true);
-        crate::start::session_notices(app.handle(), true, false);
+        crate::start::session_notices(app.handle(), true, 1, true);
+        crate::start::session_notices(app.handle(), true, 1, false);
         let list = app.state::<NotificationCentre>().snapshot("main");
         let titles: Vec<&str> = list.notices.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles.len(), 2, "one per session: {titles:?}");

@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn other_spellings_and_links_cannot_escape_a_grant() {
+    fn other_spellings_cannot_escape_a_grant() {
         let t = TempDir::new("grants-escape");
         std::fs::create_dir_all(t.0.join("chosen/sub")).unwrap();
         std::fs::create_dir_all(t.0.join("secret")).unwrap();
@@ -592,18 +592,28 @@ mod tests {
             g.check("main", &s(&t.0.join("chosen/sub/a.log")), Access::Write, &[]).is_err(),
             "a read tree does not write"
         );
-        // A link inside the chosen folder that points outside resolves before the check.
+    }
+
+    /// A link inside the chosen folder that points outside resolves before the check.
+    #[test]
+    fn a_link_cannot_escape_a_grant() {
+        let t = TempDir::new("grants-link");
+        for dir in ["chosen", "secret"] {
+            std::fs::create_dir_all(t.0.join(dir)).unwrap();
+        }
+        std::fs::write(t.0.join("secret/key.txt"), "k").unwrap();
+        let g = PathGrants::default();
+        g.grant("main", &t.0.join("chosen"), Access::Read, GrantSource::Dialog).unwrap();
         let link = t.0.join("chosen/link");
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(t.0.join("secret"), &link).is_ok();
         #[cfg(windows)]
         let linked = std::os::windows::fs::symlink_dir(t.0.join("secret"), &link).is_ok();
-        if linked {
-            assert!(g.check("main", &s(&link.join("key.txt")), Access::Read, &[]).is_err());
-            assert!(g.check("main", &s(&link.join("new.txt")), Access::Write, &[]).is_err());
-        } else {
-            eprintln!("cannot create links here; the link case is skipped");
+        if !linked {
+            paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
         }
+        assert!(g.check("main", &s(&link.join("key.txt")), Access::Read, &[]).is_err());
+        assert!(g.check("main", &s(&link.join("new.txt")), Access::Write, &[]).is_err());
     }
 
     #[test]
