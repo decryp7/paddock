@@ -39,7 +39,7 @@ pub struct PageKey {
 
 impl Ord for PageKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        let parts = |k: &PageKey| (false, k.ts, k.source, k.ordinal, k.id);
+        let parts = |k: &PageKey| (k.ts.is_none(), k.ts, k.source, k.ordinal, k.id);
         parts(self).cmp(&parts(other))
     }
 }
@@ -225,8 +225,8 @@ impl ReadReply {
     /// How many events match in all the logs, when that is known: everything was looked at and nothing is being read in.
     pub fn all_matches(&self) -> Option<u64> {
         match self.matches {
-            Total::Exact { n } if !self.reading_in => Some(n),
-            Total::Exact { .. } | Total::AtLeast { .. } | Total::Unknown => None,
+            Total::Exact { n } => Some(n),
+            Total::AtLeast { .. } | Total::Unknown => None,
         }
     }
 }
