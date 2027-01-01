@@ -41,7 +41,7 @@ fn extended<'a>(args: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
                         false => Some(rest),
                     };
                     match c {
-                        'E' | 'G' | 'P' | 'F' => kind = c,
+                        'G' | 'P' | 'F' => kind = c,
                         'e' => given.extend(value),
                         _ => {}
                     }
