@@ -158,8 +158,10 @@ impl Follow {
 
     /// The view doesn't go along any more.
     pub fn hold(&mut self, why: Hold) {
-        // Somebody who switched it off and then zooms has still switched it off.
-        self.hold = self.hold.or(Some(why));
+        // Somebody who switched it off has still switched it off, whether the zoom came before or after.
+        if self.hold != Some(Hold::Off) {
+            self.hold = Some(why);
+        }
     }
 
     /// "12 new events" was clicked: they are shown once, and then the view holds as before.
@@ -174,13 +176,16 @@ impl Follow {
         self.reveal()
     }
 
-    /// Another window was chosen. That means going along too.
-    pub fn choose(&mut self, window: Window, minutes: f64) -> Round {
+    /// Another window was chosen. That ends a pause, but what somebody switched off stays off. The view stays where it is; when the question changes
+    /// with it, [`Follow::restart`] follows.
+    pub fn choose(&mut self, window: Window, minutes: f64) {
         self.window = window;
         if minutes.is_finite() {
             self.minutes = minutes.clamp(MINUTES.0, MINUTES.1);
         }
-        self.resume()
+        if self.hold == Some(Hold::Paused) {
+            (self.hold, self.new) = (None, 0);
+        }
     }
 
     /// Another question, or another order: the view goes to the first row. This always holds, because the rows are others.
@@ -355,6 +360,49 @@ mod tests {
     }
 
     #[test]
+    fn two_steps_in_each_order_have_their_answer() {
+        type Step = (&'static str, fn(&mut Follow));
+        let steps: [Step; 7] = [
+            ("zoom", |f| f.hold(Hold::Paused)),
+            ("off", |f| f.hold(Hold::Off)),
+            ("on", |f| _ = f.resume()),
+            ("window", |f| f.choose(Window::Five, 30.0)),
+            ("rows", |f| _ = f.came(3)),
+            ("leave", |f| _ = f.moved(false)),
+            ("return", |f| _ = f.moved(true)),
+        ];
+        // The first step stands at the left, the second above. In each answer: ^ at the newest row or v elsewhere, then o off, p paused or - going
+        // along, then the new rows that aren't shown.
+        let want = [
+            //          zoom   off    on     window rows   leave  return
+            ("zoom", ["^p0", "^o0", "^-0", "^-0", "^p3", "vp0", "^p0"]),
+            ("off", ["^o0", "^o0", "^-0", "^o0", "^o3", "vo0", "^o0"]),
+            ("on", ["^p0", "^o0", "^-0", "^-0", "^-0", "v-0", "^-0"]),
+            ("window", ["^p0", "^o0", "^-0", "^-0", "^-0", "v-0", "^-0"]),
+            ("rows", ["^p0", "^o0", "^-0", "^-0", "^-0", "v-0", "^-0"]),
+            ("leave", ["vp0", "vo0", "^-0", "v-0", "v-0", "v-0", "^-0"]),
+            ("return", ["^p0", "^o0", "^-0", "^-0", "^-0", "v-0", "^-0"]),
+        ];
+        for ((first, row), (name, one)) in want.into_iter().zip(steps) {
+            assert_eq!(first, name);
+            for (want, (second, two)) in row.into_iter().zip(steps) {
+                let mut follow = live(true);
+                one(&mut follow);
+                two(&mut follow);
+                let place = if follow.at_newest() { '^' } else { 'v' };
+                let why = match follow.held() {
+                    Some(Hold::Off) => 'o',
+                    Some(Hold::Paused) => 'p',
+                    None => '-',
+                };
+                assert_eq!(format!("{place}{why}{}", follow.new_rows()), want, "{first}, then {second}");
+                // Only what somebody switched off is off at the next start too.
+                assert_eq!(follow.saved()["follow"], json!(why != 'o'), "{first}, then {second}");
+            }
+        }
+    }
+
+    #[test]
     fn only_leaving_the_newest_row_forgets_the_question_for_it() {
         for (before, after, left) in [
             (true, false, true),
@@ -392,18 +440,27 @@ mod tests {
         };
         let (fixed, end, off) = (Some((1, 2)), view::Follow::End, view::Follow::Off);
         assert_eq!(asked(|_| ()), (None, None, end));
-        assert_eq!(asked(|f| _ = f.choose(Window::Five, f64::NAN)), (None, Some(300_000), end));
-        assert_eq!(asked(|f| _ = f.choose(Window::Chosen, 2.5)), (None, Some(150_000), end));
-        assert_eq!(asked(|f| _ = f.choose(Window::Chosen, 0.0)), (None, Some(60_000), end));
-        assert_eq!(asked(|f| _ = f.choose(Window::Chosen, f64::NAN)), (None, Some(1_800_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Five, f64::NAN)), (None, Some(300_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, 2.5)), (None, Some(150_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, 0.0)), (None, Some(60_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, f64::NAN)), (None, Some(1_800_000), end));
         assert_eq!(asked(|f| f.hold(Hold::Paused)), (fixed, None, off));
         assert_eq!(asked(|f| f.set_live(false)), (fixed, None, off));
-        // Choosing a window goes along again.
-        let resumed = asked(|f| {
-            f.hold(Hold::Off);
-            f.choose(Window::One, 9.0);
-        });
-        assert_eq!(resumed, (None, Some(60_000), end));
+        // Choosing a window ends a pause, and nothing else.
+        let chosen = |why| {
+            let mut follow = live(true);
+            follow.hold(why);
+            follow.choose(Window::One, 9.0);
+            (follow.held(), follow.window())
+        };
+        assert_eq!(chosen(Hold::Paused), (None, (Window::One, 9.0)));
+        assert_eq!(chosen(Hold::Off), (Some(Hold::Off), (Window::One, 9.0)));
+        // The rows that came meanwhile are shown with it.
+        let mut follow = live(true);
+        follow.hold(Hold::Paused);
+        follow.came(3);
+        follow.choose(Window::One, 9.0);
+        assert_eq!(follow.new_rows(), 0);
     }
 
     #[test]
