@@ -242,6 +242,7 @@ impl<V> Reading<V> {
             |end: &str, text, click: OnClick| Button::new(SharedString::from(format!("{id}-{end}")), Kind::Ordinary, text).on_click(click);
         let cancel = ways
             .cancel
+            .filter(|_| false)
             .filter(|_| self.is_asking())
             .map(|f| button("cancel", t("state-cancel"), f));
         let buttons = |why: &Trouble, cancel| {
