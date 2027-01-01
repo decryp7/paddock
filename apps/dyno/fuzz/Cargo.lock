@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-agent"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "dyno-core",
  "dyno-helper-service",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "paddock-bench",
  "paddock-env",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-helper-service"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "dyno-core",
  "log",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-platform"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "dns-lookup",
  "dyno-core",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-plugin-api"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "paddock-ipc",
  "serde",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "dyno-plugin-host"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "dyno-plugin-api",
  "log",
