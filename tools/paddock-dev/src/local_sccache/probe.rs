@@ -15,6 +15,7 @@ use super::{Look, Server};
 use crate::log_text::or_warn;
 use crate::look;
 use crate::sccache_answer::Answer;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use paddock_proc::ProcessId;
 use std::collections::HashMap;
@@ -55,11 +56,11 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    /// The measured limits.
+    /// The measured limits; in a build for tests each waits for a late answer ([`at_most`]).
     pub(super) const fn real() -> Limits {
         Limits {
-            probe: PROBE_LIMIT,
-            stats: STATS_LIMIT,
+            probe: at_most(PROBE_LIMIT),
+            stats: at_most(STATS_LIMIT),
             window: COUNTER_WINDOW,
             reuse: PROBE_REUSE,
         }

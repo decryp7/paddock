@@ -2,8 +2,8 @@
 //! a connection, so the agent, the app and the tests cannot disagree. The command line (which must not link the agent) uses
 //! the same constants from `dyno_core::protocol`.
 
-use dyno_core::limits::at_most;
 use dyno_core::protocol::{MAX_FRAME, WIRE_MAJOR};
+use paddock_env::hang_guard::at_most;
 use paddock_ipc::handshake::HANDSHAKE_TIMEOUT;
 use paddock_ipc::{Client, Connection, FrameLimit, Host, IpcError, ProtocolVersion, Token};
 use paddock_jobs::time::{Clock, SystemClock};

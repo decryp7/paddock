@@ -351,6 +351,10 @@ test('P1-2: both jobs run only from main, the checker comes from main in its own
   assert.match(check, /\.\/dev check ipc-endpoints --root "\$target"/);
   // A `v*` tag: the versions are checked before the bot's job, which needs this one, makes the tag that can never be moved.
   assert.match(check, /\.\/dev packages publish --root "\$target" --versions/);
+  // What the tag releases is asked for known holes, at GitHub as the tag's run does, and red when it finds one or couldn't ask.
+  assert.match(check, /\.\/dev audit nightly --root "\$target" --only crates --enforce\n/);
+  assert.match(check, /\.\/dev audit nightly --root "\$target" --only "apps\/\$\{TAG%%-v\[0-9\]\*\}" --enforce\n/);
+  assert.doesNotMatch(code, /PADDOCK_ADVISORY_DB_URL/);
   assert.doesNotMatch(runBlocks(check), /\bcd "?\$target|working-directory: \$|npm |cargo /);
 });
 

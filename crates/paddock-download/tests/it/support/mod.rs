@@ -45,8 +45,8 @@ pub struct Resp {
     pub cut_after: Option<usize>,
     /// Send this many body bytes, then hold the connection open without sending anything (until the server is dropped).
     pub stall_after: Option<usize>,
-    /// Wait this long before the status line.
-    pub delay: Duration,
+    /// Never answer: hold the connection open until the server is dropped.
+    pub hold: bool,
     /// Send the body at about this many bytes per second.
     pub rate_bps: Option<u64>,
 }
@@ -60,7 +60,7 @@ impl Resp {
             no_length: false,
             cut_after: None,
             stall_after: None,
-            delay: Duration::ZERO,
+            hold: false,
             rate_bps: None,
         }
     }
@@ -76,8 +76,8 @@ impl Resp {
         self.stall_after = Some(n);
         self
     }
-    pub fn delay(mut self, d: Duration) -> Resp {
-        self.delay = d;
+    pub fn hold(mut self) -> Resp {
+        self.hold = true;
         self
     }
     pub fn rate(mut self, bps: u64) -> Resp {
@@ -219,7 +219,8 @@ fn serve(
         l.len() - 1
     };
     let resp = h(&req, n);
-    if !nap(resp.delay, stop) {
+    if resp.hold {
+        until_dropped(stop);
         return;
     }
     let mut out = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", resp.status);
@@ -249,6 +250,7 @@ fn serve(
                 if s.write_all(part).is_err() || stop.load(Ordering::Relaxed) {
                     return;
                 }
+                // clock: data — how fast this server sends
                 std::thread::sleep(Duration::from_secs_f64(part.len() as f64 / rate as f64));
             }
         }
@@ -260,22 +262,17 @@ fn serve(
     let _ = s.write_all(last);
     let _ = s.flush();
     if resp.stall_after.is_some() {
-        while !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until_dropped(stop);
     }
     let _ = s.shutdown(Shutdown::Both);
 }
 
-fn nap(d: Duration, stop: &AtomicBool) -> bool {
-    let until = Instant::now() + d;
-    while Instant::now() < until {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+/// Waits until the server is dropped.
+fn until_dropped(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        // clock: data — how often it looks
+        std::thread::sleep(Duration::from_millis(10));
     }
-    true
 }
 
 /// A 206 for `data` honouring the request's Range (200 with the whole file without one), with an ETag.

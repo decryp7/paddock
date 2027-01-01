@@ -15,20 +15,16 @@ const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 /**
  * Shared action -> the environment a job that uses it must set (at the workflow, the job or the step that uses it).
  * `when` is a predicate on the value of another variable of the same job; a requirement is skipped when it is false.
- * - PADDOCK_DEV_DOWNLOAD: the release expression (`'0'` on a tag or release run, so ./dev is built from the tagged tree) or the
- *   literal "0" of a release job. Without it a tag run would download a stored tool binary (ADR 0022 amendment).
- * - PADDOCK_DEV_TOKEN: the read credential for that download; a job that never downloads (literal "0") needs none. The release step of
+ * - PADDOCK_DEV_TOKEN: the read credential for the download of ./dev; a job that never downloads (literal "0") needs none. The release step of
  *   job-isolation, at the job's end, needs none after an acquire step that has it: the tool is there by then, and the job's answer
  *   (PADDOCK_DEV_JOB_DOWNLOAD, dev-tool-cache.sh) says where. It runs after packages' and the branch's own code, which must not get a credential.
  */
 export const REQUIRED_ENV = {
   'setup-rust': [
-    { name: 'PADDOCK_DEV_DOWNLOAD', value: /^"0"$|refs\/tags\//, why: 'the release expression (or "0" in a release job)' },
     { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"', why: 'secrets.BUILD_INPUTS_TOKEN' },
   ],
-  // job-isolation builds and runs ./dev (its acquire step), so it needs the same download setting and read credential.
+  // job-isolation builds and runs ./dev (its acquire step), so it needs the same read credential.
   'job-isolation': [
-    { name: 'PADDOCK_DEV_DOWNLOAD', value: /^"0"$|refs\/tags\//, why: 'the release expression (or "0" in a release job)' },
     { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"', why: 'secrets.BUILD_INPUTS_TOKEN' },
   ],
 };
@@ -104,18 +100,17 @@ test('judge: a fixed listed job is gone (a warning, not a failure); an unlisted 
   assert.equal(judge(['c.yml:z:V: x'], new Set()).fresh.length, 1);
 });
 
-test('the checker itself: a job without the settings is named, one with them (job, workflow or step level) is not, a release job needs no token', () => {
+test('the checker itself: a job without the settings is named, one with them (job, workflow or step level) is not, a job that never downloads needs no token', () => {
   const wf = (jobBody, top = '') => `name: t\n${top}jobs:\n  build:\n    runs-on: x\n${jobBody}    steps:\n      - uses: ./.gitea/actions/setup-rust\n`;
-  const expr = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}";
   const bad = missingEnv('t.yml', wf(''));
-  assert.equal(bad.length, 2, bad.join('\n'));
-  assert.match(bad[0], /job build .* uses setup-rust without PADDOCK_DEV_DOWNLOAD/);
-  const job = `    env:\n      PADDOCK_DEV_TOKEN: \${{ secrets.BUILD_INPUTS_TOKEN }}\n      PADDOCK_DEV_DOWNLOAD: ${expr}\n`;
+  assert.equal(bad.length, 1, bad.join('\n'));
+  assert.match(bad[0], /job build .* uses setup-rust without PADDOCK_DEV_TOKEN/);
+  const job = `    env:\n      PADDOCK_DEV_TOKEN: \${{ secrets.BUILD_INPUTS_TOKEN }}\n`;
   assert.deepEqual(missingEnv('t.yml', wf(job)), []);
-  assert.deepEqual(missingEnv('t.yml', wf('', `env:\n  PADDOCK_DEV_TOKEN: \${{ secrets.BUILD_INPUTS_TOKEN }}\n  PADDOCK_DEV_DOWNLOAD: ${expr}\n`)), []);
-  assert.deepEqual(missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_DOWNLOAD: "0"\n')), [], 'a release job never downloads, so it needs no token');
-  const wrong = missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_TOKEN: x\n      PADDOCK_DEV_DOWNLOAD: ""\n'));
-  assert.equal(wrong.length, 2, wrong.join('\n'));
+  assert.deepEqual(missingEnv('t.yml', wf('', `env:\n  PADDOCK_DEV_TOKEN: \${{ secrets.BUILD_INPUTS_TOKEN }}\n`)), []);
+  assert.deepEqual(missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_DOWNLOAD: "0"\n')), [], 'a job that never downloads needs no token');
+  const wrong = missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_TOKEN: x\n'));
+  assert.equal(wrong.length, 1, wrong.join('\n'));
   const stepLevel = "name: t\njobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        env:\n          PADDOCK_DEV_DOWNLOAD: \"0\"\n";
   assert.deepEqual(missingEnv('t.yml', stepLevel), [], 'env on the step that uses the action counts');
 });
@@ -123,8 +118,8 @@ test('the checker itself: a job without the settings is named, one with them (jo
 test('job-isolation needs the same settings as setup-rust (it builds and runs ./dev)', () => {
   const wf = (env) => `name: t\njobs:\n  b:\n    runs-on: x\n${env}    steps:\n      - uses: ./.gitea/actions/job-isolation\n`;
   const bad = missingEnv('t.yml', wf(''));
-  assert.equal(bad.length, 2, bad.join('\n'));
-  assert.match(bad[0], /uses job-isolation without PADDOCK_DEV_DOWNLOAD/);
+  assert.equal(bad.length, 1, bad.join('\n'));
+  assert.match(bad[0], /uses job-isolation without PADDOCK_DEV_TOKEN/);
   assert.deepEqual(missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_DOWNLOAD: "0"\n')), []);
 });
 
@@ -132,7 +127,7 @@ test('the release step of job-isolation needs no token after an acquire step tha
   const token = '        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n';
   const acquire = (env) => `      - uses: ./.gitea/actions/job-isolation\n${env}`;
   const release = '      - uses: ./.gitea/actions/job-isolation\n        if: always()\n        with:\n          mode: release\n';
-  const wf = (steps) => `name: t\njobs:\n  b:\n    runs-on: x\n    env:\n      PADDOCK_DEV_DOWNLOAD: "\${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}"\n    steps:\n${steps}`;
+  const wf = (steps) => `name: t\njobs:\n  b:\n    runs-on: x\n    steps:\n${steps}`;
   assert.deepEqual(missingEnv('t.yml', wf(acquire(token) + release)), []);
   assert.equal(missingEnv('t.yml', wf(acquire('') + release)).length, 2, 'an acquire without the token: both steps are named');
   assert.equal(missingEnv('t.yml', wf(acquire(token) + acquire(''))).length, 1, 'only a release step may go without: a second acquire needs the token');

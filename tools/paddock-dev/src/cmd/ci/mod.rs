@@ -33,7 +33,6 @@ mod nextest_exit;
 mod nightly_ack;
 mod old_versions;
 mod record_fixture;
-mod release_isolation;
 mod rerun_check;
 mod reuse;
 mod role;

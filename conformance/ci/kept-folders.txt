@@ -21,7 +21,9 @@
 #   was made, under its slot's lock: that of the job's own slot before it builds, those of idle slots when it has ended. With `delete=off` the
 #   job only says how much that would be in its own slot.
 #
-# daily: target-run-test-{slot} delete=off
+# The folders of single test runs go since the decision of 1 January 2027: they hold only build output that is made again.
+#
+# daily: target-run-test-{slot} delete=on
 #
 # retired: angular/{name}-{slot} 2026-12-30
 #

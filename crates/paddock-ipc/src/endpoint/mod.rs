@@ -295,6 +295,11 @@ impl Closer {
     pub fn close(&self) {
         self.0.close()
     }
+
+    /// [`Stream::raw_peer`](PeerSource) of this connection, for whoever no longer holds the stream.
+    pub(crate) fn raw_peer(&self) -> Result<RawPeer, PeerError> {
+        self.0.raw_peer()
+    }
 }
 
 /// Two connected streams on a fresh private endpoint (in-process links and tests).
@@ -307,4 +312,24 @@ pub fn pair() -> io::Result<(Stream, Stream)> {
         .join()
         .map_err(|_| io::Error::other("the connecting thread panicked"))??;
     Ok((accepted?.0, client))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// The closer keeps no pipe open, so it has nobody to ask once the stream is gone.
+    #[test]
+    fn a_pipe_that_is_gone_tells_nobody() {
+        let (ours, _theirs) = pair().unwrap();
+        let closer = ours.closer().unwrap();
+        drop(ours);
+        assert!(matches!(
+            closer.raw_peer(),
+            Err(PeerError::Unreadable {
+                what: "the pipe",
+                ..
+            })
+        ));
+    }
 }

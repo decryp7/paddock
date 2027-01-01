@@ -964,34 +964,78 @@ fn zero_and_every_unknown_value_stay_on_the_strict_side() {
     }
 }
 
-/// A tag ref or a rehearsal is a release run whatever `PADDOCK_DEV_DOWNLOAD` says: the tool goes to `bin-source` and no request is sent.
-#[test]
-fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
-    let cases: [(&str, &str, &str, &str); 5] = [
-        ("tag ref and local", "refs/tags/v1.2.3", "", "local"),
-        ("rehearsal and local", "", "1", "local"),
-        ("tag ref and no value", "refs/tags/v1.2.3", "", ""),
-        ("tag ref and 1", "refs/tags/v1.2.3", "", "1"),
-        ("rehearsal and no value", "", "1", ""),
-    ];
-    for (what, git_ref, rehearsal, value) in cases {
-        let s = setup();
-        let body = published_tool(&s.hash);
-        let sha = sha256_of(&body, s.scratch.path());
-        let server = Server::start(s.published(&body, &sha));
-        write_tool(&s.cached(), &downloaded_tool(&s.hash));
-        let mut env = CI_WITH_JOB_TOKEN.to_vec();
-        env.push(("PADDOCK_DEV_DOWNLOAD", value));
-        env.push(("GITHUB_REF", git_ref));
-        env.push(("PADDOCK_TAG_REHEARSAL", rehearsal));
-        let (code, out, err) = s.run(&server, &env);
-        assert_eq!(
-            (code, out.trim()),
-            (0, "built-by-shim"),
-            "{what}: a cached copy in bin is never used: {err}"
-        );
-        assert!(server.requests().is_empty(), "{what}: no request: {:?}", server.requests());
-        let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
-        assert!(source.try_exists().unwrap(), "{what}: built into bin-source: {err}");
+impl Setup {
+    /// Where the tool of this commit lies in the folder `root` of the cache.
+    fn kept(&self, root: &str) -> std::path::PathBuf {
+        let home = self.scratch.path().join("home");
+        home.join(root).join(&self.hash).join("paddock-dev-test-host")
     }
+}
+
+/// The two ways to be a release.
+const RELEASES: [(&str, &str); 2] = [("GITHUB_REF", "refs/tags/v1.2.3"), ("PADDOCK_TAG_REHEARSAL", "1")];
+
+/// A release with `local` or 0 asks no store and builds its own tool in `bin-source`.
+#[test]
+fn a_release_that_may_not_download_builds_its_own_tool() {
+    for release in RELEASES {
+        for value in ["local", "0"] {
+            let s = setup();
+            let server = s.ci_server();
+            write_tool(&s.cached(), &downloaded_tool(&s.hash));
+            let env = [&CI_WITH_JOB_TOKEN[..], &[release, ("PADDOCK_DEV_DOWNLOAD", value)]].concat();
+            let (code, out, err) = s.run(&server, &env);
+            assert_eq!((code, out.trim()), (0, "built-by-shim"), "{release:?} {value}: {err}");
+            assert_eq!(server.requests(), Vec::<String>::new(), "{release:?} {value}");
+            assert!(s.kept("bin-source").try_exists().unwrap(), "{release:?} {value}: {err}");
+        }
+    }
+}
+
+/// A release takes the tool of its own commit from main's store (roadmap 2066), into a folder that no other job fills.
+#[test]
+fn a_release_takes_the_tool_of_its_commit_from_mains_store() {
+    for release in RELEASES {
+        let s = setup();
+        let main = s.ci_server();
+        // What other jobs left on this computer under this very hash.
+        for folder in ["bin", "bin-main", "bin-source"] {
+            write_tool(&s.kept(folder), &StandIn::new(Path::new(""), "paddock-dev").stdout("another job's"));
+        }
+        let (code, out, err) = s.run(&main, &[&CI_WITH_JOB_TOKEN[..], &[release]].concat());
+        assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{release:?}: {err}");
+        assert!(!s.built() && err.contains("from the main store"), "{release:?}: {err}");
+        assert!(s.kept("bin-release").try_exists().unwrap(), "{release:?}: {err}");
+    }
+}
+
+/// When main's store has none, a release builds its own, and the store that landing runs write is never asked (roadmap 2066).
+#[test]
+fn a_release_never_takes_the_tool_of_a_landing_run_and_builds_when_mains_store_has_none() {
+    for release in RELEASES {
+        let s = setup();
+        let (main, ci) = (Server::start(vec![]), s.ci_server());
+        write_tool(&s.cached(), &downloaded_tool(&s.hash));
+        let tier = ci.base();
+        let env = [&CI_WITH_JOB_TOKEN[..], &[release, ("PADDOCK_DEV_CI_PACKAGES", tier.as_str())]].concat();
+        let (code, out, err) = s.run(&main, &env);
+        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{release:?}: {err}");
+        assert!(!main.requests().is_empty(), "{release:?}: main's store was asked first: {err}");
+        assert_eq!(ci.requests(), Vec::<String>::new(), "{release:?}: the store of the landing runs");
+        assert!(
+            err.contains("not published") && err.contains("(not downloaded)"),
+            "{release:?}: it says so: {err}"
+        );
+        assert!(s.kept("bin-release").try_exists().unwrap(), "{release:?}: {err}");
+    }
+}
+
+/// The checks of a download hold in a release too: a file that isn't what its checksum says is never run.
+#[test]
+fn a_release_builds_when_the_file_from_mains_store_does_not_match_its_checksum() {
+    let s = setup();
+    let main = Server::start(s.published(&published_tool(&s.hash), &"0".repeat(64)));
+    let (code, out, err) = s.run(&main, &[&CI_WITH_JOB_TOKEN[..], &[RELEASES[0]]].concat());
+    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
+    assert!(err.contains("::warning::"), "{err}");
 }

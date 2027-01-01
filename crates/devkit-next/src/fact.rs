@@ -64,6 +64,22 @@ pub enum Nightly {
     },
 }
 
+/// How the CI server is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiServer {
+    /// Nothing is wrong that can be seen.
+    Well,
+    /// These parts of it fail, in words of our own code.
+    Ill(Vec<&'static str>),
+    /// These unfinished runs wait for jobs that it doesn't start.
+    Forgot {
+        /// Their numbers, the newest first and at least one.
+        runs: Vec<u64>,
+        /// Whether a later run has ended, and so the server starts waiting jobs again. `false`: that isn't known.
+        works: bool,
+    },
+}
+
 /// A red run on the newest commit of a branch, with no newer run of its workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedRun {
@@ -79,6 +95,8 @@ pub trait Eyes {
     fn landing(&self) -> Fact<Landing>;
     /// Whether the newest nightly holds landings.
     fn nightly(&self) -> Fact<Nightly>;
+    /// Whether the CI server starts the jobs that wait.
+    fn server(&self) -> Fact<CiServer>;
     /// Whether a review's clearance of `commit` still holds for `branch`.
     fn holds(&self, branch: &str, commit: &str) -> Fact<bool>;
     /// When the last landing of `branch` ended without landing it; `None` when none did since `since` (both in seconds).
@@ -108,6 +126,8 @@ pub struct Facts {
     pub landing: Fact<Landing>,
     /// Whether the nightly holds landings.
     pub nightly: Fact<Nightly>,
+    /// How the CI server is.
+    pub server: Fact<CiServer>,
     /// The helpers of the session that asks.
     pub helpers: Fact<usize>,
 }
@@ -178,6 +198,7 @@ impl Facts {
             work: map.map(|(map, settings)| Work::read(map, settings, eyes, now)),
             landing: eyes.landing(),
             nightly: eyes.nightly(),
+            server: eyes.server(),
             helpers: eyes.helpers(),
         }
     }

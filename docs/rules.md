@@ -375,7 +375,10 @@ every open origin branch), which replaces every citation and sets the rule field
     slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
     (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
     and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. *Why:* each release gate repeated the tests of the same commit's counting run.
-    (a4) (user decision 382, 2026-12-11) The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
+    (a4) (user decision 382, 2026-12-11; **replaced for waiting apps by decision 2060 of 2027-01-01:** during development only the
+    foundation and the active apps are built and tested, a waiting app once a week, and in full before the first change at its turn.
+    What follows is off while the foundation phase of (a5) is set; its code goes before the phase ends.)
+    The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
     included: the planner switches on, for a landing run (its dispatch token says so, and `PLAN_LANDING_BASE` is set), every inactive app the diff
     reaches, as a trial with `--activate` does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
     is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
@@ -391,10 +394,13 @@ every open origin branch), which replaces every citation and sets the rule field
     [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a landing's rule 54 asks
     no app; the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
     failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
-    applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
-    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
-    security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
-    text-audit mechanism), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
+    applies to none today and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    switched on`). No trial switches a waiting app on because
+    the branch reaches it, and no push check builds one (decision 2060 of 2027-01-01, in place of 306, 218 and 229;
+    [the amendment](adr/amendments/rule-54-only-the-app-in-work-2027-01-01.md)).
+    **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). Of an inactive app
+    a push runs only the declared `textAudits` (decision 270). Its security tests run in the weekly run: that a push runs them too
+    (decision 447) was never built and is dropped (decision of 1 January 2027, roadmap 1899). The ADRs that assumed a product release build per train or member are named in
     [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
     skips its gates only when a green `ci.yml` run on the same commit covered every gate it would run, compared job by
@@ -470,19 +476,25 @@ every open origin branch), which replaces every citation and sets the rule field
     check for no-click paths.
 
 ## Release builds (user, 2026-11-10 and 2026-11-12; ADR 0085)
-78. **A tag run reads no state that a non-tag run can write.** It builds from folders it creates, without a compile cache,
+78. **A tag run reads no state that a non-tag run can write, except the compile cache and main's finished `./dev`.** It builds in folders it creates,
+    compiles from the shared compile cache as every run does ([amendment to ADR 0085](adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md)),
     with signing keys only after the install step, and with bundler tools fetched from pinned URLs and SHA-256 values; a
     check fails it otherwise. The real updater key reaches a step only on the app's release tag (`refs/tags/<app>-v`), and
     inside it the command that packs and signs the app and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, an install
     step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
-    the one step of `dyno-release.yml` that signs).
+    the one step of `app-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
+    (d) `dev` (`release_folders`, `download_any`): a release takes `./dev` from main's store alone ([amendment to ADR 0022](adr/amendments/0022-a-release-takes-the-finished-dev-2027-01-01.md)), else it
+    builds it. On a host runner it lies in new folders of its own job, and no finished one of another job is taken.
+    A rehearsal of an app goes this way only with `as_tag`: once before the first tag after a change to it.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
     reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
-    Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
+    Not yet enforced: `CARGO_HOME`, the toolchains and tools that a host runner keeps, its kept clone in the jobs that test a tag (the packages come
+    from a new one) and cargo build
     scripts that still run with the key inside the command that packs and signs the app; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`
@@ -577,7 +589,7 @@ Amendments of the same date, no new number: Windows tests run only on CI's own r
     enabled only from `[dev-dependencies]` (a self dev-dependency for a crate's own integration tests) or a test target's
     `required-features`; production wiring that needs the same seam calls a crate-private function, never the public hook. C170
     (`./dev check test-features`, in the conformance job on every change it plans) proves that no released binary, each app's
-    package, every program that is packed with it and `paddock-setup`, is built with a test feature (`cargo tree -e normal`; it also
+    package, every program that is packed with it, `paddock-setup` and `./dev`, is built with a test feature (`cargo tree -e normal`; it also
     flags a stray `testing`; report-only until its first green run, ER-41). *Why:* on 2026-11-25 `paddock_ipc::Host::with_clock`
     was public with no gate, and an ADR draft copied that pattern for the privileged dyno-helper daemon; a shipped hook is an
     API anyone linking the crate can call.

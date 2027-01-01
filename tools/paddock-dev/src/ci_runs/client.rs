@@ -389,8 +389,20 @@ pub fn is_page_job(name: &str) -> bool {
     crate::run_scope::strip_caller(name) == PAGE_JOB
 }
 
+/// The name of every job that puts something out, with or without a word in brackets after it. A test over the workflows holds them to it.
+pub const PUBLISH_JOB: &str = "publish";
+
+/// Whether the job `name` is a [`PUBLISH_JOB`], also one of a called workflow.
+pub fn is_publish_job(name: &str) -> bool {
+    let name = crate::run_scope::strip_caller(name);
+    name.strip_prefix(PUBLISH_JOB)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+}
+
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
+/// How many logs are asked for together, and are in memory at one time.
+pub const LOGS_TOGETHER: usize = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
 /// How many pages of green runs [`Client::green_before`] looks through.
@@ -1177,15 +1189,32 @@ impl<'a> Client<'a> {
         self.texts(&urls)
     }
 
+    /// The log of a job that still runs, from byte `from` on, as bytes; `Ok(None)` where the server has none yet. It can give the whole log
+    /// instead ([`super::so_far`]).
+    pub fn log_from(&mut self, job: u64, from: u64) -> Result<Option<Vec<u8>>, String> {
+        let url = format!("{}/jobs/{job}/logs", self.api());
+        match self.http.get_from(&url, &self.token, from) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Gives the log of each job of `jobs` to `each`, `Ok(None)` where the server has none (404): eight are asked for and in memory at a
     /// time. The server has no list of logs, so this is one request per log, and the caller names only the logs it reads.
     pub fn each_log(&mut self, jobs: &[u64], mut each: impl FnMut(u64, Result<Option<String>, String>)) {
-        for some in jobs.chunks(usize::try_from(TOGETHER).unwrap_or(1)) {
-            let urls: Vec<String> = some.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
-            for (job, text) in some.iter().zip(self.texts(&urls)) {
+        for some in jobs.chunks(LOGS_TOGETHER) {
+            for (job, text) in some.iter().zip(self.logs(some)) {
                 each(*job, text);
             }
         }
+    }
+
+    /// The log of each job of `jobs`, in their order, as [`Client::each_log`] gives it. All of them are in memory: for a caller that asks the
+    /// server more between two logs, or stops at one, and so goes through its jobs by [`LOGS_TOGETHER`] itself.
+    pub fn logs(&mut self, jobs: &[u64]) -> Vec<Result<Option<String>, String>> {
+        let urls: Vec<String> = jobs.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
+        self.texts(&urls)
     }
 
     fn texts(&mut self, urls: &[String]) -> Vec<Result<Option<String>, String>> {

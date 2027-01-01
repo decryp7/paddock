@@ -201,6 +201,7 @@ pub fn first(a: &FirstArgs, flags: &[String], runs: &mut dyn Runs) -> First {
         must_look: tests && a.must_look,
         may_not_look: Vec::new(),
         obey_file_rights: tests && a.obey_file_rights,
+        beside: None,
         command,
     };
     // Built in a step of its own, whose output the log shows as it comes; the listing after it only reads. Both without the tests of the

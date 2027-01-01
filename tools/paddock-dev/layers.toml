@@ -94,7 +94,6 @@ modules = [
     "locks_guard",
     "places",
     "prerequisites",
-    "release_isolation",
     "roadmap",
     "run_step",
     "safe_remove",

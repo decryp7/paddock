@@ -284,6 +284,133 @@ impl Script {
     }
 }
 
+/// One command that a script gives the launcher (`ci step`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Launched {
+    /// What `--kind` says; `None`: nothing, or a variable that cannot be read.
+    pub kind: Option<String>,
+    /// The command: behind `--`, or the one of `--beside`.
+    pub words: Vec<String>,
+}
+
+/// The name of the variable that a word is made of: `${beside[@]+"${beside[@]}"}` is `beside`.
+fn variable(word: &str) -> Option<&str> {
+    let rest = word.strip_prefix('$')?.trim_start_matches('{');
+    rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .filter(|n| !n.is_empty())
+}
+
+/// Every command that a script gives `ci step`, and what of them cannot be read. A function that hands its arguments on (`step check "Clippy"
+/// cargo clippy`) counts once for each of its calls.
+pub fn launched_in(run: &str) -> (Vec<Launched>, Vec<String>) {
+    let script = Script::read(run);
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
+    if script.unread {
+        unread.push("the script cannot be parsed".to_string());
+    }
+    for command in &script.commands {
+        let words = &command.words;
+        let Some(at) = script.dev_call(words) else { continue };
+        let [ci, step, own @ ..] = &words[at + 1..] else { continue };
+        if (ci.as_str(), step.as_str()) != ("ci", "step") {
+            continue;
+        }
+        let text = words.join(" ");
+        let Some(end) = own.iter().position(|w| w == "--") else {
+            unread.push(format!("`{text}` names no command"));
+            continue;
+        };
+        let (options, given) = (&own[..end], own[end + 1..].to_vec());
+        let of = |name: &str| options.iter().position(|w| w == name).and_then(|n| options.get(n + 1)).cloned();
+        let kind = of("--kind");
+        // An option that a variable holds can be a second command.
+        let mut besides: Vec<String> = of("--beside").into_iter().collect();
+        let named = |n: usize| n > 0 && options[n - 1].starts_with("--");
+        for (_, word) in options.iter().enumerate().filter(|(n, w)| w.starts_with('$') && !named(*n)) {
+            let Some(lists) = variable(word).and_then(|name| script.values.get(name)) else {
+                unread.push(format!("`{text}`: what `{word}` holds"));
+                continue;
+            };
+            besides.extend(
+                lists
+                    .iter()
+                    .filter(|l| l.first().is_some_and(|w| w == "--beside"))
+                    .filter_map(|l| l.get(1))
+                    .cloned(),
+            );
+        }
+        for beside in besides {
+            match paddock_dev::ci_runs::step::Beside::read(&beside) {
+                Ok(beside) => out.push(Launched {
+                    kind: kind.clone(),
+                    words: beside.words,
+                }),
+                Err(why) => unread.push(format!("`{text}`: {why}")),
+            }
+        }
+        match &command.function {
+            Some(function) if given.first().is_some_and(|w| w == "$@") => {
+                let inside = |c: &&Command| c.function.as_ref() == Some(function) && c.words.first().is_some_and(|w| w == "shift");
+                let shifted = |c: &Command| c.words.get(1).map_or(Some(1), |n| n.parse().ok());
+                let gone: Option<usize> = script.commands.iter().filter(inside).map(shifted).sum();
+                let place = kind
+                    .as_deref()
+                    .and_then(variable)
+                    .and_then(|name| match script.values.get(name)?.as_slice() {
+                        [one] => one.first()?.strip_prefix('$')?.parse::<usize>().ok(),
+                        _ => None,
+                    });
+                for call in script.commands.iter().filter(|c| c.words.first() == Some(function)) {
+                    match gone.and_then(|gone| call.words.get(1 + gone..)) {
+                        Some(rest) => out.push(Launched {
+                            kind: place.map_or(kind.clone(), |n| call.words.get(n).cloned()),
+                            words: rest.to_vec(),
+                        }),
+                        None => unread.push(format!("`{}`: what it hands on", call.words.join(" "))),
+                    }
+                }
+            }
+            _ => out.push(Launched { kind, words: given }),
+        }
+    }
+    (out, unread)
+}
+
+/// Where the words behind a call of the tool begin: `bash ../dev check x` is `check x`.
+pub fn of_the_tool(words: &[String]) -> Option<&[String]> {
+    let at = Script::default().dev_call(words)?;
+    Some(&words[at + 1..])
+}
+
+#[test]
+fn a_launched_command_is_read_with_its_kind_its_second_command_and_through_a_function() {
+    let of = |kind: &str, words: &str| Launched {
+        kind: Some(kind.into()),
+        words: words.split(' ').map(String::from).collect(),
+    };
+    for (run, want) in [
+        ("./dev ci step --name x --kind test -- cargo test", vec![of("test", "cargo test")]),
+        (
+            "b=(--beside \"The look=bash ../dev check y --kit\"); if a; then b=(); fi\n../dev ci step --name x --kind check ${b[@]+\"${b[@]}\"} -- cargo clippy",
+            vec![of("check", "bash ../dev check y --kit"), of("check", "cargo clippy")],
+        ),
+        (
+            "dev=x/dev\nstep() {\n  local kind=$1 name=$2; shift 2\n  \"$dev\" ci step --name \"$name\" --kind \"$kind\" -- \"$@\"\n}\nstep check \"A b\" cargo fmt\nstep test C cargo test",
+            vec![of("check", "cargo fmt"), of("test", "cargo test")],
+        ),
+    ] {
+        assert_eq!(launched_in(run), (want, Vec::new()), "{run}");
+    }
+    for run in [
+        "./dev ci step --name x $MORE -- cargo test",
+        "./dev ci step --name x",
+        "./dev ci step --beside x -- cargo test",
+    ] {
+        assert_eq!(launched_in(run).1.len(), 1, "{run}");
+    }
+}
+
 /// `${{ ... }}` as a variable, so that a program it names is one that cannot be read.
 fn without_expressions(run: &str) -> String {
     let mut out = String::new();
