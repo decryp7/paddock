@@ -76,7 +76,7 @@ const ACTION: &str = ".gitea/actions/setup-rust/action.yml";
 /// How a workflow names the action: from this repository, or from the kit checked out at `.paddock` (the reusable workflows).
 const SETUP_USES: [&str; 2] = ["./.gitea/actions/setup-rust", "./.paddock/.gitea/actions/setup-rust"];
 /// The reusable workflows whose setup-rust steps read the secrets their callers pass.
-const REUSABLE: [&str; 2] = ["app-fuzz.yml", "setup-windows-tests.yml"];
+const REUSABLE: [&str; 3] = ["app-fuzz.yml", "app-release.yml", "setup-windows-tests.yml"];
 const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the

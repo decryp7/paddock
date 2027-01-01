@@ -35,7 +35,7 @@ Composite actions and reusable workflows of the Paddock apps (plan X10). An app'
 | `keychain` | conformance C99 (no macOS Keychain, ADR 0057) over the whole repository, with `./dev`: ci.yml's job `quick` | new |
 | `host-cleanup` | this job's stray processes (patterns anchored on `{tmp}`, `{build}` or `{slot}`), temp folders and build outputs on a host runner, never another job's | Pitwall `macos-cleanup.sh` |
 
-Dyno's packages are built, signed and published by `dyno-release.yml` ([releasing.md](../../apps/dyno/docs/releasing.md)). The other apps release nothing until their GPUI versions (roadmap 1706).
+An app's packages are built, signed and published by `app-release.yml`, the same for every app. `<app>-release.yml` only starts it: for a new app, copy Dyno's and exchange the name ([releasing.md](../../apps/dyno/docs/releasing.md)). The other apps release nothing until their GPUI versions (roadmap 1706).
 
 Reusable workflow: `app-fuzz.yml` (cargo-fuzz in shards for a fuzz folder; `nightly.yml` calls it for the shared crates). The repositories that once called
 `app-mutants.yml`, `app-never-panics.yml`, `app-e2e.yml` and `app-licences.yml` were merged into this one (ADR 0014), so those four workflows and

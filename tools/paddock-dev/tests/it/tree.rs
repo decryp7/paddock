@@ -924,6 +924,33 @@ fn graph_an_apps_notices_block_names_its_product_and_manifests_and_runs_on_the_l
     );
 }
 
+/// The jobs of a release stand in one file that no app's name tells, so the planner has to find each app through what starts it.
+#[test]
+fn graph_a_change_to_the_shared_release_reaches_every_app_that_it_releases() {
+    let released: Vec<String> = std::fs::read_dir(root().join(".gitea/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            text.contains("uses: ./.gitea/workflows/app-release.yml")
+        })
+        .map(|entry| entry.file_name().to_string_lossy().trim_end_matches("-release.yml").to_string())
+        .collect();
+    assert!(released.contains(&"dyno".to_string()), "{released:?}");
+    for file in [".gitea/workflows/app-release.yml", ".gitea/actions/minisign/action.yml"] {
+        let plan = run(&[file]);
+        let built: Vec<&str> = plan["installers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|app| app.as_str().unwrap())
+            .collect();
+        for app in &released {
+            assert!(built.contains(&app.as_str()), "{file}: {app} isn't among {built:?}");
+        }
+    }
+}
+
 #[test]
 fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
     let core = run(&["apps/debrief/crates/debrief-core/src/lib.rs"]);

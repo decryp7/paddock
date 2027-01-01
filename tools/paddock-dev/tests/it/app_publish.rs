@@ -1,5 +1,5 @@
 // windows-twin: none: the step it runs is a bash script of a Linux job
-//! The last step of Dyno's release (`.gitea/workflows/dyno-release.yml`), taken out of the workflow and run with the real `curl` against a small
+//! The last step of an app's release (`.gitea/workflows/app-release.yml`), taken out of the workflow and run with the real `curl` against a small
 //! server on this computer, which answers as Gitea does (routers/api/v1/repo/release.go and release_attachment.go, read 31 December 2026).
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
