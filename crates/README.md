@@ -874,6 +874,8 @@ let client = LinkClient::start(ClientConfig::new(dirs.runtime().join("agent.json
   `is_cancelled`, `cancel_probe`, call back into the other side), `max_concurrent_calls` (`busy`). Codes in `codes`.
 - `identity`: who is on the other end, from the OS and never from a pid. A handler asks `caller_of(ctx.peer(), &rule)` for the account
   and whether it administers the machine; its error says that the caller isn't known, and then the answer is no.
+  On Windows `is_admin()` is also yes for an administrator's program without raised rights: for a change that needs raised rights, ask
+  there for `elevated() == Some(true)`.
 - `launch`/`child`: `ChildSpec` → `paddock_proc::Supervised` (no console window, own process group, tree ended on drop,
   optional `MemoryCap`, clean environment), the `Bootstrap` JSON line on stdin (stdin stays open as the lifeline), and the
   child's `serve`/`read_bootstrap`/`connect`/`lifeline`. `Bootstrap::extra` carries what an app adds (Debrief's sandbox).

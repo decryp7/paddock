@@ -48,6 +48,8 @@ pub const DEFAULT_CREDIT: u32 = 4;
 ///
 /// A handler that lets only some accounts do something asks who is calling, for each such call:
 /// [`caller_of`](crate::caller_of)`(ctx.peer(), &rule)`. Its error says that the caller isn't known, and then the answer is no.
+/// `is_admin()` is on Windows also yes for an administrator's program without raised rights. For a change that needs raised rights,
+/// ask there for `elevated() == Some(true)`.
 pub trait Handler: Send + Sync + 'static {
     /// The answer to `body`, or a typed failure.
     fn call(&self, ctx: &CallCtx, body: &[u8]) -> Result<Vec<u8>, RemoteError>;

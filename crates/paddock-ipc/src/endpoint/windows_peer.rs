@@ -75,9 +75,13 @@ struct Revert;
 
 impl Drop for Revert {
     fn drop(&mut self) {
-        // SAFETY: always valid; failing means there was nothing to revert.
-        unsafe {
-            RevertToSelf();
+        // SAFETY: no arguments; it ends the impersonation of the calling thread.
+        if unsafe { RevertToSelf() } == 0 {
+            // The thread then goes on with the client's token, which can only identify: what it opens next is refused.
+            paddock_proc::cleanup::report(
+                "ending the impersonation of a pipe's client",
+                &io::Error::last_os_error(),
+            );
         }
     }
 }
