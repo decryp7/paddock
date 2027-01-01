@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn the_command_looks_where_the_agent_writes() {
         // The folder below the app's, and the one that the variable names without anything added.
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         let of = |vars: paddock_env::MapVars| {
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
             Env::of(places::part(&places::app_id()).resolve(&vars, None, true, std::path::Path::new("/none"))).unwrap()
         };
         let home = || paddock_env::MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u");

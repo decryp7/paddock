@@ -1851,6 +1851,7 @@ mod tests {
         let made = mac::manager(std::sync::Arc::new(|| true), paddock_service::repair::Timings::default()).map(|_| ());
         #[cfg(target_os = "linux")]
         let made = dyno_agent::service::linux::real_manager(
+            // conformance: abs-path — Linux only, and nothing looks there
             std::path::Path::new("/usr/lib/dyno/dyno-agent"),
             "1.2.0",
             paddock_service::repair::Timings::default(),
