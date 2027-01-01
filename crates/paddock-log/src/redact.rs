@@ -11,7 +11,7 @@
 //! writer of plan X2 can reuse the same trait). [`fingerprint`] is the way to show that two values were equal without
 //! writing them.
 
-use crate::secrets::for_log;
+use crate::secrets::{for_log, is_secret_key};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -134,28 +134,6 @@ pub fn fingerprint(text: &str) -> String {
         h = h.wrapping_mul(0x0100_0193);
     }
     format!("{h:08x}")
-}
-
-/// Whether `key` names a secret whatever it contains: `ApiKey`, `serviceKey`, `api_key`, `Token`, `Password`,
-/// `Authorization`, ... (but not `Keys` or `Keybinding`, which name things).
-pub fn is_secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    k == "auth"
-        || paddock_env::secret_names::is_sign_in_header(key)
-        || k.ends_with("key")
-        || k.contains("_key")
-        || [
-            "secret",
-            "token",
-            "password",
-            "passwd",
-            "credential",
-            "cookie",
-            "authorization",
-            "apikey",
-        ]
-        .iter()
-        .any(|s| k.contains(s))
 }
 
 /// Whether `key` names the content of a file, a record, a prompt or a query (exact names, ignoring case and `_`).

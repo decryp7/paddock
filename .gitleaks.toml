@@ -119,7 +119,7 @@ regexes = [
 description = "an invented value in a redaction test: the code under test must hide it"
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^crates/paddock-diag/src/secrets\.rs$''']
+paths = ['''^crates/paddock-log/src/secrets\.rs$''']
 regexes = [
   '''^abc123def456==$''',
 ]

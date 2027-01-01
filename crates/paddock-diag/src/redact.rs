@@ -13,7 +13,7 @@
 
 use crate::personal::{Personal, RedactionCounts};
 use paddock_env::Vars;
-use paddock_log::{Redact, is_secret_key, redact_secrets};
+use paddock_log::{Redact, is_secret_key, is_signature_key, redact_secrets};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -348,12 +348,9 @@ impl Redactor {
     }
 }
 
-/// A key whose value is a secret: `paddock-log`'s rule plus the short names it leaves out on purpose (`pass`, `pw`, `sig`).
+/// A key whose value is no business of a report: `paddock-log`'s rule, and a signature.
 fn is_secret_name(key: &str) -> bool {
-    is_secret_key(key)
-        || ["pass", "pw", "sig", "signature"]
-            .iter()
-            .any(|k| key.eq_ignore_ascii_case(k))
+    is_secret_key(key) || is_signature_key(key)
 }
 
 #[cfg(test)]

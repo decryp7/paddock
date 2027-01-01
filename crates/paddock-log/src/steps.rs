@@ -1,7 +1,8 @@
-//! The steps that led to an error, as sentences for a report. Made when the report is written, from [`Breadcrumb`]s and nothing else, so
-//! they hold no more than the log does.
+//! The steps that led to an error, as sentences for a report. Made when the report is written, from [`Breadcrumb`]s and from what the app says
+//! of them. Each sentence passes the rules of the log, so it holds no secret that a log line wouldn't hold.
 
 use crate::breadcrumbs::Breadcrumb;
+use crate::secrets::for_log;
 
 /// Most steps listed; the older ones are counted.
 pub const MAX_STEPS: usize = 30;
@@ -43,7 +44,7 @@ pub fn steps(
         .chain(shown)
         .chain(failure.map(str::to_string))
         .enumerate()
-        .map(|(i, step)| format!("{}. {step}", i + 1))
+        .map(|(i, step)| format!("{}. {}", i + 1, for_log(&step)))
         .collect()
 }
 
@@ -96,6 +97,24 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         }
+    }
+
+    /// Not only the crumbs, which the log has checked: an app's sentence and the failure are texts of their own.
+    #[test]
+    fn a_secret_in_a_sentence_or_in_the_failure_stays_out() {
+        let says = |_: &Breadcrumb| Some("Signed in with --token hunter2".to_string());
+        let steps = steps(
+            &[crumb("login", &[])],
+            says,
+            Some("Error 401: password=hunter2"),
+        );
+        assert_eq!(
+            steps,
+            [
+                "1. Signed in with --token [redacted]",
+                "2. Error 401: password=[redacted]"
+            ]
+        );
     }
 
     /// The journey of Debrief's own steps, with the sentences an app gives.
