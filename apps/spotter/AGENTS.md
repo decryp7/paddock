@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=4c37be93 -->
+<!-- paddock:block rules rev=33b94e1a -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -397,9 +397,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     switched on`). No trial switches a waiting app on because
     the branch reaches it, and no push check builds one (decision 2060 of 2027-01-01, in place of 306, 218 and 229;
     [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-only-the-app-in-work-2027-01-01.md)).
-    **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
-    security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
-    text-audit mechanism), not built yet: roadmap 1899. Proposed on 1 January 2027: not to be built (roadmap 2060). Until that is decided only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
+    **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). Of an inactive app
+    a push runs only the declared `textAudits` (decision 270). Its security tests run in the weekly run: that a push runs them too
+    (decision 447) was never built and is dropped (decision of 1 January 2027, roadmap 1899). The ADRs that assumed a product release build per train or member are named in
     [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
     skips its gates only when a green `ci.yml` run on the same commit covered every gate it would run, compared job by

@@ -16,7 +16,7 @@ A change builds and tests the foundation and the apps that `docs/ci-active-apps.
 | 306 (2026-12-07) | a branch's trial switched on each inactive app that it reached | replaced: the trial builds the foundation and the active apps; `--activate` is for an app whose turn comes |
 | 218 (2026-12-02), 229 (2026-12-03) | a push ran both Clippys of an inactive app whose own files changed | replaced: the rows are named as inactive; `--all-apps` runs them by hand |
 | 382 (2026-12-11) | a landing switched on each inactive app that it reached | replaced for waiting apps. Its code stays for now and is off while the foundation phase is set; it goes, in a change of its own, before the phase ends |
-| 447 (2026-12-16) | an inactive app's security tests run in a push that changes what they read (roadmap 1899, never built) | a question of its own, open: it gives up a check that was decided for security. Proposed: not to be built, the weekly run tests them. Until that is decided 1899 stays open |
+| 447 (2026-12-16) | an inactive app's security tests run in a push that changes what they read (roadmap 1899, never built) | dropped (decision of 1 January 2027, roadmap 1899): the weekly run tests them |
 | 431, 508, 892, 907 | the foundation phase, the weekly run and what a red there means | unchanged |
 
 What still runs for a waiting app in a push: `lockfile <app>` (2 to 3 s, compiles nothing, and the file stays current) and its declared `textAudits`.

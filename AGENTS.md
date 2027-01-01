@@ -226,8 +226,8 @@ package.json     the one npm workspace and package-lock.json (conformance)
   (below); the nightly runs every OS (no installers: only an app's release workflow builds them), and a red still stops the line (for the foundation and the active apps; an inactive app's red is a weekly fix item, decisions 892 and 907 of 2026-12-22)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit. Today only Dyno has a release workflow (`dyno-release.yml`); no other app can be tagged until its GPUI version brings one (roadmap 1706).
-  That a push also runs an inactive app's security tests when a shared input they read changes is decided (user decision 447, which widens
-  decision 270's text audits), not built yet: roadmap 1899. Proposed on 1 January 2027: not to be built (roadmap 2060). Until that is decided only the declared `textAudits` run on a push. The ADRs that assumed a product release build at each landing: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
+  Of an inactive app a push runs only the declared `textAudits` (decision 270). Its security tests run in the weekly run: that a push runs them too (decision 447)
+  was never built and is dropped (decision of 1 January 2027, roadmap 1899). The ADRs that assumed a product release build at each landing: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
 - **A run's role is read in one place (build decision 784(a), ER-21; 2026-12-19).** The role of a CI run (`landing`, `trial`, `main`,
   `scheduled`, `rule54`, `other`) is `tools/paddock-dev/src/ci_runs/role.rs`'s to say, from the ref, the event and the dispatch token. `./dev land`
   dispatches with `./dev ci dispatch ci.yml --ref <branch> --landing`, which puts `.landing` after the kind in the token
