@@ -79,13 +79,39 @@ pub(crate) fn release_page(spec: &Spec) -> Option<String> {
     }
 }
 
+/// A version that is there and that the person can fetch by hand, and the page of its release.
+struct Found {
+    version: String,
+    page: String,
+}
+
+impl Found {
+    fn of(spec: &Spec, phase: &UpdatePhase) -> Option<Self> {
+        let version = match phase {
+            UpdatePhase::Available { info } | UpdatePhase::Failed { info: Some(info), .. } => &info.version,
+            UpdatePhase::Failed {
+                work: Work::Download { version } | Work::Install { version },
+                ..
+            } => version,
+            _ => return None,
+        };
+        let list = spec.updates?.address();
+        // conformance: dropped-error — [`release_page`] said it in the log at the start: this page comes from the same address
+        let page = paddock_updater::release::page(list, spec.id, version).ok()?;
+        Some(Self {
+            version: version.clone(),
+            page,
+        })
+    }
+}
+
 /// What the updater knows about the program, and how it installs. A program gets it only by [`config`], so that the updater works with what
 /// the self-test says, and the bundler has checked.
 pub struct Config {
     config: UpdaterConfig,
     installs: Installs,
-    /// Of [`release_page`], for the About window.
-    page: Option<String>,
+    /// For the pages of the releases. None in a test that brings a config of its own.
+    spec: Option<Spec>,
 }
 
 impl Config {
@@ -99,7 +125,7 @@ impl Config {
         Self {
             config,
             installs,
-            page: None,
+            spec: None,
         }
     }
 }
@@ -121,7 +147,7 @@ pub(crate) fn config_by(spec: &Spec, fetched: PathBuf, installs: impl FnOnce(&mu
     Ok(Config {
         config,
         installs,
-        page: release_page(spec),
+        spec: Some(*spec),
     })
 }
 /// What happens on the updater's threads.
@@ -163,6 +189,7 @@ impl Now {
 struct Running {
     updates: Arc<Updates>,
     now: Entity<Now>,
+    spec: Option<Spec>,
     /// Hears the updater's threads, and ends with the program.
     _hears: Option<Task<()>>,
 }
@@ -189,7 +216,8 @@ pub fn start(
         // A program that ends hears nothing more.
         gpui::if_there(tell.unbounded_send(News::Status));
     });
-    let page = config.page.clone();
+    let spec = config.spec;
+    let page = spec.as_ref().and_then(release_page);
     let (config, installs) = config.parts();
     let updater = Updater::new(config, installs, downloader, records, emit);
     let about = about::complete(about)?.updates_available(updater.available()).release_page(page);
@@ -205,6 +233,7 @@ pub fn start(
     cx.set_global(Running {
         updates: updates.clone(),
         now,
+        spec,
         _hears: None,
     });
     follow_settings(cx);
@@ -438,7 +467,8 @@ enum Do {
     Restart,
     /// Throws the fetched update away.
     Discard,
-    Releases,
+    /// Opens the page of the version that was found.
+    Page,
     Quit,
 }
 
@@ -452,7 +482,7 @@ impl Do {
             Do::Cancel => ("updates-cancel", t("updates-cancel")),
             Do::Restart => ("updates-restart", t("updates-restart")),
             Do::Discard => ("updates-discard", t("updates-discard")),
-            Do::Releases => ("updates-releases", t("about-releases")),
+            Do::Page => ("updates-page", t("updates-page")),
             Do::Quit => ("updates-quit", t("updates-quit")),
         }
     }
@@ -463,21 +493,21 @@ impl From<Step> for Do {
         match step {
             Step::Again => Do::Again,
             Step::Check => Do::Check,
-            Step::Releases => Do::Releases,
+            Step::Page => Do::Page,
             Step::Quit => Do::Quit,
         }
     }
 }
 
 /// What the page can do after a failure.
-fn can(status: &UpdateStatus) -> Vec<Step> {
+fn can(status: &UpdateStatus, found: Option<&Found>) -> Vec<Step> {
     let UpdatePhase::Failed { work, .. } = &status.phase else {
         return vec![];
     };
     let can = |step: &Step| match step {
         Step::Again => status.can_install || *work == Work::Check,
         Step::Check | Step::Quit => true,
-        Step::Releases => status.releases_page.is_some(),
+        Step::Page => found.is_some(),
     };
     Step::ALL.into_iter().filter(can).collect()
 }
@@ -489,16 +519,21 @@ fn why(error: &UpdateError, can: &[Step]) -> String {
 }
 
 /// The buttons for a state. The first one is the main one where something new is there.
-fn offers(status: &UpdateStatus) -> Vec<Do> {
+fn offers(status: &UpdateStatus, found: Option<&Found>) -> Vec<Do> {
     let mut all = match &status.phase {
-        UpdatePhase::Unavailable => vec![Do::Releases],
-        UpdatePhase::Installing { .. } | UpdatePhase::InstallerRunning { .. } => vec![],
+        UpdatePhase::Unavailable | UpdatePhase::Installing { .. } | UpdatePhase::InstallerRunning { .. } => vec![],
         UpdatePhase::Idle | UpdatePhase::UpToDate => vec![Do::Check],
         UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => vec![Do::Cancel],
         UpdatePhase::Available { .. } if status.can_install => vec![Do::Download],
-        UpdatePhase::Available { .. } => vec![Do::Releases],
+        UpdatePhase::Available { .. } => vec![Do::Page],
         UpdatePhase::Ready { .. } => vec![Do::Restart, Do::Discard],
-        UpdatePhase::Failed { error, .. } => error.next().with(&can(status)).steps.iter().map(|step| (*step).into()).collect(),
+        UpdatePhase::Failed { error, .. } => error
+            .next()
+            .with(&can(status, found))
+            .steps
+            .iter()
+            .map(|step| (*step).into())
+            .collect(),
     };
     if let UpdatePhase::Failed { work, .. } = &status.phase {
         // Trying a check again is a check.
@@ -507,7 +542,7 @@ fn offers(status: &UpdateStatus) -> Vec<Do> {
             all.push(Do::Check);
         }
     }
-    all.retain(|d| *d != Do::Releases || status.releases_page.is_some());
+    all.retain(|d| *d != Do::Page || found.is_some());
     all
 }
 
@@ -516,10 +551,12 @@ struct Page;
 impl Part for Page {}
 
 impl Page {
-    fn button(what: Do, main: bool, status: &UpdateStatus) -> Button {
+    fn button(what: Do, main: bool, found: Option<&Found>) -> Button {
         let kind = if main { Kind::Main } else { Kind::Ordinary };
         let (id, label) = what.names();
-        let page = status.releases_page.clone();
+        let page = found.filter(|_| what == Do::Page);
+        let label = page.map_or(label.clone(), |f| label.replace("{version}", &f.version).into());
+        let page = page.map(|f| f.page.clone());
         Button::new(id, kind, label).on_click(move |_, _, cx| match what {
             Do::Check => act(cx, Updates::start_check),
             Do::Download => act(cx, Updates::start_download),
@@ -531,7 +568,7 @@ impl Page {
             }
             Do::Restart => ending::end_as(Way::Update, cx, App::restart),
             Do::Quit => ending::quit(cx),
-            Do::Releases => {
+            Do::Page => {
                 if let Some(page) = &page {
                     browser::open(page, cx).detach();
                 }
@@ -617,13 +654,15 @@ impl Render for Page {
         let look = *Theme::get(cx);
         let now = cx.global::<Running>().now.read(cx);
         let status = &now.status;
+        let found = cx.global::<Running>().spec.as_ref().and_then(|spec| Found::of(spec, &status.phase));
+        let found = found.as_ref();
         let quiet = |id, text: SharedString| heard(id, text).text_size(look.text.label.size).text_color(look.colors.text_muted);
         let bad = |id, e: &UpdateError, can: &[Step]| div().max_w_full().text_color(look.colors.danger).child(selectable(id, why(e, can)));
         let new = matches!(status.phase, UpdatePhase::Available { .. } | UpdatePhase::Ready { .. });
-        let buttons = offers(status)
+        let buttons = offers(status, found)
             .into_iter()
             .enumerate()
-            .map(|(i, d)| Self::button(d, new && i == 0, status));
+            .map(|(i, d)| Self::button(d, new && i == 0, found));
         let buttons: Vec<_> = buttons.collect();
         let info = match &status.phase {
             UpdatePhase::Available { info } | UpdatePhase::Ready { info, .. } => Some(info),
@@ -661,7 +700,7 @@ impl Render for Page {
                 (UpdatePhase::Failed { error, .. }, _) => d.child(div().debug_selector(|| "updates-why".into()).child(bad(
                     "updates-error",
                     error,
-                    &can(status),
+                    &can(status, found),
                 ))),
                 (UpdatePhase::Downloading { .. }, Some(job)) => d.children(Self::progress(job, cx)),
                 _ => d,
@@ -686,12 +725,13 @@ impl Render for Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::theme::Accent;
     use paddock_jobs::JobId;
     use paddock_updater::packaging::Packaging;
     use paddock_updater::refusal::Refusal;
     use paddock_updater::{InstallInfo, InstallScope};
 
-    fn status(phase: UpdatePhase, can_install: bool, page: bool) -> UpdateStatus {
+    fn status(phase: UpdatePhase, can_install: bool) -> UpdateStatus {
         UpdateStatus {
             current_version: "1.0.0".into(),
             phase,
@@ -700,10 +740,36 @@ mod tests {
             channel: "stable".into(),
             channels: vec![],
             endpoint_host: None,
-            releases_page: page.then(|| "https://releases.test/".into()),
             can_install,
             install: InstallInfo::of(InstallScope::PerUser, None),
         }
+    }
+
+    /// A build without a key belongs to no release.
+    fn program(released: bool) -> Spec {
+        let list = "https://updates.test/we/ours/releases/download/paddock-demo-latest/latest.json";
+        Spec {
+            id: "demo",
+            name: "Demo",
+            version: "1.0.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+            updates: Published::new("test.demo", released.then_some("a key"), list),
+        }
+    }
+
+    /// An install that failed at the last end is known only by its version.
+    #[test]
+    fn the_page_is_that_of_the_version_that_failed() {
+        let failed = |version: &str| UpdatePhase::Failed {
+            work: Work::Install { version: version.into() },
+            error: UpdateError::NoRelease,
+            info: None,
+        };
+        let page = |version| Found::of(&program(true), &failed(version)).map(|f| f.page);
+        let expected = "https://updates.test/we/ours/releases/tag/demo-v2.0.0";
+        assert_eq!(page("2.0.0").as_deref(), Some(expected));
+        assert_eq!(page("damaged"), None);
     }
 
     /// The page showed no progress when a check ended a moment after the download had begun.
@@ -722,7 +788,7 @@ mod tests {
             not_cancellable_reason: None,
         };
         let mut now = Now {
-            status: status(UpdatePhase::Idle, true, true),
+            status: status(UpdatePhase::Idle, true),
             job: None,
             refused: None,
             installs_again: None,
@@ -764,21 +830,22 @@ mod tests {
             install_on_quit: false,
         };
         let available = UpdatePhase::Available { info: info.clone() };
-        for (phase, can_install, page, buttons) in [
+        for (phase, can_install, released, buttons) in [
             (UpdatePhase::Unavailable, false, false, vec![]),
-            (UpdatePhase::Unavailable, false, true, vec![Do::Releases]),
             (UpdatePhase::Idle, true, true, vec![Do::Check]),
             (UpdatePhase::Checking { job: None }, true, true, vec![Do::Cancel]),
             (available.clone(), true, true, vec![Do::Download]),
             // A copy that can't install fetches nothing.
-            (available.clone(), false, true, vec![Do::Releases]),
+            (available.clone(), false, true, vec![Do::Page]),
             (available, false, false, vec![]),
             (ready, true, true, vec![Do::Restart, Do::Discard]),
-            (failed(Work::Check, &offline), true, true, vec![Do::Again, Do::Releases]),
+            // Nobody knows of another version then, so there is no page.
+            (failed(Work::Check, &offline), true, true, vec![Do::Again]),
             // Even a copy that can't install can look again.
             (failed(Work::Check, &offline), false, false, vec![Do::Again]),
             (failed(download(), &offline), true, false, vec![Do::Again, Do::Check]),
-            (failed(download(), &offline), false, true, vec![Do::Releases, Do::Check]),
+            (failed(download(), &offline), true, true, vec![Do::Again, Do::Page, Do::Check]),
+            (failed(download(), &offline), false, true, vec![Do::Page, Do::Check]),
             (
                 failed(install(), &refused(Refusal::Declined)),
                 true,
@@ -794,11 +861,13 @@ mod tests {
             (failed(install(), &refused(Refusal::WrongProduct)), true, true, vec![Do::Check]),
             (UpdatePhase::Installing { info: info.clone() }, true, true, vec![]),
         ] {
-            let status = status(phase.clone(), can_install, page);
-            assert_eq!(offers(&status), buttons, "{phase:?}");
+            let status = status(phase.clone(), can_install);
+            let found = Found::of(&program(released), &phase);
+            let found = found.as_ref();
+            assert_eq!(offers(&status, found), buttons, "{phase:?}");
             let UpdatePhase::Failed { error, .. } = &phase else { continue };
             // The sentence names no button that the page doesn't have.
-            let said = why(error, &can(&status));
+            let said = why(error, &can(&status, found));
             for step in Step::ALL {
                 let (step, label) = (Do::from(step), Do::from(step).names().1);
                 assert!(buttons.contains(&step) || !said.contains(&format!("\"{label}\"")), "{said}");
