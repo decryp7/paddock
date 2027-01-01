@@ -1,6 +1,6 @@
 # Amendment to ADR 0085 and ADR 0022 (2027-01-01): a release compiles from the shared compile cache
 
-- Status: Proposed (roadmap 2064, which records the user's words of 1 January 2027: speed first, and why a release doesn't compile from the cache).
+- Status: Proposed. Decision of 1 January 2027, roadmap 2064: releases may compile from the shared cache, although developers' machines and every CI run can write into it.
 - Amends: ADR [0085](../0085-release-builds-never-consume-caches-branch-runs-can-write.md) §4 item 2, §5 item 3, D9 and D10; ADR
   [0022](../0022-rust-developer-and-ci-tool.md), what it says of a release's compile cache ("Release and tag jobs bypass every cache", "releases build from source without shared
   caches", and the amendment of 2026-12-24, "no S3, no lane of the kept mount, no cargo downloads linked from it"); the two amendments of 2026-11-22 about the store,
