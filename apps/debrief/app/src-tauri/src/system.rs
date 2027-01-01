@@ -126,12 +126,11 @@ pub async fn restart_elevated(
     let exe = std::env::current_exe().map_err(err)?;
     let session = crate::lifecycle::session_to_reopen(&state, lifecycle, reopen_session)?;
     let args = crate::lifecycle::relaunch_args(false, session.as_deref());
-    // The elevated process must become the running instance, not hand over to this one.
-    crate::instance::release(&app);
-    relaunch_elevated(&exe, &args)?;
-    log::info!(Reopen = !args.is_empty(); "Restarting as administrator");
-    crate::window_manager::quit(&app);
-    Ok(())
+    crate::instance::replace(&app, || {
+        relaunch_elevated(&exe, &args)?;
+        log::info!(Reopen = !args.is_empty(); "Restarting as administrator");
+        Ok(())
+    })
 }
 
 /// The ShellExecute parameter string: each argument quoted (Windows paths cannot contain `"`).
