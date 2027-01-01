@@ -159,6 +159,21 @@ fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window
     });
 }
 
+/// Closes the documents, also those in windows of their own, from a menu. `but`: all except this one.
+fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, window: &mut Window, cx: &mut App) {
+    let (dock, but) = (dock.clone(), but.cloned());
+    window.defer(cx, move |window, cx| {
+        let close = |dock: &mut Dock, cx: &mut Context<Dock>| {
+            let documents = dock.panels(cx).filter(|p| p.read(cx).kind.is_document);
+            let ids = documents.map(|p| p.read(cx).id.clone()).filter(|id| Some(id) != but.as_ref());
+            let ids: Vec<_> = ids.collect();
+            dock.close(&ids, window, cx);
+        };
+        // The menu stands in the dock. When that is gone, nothing is left to close.
+        gpui::if_there(dock.update(cx, close));
+    });
+}
+
 fn label(to: Place) -> SharedString {
     match to {
         Place::Docked => t("dock-dock"),
@@ -235,6 +250,15 @@ impl Dock {
         (dock, is_read)
     }
 
+    /// A document doesn't hide, and only so many panels have a window of their own.
+    fn may_go(&self, panel: &Entity<DockPanel>, to: Place, cx: &App) -> bool {
+        match to {
+            Place::Docked | Place::Closed => true,
+            Place::Hidden => !panel.read(cx).kind.is_document,
+            Place::PoppedOut => !self.is_full(),
+        }
+    }
+
     /// An empty area of GPUI Kit's, and what hears that it changed.
     fn area(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Subscription) {
         let (area, skin) = DockSkin::dock_area("dock", None, window, cx);
@@ -276,10 +300,9 @@ impl Dock {
         Ok(())
     }
 
-    /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when the place is none any more or as many panels
-    /// have a window as may.
+    /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when it can't have that place.
     fn put_at(&mut self, panel: Entity<DockPanel>, place: Option<Away>, was: Anchor, window: &mut Window, cx: &mut Context<Self>) {
-        let place = place.filter(|p| p.place() != Place::Docked && (p.place() != Place::PoppedOut || !self.is_full()));
+        let place = place.filter(|p| p.place() != Place::Docked && self.may_go(&panel, p.place(), cx));
         match place {
             Some(place) => self.put_out(panel, place, was, window, cx),
             None => {
@@ -367,7 +390,7 @@ impl Dock {
         });
         for panel in hidden {
             let (_, anchor) = self.first_place(&panel.read(cx).id).unwrap_or_default();
-            self.put_out(panel, Away::Hidden, anchor, window, cx);
+            self.put_at(panel, Some(Away::Hidden), anchor, window, cx);
         }
         cx.emit(Changed);
         cx.notify();
@@ -512,10 +535,14 @@ impl Dock {
         }
     }
 
-    /// Puts an open panel at another place. Nothing happens to one that isn't open, or when as many panels have a window as may.
+    /// Puts an open panel at another place. Nothing happens to one that isn't open, to a document that should hide, or when as many panels have a
+    /// window as may.
     pub fn put(&mut self, id: &str, to: Place, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.place(id, cx);
-        if from == to || from == Place::Closed || (to == Place::PoppedOut && self.is_full()) {
+        let Some(panel) = self.panel(id, cx).filter(|_| from != to) else {
+            return;
+        };
+        if !self.may_go(&panel, to, cx) {
             return;
         }
         if to == Place::Closed {
@@ -553,6 +580,16 @@ impl Dock {
         self.once_it_may(panels, own.unwrap_or(self.host), window, cx, move |dock, window, cx| {
             dock.let_go(&ids, window, cx)
         });
+    }
+
+    /// Closes the panel that the person works in, for a command of the program. False: the keyboard is in none of this window's panels.
+    pub fn close_current(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let current = self.panels(cx).find(|p| p.focus_handle(cx).contains_focused(window, cx));
+        let id = current.map(|p| p.read(cx).id.clone());
+        if let Some(id) = &id {
+            self.close(std::slice::from_ref(id), window, cx);
+        }
+        id.is_some()
     }
 
     /// The panels are gone after this, and where they were is remembered.

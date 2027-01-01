@@ -5,10 +5,12 @@ use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
 use gpui::menu::{self, At, Entry};
+use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::{
-    AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div,
+    AnyView, App, AppContext, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    canvas, div, px,
 };
 use paddock_panels::Panel as Id;
 use serde_json::{Value, json};
@@ -50,6 +52,8 @@ pub struct Kind {
     pub(super) id: &'static str,
     pub(super) title: SharedString,
     pub(super) icon: IconName,
+    /// What the person works on, such as a file. The others are tools.
+    pub(super) is_document: bool,
     open: Open,
 }
 
@@ -66,8 +70,18 @@ impl Kind {
             id,
             title: title.into(),
             icon,
+            is_document: false,
             open: Rc::new(move |key, state, window, cx| Rc::new(open(key, state, window, cx))),
         }
+    }
+}
+
+impl Kind {
+    /// Its panels are documents and not tools: a middle click on the tab closes one, its menu closes the others or all of them, and none hides at
+    /// the side.
+    pub fn document(mut self) -> Self {
+        self.is_document = true;
+        self
     }
 }
 
@@ -120,6 +134,9 @@ impl<V: Content> Body for Entity<V> {
 struct Kinds(Rc<[Kind]>);
 
 impl Global for Kinds {}
+
+/// A longer title in a tab ends in "...".
+const LONGEST: f32 = 200.0;
 
 /// The name of our panels in GPUI Kit's saved layout. Once chosen, it never changes.
 pub(super) const NAME: &str = "paddock.panel";
@@ -239,19 +256,44 @@ impl BasePanel for DockPanel {
 impl Panel for DockPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id.clone();
-        div().debug_selector(move || format!("tab-{id}")).child(self.name(cx))
+        let tab = div()
+            .id(SharedString::from(format!("title-of-{id}")))
+            .debug_selector(move || format!("tab-{id}"))
+            .max_w(px(LONGEST))
+            .truncate()
+            .child(self.name(cx));
+        let middle = cx.listener(|panel, event: &ClickEvent, window, cx| {
+            if event.is_middle_click() {
+                super::go(&panel.dock, &panel.id, Place::Closed, window, cx);
+            }
+        });
+        tab.when(self.kind.is_document, |tab| tab.on_aux_click(middle))
     }
 
     fn title_suffix(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (id, place) = (self.id.clone(), self.button.clone());
         let button = IconButton::new(SharedString::from(format!("menu-{id}")), IconName::Ellipsis, t("dock-menu"));
-        let open = |panel: &mut Self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+        let open = |panel: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
             let full = panel.dock.upgrade().is_some_and(|d| d.read(cx).is_full());
             let to = |to: Place| {
                 let (dock, id) = (panel.dock.clone(), panel.id.clone());
                 Entry::new(super::label(to), move |window, cx| super::go(&dock, &id, to, window, cx)).off(to == Place::PoppedOut && full)
             };
-            let entries = [to(Place::PoppedOut), to(Place::Hidden), Entry::line(), to(Place::Closed)];
+            let mut entries = vec![to(Place::PoppedOut)];
+            if !panel.kind.is_document {
+                entries.push(to(Place::Hidden));
+            }
+            entries.extend([Entry::line(), to(Place::Closed)]);
+            if panel.kind.is_document {
+                let close = |label: SharedString, but: Option<SharedString>| {
+                    let dock = panel.dock.clone();
+                    Entry::new(label, move |window, cx| super::close_documents(&dock, but.as_ref(), window, cx))
+                };
+                entries.extend([
+                    close(t("dock-close-others"), Some(panel.id.clone())),
+                    close(t("dock-close-all"), None),
+                ]);
+            }
             let at = At::Under(panel.button.get());
             menu::open(entries, at, None, |panel: &mut Self| &mut panel.menu, panel, window, cx);
         };
