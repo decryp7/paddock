@@ -72,6 +72,7 @@ pub fn start(
     layout::start(cx);
     workbench::start(cx);
     tray::start(cx, icon);
+    shell::start_closing(cx);
     let toaster = toaster(cx);
     notices::start(toaster, cx);
     about::start(cx)?;
