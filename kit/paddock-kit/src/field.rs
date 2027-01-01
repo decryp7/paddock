@@ -181,7 +181,13 @@ pub struct Field {
 }
 
 impl Field {
-    fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, focus: FocusHandle, control: impl IntoElement) -> Self {
+    /// Around a control of the kit's own.
+    pub(crate) fn around(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        focus: FocusHandle,
+        control: impl IntoElement,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -199,7 +205,7 @@ impl Field {
     /// A line of text.
     pub fn text(id: impl Into<SharedString>, label: impl Into<SharedString>, state: &Entity<InputState>, cx: &App) -> Self {
         // GPUI Kit's own padding and text size go: the field has those of the design guide.
-        Self::new(
+        Self::around(
             id,
             label,
             state.focus_handle(cx),
@@ -215,7 +221,7 @@ impl Field {
             .text_size(Theme::get(cx).text.body.size);
         Self {
             grows: true,
-            ..Self::new(id, label, state.focus_handle(cx), control)
+            ..Self::around(id, label, state.focus_handle(cx), control)
         }
     }
 
@@ -223,7 +229,7 @@ impl Field {
     pub fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, state: &Entity<Choice>, cx: &App) -> Self {
         Self {
             choice: Some(state.clone()),
-            ..Self::new(id, label, state.focus_handle(cx), state.clone())
+            ..Self::around(id, label, state.focus_handle(cx), state.clone())
         }
     }
 
