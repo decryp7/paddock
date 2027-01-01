@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.2] - 2027-01-01
+
+You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
+
+### Fixed
+
+- Dyno can be installed on a Windows PC that doesn't have it yet. In 1.2.1 the installer stopped with a message about its updates folder.
+
 ## [1.2.1] - 2027-01-01
 
 Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
@@ -38,6 +46,7 @@ Version 1.2.0 was never published: just before, security holes became known in t
 - "Report a problem" keeps private network addresses, because they say nothing about who you are. Public addresses are still replaced.
 - Each icon in the menu bar or on the taskbar has a style that you can change. On Windows, Dyno says how to keep a new icon on the taskbar.
 - The order of the icons and of the popup is changed with "Move up" and "Move down", no longer by dragging.
+- On macOS, the popup at the icon draws its own border, and macOS adds no shadow or rim around it.
 
 ### Fixed
 

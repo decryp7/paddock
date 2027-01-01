@@ -29,7 +29,7 @@ fn the_include_can_call_every_command() {
         "remove-my-data --folder Dyno",
         r"clean-files --dir D --keep C:\t\installed-files.txt",
         "not-older --installed 1.3.0 --version 1.2.0",
-        r"start-as-user --program C:\Program-Files\Dyno\dyno.exe",
+        r"start-as-user --dir C:\Program-Files\Dyno --program C:\Program-Files\Dyno\dyno.exe",
         "self-test",
     ] {
         assert!(parse(&words(line)).is_ok(), "{line}");
@@ -156,11 +156,17 @@ fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service
 #[test]
 fn an_unsafe_updates_folder_stops_an_install() {
     let lines = include_macro("PADDOCK_CHECK_DIR");
-    let at = position(&lines, "${If} $0 == 6");
+    let at = position(&lines, "${If} $0 != 0");
+    let end = at + position(&lines[at..], "!insertmacro PADDOCK_ABORT \"$1\"");
+    let skips = ["${If}", "${ElseIf}", "${Else}"];
+    let on_the_way = &lines[at + 1..end];
     assert!(
-        lines[at + 1].starts_with("!insertmacro PADDOCK_ABORT")
-            && lines[at + 1].contains("could not be made safe"),
-        "{lines:#?}"
+        on_the_way
+            .iter()
+            .filter(|l| skips.iter().any(|s| l.starts_with(s)))
+            .eq(["${If} $1 == \"\""])
+            && lines[end - 1] == "${EndIf}",
+        "every code but 0 ends the install, with the tool's words: {lines:#?}"
     );
     assert!(
         !lines

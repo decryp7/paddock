@@ -122,12 +122,15 @@ test('the scripts the actions run are executable programs of this package', () =
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
 
 test('the reusable workflows are workflow_call workflows that use only actions, inputs and secrets that exist', () => {
-  assert.deepEqual(workflows, ['app-fuzz.yml']);
+  assert.deepEqual(workflows, ['app-fuzz.yml', 'app-release.yml']);
   for (const w of workflows) {
     const text = read(join(WORKFLOWS, w));
     assert.match(text, /^on:\n {2}workflow_call:/m, `${w}: workflow_call`);
     const declared = declaredInputs(text.slice(text.indexOf('workflow_call:')));
-    assert.ok(declared.includes('paddock-ref'), `${w}: paddock-ref is an input`);
+    // Another repository calls app-fuzz.yml, so that one fetches Paddock's actions at a ref; app-release.yml is called from here alone.
+    const fetchesPaddock = w !== 'app-release.yml';
+    assert.equal(text.includes('./.paddock/'), fetchesPaddock, `${w}: where its actions come from`);
+    if (fetchesPaddock) assert.ok(declared.includes('paddock-ref'), `${w}: paddock-ref is an input`);
     for (const m of text.matchAll(/\$\{\{ inputs\.([\w-]+) \}\}/g)) assert.ok(declared.includes(m[1]), `${w}: input ${m[1]} is used but not declared`);
     for (const m of text.matchAll(/\$\{\{ secrets\.([A-Z_]+) \}\}/g)) assert.match(text, new RegExp(`^ {6}${m[1]}:`, 'm'), `${w}: secret ${m[1]} is not declared`);
     for (const step of parseSteps(text)) {
@@ -138,7 +141,7 @@ test('the reusable workflows are workflow_call workflows that use only actions, 
       for (const key of withKeys(step.text)) assert.ok(actionInputs.includes(key), `${w}: ${local[1]} has no input ${key}`);
     }
     // Every job that uses an action of Paddock checks Paddock out first, at the ref the caller names.
-    assert.match(text, /repository: decryp7\/paddock\n\s+ref: \$\{\{ inputs\.paddock-ref \}\}\n\s+path: \.paddock/, `${w}: checks out paddock at paddock-ref`);
+    if (fetchesPaddock) assert.match(text, /repository: decryp7\/paddock\n\s+ref: \$\{\{ inputs\.paddock-ref \}\}\n\s+path: \.paddock/, `${w}: checks out paddock at paddock-ref`);
   }
 });
 
@@ -631,6 +634,12 @@ function withLocalActions(text) {
   return out;
 }
 
+// The apps whose `<app>-release.yml` calls app-release.yml.
+const releasedApps = () =>
+  workflowFiles()
+    .filter((f) => read(join(WORKFLOWS, f)).includes('uses: ./.gitea/workflows/app-release.yml\n'))
+    .map((f) => f.replace(/-release\.yml$/, ''));
+
 // One mechanism sets a job's build folder in every workflow: the shared build-folder action, which writes it to the Cargo
 // workspace's .cargo/ci.toml (a kept folder on a host, target/ in a container). CARGO_TARGET_DIR would put it in sccache's
 // key (every CARGO_* variable is hashed), a --config flag does not reach `tauri build`, and app copies drift (rule 43).
@@ -652,10 +661,15 @@ test('every job that builds Rust on a host sets its build folder with the build-
       // The kit's jobs (ci.yml's app leg) take the folder from an input or the matrix: `dev ci build-folder`
       // checks the include at run time, and the app tests below check every app that lists a host OS.
       if (ws[1].startsWith('${{')) continue;
-      const conf = read(join(PADDOCK, ws[1], '.cargo', 'config.toml'));
-      assert.match(conf, /^include = \[.*\{ path = "ci\.toml", optional = true \}\]$/m, `${ws[1]}: .cargo/config.toml includes the job's ci.toml`);
-      const ignored = spawnSync('git', ['check-ignore', '-q', join(ws[1], '.cargo', 'ci.toml')], { cwd: PADDOCK });
-      assert.equal(ignored.status, 0, `${ws[1]}/.cargo/ci.toml is git-ignored`);
+      // app-release.yml builds the app that its caller names: every caller's app is looked at.
+      const folders = ws[1].includes('${{ inputs.app }}') ? releasedApps().map((app) => ws[1].replace('${{ inputs.app }}', app)) : [ws[1]];
+      assert.ok(folders.length > 0, `${file} ${job.id}: an app calls it`);
+      for (const folder of folders) {
+        const conf = read(join(PADDOCK, folder, '.cargo', 'config.toml'));
+        assert.match(conf, /^include = \[.*\{ path = "ci\.toml", optional = true \}\]$/m, `${folder}: .cargo/config.toml includes the job's ci.toml`);
+        const ignored = spawnSync('git', ['check-ignore', '-q', join(folder, '.cargo', 'ci.toml')], { cwd: PADDOCK });
+        assert.equal(ignored.status, 0, `${folder}/.cargo/ci.toml is git-ignored`);
+      }
     }
   }
   for (const want of ['ci.yml:crate', 'ci.yml:app', 'debrief.yml:rust-test-macos']) {
@@ -866,7 +880,6 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh']) {
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
-    assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), app === 'dyno', `${app}: releases nothing until its GPUI version (roadmap 1706)`);
     // An app whose Tauri part is gone has no configuration, and with it no address, until its GPUI version (roadmap 1706).
     const file = join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json');
     if (!existsSync(file)) continue;

@@ -6,6 +6,24 @@ use gpui::{
 use gpui::{point, px, size};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use paddock_testkit::wait::wait_for_seen;
+use std::cell::Cell;
+
+thread_local! {
+    static ONLY_LOOKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `look`, which a test asks again and again until it holds. A click or a key in it fails the test: what it does can come later than the
+/// next question, and then the test acts twice. Act once, and wait for what comes of it.
+pub fn only_looks<T>(look: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            ONLY_LOOKS.set(self.0);
+        }
+    }
+    let _before = Before(ONLY_LOOKS.replace(true));
+    look()
+}
 
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
@@ -30,6 +48,19 @@ impl Page {
     /// The window's handle.
     pub fn window(&self) -> AnyWindowHandle {
         self.window
+    }
+
+    /// For what a person does with the window.
+    fn hand(&self) -> VisualTestContext {
+        let why = "a click or a key inside a wait can come twice: act once before it, and wait for what comes of it";
+        assert!(!ONLY_LOOKS.get(), "in the {}: {why}", self.name);
+        self.visual()
+    }
+
+    /// As [`Page::hand`], on the window as it is now.
+    fn hand_when_drawn(&self) -> VisualTestContext {
+        self.hand();
+        self.drawn()
     }
 
     fn visual(&self) -> VisualTestContext {
@@ -217,14 +248,15 @@ impl Page {
 
     /// Clicks with keys held down.
     pub fn click_with(&self, name: &str, modifiers: Modifiers) -> &Self {
-        self.visual().simulate_click(self.at_when_on(name), modifiers);
+        let mut hand = self.hand();
+        hand.simulate_click(self.at_when_on(name), modifiers);
         self
     }
 
     /// Clicks the middle of an element with the right button.
     pub fn click_other(&self, name: &str) -> &Self {
         let (at, button) = (self.at(name), MouseButton::Right);
-        let mut cx = self.visual();
+        let mut cx = self.hand();
         cx.simulate_mouse_down(at, button, Modifiers::default());
         cx.simulate_mouse_up(at, button, Modifiers::default());
         self
@@ -232,13 +264,13 @@ impl Page {
 
     /// Clicks a place in the window.
     pub fn click_at(&self, at: Point<Pixels>) -> &Self {
-        self.visual().simulate_click(at, Modifiers::default());
+        self.hand().simulate_click(at, Modifiers::default());
         self
     }
 
     /// Clicks a place once more, so soon that the system counts it as the second click of a double click.
     pub fn click_again_at(&self, at: Point<Pixels>) -> &Self {
-        let (mut cx, button, modifiers) = (self.drawn(), MouseButton::Left, Modifiers::default());
+        let (mut cx, button, modifiers) = (self.hand_when_drawn(), MouseButton::Left, Modifiers::default());
         cx.simulate_event(MouseDownEvent {
             button,
             position: at,
@@ -261,7 +293,7 @@ impl Page {
         let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.
         for key in keys.replace("secondary-", secondary).leak().split_whitespace() {
-            self.drawn().simulate_keystrokes(key);
+            self.hand_when_drawn().simulate_keystrokes(key);
             // A key may close its window, and then nobody hears it go up.
             if self.cx.windows().contains(&self.window) {
                 let keystroke = Keystroke::parse(key).unwrap_or_else(|e| panic!("{key:?} is no key: {e}"));
@@ -273,7 +305,7 @@ impl Page {
 
     /// Types a text into whatever has the focus.
     pub fn type_text(&self, text: &str) -> &Self {
-        self.drawn().simulate_input(text);
+        self.hand_when_drawn().simulate_input(text);
         self
     }
 
@@ -284,8 +316,8 @@ impl Page {
 
     /// The first part of a drag: the button stays down until [`Page::release`].
     pub fn hold(&self, name: &str, dx: f32, dy: f32) -> &Self {
+        let mut cx = self.hand();
         let from = self.at_when_on(name);
-        let mut cx = self.visual();
         cx.simulate_mouse_move(from, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
@@ -301,7 +333,7 @@ impl Page {
 
     /// Lets the button go where the pointer is.
     pub fn release(&self) -> &Self {
-        let mut cx = self.drawn();
+        let mut cx = self.hand_when_drawn();
         let at = cx.update(|w, _| w.mouse_position());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
         self
@@ -310,7 +342,7 @@ impl Page {
     /// Moves the pointer to (`dx`, `dy`) from the middle of an element.
     pub fn point_at(&self, name: &str, dx: f32, dy: f32) -> &Self {
         let to = self.at(name) + point(px(dx), px(dy));
-        let mut cx = self.visual();
+        let mut cx = self.hand();
         cx.simulate_mouse_move(to, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
         self
@@ -323,7 +355,7 @@ impl Page {
 
     /// Turns the wheel where the pointer is.
     pub fn scroll_here(&self, dx: f32, dy: f32, modifiers: Modifiers) -> &Self {
-        let mut cx = self.drawn();
+        let mut cx = self.hand_when_drawn();
         let position = cx.update(|w, _| w.mouse_position());
         cx.simulate_event(ScrollEvent {
             position,
@@ -349,7 +381,7 @@ impl Page {
 
     /// The person's click on the window's close button. Says whether the window closed.
     pub fn click_close(&self) -> bool {
-        let closes = self.visual().simulate_close();
+        let closes = self.hand().simulate_close();
         if closes {
             // The system closes the window then; a window in memory has no system.
             self.vanish();

@@ -985,7 +985,13 @@ jobs:
         # A job with several runs of nextest keeps the report of the one before (a test in tools/paddock-dev/src/ci_runs/results_adapt.rs).
         run: |
           ../dev ci test-results keep --label kit
-          ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
+          # On Windows the account of the runner may not start a program with a token (error 1314), which two tests need in order to look at everything.
+          # Decision of 1 January 2027 (roadmap 2048): these two may say so, on Windows only and only for that error.
+          may=(); if [ "$RUNNER_OS" = Windows ]; then
+            why="the account of the runner may not start a program with a token"
+            may=(--may-not-look "installer::whole::each_call_goes_well_without_a_folder_and_with_one=$why" --may-not-look "installer::whole::a_first_install_an_update_and_an_uninstall_with_the_real_program=$why")
+          fi
+          ../dev ci step --name "Tests of the bundler" --kind test --must-look ${may[@]+"${may[@]}"} -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
 
       # In the nightly, a release and a tag, because the programs are built as they are given out: 6.4 of 7.3 minutes on Linux (run 14602).
       # Nothing is signed with a key, published or installed for everybody.

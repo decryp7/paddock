@@ -903,10 +903,8 @@ mod in_a_window {
         main.click("export-issues");
         stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
         stage.cx.simulate_new_path_selection(|_| None);
-        stage.until("another can be opened", || {
-            main.click("export-issues");
-            stage.cx.did_prompt_for_new_path()
-        });
+        main.click("export-issues");
+        stage.until("another one is open", || stage.cx.did_prompt_for_new_path());
         assert!(!main.shows("issues-say"), "a closed dialog needs no words");
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let file = tmp.path().join("issues.jsonl");

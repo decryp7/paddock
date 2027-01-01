@@ -1406,7 +1406,9 @@ fn the_list_and_the_details_call_an_own_rule_as_the_person_does(cx: &mut TestApp
     let stage = of_own_rule(cx);
     let (page, tab) = alone(&stage, super::active::Active::new);
     page.resize(1_600.0, 900.0);
-    stage.until("the list says it", || column(&stage, &tab, "rule") == ["Übertemperatur"]);
+    stage.until("the list says it", || {
+        page.shows(LOW) && column(&stage, &tab, "rule") == ["Übertemperatur"]
+    });
     page.click(LOW);
     assert!(page.shows("Übertemperatur"), "in the details");
 }

@@ -10,7 +10,7 @@ use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
-use gpui::test_support::{self, Page};
+use gpui::test_support::{self, only_looks, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
@@ -364,7 +364,7 @@ impl Stage {
         let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
-            holds()
+            only_looks(&holds)
         });
     }
 

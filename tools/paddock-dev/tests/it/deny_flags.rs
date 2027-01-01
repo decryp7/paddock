@@ -349,12 +349,16 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
 }
 
 /// Whether a workflow that a tag starts reaches a strict `cargo deny`: a step of its own (the plain command, or the expression, which
-/// prints no flag on a tag ref) or `ci.yml` (called by it).
-fn reaches_strict_deny(text: &str) -> bool {
+/// prints no flag on a tag ref) or `ci.yml`, called by it or by a workflow of `all` that it calls.
+fn reaches_strict_deny(text: &str, all: &[(String, String)]) -> bool {
     let own = text
         .lines()
         .any(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"));
-    own || text.lines().any(|l| l.contains("uses: ./.gitea/workflows/ci.yml"))
+    let called = |line: &str| line.trim().strip_prefix("uses: ./.gitea/workflows/").map(String::from);
+    own || text.lines().filter_map(called).any(|file| {
+        let found = all.iter().find(|(name, _)| *name == file);
+        file == "ci.yml" || found.is_some_and(|(_, text)| reaches_strict_deny(text, all))
+    })
 }
 
 /// The jobs a job needs, directly and through others.
@@ -412,13 +416,14 @@ fn publisher_waits_for_deny(text: &str) -> bool {
 #[test]
 fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
     let mut tag_workflows = 0;
-    for (name, text) in crate::workflow_steps::workflows() {
-        if !crate::workflow_steps::starts_on_a_tag(&name, &text) {
+    let all: Vec<_> = crate::workflow_steps::workflows().into_iter().collect();
+    for (name, text) in &all {
+        if !crate::workflow_steps::starts_on_a_tag(name, text) {
             continue;
         }
         tag_workflows += 1;
         assert!(
-            reaches_strict_deny(&text),
+            reaches_strict_deny(text, &all),
             "{name} is started by a tag and reaches no strict cargo deny: an advisory would not block the tag (decision 569)"
         );
     }
@@ -432,9 +437,18 @@ const PUBLISHER: &str = "jobs:\n  deny:\n    steps:\n      - run: cargo deny che
 
 #[test]
 fn positive_control_a_tag_workflow_without_a_deny_or_a_publisher_that_does_not_wait_is_seen() {
-    assert!(!reaches_strict_deny("steps:\n  - run: cargo test"));
-    assert!(reaches_strict_deny("    uses: ./.gitea/workflows/ci.yml"));
-    assert!(!reaches_strict_deny("# cargo deny check in a comment"));
+    assert!(!reaches_strict_deny("steps:\n  - run: cargo test", &[]));
+    assert!(reaches_strict_deny("    uses: ./.gitea/workflows/ci.yml", &[]));
+    assert!(!reaches_strict_deny("# cargo deny check in a comment", &[]));
+    // Dyno's tag reaches it through the release that every app shares, and through nothing else there.
+    let mut all: Vec<_> = crate::workflow_steps::workflows().into_iter().collect();
+    let caller = all.iter().find(|(name, _)| name == "dyno-release.yml").unwrap().1.clone();
+    assert!(reaches_strict_deny(&caller, &all));
+    let shared = all.iter_mut().find(|(name, _)| name == "app-release.yml").unwrap();
+    let gates = "uses: ./.gitea/workflows/ci.yml";
+    assert_eq!(shared.1.matches(gates).count(), 1);
+    shared.1 = shared.1.replace(gates, "uses: ./.gitea/workflows/run-page.yml");
+    assert!(!reaches_strict_deny(&caller, &all));
     let wf = |needs: &str, cond: &str| PUBLISHER.replace("NEEDS", needs).replace("IF", cond);
     assert!(publisher_waits_for_deny(&wf("deny", "")));
     assert!(

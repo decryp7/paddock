@@ -257,7 +257,7 @@ jobs:
           only-fetch: true
 
       # The proof of a rehearsal (ER-33): a path that quietly was a branch's goes red here. It reads what the steps above left for the later
-      # ones: which ./dev runs, whether the S3 store is in use, and on Linux whose folder the compile cache is.
+      # ones: which ./dev runs, that there is no compile cache, and which folder the build takes.
       - name: The release path was taken
         if: ${{ success() && inputs.rehearsal == true }}
         env:
@@ -266,14 +266,13 @@ jobs:
           bad() { echo "::error::this rehearsal did not take the path of a release: $1. Next: read the step that sets it; a tag takes the same steps"; exit 1; }
           tool="${PADDOCK_DEV:-}"
           [ -n "$tool" ] || tool=$(./dev --print-binary) || bad "./dev names no program"
-          case "${tool//\\//}" in */bin-source/*) ;; *) bad "./dev is $tool, not one built from source (bin-source)";; esac
-          [ -z "${PADDOCK_S3_GUARD_PORT:-}" ] || bad "the compile cache reads the shared S3 store"
-          [ -n "${SCCACHE_DIR:-}" ] || bad "no compile cache folder is set (SCCACHE_DIR), so whose it is cannot be told"
-          if [ "$RUNNER_OS" = Linux ]; then
-            case "$SCCACHE_DIR" in "$RUNNER_TEMP"/*) ;; *) bad "the compile cache is $SCCACHE_DIR, not a folder of this job";; esac
-            [ -z "${PADDOCK_CI_LANE_ROOT:-}" ] || bad "the job took a lane of the shared mount ($PADDOCK_CI_LANE_ROOT)"
-          fi
-          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR${PADDOCK_CI_SLOT:+, kept by slot $PADDOCK_CI_SLOT for every job}"
+          tool=${tool//\\//}
+          case "$tool" in */bin-source/*) ;; *) bad "./dev is $tool, not one built from source (bin-source)";; esac
+          [ "$RUNNER_OS" = Linux ] || case "$tool" in */tools/release-*) ;; *) bad "./dev is $tool, from the folder that other jobs write to as well";; esac
+          [ "${PADDOCK_SCCACHE_STATE:-}" = off:release ] || bad "it has a compile cache, or whether it has one is not known (PADDOCK_SCCACHE_STATE '${PADDOCK_SCCACHE_STATE:-}')"
+          for name in RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do [ -z "${!name:-}" ] || bad "the compiler runs through ${!name}"; done
+          case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
+          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and there is no compile cache"
 
       # Debrief links the DuckDB that its fetch-libduckdb.sh pins; the image holds an older one, and a host none.
       - name: libduckdb

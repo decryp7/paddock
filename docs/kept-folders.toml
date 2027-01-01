@@ -159,12 +159,12 @@ eviction = "past the cap the oldest whole bullets are dropped as a new one is ad
 [[entry]]
 id = "dev-tool-cache"
 path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-main,bin-source,held,locks,tools}/"
-shared_by = "every worktree and job of the user on this host"
+shared_by = "every worktree and job of the user on this host; a release on a host runner has one of its own, <ci home>/tools/release-<run>-<job>.<random> (rule 78)"
 key = "the hash of the tool's inputs (and, for the build folder, the compiler): content, never a time"
 lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<root>-<hash>.lock, on Windows one that Windows itself keeps, so it holds between copies of Git; <lock>.holder names the process that has it, for a person only), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"
 owner = "./dev (the wrapper) and tool_cache.rs"
 cap = "the newest-used entries (prune_cache keeps a fixed count); an entry used within a day is never pruned"
-eviction = "prune_cache in ./dev on every build, after `self sweep-holds` removed the holds whose run is gone (pid plus start time, tool_cache::sweep_holds; also swept by every new hold), judged only for holds of this machine's boot and pid namespace (named in the hold's name); a hold of another namespace, an old name without one, or an id that cannot be read goes only after a week; a hold that cannot be verified stays and is counted"
+eviction = "a release's own goes with the first later release that finds it a day old (release_folders in ./dev); the shared one: prune_cache in ./dev on every build, after `self sweep-holds` removed the holds whose run is gone (pid plus start time, tool_cache::sweep_holds; also swept by every new hold), judged only for holds of this machine's boot and pid namespace (named in the hold's name); a hold of another namespace, an old name without one, or an id that cannot be read goes only after a week; a hold that cannot be verified stays and is counted"
 sites = ["dev"]
 
 [[entry]]
@@ -234,7 +234,7 @@ path = "<the Linux CI runner's /sccache mount>/cargo-<lane>/registry/{index,cach
 shared_by = "the CI jobs of one runner that take this lane, one job per lane at a time (not shared between concurrent lanes: ADR 0111)"
 key = "the lane (as sccache-lane); inside it Cargo's own layout: the registry's name-hash folder and the crate's name-version file. Cargo does not check an existing file again, so every job holds each kept .crate against the SHA-256 that the Cargo.lock files of its checkout name (ci_cargo_downloads::verify_crates) and removes one that differs or that no lockfile names; the log line counts verified, bad and unnamed"
 lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder for the whole job; Cargo's own package-cache lock covers its concurrent processes inside the job (https://doc.rust-lang.org/cargo/guide/cargo-home.html)"
-owner = "tools/paddock-dev/src/ci_cargo_downloads.rs, started by ci_setup_rust (the Rust command only: a release or tag run keeps the shell steps and downloads as before)"
+owner = "tools/paddock-dev/src/ci_cargo_downloads.rs, started by ci_setup_rust (not in a release or tag run, which links nothing to the mount)"
 cap = "3 GiB a lane (ci_cargo_downloads::CAP_BYTES), measured at the start of a job"
 eviction = "the whole folder is cleared at the start of a job that finds it over the cap (safe_remove::remove_in_mount, logged as outcome=cleared); an idle lane is not removed yet, as sccache-lane (the same planned sweep)"
 

@@ -10,6 +10,19 @@ Conventional Commits; one semver tag for the whole repo.
   older version, and the file is kept as `settings.json.old-form`. Before, it was called damaged and kept as `settings.json.corrupt`. Dyno meets this with a file of 1.1.0.
 - `paddock-settings`: a file of a newer version that has more fields than we know is called newer. Before, it was called damaged.
 
+### A release takes no build folder, compile cache or `./dev` of another job (roadmap 2055)
+
+- `./dev ci build-folder`: in a run for a tag the folder is a new one in the job's temp folder, on every system. The job stops when something is in it and says what. Before,
+  Windows and the Mac built the packages in the kept folder that other jobs write to.
+- `./dev ci setup-rust`: such a run has no compile cache at all. Before, only the shared one was left out, and the cache on the computer's own disk was used.
+- `./dev` itself is built in new folders of the job on Windows and the Mac as well. Before, it was built in a kept folder, and a finished one of the same inputs was taken from there.
+- `dyno-release.yml` has the choice `as_tag`: a rehearsal that builds the way a tag does. Without it a rehearsal uses the kept folder, the compile cache and a downloaded `./dev`, as
+  before. `./dev ci run-test --rehearsal` always goes the tag's way.
+
+### One release workflow for every app (roadmap 2013)
+
+- `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.
+
 ### Each heavy step waits for room by itself (roadmap 1775)
 
 - `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program
@@ -65,6 +78,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
   a service on D-Bus could stop answering until it was restarted. Nothing else in these files changes.
+
+### The first install on Windows works, and the app starts at its end (roadmap 2048)
+
+- `paddock-setup` 1.3.1: `check-dir` accepts a folder that isn't there yet and makes nothing in it. Before, every first install of an app packed by `paddock-bundle` was refused.
+- `start-as-user --dir <dir> --program <exe>` (breaking: `--dir` is new) starts the app with a copy of the token of the person at the desktop. Before, Windows refused every
+  start with error 1375. It says `started`, or why not, and writes that into `setup.log`.
+- `setup.log` names the command in each line with an exit code. `note` no longer says that it wrote something when there is no log.
+- The installer (include 17) shows the reason that `check-dir` gives, and says so when the app did not start.
+- `paddock-proc`: `stop_all` reads the list of programs again, at most three times together, when one is still there at the end: a window may start its agent again before it is ended
+  itself. A program that ends by itself meanwhile counts as ended.
+- `paddock-service`: an elevated program that Windows gives no process for is an error, no longer exit code 0.
 
 ### Two more known holes in D-Bus crates are repaired for Dyno and the kit (roadmap 937)
 

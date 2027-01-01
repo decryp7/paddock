@@ -2,7 +2,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{Input, InputState};
-use gpui::test_support::{Page, start};
+use gpui::test_support::{Page, only_looks, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled, TestAppContext, Window,
@@ -205,4 +205,22 @@ fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
 #[should_panic(expected = "\"save\" in the form is not off")]
 fn a_button_that_is_on_is_not_clicked_as_one_that_is_off(cx: &mut TestAppContext) {
     form(cx).0.click_off("save");
+}
+
+#[gpui::test]
+fn nobody_clicks_or_types_while_a_test_only_looks(cx: &mut TestAppContext) {
+    let (page, form, cx) = form(cx);
+    let acts: [(&str, &dyn Fn()); 3] = [
+        ("a click", &|| _ = page.click("save")),
+        ("a key", &|| _ = page.press("tab")),
+        ("a text", &|| _ = page.type_text("a")),
+    ];
+    for (what, act) in acts {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| only_looks(act)));
+        let why = *refused.expect_err(what).downcast::<String>().unwrap();
+        assert!(why.contains("act once before it"), "{what}: {why}");
+    }
+    assert!(only_looks(|| page.is_on("save") && !page.shows("saved")));
+    page.click("save");
+    assert_eq!(cx.read(|cx| form.read(cx).saved), 1);
 }

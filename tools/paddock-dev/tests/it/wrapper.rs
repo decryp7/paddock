@@ -3494,9 +3494,14 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
     let tool = || built_tool("ran", "{env:PADDOCK_DEV_HASH}");
     let f = ci_checkout();
     let scratch = tempfile::tempdir().unwrap();
+    let of_a_release = scratch.path().join("home/.paddock-ci/tools/release-1-bundle.a");
+    std::fs::create_dir_all(&of_a_release).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(99 * 3600);
+    std::fs::File::open(&of_a_release).unwrap().set_modified(then).unwrap();
     let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "ran");
+    assert!(of_a_release.try_exists().unwrap(), "only a release removes what releases left");
     let home = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
     assert!(
         home.join("bin").try_exists().unwrap(),
@@ -3537,6 +3542,106 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
             "{what}: no CI home is made"
         );
     }
+}
+
+/// Rule 78: on a host a release takes neither the tool nor the build folder that other jobs write to. Each job has its own, and every ./dev
+/// of that job finds them, in the step that made them too.
+#[cfg(unix)]
+#[test]
+fn a_release_on_a_host_builds_its_own_tool_in_new_folders_of_its_job() {
+    let said = |line: &'static str| built_tool(line, "{env:PADDOCK_DEV_HASH}");
+    for release in [
+        ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+        ("PADDOCK_TAG_REHEARSAL", "1"),
+        ("PADDOCK_DEV_DOWNLOAD", "0"),
+    ] {
+        let f = ci_checkout();
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = scratch.path().join("home/.paddock-ci/tools");
+        // A job without the read token leaves a tool of this very hash where a release would take it.
+        let no_token = [("GITHUB_TOKEN", UNSET), ("PADDOCK_DEV_TOKEN", UNSET)];
+        let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &no_token, said("another job's"));
+        assert_eq!((code, out.trim()), (0, "another job's"), "{err}");
+        assert!(tools.join("paddock-dev/bin-source").try_exists().unwrap());
+
+        let job = |temp: &str, line: &'static str| {
+            let temp = scratch.path().join(temp);
+            std::fs::create_dir_all(&temp).unwrap();
+            std::fs::write(scratch.path().join("github-env"), "").unwrap();
+            let extra = [
+                release,
+                ("RUNNER_TEMP", temp.to_str().unwrap()),
+                ("GITHUB_RUN_ID", "7"),
+                ("GITHUB_JOB", "bundle"),
+            ];
+            let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &extra, said(line));
+            assert_eq!(code, 0, "{release:?}: {err}");
+            let env = github_env(scratch.path());
+            let value = |name: &str| {
+                env.lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .expect("a folder for the later steps")
+                    .to_string()
+            };
+            (
+                out.trim().to_string(),
+                value("PADDOCK_DEV_HOME="),
+                value("PADDOCK_DEV_TARGET_DIR="),
+                temp,
+            )
+        };
+        let (out, home, target, temp) = job("one", "its own");
+        assert_eq!(out, "its own", "{release:?}: the tool of another job was taken");
+        assert!(
+            Path::new(&home).starts_with(&tools) && home.contains("/release-7-bundle."),
+            "{home}"
+        );
+        assert!(
+            Path::new(&target).starts_with(&temp),
+            "the build folder goes with the job: {target}"
+        );
+        let again = job("one", "built a second time");
+        assert_eq!(
+            (again.0.as_str(), again.1.as_str()),
+            ("its own", home.as_str()),
+            "one tool in one job"
+        );
+        let (out, other, ..) = job("two", "the second job's");
+        assert_eq!(out, "the second job's");
+        assert_ne!(other, home);
+    }
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let tag = [("GITHUB_REF", "refs/tags/dyno-v1.0.0"), ("RUNNER_TEMP", "")];
+    let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &tag, said("x"));
+    assert!(
+        code == 2 && err.contains("RUNNER_TEMP") && err.contains("Next step:"),
+        "{code}: {err}"
+    );
+}
+
+/// What a release leaves goes with a later release, once it is a day old: a younger one may still be running.
+#[cfg(unix)]
+#[test]
+fn a_release_removes_the_tools_that_releases_left_more_than_a_day_ago() {
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let tools = scratch.path().join("home/.paddock-ci/tools");
+    for (name, hours) in [("release-1-bundle.a", 25), ("release-2-bundle.b", 23), ("cargo-nextest", 99)] {
+        let dir = tools.join(name);
+        std::fs::create_dir_all(dir.join("bin-source")).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        std::fs::File::open(&dir).unwrap().set_modified(then).unwrap();
+    }
+    let temp = scratch.path().display().to_string();
+    let extra = [("GITHUB_REF", "refs/tags/dyno-v1.0.0"), ("RUNNER_TEMP", temp.as_str())];
+    let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &extra, built_tool("ran", "{env:PADDOCK_DEV_HASH}"));
+    assert_eq!(code, 0, "{err}");
+    let left = |name: &str| tools.join(name).try_exists().unwrap();
+    assert!(
+        !left("release-1-bundle.a") && left("release-2-bundle.b") && left("cargo-nextest"),
+        "{err}"
+    );
 }
 
 /// A job with no read token builds ./dev from source and never downloads it (its tool lives in `bin-source`); the tool it starts still

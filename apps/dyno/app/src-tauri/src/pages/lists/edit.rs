@@ -86,7 +86,7 @@ pub(super) fn waits<V: Sends, T: 'static>(
 
 /// The agent has saved it: the page reads the lists again, and the dialog goes.
 pub(super) fn is_done(read: &Entity<Asked<Status>>, window: &mut Window, cx: &mut App) {
-    read.update(cx, Asked::again);
+    read.update(cx, Asked::after_change);
     window.remove_window();
 }
 

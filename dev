@@ -100,6 +100,50 @@ if [ -n "$kit_step" ]; then
   if [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ] && ! { [ "$kit_step" = isolation ] && [ "${3:-}" = acquire ]; }; then exec "$PADDOCK_DEV" "$@"; fi
 fi
 
+# release_run: a tag ref, a tag rehearsal, or PADDOCK_DEV_DOWNLOAD=0 or an unknown value (the shell form of `release_run()` in
+# crates/paddock-ci-config/src/settings/sccache.rs).
+release_run() {
+  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
+  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
+}
+
+# release_folders <the CI home's tools folder>: a release on a host runner takes no tool and no build folder that another job could write
+# (rule 78, ADR 0085 D4). `mktemp` makes both new: it takes no folder that is there. The build folder goes with the job's temp folder. The
+# tool can't stand there, because a program that runs in the job's folder (the slot's holder) keeps Windows from deleting it; so it gets
+# `release-<run>-<job>.<random>` beside the shared one, and a later release removes it once it is a day old. A second ./dev in the step that
+# made them finds them in the note, later steps through GITHUB_ENV.
+release_folders() {
+  _temp=${RUNNER_TEMP:-}
+  if [ -n "$_temp" ] && command -v cygpath >/dev/null 2>&1; then _temp=$(cygpath -u "$_temp"); fi
+  if [ -z "$_temp" ] || [ ! -d "$_temp" ]; then
+    echo "::error::./dev: a release builds its own tool in the job's temp folder, and RUNNER_TEMP ('${RUNNER_TEMP:-}') names none. Next step: run this in a job of a runner." >&2
+    return 1
+  fi
+  _note=$_temp/paddock-dev-release
+  if [ ! -e "$_note" ]; then
+    for _old in "$1"/release-*; do
+      [ -d "$_old" ] || continue
+      if [ -n "$(find "$_old" -maxdepth 0 -mmin +1440)" ]; then
+        rm -rf "${_old:?}" || echo "::warning::./dev: $_old of an earlier release cannot be removed whole; the next release tries again." >&2
+      fi
+    done
+    _home='' _target=''
+    if mkdir -p "$1" && _home=$(mktemp -d "$1/release-${GITHUB_RUN_ID:-0}-${GITHUB_JOB:-job}.XXXXXX"); then
+      _target=$(mktemp -d "$_temp/paddock-dev-target.XXXXXX") || _target=''
+    fi
+    if [ -z "$_target" ] || ! printf '%s\n%s\n' "$_home" "$_target" > "$_note"; then
+      echo "::error::./dev: a release could not make the folders of its own tool in $1 and $_temp (the message is above). Next step: make both writable for the runner's user, then start the job again." >&2
+      return 1
+    fi
+    echo "dev: a release builds its own tool: made new and empty for this job, $_home and $_target." >&2
+  fi
+  { IFS= read -r PADDOCK_DEV_HOME && IFS= read -r PADDOCK_DEV_TARGET_DIR; } < "$_note" || {
+    echo "::error::./dev: $_note, which names the folders of this release's own tool, is not whole. Next step: start the job again." >&2
+    return 1
+  }
+}
+
 # A host runner (macOS, Windows) keeps the tool in the CI home's shared `tools` folder, never in the runner's own home (a Windows job folder
 # must stay deletable while the slot's holder runs). The folder is found without the tool (conformance/ci/ci-home.sh) and handed to the
 # job's later steps through GITHUB_ENV (run 9054: a job built the same hash twice, 153 s and 137 s). Windows gets C:/ paths, which bash and
@@ -109,8 +153,12 @@ if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ 
   # No ci-home.sh (another repository that uses the actions, a sparse checkout): the tool stays where ./dev puts it.
   if [ -f "$_ch" ]; then
     if _ci=$(bash "$_ch"); then
-      PADDOCK_DEV_HOME=$_ci/tools/paddock-dev
-      PADDOCK_DEV_TARGET_DIR=$_ci/tools/paddock-dev-target
+      if release_run; then
+        release_folders "$_ci/tools" || exit 2
+      else
+        PADDOCK_DEV_HOME=$_ci/tools/paddock-dev
+        PADDOCK_DEV_TARGET_DIR=$_ci/tools/paddock-dev-target
+      fi
       export PADDOCK_DEV_HOME PADDOCK_DEV_TARGET_DIR
       if [ -n "${GITHUB_ENV:-}" ]; then
         _h=$PADDOCK_DEV_HOME _t=$PADDOCK_DEV_TARGET_DIR
@@ -949,13 +997,10 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
 # A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
 # download path never writes: what it runs was built from source by a run that also did not download.
-# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as `release_run` in
-# crates/paddock-ci-config/src/settings/sccache.rs); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
+# strict_run: a release (`release_run` above), and a job that may not read the store.
 strict_run() {
   [ -z "${no_token:-}" ] || return 0 # a job with no read token builds from source, as a release run does
-  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
-  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
-  case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
+  release_run
 }
 binroot=bin
 # `PADDOCK_DEV_DOWNLOAD`: unset or 1 may download (unset: only in CI), `local` reads the shared cache and never downloads (a landing's
