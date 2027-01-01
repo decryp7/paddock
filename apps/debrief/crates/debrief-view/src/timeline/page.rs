@@ -738,7 +738,8 @@ fn paint_sign(kind: u8, at: Point<Pixels>, color: Hsla, edge: Hsla, window: &mut
 fn times(view: &View, width: f32, region: &Region) -> Vec<(f32, SharedString)> {
     let seen = view.seen();
     if view.long() >= 5e6 {
-        let mut axis = Axis::new(view.whole().from().div_euclid(1_000), view.whole().to().div_euclid(1_000) + 1);
+        let whole = view.whole().millis();
+        let mut axis = Axis::new(whole.from(), whole.until().unwrap_or(i64::MAX));
         axis.show(seen.from() as f64 / 1e3, seen.to() as f64 / 1e3);
         let (ticks, step) = axis.ticks(width, APART);
         let word = |at: i64| {

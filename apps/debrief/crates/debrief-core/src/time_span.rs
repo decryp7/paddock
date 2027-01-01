@@ -5,8 +5,7 @@
 //!
 //! Older forms still have two numbers, `from` and `to`, with `to` included. They go with commit 6b (roadmap 2047).
 
-use crate::ports::page::required;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A range of time in milliseconds since 1970 (UTC): at least one millisecond long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,6 +89,11 @@ impl TimeSpan {
     pub(crate) fn last(self) -> i64 {
         self.until.map_or(i64::MAX, |until| until.saturating_sub(1))
     }
+}
+
+/// Reads a field that must be there, also when it is `null`. `ports::page` brings the shared one (roadmap 2047); this copy goes then.
+fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::deserialize(d)
 }
 
 /// What is read, before it is checked.

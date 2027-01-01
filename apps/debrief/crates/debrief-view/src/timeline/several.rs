@@ -183,13 +183,14 @@ impl Extra {
         if let Some(marks) = &self.marks {
             out.markers.clone_from(marks);
         }
-        (out.from, out.to, out.window) = if self.in_step {
-            (window.from, window.to, window.window)
+        if self.in_step {
+            (out.from, out.to, out.window) = (window.from, window.to, window.window);
         } else {
-            // The engine counts milliseconds and takes the last one too.
-            let time = time.map(|time| (time.from().div_euclid(1_000), (time.to() - 1).div_euclid(1_000)));
-            (time.map(|t| t.0), time.map(|t| t.1), None)
-        };
+            (out.from, out.to, out.window) = (None, None, None);
+            if let Some(time) = time {
+                out.during(time.millis());
+            }
+        }
         out
     }
 }

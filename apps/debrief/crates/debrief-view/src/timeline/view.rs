@@ -1,5 +1,7 @@
 //! Which part of the time is seen, and where a time stands. Times are whole microseconds since 1970.
 
+use debrief_core::time_span::TimeSpan;
+
 /// The shortest time that the timeline shows, in microseconds: then one of them is a point wide or more.
 pub const LEAST: f64 = 500.0;
 /// A quarter of what 64 bits hold, about 73,000 years each way: so no sum of two times overflows.
@@ -40,6 +42,16 @@ impl Span {
         self.to - self.from
     }
 
+    /// A range of the engine, all of its last millisecond too.
+    pub fn of(range: TimeSpan) -> Self {
+        Self::new(micros(range.from()), range.until().map_or(FAR, micros))
+    }
+
+    /// It in milliseconds, for a question to the engine: each millisecond that it touches is in it.
+    pub fn millis(self) -> TimeSpan {
+        TimeSpan::holding(self.from.div_euclid(1_000), (self.to - 1).div_euclid(1_000))
+    }
+
     /// What both have, when there is something.
     pub fn common(self, other: Self) -> Option<Self> {
         let (from, to) = (self.from.max(other.from), self.to.min(other.to));
@@ -47,7 +59,8 @@ impl Span {
     }
 }
 
-/// The engine counts milliseconds, the picture microseconds. This is the one place that turns them.
+/// The engine counts milliseconds, the picture microseconds. This is the one place that turns a moment; a range goes through [`Span::of`] and
+/// [`Span::millis`], because the engine's old forms count their last millisecond too.
 pub fn micros(millis: i64) -> i64 {
     millis.saturating_mul(1_000).clamp(-FAR, FAR)
 }
@@ -290,6 +303,20 @@ mod tests {
 
     fn week() -> View {
         View::new(Span::new(NOW, NOW + 7 * DAY))
+    }
+
+    #[test]
+    fn a_range_comes_from_the_engine_and_goes_back() {
+        let log = TimeSpan::holding(1, 4);
+        let span = Span::of(log);
+        assert_eq!((span.from(), span.to()), (1_000, 5_000), "the last event is in the picture");
+        assert_eq!(span.millis(), log);
+        assert_eq!(Span::new(1_999, 2_001).millis(), TimeSpan::holding(1, 2));
+        assert_eq!(Span::new(-1, 0).millis(), TimeSpan::holding(-1, -1));
+        let all = Span::of(TimeSpan::holding(i64::MIN, i64::MAX));
+        assert_eq!((all.from(), all.to()), (-FAR, FAR));
+        // So a note at the time of the last event is seen.
+        assert!(View::new(span).band(micros(4), micros(4), 100.0, 1.0).is_some());
     }
 
     #[test]

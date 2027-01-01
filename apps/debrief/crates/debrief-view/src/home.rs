@@ -11,20 +11,29 @@ pub const LAST: usize = 8;
 /// A time that is shown because of a finding is at least as long as this, in milliseconds.
 const AROUND: i64 = 60_000;
 
-/// The time of a bar, in whole milliseconds: what a click on it chooses. None: there is no such bar.
+/// The time of all events, the last one in it.
+fn whole(home: &HomeSummary) -> Option<Span> {
+    // conformance: dropped-error — two times that don't fit together have no bars to click on
+    home.span().ok().flatten().map(Span::of)
+}
+
+/// The time of a bar, in whole milliseconds: what a click on it chooses. None: there is no such bar, or it is so narrow that no event can be in it.
 pub fn time_of_bar(home: &HomeSummary, bar: usize) -> Option<Span> {
-    let from = home.from.filter(|_| home.bucket_ms > 0.0 && bar < home.histogram.len())?;
-    let from = |n: usize| from as f64 + n as f64 * home.bucket_ms;
-    Some(Span::new(micros(from(bar).floor() as i64), micros(from(bar + 1).ceil() as i64)))
+    let whole = whole(home).filter(|_| home.bucket_ms > 0.0 && bar < home.histogram.len())?;
+    let first = home.from? as f64;
+    // An event belongs to the bar in which its whole millisecond begins.
+    let begins = |n: usize| micros((first + n as f64 * home.bucket_ms).ceil() as i64);
+    let last = bar + 1 == home.histogram.len();
+    let (from, to) = (begins(bar), if last { whole.to() } else { begins(bar + 1) });
+    (from < to).then(|| Span::new(from, to))
 }
 
 /// The bar that a time, in microseconds, belongs to. None: it lies outside, or there are no bars.
 pub fn bar_of_time(home: &HomeSummary, at: i64) -> Option<usize> {
-    let from = home.from.filter(|_| home.bucket_ms > 0.0)?;
-    let bar = (at as f64 / 1_000.0 - from as f64) / home.bucket_ms;
-    // The last event stands at the very end of the last bar.
-    let end = home.histogram.len() as f64;
-    (bar >= 0.0 && bar <= end && end > 0.0).then(|| (bar as usize).min(home.histogram.len() - 1))
+    let whole = whole(home).filter(|whole| home.bucket_ms > 0.0 && whole.from() <= at && at < whole.to())?;
+    // The engine counts an event by its whole millisecond, and the last one stands at the very end of the last bar.
+    let bar = (at - whole.from()).div_euclid(1_000) as f64 / home.bucket_ms;
+    Some((bar as usize).min(home.histogram.len().checked_sub(1)?))
 }
 
 /// Names of what the program notes for itself. Between them nobody would find their own actions.
@@ -170,6 +179,7 @@ pub fn around(from: i64, to: i64) -> Span {
 mod tests {
     use super::*;
     use debrief_core::ports::Coverage;
+    use debrief_core::query::Query;
 
     fn home(from: Option<i64>, bucket_ms: f64, bars: usize) -> HomeSummary {
         HomeSummary {
@@ -199,11 +209,13 @@ mod tests {
         let span = |from, to| Some(Span::new(micros(from), micros(to)));
         let bars = [
             (&three, 0, span(1_000, 2_000)),
-            (&three, 2, span(3_000, 4_000)),
+            // The last event stands at 4,000, and a click on the last bar shows it too.
+            (&three, 2, span(3_000, 4_001)),
             (&three, 3, None),
-            // A part of a millisecond belongs to both neighbours, so no event falls between two bars.
-            (&home(Some(1_000), 0.4, 3), 1, span(1_000, 1_001)),
-            (&home(Some(1_000), 2.5, 3), 1, span(1_002, 1_005)),
+            // Each whole millisecond belongs to the bar in which the engine counts it. Between 1,000.4 and 1,000.8 there is none.
+            (&home(Some(1_000), 0.4, 3), 1, None),
+            (&home(Some(1_000), 2.5, 3), 0, span(1_000, 1_003)),
+            (&home(Some(1_000), 2.5, 3), 1, span(1_003, 1_005)),
             (&home(None, 1_000.0, 3), 0, None),
             (&home(Some(1_000), 0.0, 3), 0, None),
         ];
@@ -222,6 +234,22 @@ mod tests {
         ];
         for (n, (home, at, want)) in times.into_iter().enumerate() {
             assert_eq!(bar_of_time(home, micros(at)), want, "{n}");
+        }
+        for home in [&three, &home(Some(-7), 2.5, 4), &home(Some(1_000), 0.4, 3)] {
+            let mut question = Query::default();
+            let (mut next, last) = (home.from.unwrap_or_default(), home.to.unwrap_or_default());
+            for (bar, time) in (0..home.histogram.len()).filter_map(|bar| Some((bar, time_of_bar(home, bar)?))) {
+                question.during(time.millis());
+                assert_eq!(
+                    question.from,
+                    Some(next),
+                    "no event falls between two bars, and none stands in both"
+                );
+                let to = question.to.unwrap_or_default();
+                assert!((next..=to).all(|at| bar_of_time(home, micros(at)) == Some(bar)));
+                next = to + 1;
+            }
+            assert_eq!(next, last + 1, "the last event is in the last bar");
         }
     }
 

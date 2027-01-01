@@ -5,9 +5,9 @@ use super::view::{micros, Band, View};
 use crate::order::AsRead;
 use debrief_core::plugin::annotate::AnnotationDto;
 use debrief_core::spans::{RunInfo, RunStatus};
+use debrief_core::time_span::TimeSpan;
 use debrief_plugin_api::units;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::RangeInclusive;
 
 /// The least width of a band, in points.
 pub const LEAST: f32 = 3.0;
@@ -187,10 +187,10 @@ pub fn kinds(notes: &[AnnotationDto]) -> Vec<Kind> {
     kinds
 }
 
-/// The time that a click on a run filters to, in milliseconds. It is never empty.
-pub fn range(note: &AnnotationDto) -> RangeInclusive<i64> {
+/// The time that a click on a run filters to. Its last event is in it, and so a run that is only a moment has one too.
+pub fn range(note: &AnnotationDto) -> TimeSpan {
     let from = note.evidence_query.from.unwrap_or(note.from);
-    from..=note.evidence_query.to.unwrap_or(note.to).max(from.saturating_add(1))
+    TimeSpan::holding(from, note.evidence_query.to.unwrap_or(note.to).max(from))
 }
 
 #[cfg(test)]
@@ -414,8 +414,13 @@ pub(super) mod tests {
     fn a_click_never_filters_to_nothing() {
         let mut told = run(Closed, 10, 20);
         (told.evidence_query.from, told.evidence_query.to) = (Some(5), Some(30));
-        for (note, want) in [(run(NoStart, 5, 5), 5..=6), (run(Closed, 10, 20), 10..=20), (told, 5..=30)] {
-            assert_eq!(range(&note), want);
+        for (note, first, last) in [
+            (run(NoStart, 5, 5), 5, 5),
+            (run(Closed, 10, 20), 10, 20),
+            (told, 5, 30),
+            (run(Closed, 9, 3), 9, 9),
+        ] {
+            assert_eq!(range(&note), TimeSpan::holding(first, last));
         }
     }
 }
