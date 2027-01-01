@@ -7,7 +7,8 @@ use paddock_pitwall::engine::{EngineChoice, Routed, Session, run_or_fallback};
 use paddock_pitwall::health::{Fallback, SERVICE_ID, report, service_spec};
 use paddock_pitwall::retry::{Policy, Sleeper};
 use paddock_pitwall::testing::{
-    ChatScript, Failure, FakeModel, FakePitwall, FakeState, PITWALL_ROUTES, PairMode, matches_route,
+    ChatScript, Failure, FakeModel, FakePitwall, FakeState, PATIENT, PITWALL_ROUTES, PairMode,
+    matches_route,
 };
 use paddock_pitwall::*;
 use paddock_secrets::{MemorySecrets, Name, Secrets};
@@ -29,8 +30,13 @@ fn keyed() -> FakeState {
     }
 }
 
+/// A client whose matter is the answer, not the time.
+fn keyless(port: u16) -> Client {
+    Client::new(port, app()).with_timeouts(PATIENT, PATIENT)
+}
+
 fn client(fake: &FakePitwall) -> Client {
-    Client::new(fake.port, app())
+    keyless(fake.port)
         .with_key(Some(paddock_secrets::Secret::new(KEY).unwrap()))
         .with_sleeper(Arc::new(Recorder::default()))
 }
@@ -146,10 +152,10 @@ fn a_router_without_a_route_of_the_contract_fails_the_check() {
 #[test]
 fn the_fake_answers_what_pitwall_answers_when_a_key_is_missing_or_wrong() {
     let fake = FakePitwall::start(keyed());
-    let nokey = Client::new(fake.port, app());
+    let nokey = keyless(fake.port);
     assert_eq!(nokey.models().unwrap_err(), PitwallError::NeedsPairing);
-    let wrong = Client::new(fake.port, app())
-        .with_key(Some(paddock_secrets::Secret::new("pw_other").unwrap()));
+    let wrong =
+        keyless(fake.port).with_key(Some(paddock_secrets::Secret::new("pw_other").unwrap()));
     assert_eq!(
         wrong.chat(&chat_req("x")).unwrap_err(),
         PitwallError::KeyRevoked
@@ -235,14 +241,7 @@ fn dropping_a_stream_cancels_and_cancel_acts_while_the_server_is_silent() {
         chat: ChatScript::HoldFirst,
         ..keyed()
     });
-    let c = client(&fake).with_timeouts(
-        Timeouts::QUICK,
-        Timeouts {
-            connect: Duration::from_secs(1),
-            first_byte: Duration::from_secs(300),
-            idle: Duration::from_secs(300),
-        },
-    );
+    let c = client(&fake);
     let cancel = CancelToken::new();
     let mut req = chat_req("x");
     req.options.cancel = cancel.clone();
@@ -317,7 +316,7 @@ fn an_error_event_in_the_stream_is_the_engines_error() {
 #[test]
 fn slow_answers_time_out_with_the_limit_that_ran_out() {
     let quick = Timeouts {
-        connect: Duration::from_secs(1),
+        connect: PATIENT.connect,
         first_byte: Duration::from_millis(100),
         idle: Duration::from_millis(100),
     };
@@ -335,6 +334,11 @@ fn slow_answers_time_out_with_the_limit_that_ran_out() {
         chat: ChatScript::HoldAfter(vec!["a".into()]),
         ..keyed()
     });
+    // The first answer comes: only the silence after it is the matter.
+    let quick = Timeouts {
+        first_byte: PATIENT.first_byte,
+        ..quick
+    };
     let c = client(&fake).with_timeouts(quick, quick);
     assert_eq!(
         c.chat(&chat_req("x")).unwrap_err(),
@@ -461,7 +465,7 @@ fn the_server_gone_is_not_running_and_a_foreign_listener_is_a_protocol_error() {
     // another process's server, ADR 0023).
     let held = HeldPort::hang_up();
     let rec = Arc::new(Recorder::default());
-    let c = Client::new(held.port(), app())
+    let c = keyless(held.port())
         .with_connector(Arc::new(Refuses))
         .with_sleeper(rec.clone());
     assert_eq!(c.health().unwrap_err(), PitwallError::NotRunning);
@@ -485,7 +489,7 @@ fn the_server_gone_is_not_running_and_a_foreign_listener_is_a_protocol_error() {
         }
     });
     assert!(matches!(
-        Client::new(p, app()).health(),
+        keyless(p).health(),
         Err(PitwallError::Protocol(_))
     ));
 }
@@ -675,6 +679,7 @@ fn rig_with(state: FakeState, stepped: bool, pid: u32, api: u32) -> Rig {
     );
     cfg.clock = Arc::new(clock.clone());
     cfg.sleeper = sleeper;
+    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     let link = Link::new(cfg);
     let (etx, events) = channel();
     link.set_listener(Arc::new(move |e| {
@@ -1229,7 +1234,8 @@ fn discovery_finds_the_fake_through_its_file_and_ignores_a_damaged_one() {
     // The well-known-port guess reaches the same server.
     let guess = Locator::in_dir(r.dir.path(), Some(r.fake.port), Arc::new(|_| false));
     store_key(&r);
-    let cfg = LinkConfig::new(app(), guess, r.secrets.clone());
+    let mut cfg = LinkConfig::new(app(), guess, r.secrets.clone());
+    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     assert!(Link::new(cfg).probe().usable);
 }
 
@@ -1443,7 +1449,7 @@ fn the_fake_refuses_what_pitwall_refuses() {
             Request::get(path)
         };
         req = req.header("Authorization", format!("Bearer {KEY}"));
-        let r = send(fake.port, &req, Timeouts::QUICK, None).unwrap();
+        let r = send(fake.port, &req, PATIENT, None).unwrap();
         (
             r.status,
             String::from_utf8(r.read_all(1 << 16).unwrap()).unwrap(),
@@ -1457,13 +1463,7 @@ fn the_fake_refuses_what_pitwall_refuses() {
     assert_eq!(status, 404);
     assert!(body.contains("no such route"));
     // Health and pairing need no key.
-    let r = send(
-        fake.port,
-        &Request::get("/x/v1/health"),
-        Timeouts::QUICK,
-        None,
-    )
-    .unwrap();
+    let r = send(fake.port, &Request::get("/x/v1/health"), PATIENT, None).unwrap();
     assert_eq!(r.status, 200);
 }
 
@@ -1577,6 +1577,7 @@ fn a_link_that_has_not_seen_pitwall_says_what_is_missing() {
         secrets,
     );
     cfg.tuning.retry = Some(Policy::NONE);
+    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     cfg.sleeper = Arc::new(Recorder::default());
     assert!(Link::new(cfg).probe().usable);
 }
@@ -1617,14 +1618,7 @@ fn a_held_answer_goes_on_when_it_is_released() {
         chat: ChatScript::HoldFirst,
         ..keyed()
     });
-    let c = client(&fake).with_timeouts(
-        Timeouts::QUICK,
-        Timeouts {
-            connect: Duration::from_secs(1),
-            first_byte: Duration::from_secs(300),
-            idle: Duration::from_secs(300),
-        },
-    );
+    let c = client(&fake);
     let h = std::thread::spawn(move || c.chat(&chat_req("x")));
     while fake.requests_to("/v1/chat/completions").is_empty() {
         std::thread::yield_now();
@@ -1801,7 +1795,7 @@ fn a_poll_without_its_token_is_denied_and_does_not_spend_the_key() {
 #[test]
 fn every_keyed_call_refuses_a_client_without_a_key_the_same_way() {
     let fake = FakePitwall::start(keyed());
-    let c = Client::new(fake.port, app());
+    let c = keyless(fake.port);
     let no = PitwallError::NeedsPairing;
     assert_eq!(c.select(&ModelSel::Auto(Caps::chat(1024))).unwrap_err(), no);
     assert_eq!(c.models().unwrap_err(), no);
