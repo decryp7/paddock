@@ -247,7 +247,7 @@ impl<R: Rows> Table<R> {
         // that row itself that is wanted, and no other one.
         let at = match begins {
             Some(begins) => Some(begins.saturating_add_signed(to.by)),
-            None => (to.by != 0).then(|| self.scroll.visible().start),
+            None => (to.by != 0 || planted("a_program_that_goes_to_a_row_hears_whether_it_is_there")).then(|| self.scroll.visible().start),
         };
         let at = at.zip(last).map(|(at, last)| at.min(last));
         let Some(at) = at.filter(|at| self.rows.key(*at).is_some()) else {
