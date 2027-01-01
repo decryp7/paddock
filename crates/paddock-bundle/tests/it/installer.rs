@@ -127,6 +127,7 @@ fn not_the_same() -> Vec<(String, String)> {
 
 impl Drop for Pc {
     fn drop(&mut self) {
+        self.show_log();
         // It may never have been made.
         self.reg("delete", "", &["/f"]);
     }
@@ -198,7 +199,7 @@ impl Pc {
     }
 
     fn installs(&self, line: String) -> i32 {
-        self.forget();
+        self.begins(&format!("the installer {line}"));
         let mut asked = self.program(&self.installer);
         asked.raw_arg(line);
         let code = ends(asked);
@@ -216,7 +217,7 @@ impl Pc {
     }
 
     fn uninstall_by(&self, uninstaller: Command) {
-        self.forget();
+        self.begins("the uninstaller");
         self.start_uninstall(uninstaller);
         self.all_ended();
         let log = self.log();
@@ -237,7 +238,7 @@ impl Pc {
 
     /// Starts the uninstaller in the folder that it should remove, and gives the exit code.
     fn uninstall_in_place(&self, folder: &Path) -> i32 {
-        self.forget();
+        self.begins("the uninstaller in place");
         let mut asked = self.program(&folder.join("uninstall.exe"));
         asked.raw_arg(format!("/S _?={}", folder.display()));
         ends(asked)
@@ -252,8 +253,25 @@ impl Pc {
         std::fs::create_dir(&temp).unwrap();
     }
 
-    fn forget(&self) {
+    /// A new log for the program that starts now. What the one before wrote is shown.
+    fn begins(&self, what: &str) {
+        self.show_log();
+        eprintln!("{what}");
         std::fs::write(self.place("log"), "").unwrap();
+    }
+
+    /// Writes the log into the output of the test, which the test runner prints when the test is red. Otherwise an exit code is all there is.
+    fn show_log(&self) {
+        match std::fs::read(self.place("log")) {
+            Ok(text) => {
+                for line in String::from_utf8_lossy(&text).lines() {
+                    eprintln!("    {line}");
+                }
+            }
+            // Nothing has started yet.
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => eprintln!("    its log can't be read: {why}"),
+        }
     }
 
     fn log(&self) -> Vec<String> {
@@ -307,7 +325,8 @@ impl Pc {
         );
     }
 
-    /// Folder, shortcuts and everything in the registry are gone.
+    /// Folder, shortcuts and everything in the registry are gone. Not the service's entry: a stand-in answers for the program that removes it,
+    /// so a test that installs again deletes it first.
     fn is_gone(&self) {
         assert_eq!(self.files(), None);
         assert_eq!(self.value(UNINSTALL, "DisplayVersion"), None);
@@ -430,7 +449,7 @@ fn an_uninstaller_started_in_place_removes_nothing() {
     pc.ends("same-folder", 0);
     let short = pc.place("Another spelling").join("Try App");
     copy_all(&pc.folder(), &short);
-    pc.forget();
+    pc.begins("the uninstaller, by hand");
     let mut asked = pc.program(&short.join("uninstall.exe"));
     asked.raw_arg(format!("/S _?={}", pc.folder().display()));
     assert_eq!(ends(asked), 46);
@@ -1198,8 +1217,11 @@ fn an_uninstall_removes_the_service_first() {
     let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
     assert!(at("stop-all") < at("uninstall") && at("uninstall") < at("clean-files"));
     pc.is_gone();
+    // The service's program took its service away; here a stand-in answered for it.
+    pc.reg("delete", OWN_SERVICE, &["/f"]).unwrap();
 
     assert_eq!(pc.install(""), 0);
+    registered(&pc, "4");
     std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
     pc.uninstall();
     assert!(pc.said("stop TryService") && pc.said("delete TryService"));
@@ -1455,7 +1477,7 @@ fn a_file_that_is_held_for_a_moment_is_removed() {
     let Some(pc) = pc() else { return };
     assert_eq!(pc.install(""), 0);
     let held = held(&pc.folder().join("uninstall.exe"));
-    pc.forget();
+    pc.begins("the uninstaller, by hand");
     let mut asked = pc.program(&pc.folder().join("uninstall.exe"));
     assert!(asked.arg("/S").status().unwrap().success());
     wait_until("a first try", || pc.said("NOTE uninstall.exe is held"));
