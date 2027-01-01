@@ -176,6 +176,23 @@ off the computer, both may run at the same time on macOS and Windows, each with 
 The command is the one name that both have (decided by the user, 31 December 2026). On Debian and Ubuntu both packages hold `/usr/bin/dyno`,
 so the earlier Dyno has to be removed there first (`sudo apt remove dyno`); measurements and settings stay.
 
+## Amendment, proposed: Dyno keeps the names of Dyno 1.1.0 (2027-01-01, roadmap 1694)
+
+It replaces the amendment above, after decision 1694 of 1 January 2027: "retain dyno name instead of paddock dyno". Dyno 1.1.0 is uninstalled
+before this version is installed, so the two never stand on one computer, and nothing of Dyno 1.1.0 is taken over.
+
+- **The names are those of the column "Installed today":** `Dyno`, `net.decryptology.dyno`, `dyno`, `dyno-app`, `dyno-agent`, `dyno-helper`,
+  `DYNO_DATA_DIR`. They still stand in one place, `crates/dyno-core/src/names.rs`. One constant can be the shown name, the folder's name and
+  the name that passwords are kept under, because there is no second Dyno to keep apart.
+- **Only the update address stays `paddock-dyno-latest`.** Dyno 1.1.0 reads `dyno-latest` and can't install this version.
+- **The `.deb` has no `Conflicts` any more:** it has the name of the earlier package. The installers don't look for Dyno 1.1.0; the user guide
+  says how to remove it.
+- **Start at login stays off** until the person turns it on, and the agent keeps its own folder `agent` below the app's.
+- **A development build refuses the real places.** With the real names, a program from a test or from the source could meet the installed Dyno.
+  `dyno_core::places` gives the folders, and refuses a development build that names none of its own (`DYNO_HOME`, or `DYNO_DATA_DIR` for the
+  agent); `places::installed_only` refuses it the login entry, the agent's service and the helper. Checked by the tests in `places.rs` and by
+  `dyno-agent/tests/no_real_machine.rs`.
+
 ## Amendment: the service's agent waits for its turn (2026-12-31, roadmap 1951)
 
 It changes point 11. In use, launchd started an agent every 11 s for days: each found `agent.lock` held by the app's own agent and ended with

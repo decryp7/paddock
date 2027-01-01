@@ -16,7 +16,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 ![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=62e715fa)
 
 
-> **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window and under the new name Dyno;
+> **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window;
 > it is not published yet. Dyno is a monitor: it shows, explains and warns, and changes nothing by itself. Taming, cleanup and tuning are
 > dropped, not postponed ([ADR 0021](docs/adr/0021-monitoring-only.md)). [docs/features.md](docs/features.md) says exactly what is real
 > and [docs/roadmap.md](docs/roadmap.md) lists what is left.
@@ -104,10 +104,8 @@ suite tie-ins, session recording, a multi-PC view.
 The packages of this version aren't published yet. The steps below are for them. Their names begin with `Dyno`. Later versions come
 from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
 
-**You have Dyno 1.x already?** The new Dyno copies its history and settings at the first start and changes nothing in the old files. On
-Debian and Ubuntu first end the earlier Dyno and remove its package, as [below](#linux-systemd-x86-64). On macOS and Windows both can be
-installed.
-[What comes along and what you set up again](docs/user-guide.md#coming-from-dyno-110).
+**You have Dyno 1.1.0 or older?** Uninstall it first: both have the same name and the same folder. The new Dyno begins anew and takes over
+no history or settings. [The steps for each system](docs/user-guide.md#coming-from-dyno-110).
 
 ### Windows (x64)
 
@@ -130,9 +128,7 @@ More, also what to do after an update: [docs/macos.md](docs/macos.md).
 
 ### Linux (systemd, x86-64)
 
-- **Debian, Ubuntu and their relatives:** if you have the earlier Dyno, first turn off "Start Dyno at login" in it and choose "Quit and
-  stop measuring". Otherwise it goes on in the background until you log out. Then remove its package: `sudo apt remove dyno`.
-  To install the new Dyno: `sudo apt install "./<name of the file>.deb"`.
+- **Debian, Ubuntu and their relatives:** `sudo apt install "./<name of the file>.deb"`.
 - **Other systems:** make the AppImage runnable (`chmod +x <file>`) and open it. It measures only while it is open; the `.deb` can also set
   up a systemd user unit that measures from your login on.
 

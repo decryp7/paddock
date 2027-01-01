@@ -14,13 +14,10 @@ There are two packages:
 **The `.deb`:**
 
 ```sh
-sudo apt remove dyno                                  # only when the earlier Dyno (1.x) is installed; end it first, see below
 sudo apt install "./<name of the file>.deb"
 ```
 
-If the earlier Dyno is installed, first turn off "Start Dyno at login" in it and choose "Quit and stop measuring". Otherwise it goes on in
-the background until you log out. Then remove its package. Both packages hold `/usr/bin/dyno`, so the new one says `Conflicts: dyno`. Your
-measurements and settings stay in your home folder, and the new Dyno copies them at its first start.
+You have Dyno 1.1.0? Remove it first: [Coming from Dyno 1.1.0](user-guide.md#coming-from-dyno-110).
 
 `apt` brings `libgcc-s1`, `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. It also recommends a Vulkan driver
 (`mesa-vulkan-drivers`), which draws the window, and `polkitd` and `pkexec`, which ask for your password when you turn on

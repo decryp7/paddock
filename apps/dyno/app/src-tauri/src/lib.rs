@@ -73,7 +73,7 @@ pub const IDENTIFIER: &str = dyno_core::names::ID;
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=dyno-v";
-/// The feed the updater reads. It is not the older Dyno's, which would offer this Dyno as its own update.
+/// The feed the updater reads. It is not the one that Dyno 1.1.0 reads, because that one can't install this version.
 pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
 pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");

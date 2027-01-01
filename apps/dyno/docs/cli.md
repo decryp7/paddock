@@ -17,9 +17,6 @@ yourself, once:
 
 The AppImage has `dyno` inside, but nothing puts it on your `PATH`.
 
-**If you had Dyno 1.1.0 on macOS or Windows:** its command is called `dyno` too. An old link in `/usr/local/bin` or an old entry in `PATH`
-still starts that one, and it asks the earlier Dyno. Change the link or the entry to the folder in the table.
-
 ## Commands
 
 | Command | What it does |

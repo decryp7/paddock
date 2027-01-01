@@ -142,12 +142,10 @@ hand, once per OS, on the release build. Use a VM or a machine you may put to sl
 
 ## Coming from Dyno 1.1.0
 
-Use a test account with Dyno 1.1.0 that has history, a changed Dashboard, a silenced alarm, a planned wake, a Wake-on-LAN device, a timed action
-and an AI key.
+Use a test account with Dyno 1.1.0 that has history, changed settings, a planned wake, the helper and start at login. Dyno 1.1.0 is removed
+first and nothing comes along.
 
 | # | Steps | Expected |
 | --- | --- | --- |
-| 44 | macOS and Windows: quit Dyno 1.1.0, install and open Dyno | The history, settings, Dashboard and alarm rules are there; Health lists what stayed behind and what is switched off; nothing sleeps, wakes or starts at login until it is switched on; the files of Dyno 1.1.0 are unchanged |
-| 45 | Start both side by side | Both run and measure; each has its own icon, agent and data folder |
-| 46 | End Dyno 1.1.0 hard (Activity Monitor, Task Manager), then open Dyno for the first time | Either the history comes along, or Health says why it didn't and what to do; after that step and a new start it is there |
-| 47 | Debian or Ubuntu with the old package: `sudo apt install "./<file>.deb"`; then remove `dyno` first and install | The new package says `Conflicts: dyno`. Write down word for word what apt offers. The two are never installed together; after the removal the new one installs, and the history comes along |
+| 44 | macOS, Windows and Debian or Ubuntu, each: remove Dyno 1.1.0 as the [user guide](user-guide.md#coming-from-dyno-110) says, with its files; install and open Dyno | Nothing of Dyno 1.1.0 is left after the removal; Dyno starts empty, says nothing about a damaged file, and nothing sleeps, wakes or starts at login until it is switched on |
+| 45 | The same, but leave the files of Dyno 1.1.0 where they are | Dyno starts empty and says at most once that a settings file is damaged; the old file lies beside it under another name |

@@ -1723,7 +1723,8 @@ fn a_start_on_files_of_dyno_1_1_0_goes_well_and_keeps_them() {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     paddock_env::create_private_dir_all(dirs.root()).unwrap();
-    let settings = r#"{"version":1,"alarms":{"quietHoursHoldCritical":true}}"#;
+    let settings = r#"{"version":1,"launchAtLogin":true,"sampling":{"intervalMs":700},"retention":{"rawHours":48},
+        "alarms":{"quiet":{"criticalBypass":false}}}"#;
     std::fs::write(dirs.settings(), settings).unwrap();
     let old = rusqlite::Connection::open(dirs.database()).unwrap();
     old.execute_batch(
@@ -1733,7 +1734,16 @@ fn a_start_on_files_of_dyno_1_1_0_goes_well_and_keeps_them() {
     .unwrap();
     drop(old);
 
-    start_on(&dirs).unwrap().stop();
+    let running = start_on(&dirs).unwrap();
+    let (peer, _) = connect(&dirs).unwrap();
+    let Reply::Settings(taken) = ask(&peer, Request::Settings).unwrap() else {
+        panic!("settings")
+    };
+    assert_eq!(
+        (taken.launch_at_login, taken.sampling.interval_ms, taken.retention.raw_hours),
+        (true, 700, 48)
+    );
+    running.stop();
 
     assert!(dirs.settings().is_file());
     let first_seen: String = rusqlite::Connection::open(dirs.database())

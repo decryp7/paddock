@@ -14,7 +14,7 @@ sleep, shuts it down, and wakes it or other computers.
 
 | Word | What it means |
 | --- | --- |
-| Agent | The background program `paddock-dyno-agent`. It measures and keeps the history, also while no window is open |
+| Agent | The background program `dyno-agent`. It measures and keeps the history, also while no window is open |
 | Icon | Dyno's icon in the menu bar (macOS), beside the clock on the taskbar (Windows) or in the panel (Linux) |
 | Popup | The small window that opens when you click the icon (macOS and Windows) |
 | Helper | An optional small program with administrator rights. It reads what the system shows only to administrators |
@@ -37,7 +37,7 @@ How Dyno gets a newer version later: [Updates](#updates).
 2. **Ask why the computer is slow.** On the Dashboard, choose **Check now** on the card "Why slow".
 3. **See who uses the most.** Open **Processes** in the list on the left.
 4. **Decide whether Dyno starts with the computer.** Open the settings (`Cmd+,` on macOS, `Ctrl+,` on Windows and Linux), choose
-   **Start at login** and turn on **Open Paddock Dyno when you log in**. It is off until you do that.
+   **Start at login** and turn on **Open Dyno when you log in**. It is off until you do that.
 5. **Choose what the icon shows,** in the settings under **Menu bar** (macOS), **Taskbar icons** (Windows) or **Panel icons**
    (Linux).
 
@@ -103,49 +103,56 @@ only when the page offers it, never after a failed signature check.
 
 ## Coming from Dyno 1.1.0
 
-The new Dyno is a separate program with its own name, **Paddock Dyno**, and its own folders. At its first start it copies the history
-of the earlier Dyno. It only reads the earlier files and changes nothing in them.
+Uninstall Dyno 1.1.0 first, then install this version. Both have the same name and the same folder for the program.
 
-**On Debian and Ubuntu,** first turn off "Start Dyno at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes
-on in the background until you log out. Then remove its package: `sudo apt remove dyno`. Both packages bring the command `dyno`, so the system
-doesn't allow both. Your data stays in your home folder.
+**Dyno begins anew.** It takes over nothing from Dyno 1.1.0: no measurements, settings, alarm rules, lists, planned wakes, passwords or
+keys. Write down first what you want to set up again.
 
-**On macOS, on Windows and with the AppImage,** both can run side by side. They then both measure, which costs twice. What the earlier Dyno
-measures after the copy stays with the earlier Dyno. When you are happy with the new one, turn off "Administrator readings" and "Start
-Dyno at login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
+Keep the order of the steps. The helper, the start at login and the background program can only be switched off while Dyno 1.1.0 is still
+there. The last step of each list deletes its files for good.
 
-| What | What becomes of it | What you do |
-| --- | --- | --- |
-| Measurements, notes on alarms, reports, results of benchmarks | Come along | Nothing |
-| Settings, your alarm rules, the Dashboard | Come along | Nothing |
-| The look of the window, the switches of AI access, saved disk maps | Stay behind | Set them again; scan the disk again |
-| Alarms that you silenced | Stay silent | Nothing |
-| Your lists of internet addresses | Come along | Nothing, but see the next line |
-| A list that is fetched from an address that may hold a key | Is switched off and can't be fetched any more | On **IP lists**, add the list again with its whole address, and remove the one that is off |
-| Start at login | Is off | Turn it on in the settings, under **Start at login** |
-| Sleep when idle, sleep or shut down at a time of day | Come along, switched off | Switch them on under **Power > Sleep and shut down** |
-| Planned wakes | Come along, switched off, without the other computers that they woke | Switch them on under **Power > Schedule** and choose the computers again |
-| Computers for Wake-on-LAN and their passwords | Stay behind | Add them again under **Power > Wake devices** |
-| Keys of AI programs | Stay behind | Make new ones in the settings, under **AI access** |
-| Plugins | Stay behind | Copy them into the new [plugin folder](plugins.md#build-and-install) |
-| Administrator readings (the helper) | Is not turned on | Turn it on in the settings, under **Administrator readings** |
+**macOS**
 
-These things are off so that two Dynos never put the computer to sleep, or wake it, at the same time.
+1. In Dyno 1.1.0, **Power > Schedule**: cancel your planned wakes.
+2. In its settings, under **Administrator readings**, choose **Turn off administrator readings**. Turn off **Start Dyno at login**.
+3. In the menu of its icon choose **Quit and stop measuring**, not the plain Quit.
+4. Move `Dyno.app` to the Bin.
+5. Delete its files. In Terminal: `rm -rf ~/Library/"Application Support"/Dyno ~/Library/Logs/Dyno ~/Library/Caches/Dyno`
 
-**Health** shows what came along and what didn't, until you choose **Close** there. If the copy didn't work, Health says why and what
-to do. A common case is that the earlier Dyno was ended before it had saved everything: start the earlier Dyno once, quit it, and then
-start the new one. Dyno tries again at each start.
+If the app was in the Bin before you did steps 2 and 3, type this in Terminal instead. "No such process" and "Could not find service" are fine.
+
+```sh
+sudo launchctl bootout system/net.decryptology.dyno.helper
+sudo rm -f /Library/LaunchDaemons/net.decryptology.dyno.helper.plist /Library/PrivilegedHelperTools/net.decryptology.dyno.helper
+launchctl bootout gui/$(id -u)/net.decryptology.dyno.agent
+launchctl bootout gui/$(id -u)/net.decryptology.dyno.agent.ondemand
+```
+
+**Windows**
+
+1. In the menu of the icon of Dyno 1.1.0 choose **Quit and stop measuring**.
+2. Uninstall Dyno in the system's settings, under Apps. Tick **Delete the application data**. The helper and the start at login go with it.
+3. Delete the history, which stays otherwise. In PowerShell: `Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Dyno"`
+
+**Debian, Ubuntu and their relatives**
+
+1. In Dyno 1.1.0, **Power > Schedule**: cancel your planned wakes.
+2. In its settings turn off **Administrator readings** and **Start Dyno at login**, then choose **Quit and stop measuring** in its menu.
+3. `sudo apt purge dyno`
+4. Delete its files: `rm -rf ~/.local/share/dyno ~/.local/state/dyno ~/.cache/dyno ~/.config/dyno`
+
+With the AppImage, do steps 1 and 2, delete the file and do step 4.
+
+**If you leave the old files there,** Dyno may say once that a settings file is damaged. It means the old `settings.json`: Dyno moves it aside,
+deletes nothing and begins with its own settings. You can ignore the message.
 
 **What else is different:**
 
 - The window is drawn by the program itself. It has no web page inside any more.
 - "Hide signed apps" for start-up programs is gone.
 - The page Diagnostics is gone. Choose **Report a problem...** in the menu Help instead.
-- The command `dyno-agent` is gone. `dyno-agent status` is now `dyno agent status`, and so are the others. The variable `DYNO_DATA_DIR` is
-  now `PADDOCK_DYNO_DATA_DIR`.
+- The command `dyno-agent` is gone. `dyno-agent status` is now `dyno agent status`, and so are the others.
 - Critical alarms get through in quiet hours too. There is no switch for that any more.
-- The command in a terminal is still called `dyno`. On macOS and Windows an old link or an old entry in your `PATH` still starts the
-  earlier one; [cli.md](cli.md#installing-and-putting-it-on-your-path) says how to change it.
 
 ## The window
 
@@ -530,7 +537,7 @@ Open them with `Cmd+,` on macOS or `Ctrl+,` on Windows and Linux. Changes are sa
 | Appearance | Light or dark, contrast, how close things stand |
 | Start at login | Whether Dyno starts when you log in |
 | Logging | How much Dyno writes into its log, how much of it in a day, and for how many days it stays. The window logs at the new level at once, the agent when it starts the next time |
-| Remove Paddock Dyno | macOS and AppImage only: takes away what Dyno set up in the system; [see below](#remove-dyno) |
+| Remove Dyno | macOS and AppImage only: takes away what Dyno set up in the system; [see below](#remove-dyno) |
 | Updates | Whether Dyno looks for a newer version by itself; [its own chapter](#updates) |
 | AI access | Whether an AI program may ask Dyno; [its own chapter](#ai-access) |
 | Administrator readings | The helper; [its own chapter](#administrator-readings) |
@@ -683,7 +690,7 @@ Two snapshots are the way to compare the processes of two moments: the window ha
 | Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept. **Restart as usual** in the menu goes back to them |
 | `dyno` says "Dyno is not running" | Open Dyno |
 | `dyno` refuses the data folder, or doesn't find the agent with `sudo` | Run it as yourself, without `sudo`. If the message says that others can write in the folder, take that right away: `chmod go-w <folder>` |
-| macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `PADDOCK_DYNO_DATA_DIR` |
+| macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `DYNO_DATA_DIR` |
 
 **To report a problem,** choose **Help > Report a problem...**, look at what the report contains and choose **Save report...**. Dyno sends
 nothing; you decide who gets the file.
@@ -692,9 +699,9 @@ nothing; you decide who gets the file.
 
 | | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| History and settings | `~/Library/Application Support/Paddock Dyno/agent` | `%LOCALAPPDATA%\Paddock Dyno\agent` | `~/.local/share/paddock-dyno/agent` |
-| Logs of the window | `~/Library/Logs/Paddock Dyno` | `%LOCALAPPDATA%\Paddock Dyno\logs` | `~/.local/state/paddock-dyno/logs` |
-| Logs of the agent | `~/Library/Logs/Paddock Dyno/agent` | `%LOCALAPPDATA%\Paddock Dyno\logs\agent` | `~/.local/state/paddock-dyno/logs/agent` |
+| History and settings | `~/Library/Application Support/Dyno/agent` | `%LOCALAPPDATA%\Dyno\agent` | `~/.local/share/dyno/agent` |
+| Logs of the window | `~/Library/Logs/Dyno` | `%LOCALAPPDATA%\Dyno\logs` | `~/.local/state/dyno/logs` |
+| Logs of the agent | `~/Library/Logs/Dyno/agent` | `%LOCALAPPDATA%\Dyno\logs\agent` | `~/.local/state/dyno/logs/agent` |
 
 The history is `dyno.db`, the settings are `settings.json`. There is one log file for each day; how long they stay is in the settings under
 **Logging**. The logs hold no file contents and no
@@ -708,8 +715,8 @@ number of days.
 
 Your history and settings stay on the computer, in the folders above.
 
-- **Windows:** uninstall Paddock Dyno in the system's settings, under Apps.
-- **macOS:** open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno then no longer starts at login, its helper
+- **Windows:** uninstall Dyno in the system's settings, under Apps.
+- **macOS:** open the settings, **Remove Dyno**, and choose **Prepare removal...**. Dyno then no longer starts at login, its helper
   goes, for which macOS may ask for your password, and the agent stops last. If something is still there, the page names it with the
   reason, and **Try again** goes on. Then choose **Quit** and move the app to the Bin.
 - **Linux, `.deb`:** see [linux.md](linux.md#removing-dyno).

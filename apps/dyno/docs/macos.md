@@ -11,7 +11,7 @@ asks more the first time. Every version has the same seal, so the rights that yo
 3. Open System Settings > Privacy & Security, choose **Open Anyway**, then **Open Anyway** again, and enter an administrator's name and
    password. This is needed once.
 
-The earlier Dyno (`Dyno.app`) can stay beside it. [Coming from Dyno 1.1.0](user-guide.md#coming-from-dyno-110) says what comes along.
+You have Dyno 1.1.0? Remove it first: [Coming from Dyno 1.1.0](user-guide.md#coming-from-dyno-110).
 
 ## Start at login
 
