@@ -413,6 +413,8 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                     reason: SkipReason::InactiveApp(app.to_string()),
                 });
             }
+            out.push(host_clippy_row(&ws, all_features, facts));
+            out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
         out.push(Planned::Run(gate(
