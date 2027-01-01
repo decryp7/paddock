@@ -434,7 +434,7 @@ fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {
         assert!(is_in_view(99), "newest first: {first}");
         let before = s.page.bounds("table-rows").unwrap();
         s.page.resize(f32::from(before.size.width), 200.0);
-        assert!(s.page.bounds("table-rows").unwrap().size.height < before.size.height);
+        assert!(s.page.whole("table-rows").size.height < before.size.height);
         assert!(is_in_view(99), "newest first: {first}");
         s.update(|t, cx| t.change(cx, |r| r.count = 200));
         assert!(is_in_view(199), "newest first: {first}");
@@ -593,7 +593,7 @@ fn another_density_keeps_the_first_row(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(before.is_some());
     assert_eq!(top(&s), before);
-    assert_eq!(s.page.bounds("row-30000000").unwrap().size.height, px(24.0));
+    assert_eq!(s.page.whole("row-30000000").size.height, px(24.0));
 }
 
 /// Two programs with two connections each.
@@ -673,7 +673,7 @@ fn a_heading_takes_the_whole_row_and_has_no_menu(cx: &mut TestAppContext) {
     let page = Page::new("heading", window.into(), &cx);
     assert!(page.shows("name-1") && page.shows("size-1") && page.shows("more-1"));
     assert!(page.shows("name-0") && !page.shows("size-0") && !page.shows("more-0"));
-    let [heading, last] = ["name-0", "size-1"].map(|cell| page.bounds(cell).unwrap());
+    let [heading, last] = ["name-0", "size-1"].map(|cell| page.whole(cell));
     assert!(heading.right() >= last.right(), "{heading:?} {last:?}");
     page.click("name-0").press("shift-f10").press("down");
     assert_eq!(window.read_with(&cx, |t, _| t.selected().copied()).unwrap(), Some(1));

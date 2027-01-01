@@ -1117,7 +1117,7 @@ fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppCont
 fn the_buttons_of_a_tool_are_as_big_as_those_of_a_document(cx: &mut TestAppContext) {
     let b = bench(cx);
     b.show(CLEAN);
-    let size = |name| b.page.bounds(name).unwrap().size;
+    let size = |name| b.page.whole(name).size;
     for own in ["larger-sample.log", "menu-sample.log"] {
         assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
     }
@@ -1202,7 +1202,7 @@ fn the_last_tool_of_an_edge_is_dragged_away_and_that_of_the_middle_is_not(cx: &m
         let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
         b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
     };
-    let wide = |name: &str| f32::from(b.page.bounds(name).unwrap().size.width);
+    let wide = |name: &str| b.width(name);
     let before = wide("panel-sample.counter");
     drags("title-sample.counter", "title-sample.files");
     assert!(!b.page.shows("tabs-below"), "the middle has its panel still");
@@ -1636,14 +1636,9 @@ fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
     open_with(&cx, parts, saved)
 }
 
-/// The width and height of something that a person sees whole. What has no room keeps its size too, but stands beyond the window's edge.
 fn size_of(b: &Bench, name: &str) -> (f32, f32) {
-    let at = b.page.bounds(name).unwrap_or_else(|| panic!("{name} is on the screen"));
-    let window = b.page.frame().size;
-    let is_whole =
-        at.left() >= px(-1.0) && at.top() >= px(-1.0) && at.right() <= window.width + px(1.0) && at.bottom() <= window.height + px(1.0);
-    assert!(is_whole, "{name} stands beyond the edge of the window of {window:?}: {at:?}");
-    (at.size.width.into(), at.size.height.into())
+    let size = b.page.whole(name).size;
+    (size.width.into(), size.height.into())
 }
 
 fn is_near(a: f32, b: f32) -> bool {

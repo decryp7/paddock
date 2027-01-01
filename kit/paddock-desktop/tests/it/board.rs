@@ -1379,8 +1379,7 @@ fn a_title_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) 
     };
     let hint = points().expect("the whole title");
     assert!(hint.size.height > title.size.height * 1.5, "{hint:?}");
-    let window = app.page.frame().size;
-    assert!(hint.left() >= px(0.0) && hint.right() <= window.width, "{hint:?} in {window:?}");
+    assert_eq!(app.page.whole("whole-text"), hint);
     app.edit();
     assert_eq!(points(), None, "nothing stands over a widget that can be moved");
 }

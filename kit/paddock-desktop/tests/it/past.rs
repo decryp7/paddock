@@ -745,20 +745,14 @@ fn a_narrow_window_has_room_for_the_words_and_the_buttons_over_the_list(cx: &mut
         .click("list-source-job")
         .click("list-source-update")
         .press("escape");
-    let frame = app.page.frame();
     for name in ["list-unread", "list-source", "list-clear"] {
-        let at = app.page.bounds(name).unwrap();
-        assert!(at.left() >= gpui::px(0.0) && at.right() <= frame.size.width, "{name}: {at:?}");
+        app.page.whole(name);
     }
-    let words = app
-        .page
-        .bounds("Up to 100 messages are kept. Those you have read go first.")
-        .unwrap();
+    let words = app.page.whole("Up to 100 messages are kept. Those you have read go first.");
     assert!(
         words.size.width >= gpui::px(200.0) && words.size.height <= gpui::px(60.0),
         "{words:?}"
     );
-    assert!(words.left() >= gpui::px(0.0) && words.right() <= frame.size.width, "{words:?}");
 }
 
 #[gpui::test]
