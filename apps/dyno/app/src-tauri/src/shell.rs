@@ -952,6 +952,7 @@ impl Shell {
                 Ok(values) => me.popover_answered(ask.generation, values),
                 Err(e) => me.popover_failed(&ask, &e.message),
             }
+            std::thread::sleep(std::time::Duration::from_secs(2));
             me.asking.store(false, Ordering::SeqCst);
         });
         if !started {
