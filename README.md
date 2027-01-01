@@ -131,7 +131,8 @@ deprecated.
 ## Versioning and releases
 
 Every app releases from its own tag in this repository, `<app>-v<version>` (for example `debrief-v1.1.1`,
-`pitwall-v1.0.3`); the tag's CI workflow (`.gitea/workflows/<app>.yml`) builds the installers and creates the release.
+`pitwall-v1.0.3`); the tag's CI workflow builds the installers and creates the release.
+Dyno's is `.gitea/workflows/dyno-release.yml`; the other apps get theirs with their GPUI version.
 Releases are made only by CI, never from a local machine.
 
 The shared packages use one semver tag for the whole repo (`vMAJOR.MINOR.PATCH`). Pushing a `v*` tag runs
