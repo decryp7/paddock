@@ -237,6 +237,7 @@ pub fn start(
     crate::share::init_bundles_root(&app);
     crate::browser::init(&app);
     step("browser");
+    crate::config_store::tell_troubles(&app);
     crate::snapshots::prune_on_startup(&app);
     step("snapshots");
 
