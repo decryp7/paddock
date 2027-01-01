@@ -169,7 +169,16 @@ fn the_look_for_windows_has_an_answer_of_its_own() {
         &[OF_FOUR, both, ("clippy.json", RED), ("clippy-windows.json", RED)],
         "failure",
     ));
-    assert!(!r.text().contains("only in"), "{}", r.text());
+    assert!(!r.text().contains("only in") && !r.text().contains("(from: "), "{}", r.text());
+    // The look at the Linux code stopped at another finding: nobody knows whether this one is there too.
+    let other = RED.replace("a/src/lib.rs", "a/src/other.rs");
+    let r = report(&mut ran(
+        &[OF_FOUR, both, ("clippy.json", &other), ("clippy-windows.json", RED)],
+        "failure",
+    ));
+    let text = r.text();
+    let want = "\nkit/a/src/lib.rs:1:13  (from: Windows, clippy-windows. Not known for Linux, clippy: it didn't finish)\n";
+    assert!(text.contains(want) && !text.contains("only in"), "{text}");
     // The reason speaks for Windows only: a look at the Linux code without an answer stays without one.
     let r = report(&mut ran(&[OF_FOUR, both, ("clippy-windows.json", GREEN), why], "success"));
     assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);

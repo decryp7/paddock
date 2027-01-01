@@ -24,6 +24,7 @@ pub const MEMBERS: &str = "clippy-members.json";
 
 /// Why the code for macOS is never looked at here, and who does.
 const NOT_MACOS: &str = "only a Mac can build it. The push check on the Mac and CI look at it";
+
 /// What Clippy or the compiler said, once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
@@ -219,23 +220,37 @@ fn joined(names: &[&String]) -> String {
     names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// Findings, each once, with where it was found when that isn't every look that gave an answer: "only for Windows" tells why a look on the
-/// Mac finds nothing there.
+/// Findings, each once, with where they come from when not every look has them: "only in: Windows" tells why a look on the Mac finds nothing there.
 pub type Found = BTreeMap<Finding, Option<String>>;
 
 /// The findings that `of` takes from each look.
 fn found(looks: &[OneLook], of: fn(&Look) -> &BTreeSet<Finding>) -> Found {
-    let answered: Vec<(&OneLook, &Look)> = looks.iter().flat_map(|l| l.answer.iter().map(move |a| (l, a))).collect();
-    let every: BTreeSet<&Finding> = answered.iter().flat_map(|(_, a)| of(a)).collect();
-    let place = |f: &Finding| {
-        let those: Vec<String> = answered
+    let every: BTreeSet<&Finding> = looks.iter().flat_map(|l| &l.answer).flat_map(of).collect();
+    every.into_iter().map(|f| (f.clone(), origin(looks, of, f))).collect()
+}
+
+/// Where `f` comes from; `None`: every look has it. Only a look that ended well can say that it hasn't: one that stopped early perhaps never came
+/// to that place.
+fn origin(looks: &[OneLook], of: fn(&Look) -> &BTreeSet<Finding>, f: &Finding) -> Option<String> {
+    let done = looks.iter().filter(|l| l.left_out.is_none());
+    let (with, without): (Vec<&OneLook>, Vec<&OneLook>) = done.partition(|l| l.answer.as_ref().is_ok_and(|a| of(a).contains(f)));
+    if without.is_empty() {
+        return None;
+    }
+    let names = |those: &[&OneLook]| {
+        those
             .iter()
-            .filter(|(_, a)| of(a).contains(f))
-            .map(|(l, _)| format!("{}, {}", l.system, l.name))
-            .collect();
-        (those.len() < answered.len()).then(|| those.join("; "))
+            .map(|l| format!("{}, {}", l.system, l.name))
+            .collect::<Vec<_>>()
+            .join("; ")
     };
-    every.into_iter().map(|f| (f.clone(), place(f))).collect()
+    let ended = |l: &OneLook| l.answer.as_ref().is_ok_and(|a| a.ended_well == Some(true));
+    let open: Vec<&OneLook> = without.into_iter().filter(|l| !ended(l)).collect();
+    Some(if open.is_empty() {
+        format!("only in: {}", names(&with))
+    } else {
+        format!("from: {}. Not known for {}: it didn't finish", names(&with), names(&open))
+    })
 }
 
 /// What a run of Clippy says.
@@ -399,9 +414,9 @@ impl ClippyReport {
         let mut out = vec![format!("run {}: log {}", self.run, self.job_url.as_deref().unwrap_or("not there"))];
         out.push(format!("tool: {}", self.tool.as_deref().unwrap_or("not named in the log")));
         out.extend(self.asked.iter().map(Asked::line));
-        for (f, only) in self.errors.iter().chain(&self.warnings) {
-            let only = only.as_ref().map_or(String::new(), |o| format!("  (only in: {o})"));
-            out.push(format!("\n{}{only}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
+        for (f, origin) in self.errors.iter().chain(&self.warnings) {
+            let origin = origin.as_ref().map_or(String::new(), |o| format!("  ({o})"));
+            out.push(format!("\n{}{origin}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
         }
         out.push(String::new());
         out.extend(self.job_error.as_ref().map(|e| format!("job failed: {e}")));
@@ -425,7 +440,7 @@ impl ClippyReport {
     /// The JSON data.
     pub fn data(&self, req: &Request, tool: &Tool) -> Value {
         let list = |all: &Found| {
-            let one = |(f, only): (&Finding, &Option<String>)| json!({"at": f.at, "text": f.text, "only_in": only});
+            let one = |(f, origin): (&Finding, &Option<String>)| json!({"at": f.at, "text": f.text, "origin": origin});
             all.iter().map(one).collect::<Vec<_>>()
         };
         let asked = self.asked.iter().map(|a| {
