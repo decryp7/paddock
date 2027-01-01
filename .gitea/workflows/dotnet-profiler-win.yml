@@ -1,0 +1,88 @@
+# A trial that never lands (roadmap 1051): does our in-process .NET profiler count calls and objects right on 64-bit Windows, on .NET Framework and on
+# .NET 10? By hand only. One small job on the Windows runner, no build, no administrator rights, no registry write; it writes only into the job's own
+# temp folder and removes that again. What it runs and what its results mean: profiler-trial/README.md.
+name: dotnet-profiler-win
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [dotnet-profiler-win]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  dotnet-profiler-win:
+    name: .NET profiler trial (Windows, 64-bit)
+    runs-on: windows-latest
+    # The harness starts nothing new after 11 minutes; this is the last safety net.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+            profiler-trial
+          filter: blob:none
+
+      # Git's bash from a private copy of the installed Git, before the first bash step (job-tmpdir), as in every job on this machine.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      # Exit 0: everything right. 1: something counted wrong, or a control was not red. 6: not measured. Node is the runner's own.
+      - name: Count calls and objects, and compare
+        shell: cmd
+        run: |
+          @echo off
+          node profiler-trial/harness.mjs
+
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dotnet-profiler-results
+          path: ${{ runner.temp }}/profiler-out/results.json
+          retention-days: 14
+          if-no-files-found: error
+
+      # The harness removes its folder itself; this is for a harness that was ended in the middle.
+      - name: Nothing of the trial is left
+        if: always()
+        shell: cmd
+        run: |
+          @echo off
+          for /d %%d in ("%RUNNER_TEMP%\profwin-*") do rd /s /q "%%d"
+          if exist "%RUNNER_TEMP%\profiler-out" rd /s /q "%RUNNER_TEMP%\profiler-out"
+          if exist "%RUNNER_TEMP%\profwin-*" (echo ::error::a work folder of the trial is still in the job's temp folder & exit /b 1)
+          if exist "%RUNNER_TEMP%\profiler-out" (echo ::error::the results folder of the trial is still in the job's temp folder & exit /b 1)
+          echo nothing of the trial is left
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
