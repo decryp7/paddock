@@ -3,7 +3,7 @@
 //! result needs every event in memory at once. Results of the costly analyses are cached in the
 //! database per data version and canonical query (engine review finding 18).
 
-use crate::read::{count, Ctx};
+use crate::read::{count, minutes, Ctx};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
 use crate::{engine, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
@@ -101,11 +101,7 @@ impl<'c> Chunks<'c> {
     /// The windows of time over every event: `e.ts` ranges with about `per` of the `matched` events each
     /// (assuming they spread like all events), then the untimed events.
     fn windows(conn: &Connection, per: u64, matched: u64) -> StoreResult<Vec<String>> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT minute, sum(n) FROM histogram WHERE minute IS NOT NULL AND source IN (SELECT id FROM sources WHERE ready) GROUP BY minute ORDER BY minute",
-            )
-            .map_err(engine)?;
+        let mut stmt = conn.prepare(&minutes::sql(&minutes::Ask::PerMinute)).map_err(engine)?;
         let minutes = stmt
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u64>(1)?)))
             .map_err(engine)?
