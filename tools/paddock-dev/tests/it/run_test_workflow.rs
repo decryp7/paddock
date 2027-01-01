@@ -328,7 +328,8 @@ fn not_measured_problems(text: &str) -> Vec<String> {
     p
 }
 
-/// The tests of an installer and a package look only when the tools that make them are there, and the key that fetches them stays in that step.
+/// The tests of an installer and a package look only when the tools that make them are there. Which steps may hold the key that fetches them:
+/// `job_credentials.rs`.
 #[test]
 fn the_shared_crates_get_the_packing_tools_before_the_first_build() {
     let step = "./dev bundle tools \"$RUNNER_TEMP/packing-tools\"";
@@ -349,6 +350,40 @@ fn the_shared_crates_get_the_packing_tools_before_the_first_build() {
             .contains(step),
         "ci.yml fetches them another way"
     );
+}
+
+/// A store without one tool takes away only the tests that need it. Any other failed step before the tests still keeps them from starting.
+#[test]
+fn a_packing_tool_that_cannot_be_had_stops_no_other_test() {
+    use paddock_ci_config::expr::{Tri, Val, condition};
+    let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let named = |name: &str| steps.iter().find(|s| s["name"].as_str() == Some(name)).unwrap();
+    let fetch = named("Fetch the packing tools");
+    assert_eq!(fetch["id"].as_str(), Some("packing"));
+    assert!(fetch["continue-on-error"].is_badvalue(), "a tool that is missing would not be seen");
+    // The reader takes every job for one where nothing failed, so the two functions become values here.
+    let when = named("Tests")["if"].as_str().unwrap();
+    let when = when
+        .replace("success()", "(env.GOOD == '1')")
+        .replace("failure()", "(env.BAD == '1')");
+    let runs = |good: &str, bad: &str, packing: &str, clippy: &str| {
+        let value = |name: &str| match name {
+            "env.GOOD" => Val::Str(good.into()),
+            "env.BAD" => Val::Str(bad.into()),
+            "steps.packing.outcome" => Val::Str(packing.into()),
+            "inputs.clippy" => Val::Str(clippy.into()),
+            "env.PADDOCK_JOB_ABORTED" => Val::Str(String::new()),
+            _ => Val::Unknown,
+        };
+        condition(&when, &value).0
+    };
+    assert_eq!(runs("1", "", "success", ""), Tri::Yes);
+    assert_eq!(runs("", "1", "failure", ""), Tri::Yes, "the fetch failed");
+    assert_eq!(runs("", "1", "skipped", ""), Tri::No, "a step before it failed");
+    assert_eq!(runs("", "1", "success", ""), Tri::No, "a step after it failed");
+    assert_eq!(runs("", "", "failure", ""), Tri::No, "the run was cancelled");
+    assert_eq!(runs("1", "", "skipped", "kit"), Tri::No, "a run of Clippy");
 }
 
 #[test]
@@ -444,7 +479,7 @@ fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command
         ("exit \"$red\"", "exit 0"),
         ("\"$dev\" ci step --name \"Clippy", "X=1 \"$dev\" ci step --name \"Clippy"),
         ("success() && inputs.clippy != ''", "success()"),
-        ("success() && inputs.clippy == '' && env", "success() && env"),
+        (") && inputs.clippy == '' && env", ") && env"),
     ] {
         assert!(w.contains(part), "{part}: the file moved on");
         assert_eq!(clippy_problems(&w.replace(part, without)).len(), 1, "{part}");

@@ -184,8 +184,9 @@ jobs:
         with:
           scope: kept
 
-      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
-      # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
+      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and the one that fetches the packing
+      # tools before the first build. No other step does: `npm ci` runs the install scripts of packages and the tests are the branch's own code
+      # (ER-54; tests/it/run_test_workflow.rs).
       # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
       # that does not find it prints `dev: building paddock-dev <hash>`.
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
@@ -283,9 +284,12 @@ jobs:
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and the compile cache is ${PADDOCK_SCCACHE_STATE:-on}"
 
       # The tools that make packages, as in ci.yml's job `kit`: without makensis no test of an installer can look (roadmap 2023). Before the first
-      # build, so the key and foreign build scripts never meet. Not on macOS: that runner is a computer that somebody works on.
+      # build, so the key and foreign build scripts never meet. Not on macOS: that runner is a computer that somebody works on. When a tool can't be
+      # had, the job stays red and the tests still run: those that need the tool say that they could not look.
       - name: Fetch the packing tools
+        id: packing
         if: ${{ success() && inputs.workspace == 'crates' && runner.os != 'macOS' && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           ACTIONS_RUNTIME_TOKEN: ''
@@ -374,10 +378,10 @@ jobs:
           done < "$results/clippy-looks.txt"
           exit "$red"
 
-      # success(): never after a failed input check (a bad workspace must not reach working-directory).
+      # Never after a failed input check (a bad workspace must not reach working-directory). A failed fetch of the packing tools alone stops no test.
       - name: Tests
         id: tests
-        if: ${{ success() && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        if: ${{ (success() || (failure() && steps.packing.outcome == 'failure')) && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
           MAY_RUN: ${{ inputs.may_run }}
