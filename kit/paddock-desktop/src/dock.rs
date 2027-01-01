@@ -4,6 +4,7 @@
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
 mod panel;
+mod rule;
 mod tree;
 mod window;
 
@@ -13,9 +14,7 @@ pub use tree::Area;
 use crate::{layout, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
-use gpui::component::dock::{
-    DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, DockSkin, InsertTarget, PanelId, PanelStyle, panel_handle,
-};
+use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, InsertTarget, PanelId, PanelStyle, panel_handle};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
@@ -25,14 +24,17 @@ use gpui::{
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
-use panel::DockPanel;
+use panel::{DockPanel, is_known};
+use rule::{Closed, Saved, SavedAway};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::rc::Rc;
 use tree::Anchor;
 
 /// The version of [`Saved`]. An arrangement of another one isn't used.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Of so many closed panels the place is remembered.
+const MOST_CLOSED: usize = 64;
 /// The height of the title of a hidden panel that is shown for a moment.
 const TITLE: f32 = 30.0;
 /// The width of a hidden panel that is shown for a moment, when it had none of its own.
@@ -90,23 +92,6 @@ impl Away {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedAway {
-    place: Away,
-    panel: Value,
-    #[serde(default)]
-    anchor: Anchor,
-}
-
-/// The saved arrangement: GPUI Kit's own, and what is outside its dock.
-#[derive(Serialize, Deserialize)]
-struct Saved {
-    version: u32,
-    dock: DockAreaState,
-    #[serde(default)]
-    away: Vec<SavedAway>,
-}
-
 /// A panel outside the dock.
 struct Out {
     panel: Entity<DockPanel>,
@@ -121,10 +106,15 @@ struct Out {
 pub struct Changed;
 
 impl Dock {
-    /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]).
+    /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]). An
+    /// arrangement that can't be used stays in that file, as the part `unread:` and its name, until the next one that can't.
     pub fn kept(name: &'static str, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let key = format!("panels:{name}");
-        let dock = Self::new(start, layout::get(&key, cx).as_ref(), window, cx);
+        let saved = layout::get(&key, cx);
+        let (dock, is_read) = Self::build(start, saved.as_ref(), window, cx);
+        if let Some(saved @ Value::Object(_)) = saved.filter(|_| !is_read) {
+            layout::store(&format!("unread:{key}"), saved, cx);
+        }
         let weak = cx.weak_entity();
         let read = weak.clone();
         layout::keep(&key, Rc::new(move |cx| Some(read.upgrade()?.read(cx).save(cx))), cx);
@@ -143,6 +133,8 @@ pub struct Dock {
     area: Entity<DockArea>,
     start: Vec<Start>,
     out: Vec<Out>,
+    /// Where the closed panels were, the one that closed last at the end.
+    closed: Vec<Closed>,
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
     host: AnyWindowHandle,
@@ -201,15 +193,12 @@ fn give_room(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea
 impl Dock {
     /// The panels as they were saved, or as `start` says. An arrangement that can't be read is not used; the log says why.
     pub fn new(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (area, skin) = DockSkin::dock_area("dock", Some(VERSION as usize), window, cx);
-        skin.set_panel_style(PanelStyle::TabBar, cx);
-        let changes = cx.subscribe_in(&area, window, |_, area, event: &DockEvent, window, cx| {
-            if matches!(event, DockEvent::LayoutChanged) {
-                area.update(cx, |area, cx| give_room(area, window, cx));
-                cx.emit(Changed);
-                cx.notify();
-            }
-        });
+        Self::build(start, saved, window, cx).0
+    }
+
+    /// Also whether what was saved is in use, or nothing was.
+    fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
+        let (area, changes) = Self::area(window, cx);
         // The windows of its panels go with it.
         cx.on_release(|dock, cx| {
             for window in dock.out.iter_mut().filter_map(|o| o.window.take()) {
@@ -221,56 +210,72 @@ impl Dock {
             area,
             start,
             out: Vec::new(),
+            closed: Vec::new(),
             flyout: None,
             host: window.window_handle(),
             _changes: changes,
         };
-        match saved.map(Saved::deserialize) {
-            Some(Ok(saved)) if saved.version == VERSION => dock.load(saved, window, cx),
-            Some(Ok(saved)) => {
-                log::warn!(
-                    "the arrangement of the panels is of version {}, not {VERSION}: the first one is used",
-                    saved.version
-                );
-                dock.reset(window, cx);
-            }
-            Some(Err(e)) => {
-                log::warn!("the arrangement of the panels can't be read, the first one is used: {e}");
-                dock.reset(window, cx);
-            }
-            None => dock.reset(window, cx),
+        let loaded = saved.map(|saved| dock.load(saved, window, cx));
+        if let Some(Err(e)) = &loaded {
+            log::warn!("the saved arrangement of the panels is not used, but the first one: {e:#}");
         }
-        dock
+        let is_read = !matches!(loaded, Some(Err(_)));
+        if !matches!(loaded, Some(Ok(()))) {
+            dock.reset(window, cx);
+        }
+        (dock, is_read)
     }
 
-    fn load(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) {
-        let loaded = self.area.update(cx, |area, cx| area.load(saved.dock, window, cx));
-        if let Err(e) = loaded {
-            log::warn!("the arrangement of the panels was refused, the first one is used: {e:#}");
-            return self.reset(window, cx);
-        }
-        // An id stands for one panel. A second one could only come from a file that is damaged.
-        let mut known: Vec<SharedString> = Vec::new();
-        for panel in self.docked(cx) {
-            let id = panel.read(cx).id.clone();
-            if known.contains(&id) {
-                self.area.update(cx, |area, cx| area.remove_panel(panel, window, cx));
-                continue;
+    /// An empty area of GPUI Kit's, and what hears that it changed.
+    fn area(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Subscription) {
+        let (area, skin) = DockSkin::dock_area("dock", None, window, cx);
+        skin.set_panel_style(PanelStyle::TabBar, cx);
+        let changes = cx.subscribe_in(&area, window, |_, area, event: &DockEvent, window, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                area.update(cx, |area, cx| give_room(area, window, cx));
+                cx.emit(Changed);
+                cx.notify();
             }
-            known.push(id);
+        });
+        (area, changes)
+    }
+
+    /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
+    /// has changed.
+    fn load(&mut self, saved: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
+        let mut saved = rule::read(saved)?;
+        let out = rule::keep(&mut saved, &|id| is_known(id, cx));
+        if out != rule::LeftOut::default() {
+            log::warn!(
+                "the saved arrangement has {} panels that this program doesn't have and {} that stood there twice: they are left out",
+                out.foreign,
+                out.twice
+            );
+        }
+        let (area, changes) = Self::area(window, cx);
+        area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
+        (self.area, self._changes, self.closed) = (area, changes, saved.closed);
+        for panel in self.docked(cx) {
             self.adopt(&panel, cx);
         }
         for away in saved.away {
-            let id = away.panel["id"].as_str().unwrap_or_default();
-            if self.panel(id, cx).is_none() {
-                let panel = DockPanel::open(id, &away.panel["state"], window, cx);
-                let place = away.place.place();
-                if place == Place::Docked || (place == Place::PoppedOut && self.is_full()) {
-                    self.adopt(&panel, cx);
-                    self.dock(&panel, &away.anchor, window, cx);
-                } else {
-                    self.put_out(panel, away.place, away.anchor, window, cx);
-                }
+            let Some(panel) = DockPanel::open(away.id(), &away.panel["state"], window, cx) else {
+                continue;
+            };
+            self.put_at(panel, Some(away.place), away.anchor, window, cx);
+        }
+        Ok(())
+    }
+
+    /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when the place is none any more or as many panels
+    /// have a window as may.
+    fn put_at(&mut self, panel: Entity<DockPanel>, place: Option<Away>, was: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        let place = place.filter(|p| p.place() != Place::Docked && (p.place() != Place::PoppedOut || !self.is_full()));
+        match place {
+            Some(place) => self.put_out(panel, place, was, window, cx),
+            None => {
+                self.adopt(&panel, cx);
+                self.dock(&panel, &was, window, cx);
             }
         }
     }
@@ -282,18 +287,22 @@ impl Dock {
             self.close_window(&mut out, cx);
         }
         self.flyout = None;
+        self.closed.clear();
         let take = |id: &str, window: &mut Window, cx: &mut Context<Self>| {
             let open = known.iter().find(|p| p.read(cx).id == id).cloned();
-            let panel = open.unwrap_or_else(|| DockPanel::open(id, &Value::Null, window, cx));
-            self.adopt(&panel, cx);
+            let panel = open.or_else(|| DockPanel::open(id, &Value::Null, window, cx));
+            match &panel {
+                Some(panel) => self.adopt(panel, cx),
+                None => log::error!("the program has no panel {id}, but its first arrangement does"),
+            }
             panel
         };
         let mut parts = Vec::new();
         let mut hidden = Vec::new();
         for part in &self.start.clone() {
-            let panels: Vec<_> = part.panels.iter().map(|id| take(id, window, cx)).collect();
+            let panels: Vec<_> = part.panels.iter().filter_map(|id| take(id, window, cx)).collect();
             if part.hidden {
-                hidden.extend(panels.into_iter().map(|p| (p, part.area, part.size)));
+                hidden.extend(panels);
             } else {
                 parts.push((part.area, part.size, panels));
             }
@@ -320,18 +329,30 @@ impl Dock {
                 }
             }
         });
-        for (panel, area, size) in hidden {
-            let anchor = Anchor {
-                area,
-                sizes: vec![size],
-                width: matches!(area, Area::Left | Area::Right).then_some(size),
-                active: true,
-                ..Default::default()
-            };
+        for panel in hidden {
+            let (_, anchor) = self.first_place(&panel.read(cx).id).unwrap_or_default();
             self.put_out(panel, Away::Hidden, anchor, window, cx);
         }
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Where the panel is in the first arrangement.
+    fn first_place(&self, id: &str) -> Option<(Option<Away>, Anchor)> {
+        let part = self.start.iter().find(|part| part.panels.contains(&id))?;
+        let tabs = part.panels.iter().filter(|other| **other != id);
+        // The middle has no size of its own.
+        let size = (part.area != Area::Center).then_some(part.size);
+        let anchor = Anchor {
+            area: part.area,
+            tabs: tabs.map(|other| (*other).to_owned()).collect(),
+            index: part.panels.iter().position(|other| *other == id).unwrap_or(0),
+            active: true,
+            sizes: size.into_iter().collect(),
+            width: size.filter(|_| matches!(part.area, Area::Left | Area::Right)),
+            ..Default::default()
+        };
+        Some((part.hidden.then_some(Away::Hidden), anchor))
     }
 
     /// The arrangement and what is in the panels, for [`Dock::new`].
@@ -345,6 +366,7 @@ impl Dock {
             version: VERSION,
             dock: self.area.read(cx).dump(cx),
             away: away.collect(),
+            closed: self.closed.clone(),
         };
         serde_json::to_value(saved).unwrap_or_else(|e| {
             // Maps with text for keys always become JSON. Without a value the next start shows the first arrangement.
@@ -398,16 +420,29 @@ impl Dock {
         self.out.iter().filter(|o| o.place.place() == Place::PoppedOut).count() >= MAX_POPOUTS
     }
 
-    /// Shows a panel where it is, and opens it in the middle when it is closed.
+    /// Opens a closed panel where it last was, else where the first arrangement has it, else in the middle. Nothing happens when the program
+    /// doesn't have it.
+    fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = DockPanel::open(id, &Value::Null, window, cx) else {
+            return log::error!("the program has no panel {id}");
+        };
+        let last = self.closed.iter().position(|c| c.id == id).map(|at| self.closed.remove(at));
+        let (place, anchor) = last
+            .map(|c| (c.away, c.anchor))
+            .or_else(|| self.first_place(id))
+            .unwrap_or_default();
+        self.put_at(panel, place, anchor, window, cx);
+        cx.emit(Changed);
+    }
+
+    /// Shows a panel where it is. One that is closed opens where it last was.
     pub fn show(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.place(id, cx) {
             Place::Closed => {
-                let panel = DockPanel::open(id, &Value::Null, window, cx);
-                self.adopt(&panel, cx);
-                self.area.update(cx, |area, cx| {
-                    area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
-                });
-                self.show(id, window, cx);
+                self.open(id, window, cx);
+                if self.place(id, cx) != Place::Closed {
+                    self.show(id, window, cx);
+                }
             }
             Place::Docked => {
                 let Some(panel) = self.panel(id, cx) else { return };
@@ -447,6 +482,7 @@ impl Dock {
         if from == to || from == Place::Closed || (to == Place::PoppedOut && self.is_full()) {
             return;
         }
+        let away = self.out(id, cx).map(|out| out.place.clone());
         let Some((panel, anchor)) = self.take(id, window, cx) else { return };
         match to {
             Place::Docked => self.dock(&panel, &anchor, window, cx),
@@ -458,7 +494,11 @@ impl Dock {
                 };
                 self.put_out(panel, place, anchor, window, cx);
             }
-            Place::Closed => {}
+            Place::Closed => {
+                let id = id.to_owned();
+                self.closed.push(Closed { id, away, anchor });
+                rule::forget_oldest(&mut self.closed);
+            }
         }
         if to == Place::Docked {
             self.focus(id, window, cx);

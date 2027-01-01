@@ -244,6 +244,49 @@ fn a_file_that_cant_be_read_gives_the_first_look(cx: &mut TestAppContext) {
     assert!(Run::new(cx, &file).is_hidden());
 }
 
+/// As after a power cut. What is left of the file is kept beside the new one.
+#[gpui::test]
+fn a_file_that_ends_in_the_middle_gives_the_first_look(cx: &mut TestAppContext) {
+    let (_folder, whole) = file();
+    let run = Run::new(cx, &whole);
+    run.hide();
+    run.quit();
+    let (_kept, file) = file();
+    let text = std::fs::read(&whole).unwrap();
+    std::fs::write(&file, &text[..text.len() / 2]).unwrap();
+    let run = Run::new(cx, &file);
+    assert!(!run.is_hidden());
+    run.hide();
+    run.quit();
+    let mut beside = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().path());
+    let kept = beside
+        .find(|path| path.to_string_lossy().contains(".corrupt-"))
+        .expect("the file was kept");
+    assert_eq!(std::fs::read(kept).unwrap(), &text[..text.len() / 2]);
+}
+
+/// The file is whole, but the arrangement in it is one of an older form, or can't be used.
+#[gpui::test]
+fn an_arrangement_of_an_older_form_gives_the_first_one_and_is_kept(cx: &mut TestAppContext) {
+    for (part, bad) in [("version", json!(1)), ("dock", json!([]))] {
+        let (_folder, file) = file();
+        let run = Run::new(cx, &file);
+        run.hide();
+        run.quit();
+        let mut all = stored(&file);
+        let arrangement = all.pointer_mut("/values/panels:main").unwrap();
+        arrangement[part] = bad;
+        let before = arrangement.clone();
+        std::fs::write(&file, all.to_string()).unwrap();
+        let run = Run::new(cx, &file);
+        assert!(!run.is_hidden(), "{part}");
+        run.hide();
+        run.quit();
+        assert_eq!(stored(&file).pointer("/values/unread:panels:main"), Some(&before), "{part}");
+        assert!(Run::new(cx, &file).is_hidden(), "{part}");
+    }
+}
+
 /// Counts the clicks on it.
 struct Counter(FocusHandle, u32);
 

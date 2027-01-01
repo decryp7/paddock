@@ -6,7 +6,6 @@ use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
 use gpui::menu::{self, At, Entry};
 use gpui::text::t;
-use gpui::theme::Theme;
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, WeakEntity, Window, canvas, div,
@@ -95,42 +94,13 @@ impl<V: Content> Body for Entity<V> {
     }
 }
 
-/// Stands in the place of a panel that this version of the program doesn't know, and keeps what was saved.
-struct Missing {
-    state: Value,
-    focus: FocusHandle,
-}
-
-impl Render for Missing {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
-        div()
-            .debug_selector(|| "missing-panel".into())
-            .p(theme.space.s4)
-            .text_color(theme.colors.text_muted)
-            .child(t("dock-missing"))
-    }
-}
-
-impl Focusable for Missing {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Content for Missing {
-    fn save(&self, _: &App) -> Value {
-        self.state.clone()
-    }
-}
-
 #[derive(Default)]
 struct Kinds(Rc<[Kind]>);
 
 impl Global for Kinds {}
 
 /// The name of our panels in GPUI Kit's saved layout. Once chosen, it never changes.
-const NAME: &str = "paddock.panel";
+pub(super) const NAME: &str = "paddock.panel";
 
 /// Takes the kinds of panels that the program offers. Call it once, before the first [`Dock`].
 pub fn start(kinds: Vec<Kind>, cx: &mut App) {
@@ -141,7 +111,11 @@ pub fn start(kinds: Vec<Kind>, cx: &mut App) {
             _ => Value::Null,
         };
         let id = saved["id"].as_str().unwrap_or_default();
-        panel_handle(DockPanel::open(id, &saved["state"], window, cx))
+        match DockPanel::open(id, &saved["state"], window, cx) {
+            Some(panel) => panel_handle(panel),
+            // `rule::keep` has looked at the whole arrangement before.
+            None => unreachable!("a saved panel that the program doesn't have was not left out"),
+        }
     });
 }
 
@@ -150,10 +124,23 @@ pub(super) fn kinds(cx: &App) -> Rc<[Kind]> {
     cx.try_global::<Kinds>().map(|k| k.0.clone()).unwrap_or_default()
 }
 
+/// The kind of the panel with this id, and its key. `None`: the program has no such panel.
+fn kind_of(id: &str, cx: &App) -> Option<(Kind, Id)> {
+    // conformance: dropped-error — an id that is none belongs to no panel of this program
+    let id = Id::parse(id).ok()?;
+    let kind = kinds(cx).iter().find(|k| k.id == id.view())?.clone();
+    Some((kind, id))
+}
+
+/// Whether the program has this panel.
+pub(super) fn is_known(id: &str, cx: &App) -> bool {
+    kind_of(id, cx).is_some()
+}
+
 /// A panel.
 pub(super) struct DockPanel {
     pub(super) id: SharedString,
-    kind: Option<Kind>,
+    pub(super) kind: Kind,
     body: Box<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
     menu: menu::Open,
@@ -163,20 +150,11 @@ pub(super) struct DockPanel {
 }
 
 impl DockPanel {
-    pub(super) fn open(id: &str, state: &Value, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let parsed = Id::parse(id).ok();
-        let kind = parsed.as_ref().and_then(|p| kinds(cx).iter().find(|k| k.id == p.view()).cloned());
-        let body = match &kind {
-            Some(kind) => (kind.open)(parsed.as_ref().and_then(Id::key), state, window, cx),
-            None => {
-                log::warn!("a saved panel is not one of this program");
-                Box::new(cx.new(|cx| Missing {
-                    state: state.clone(),
-                    focus: cx.focus_handle(),
-                }))
-            }
-        };
-        cx.new(|cx| Self {
+    /// Opens the panel `id` with what was in it. `None`: the program has no such panel.
+    pub(super) fn open(id: &str, state: &Value, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+        let (kind, parsed) = kind_of(id, cx)?;
+        let body = (kind.open)(parsed.key(), state, window, cx);
+        Some(cx.new(|cx| Self {
             _changes: body.observe(cx),
             id: id.to_owned().into(),
             kind,
@@ -184,18 +162,16 @@ impl DockPanel {
             menu: None,
             button: Rc::default(),
             dock: WeakEntity::new_invalid(),
-        })
+        }))
     }
 
     /// Its title: its own, or the one of its kind.
     pub(super) fn name(&self, cx: &App) -> SharedString {
-        let own = self.body.title(cx);
-        own.or_else(|| self.kind.as_ref().map(|k| k.title.clone()))
-            .unwrap_or_else(|| self.id.clone())
+        self.body.title(cx).unwrap_or_else(|| self.kind.title.clone())
     }
 
     pub(super) fn icon(&self) -> IconName {
-        self.kind.as_ref().map_or(IconName::Info, |k| k.icon.clone())
+        self.kind.icon.clone()
     }
 
     /// Its part of a saved layout.
