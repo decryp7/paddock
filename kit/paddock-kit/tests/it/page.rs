@@ -194,6 +194,7 @@ fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
     let thread = std::thread::spawn(move || {
         // One look at the button draws it at most three times.
         drawn.iter().take(4).count();
+        std::thread::sleep(std::time::Duration::from_millis(500));
         answers.send(()).unwrap();
         // The window may be drawn once more before the answer has arrived.
         drawn
@@ -201,6 +202,44 @@ fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
     page.click("save");
     assert_eq!((saved(), page.is_on("save")), (1, true));
     drop(thread.join().unwrap());
+}
+
+#[gpui::test]
+fn a_click_waits_until_the_button_is_on_as_it_was(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (page, view, cx) = form(cx);
+    let (hears, drawn) = channel();
+    let (answers, answer) = oneshot::channel();
+    cx.update(|cx| {
+        view.update(cx, |form, cx| {
+            form.off = Some(hears);
+            cx.notify();
+            cx.spawn(async move |form, cx| {
+                answer.await.unwrap();
+                form.update(cx, |form, cx| {
+                    form.off = None;
+                    cx.notify();
+                })
+                .unwrap();
+            })
+            .detach();
+        });
+    });
+    page.click_off("save");
+    let saved = || cx.read(|cx| view.read(cx).saved);
+    assert_eq!((saved(), page.is_on("save")), (0, false));
+    let already = drawn.try_iter().count();
+    assert!(already > 0);
+    let thread = std::thread::spawn(move || {
+        // One look at the button draws it at most three times.
+        drawn.iter().take(4).count();
+        drop(drawn);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        answers.send(()).unwrap();
+    });
+    page.click("save");
+    assert_eq!((saved(), page.is_on("save")), (1, true));
+    thread.join().unwrap();
 }
 
 #[gpui::test]
