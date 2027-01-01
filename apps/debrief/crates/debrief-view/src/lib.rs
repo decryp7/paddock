@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod history;
 pub mod home;
 pub mod list;
+pub mod menus;
 pub mod plan;
 #[cfg(feature = "test-support")]
 pub mod prepared_rows;
