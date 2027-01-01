@@ -2414,13 +2414,14 @@ mod tests {
         assert!(life.waiting_folders().unwrap().is_empty());
         life.end();
 
-        // The next start removes it, and a file in the place of the folder keeps what w-2 has from being copied there.
-        assert!(!run_of(&d, 4).waiting().iter().any(|(name, _)| name == MAIN));
-        std::fs::remove_dir_all(d.join(RECOVERED_DIR)).unwrap();
-        std::fs::write(d.join(RECOVERED_DIR), "").unwrap();
-        let life = run_of(&d, 5);
+        // The next start removes it. A folder in the place of the list of the recovered ones keeps what w-2 has from being copied there.
+        let life = run_of(&d, 4);
+        assert!(!life.waiting().iter().any(|(name, _)| name == MAIN));
         life.save_session("w-2", &project("more"), Holds::Work).unwrap();
-        let life = run_of(&d, 6);
+        let list = d.join(RECOVERED_DIR).join(MANIFEST);
+        std::fs::remove_dir_all(d.join(RECOVERED_DIR)).unwrap();
+        std::fs::create_dir_all(list.join("in the way")).unwrap();
+        let life = run_of(&d, 5);
         assert_eq!(*life.waiting_folders().unwrap(), [d.join(SESSIONS_DIR).join("w-2")]);
         let separate = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
         assert_eq!(separate.waiting_folders(), Err(SessionUnread::OtherInstance));
@@ -2796,7 +2797,7 @@ mod tests {
             panic!("where the store of w-5 is is not known");
         };
         assert!(unread.contains("w-5") && unread.contains("where its store is"), "{unread}");
-        assert!(unread.contains("next start"), "the recovered copy stays until then: {unread}");
+        assert!(unread.contains("clear it in Settings, Storage"), "the way out: {unread}");
         std::fs::remove_file(&link).unwrap();
         assert_eq!(stays(&life, &d.join("stores").join("any")), None);
         std::fs::remove_dir_all(d).unwrap();

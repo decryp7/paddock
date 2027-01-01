@@ -300,6 +300,7 @@ fn a_session_that_stayed_waits_after_a_clean_end() {
         run(&d.0, 1).save_session("w-2", &session("the work", None), Holds::Work).unwrap();
         // A file where the recovered sessions go, and a folder where the list goes: writing fails on every system.
         let (recovered, list) = (d.0.join(RECOVERED_DIR), d.0.join(SESSIONS_DIR).join(MANIFEST));
+        std::fs::remove_dir_all(&recovered).unwrap();
         std::fs::write(&recovered, "").unwrap();
         if !list_written {
             std::fs::remove_file(&list).unwrap();
