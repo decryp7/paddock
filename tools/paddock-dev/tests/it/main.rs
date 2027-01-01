@@ -160,6 +160,7 @@ mod setup_rust;
 mod slots;
 mod sparse;
 mod state_folders;
+mod step_folders;
 mod svg_drift;
 mod test_features;
 mod test_markers;

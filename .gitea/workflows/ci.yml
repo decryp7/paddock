@@ -1556,6 +1556,7 @@ jobs:
       # On Linux the image's, if it is the build that chromium.toml pins.
       - name: The tests' browser (Linux)
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' }}
+        working-directory: .
         run: node conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --catalogue crates/paddock-chromium/src/chromium.toml
 
       # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in

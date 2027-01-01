@@ -39,11 +39,9 @@ const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
 /// The other shared actions that fetch `./dev` or a tool from the package store.
 const FETCHING_ACTIONS: [&str; 5] = ["dev-tool-cache", "minisign", "plan", "run-page", "schedule-skip"];
 /// The commands that read the package store themselves.
-const STORE_READERS: [&str; 3] = [
-    "./dev bundle tools ",
-    "bash conformance/ci/dev-tool-publish.sh --plan",
-    "bash dev ci build-jobs ",
-];
+const STORE_READERS: [&str; 2] = ["./dev bundle tools ", "bash conformance/ci/dev-tool-publish.sh --plan"];
+/// The one step that does something beside its fetch: it makes `./dev` for the legs and says in the same script what came of it.
+const FETCHES_AND_SAYS: (&str, &str) = ("Build ./dev for this tree's hash (never fails the job)", "bash dev ci build-jobs ");
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
@@ -331,14 +329,16 @@ fn step_name(step: &Yaml) -> &str {
         .unwrap_or("?")
 }
 
-/// Whether a step fetches `./dev` or something else from the package store, and starts no build or test beside it.
+/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`].
 fn fetches(step: &Yaml) -> bool {
     if let Some(action) = local_action(step) {
         return TOOL_ACTIONS.contains(&action) || FETCHING_ACTIONS.contains(&action);
     }
     let code = code_of(step["run"].as_str().unwrap_or_default());
-    let reads = code.lines().any(|l| STORE_READERS.iter().any(|c| l.trim_start().starts_with(c)));
-    reads && !["cargo ", "ci step ", "ci run "].iter().any(|builds| code.contains(builds))
+    let (name, reader) = FETCHES_AND_SAYS;
+    let reads = |command: &Vec<String>| STORE_READERS.iter().any(|r| format!("{} ", command.join(" ")).starts_with(r));
+    let commands: Vec<Vec<String>> = words_of(&code).into_iter().filter(|words| !words.is_empty()).collect();
+    (step_name(step) == name && code.contains(reader)) || (!commands.is_empty() && commands.iter().all(reads))
 }
 
 /// What is wrong in one workflow.
@@ -757,6 +757,14 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
         (job("", &[tool, (token, "run: ./dev ci run crates fmt")]), "fetches nothing"),
         (
             job("", &[tool, (token, "run: \"./dev bundle tools x\\ncargo test\"")]),
+            "fetches nothing",
+        ),
+        (
+            job("", &[tool, (token, "run: \"./dev bundle tools x\\nbash scripts/build.sh\"")]),
+            "fetches nothing",
+        ),
+        (
+            job("", &[tool, (token, "run: ./dev bundle tools x && bash scripts/build.sh")]),
             "fetches nothing",
         ),
         (job(bracket, &[install]), "every step sees BUILD_INPUTS_TOKEN"),
