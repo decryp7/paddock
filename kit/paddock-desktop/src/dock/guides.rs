@@ -144,7 +144,7 @@ impl Group {
 impl Load {
     fn may_go_to(self, field: &Field, group: usize) -> bool {
         let is_own = self.from == Some(group) && self.is_whole;
-        !is_own && (!self.is_document || field.groups[group].area == Area::Center)
+        !is_own && (!self.is_document || super::planted("a_document_joins_no_tool") || field.groups[group].area == Area::Center)
     }
 
     /// Nothing else stands at this edge, so there it is already.
@@ -157,7 +157,7 @@ impl Load {
     fn is_at_home(self, field: &Field, at: Point<Pixels>) -> bool {
         self.from
             .and_then(|from| field.groups.get(from))
-            .is_some_and(|g| g.row(at, LOOSE).is_some())
+            .is_some_and(|g| g.row(at, LOOSE).is_some() && !super::planted("in_its_own_title_it_stays"))
     }
 
     /// The guides, for this place of the pointer. The last one lies on top.
@@ -167,9 +167,19 @@ impl Load {
         }
         let mut guides = Vec::new();
         if !self.is_document {
-            let others = field.edges.iter().filter(|edge| !self.is_all_at(field, edge.side));
+            let others = field
+                .edges
+                .iter()
+                .filter(|edge| !self.is_all_at(field, edge.side) || super::planted("its_own_edge_is_not_offered"));
             guides.extend(others.map(|edge| {
-                let (of, away) = (field.free(edge), px(MARGIN + GUIDE / 2.0));
+                let (of, away) = (
+                    if super::planted("a_guide_leaves_the_rows_free") {
+                        edge.of
+                    } else {
+                        field.free(edge)
+                    },
+                    px(MARGIN + GUIDE / 2.0),
+                );
                 let middle = match edge.side {
                     Side::Left => point(of.left() + away, of.center().y),
                     Side::Right => point(of.right() - away, of.center().y),
@@ -202,7 +212,7 @@ impl Load {
     /// Where it goes when the button is let go at this place. `only_floats`: the person holds the key for that.
     pub(super) fn aim(self, field: &Field, at: Point<Pixels>, only_floats: bool) -> Aim {
         let free = if self.may_float { Aim::Floats } else { Aim::Stays };
-        if only_floats {
+        if only_floats && !super::planted("with_the_key_nothing_docks") {
             return free;
         }
         if let Some((_, aim)) = self.guides(field, at).iter().rev().find(|(place, _)| place.contains(&at)) {
@@ -377,6 +387,23 @@ mod tests {
         for (what, load, (x, y), aim) in rows {
             assert_eq!(load.aim(&field(), point(px(x), px(y)), false), aim, "{what}");
         }
+    }
+
+    #[test]
+    fn in_its_own_title_it_stays() {
+        assert_eq!(TOOL.aim(&field(), point(px(100.0), px(10.0)), false), Aim::Stays);
+    }
+    #[test]
+    fn a_guide_leaves_the_rows_free() {
+        assert_eq!(TOOL.aim(&field(), point(px(500.0), px(13.0)), false), Aim::Join(1, None));
+    }
+    #[test]
+    fn its_own_edge_is_not_offered() {
+        assert_eq!(TOOL.aim(&field(), point(px(23.0), px(300.0)), false), Aim::Floats);
+    }
+    #[test]
+    fn a_document_joins_no_tool() {
+        assert_eq!(DOCUMENT.aim(&field(), point(px(100.0), px(10.0)), false), Aim::Floats);
     }
 
     #[test]

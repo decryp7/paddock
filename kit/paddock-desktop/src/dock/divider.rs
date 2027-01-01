@@ -263,16 +263,39 @@ impl Dock {
             None => {}
             Some(Grabbed::Edge(held, beside)) => {
                 let (held, mut to) = (held.clone(), to - *beside);
-                if !self.area.read(cx).has_dock(held.placement()) {
+                if !self.area.read(cx).has_dock(held.placement()) && !super::planted("the_divider_of_a_side_lets_go_when_the_side_is_gone")
+                {
                     return self.lost_divider(window, cx);
                 }
                 let bounds = self.area.read(cx).bounds();
                 match held.placement() {
-                    DockPlacement::Left => to.x = to.x.max(bounds.left() + px(self.least_of(Area::Left, cx).0)),
-                    DockPlacement::Right => to.x = to.x.min(bounds.right() - px(self.least_of(Area::Right, cx).0)),
+                    DockPlacement::Left => {
+                        to.x = to.x.max(
+                            bounds.left()
+                                + px(if super::planted("the_divider_of_a_side_stops_at_the_least_size_of_its_panel") {
+                                    0.0
+                                } else {
+                                    self.least_of(Area::Left, cx).0
+                                }),
+                        )
+                    }
+                    DockPlacement::Right => {
+                        to.x = to.x.min(
+                            bounds.right()
+                                - px(if super::planted("the_dividers_at_the_right_and_at_the_bottom_stop_too") {
+                                    0.0
+                                } else {
+                                    self.least_of(Area::Right, cx).0
+                                }),
+                        )
+                    }
                     DockPlacement::Bottom => {
                         // Far below its least height the part closes, as GPUI Kit does it.
-                        let least = px(self.least_of(Area::Bottom, cx).1);
+                        let least = px(if super::planted("the_divider_at_the_bottom_stops_too") {
+                            0.0
+                        } else {
+                            self.least_of(Area::Bottom, cx).1
+                        });
                         to.y = if bounds.bottom() - to.y > least / 2.0 {
                             to.y.min(bounds.bottom() - least)
                         } else {
@@ -296,7 +319,12 @@ impl Dock {
                     return self.lost_divider(window, cx);
                 };
                 let by = along(*axis, (to.x - from.x).into(), (to.y - from.y).into());
-                let gives = sizes::drag(sizes, &now.least, *at, by);
+                let least = if super::planted("the_divider_between_two_groups_stops_at_the_least_size_of_each") {
+                    vec![0.0; now.least.len()]
+                } else {
+                    now.least
+                };
+                let gives = sizes::drag(sizes, &least, *at, by);
                 if is_same(gave, &gives) {
                     return;
                 }
@@ -351,7 +379,9 @@ impl Dock {
                     size: bounds.size,
                     one_fills_it,
                 };
-                if before != Some(drawn) {
+                if before != Some(drawn)
+                    && !(before.is_some() && super::planted("sizes_come_back_and_a_window_that_was_small_forgets_none"))
+                {
                     let dock = dock.clone();
                     window.defer(cx, move |window, cx| {
                         // One that is gone needs no room.

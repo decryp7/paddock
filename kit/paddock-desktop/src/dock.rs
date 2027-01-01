@@ -4,6 +4,11 @@
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
 mod carry;
+
+/// Whether this fault holds: only in the test with this name.
+fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
+}
 mod close;
 mod divider;
 mod drafts;
@@ -328,7 +333,11 @@ impl Dock {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
                 // It is drawn first: until then nobody knows the sizes in a part that is new.
-                this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
+                if !planted("a_side_that_comes_into_a_small_window_leaves_the_middle_its_room")
+                    && !planted("a_panel_that_leaves_in_a_small_window_comes_back_with_its_size")
+                {
+                    this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
+                }
                 cx.emit(Changed);
                 cx.notify();
             }
@@ -476,7 +485,15 @@ impl Dock {
                         area.set_center(middle, window, cx);
                     }
                     (_, Some((_, size, panels))) => {
-                        let wanted = || panels.first()?.read(cx).kind.sizes.wanted_at(one);
+                        let wanted = || {
+                            panels
+                                .first()?
+                                .read(cx)
+                                .kind
+                                .sizes
+                                .wanted_at(one)
+                                .filter(|_| !planted("a_side_opens_as_wide_as_its_panel_wants"))
+                        };
                         let size = if *size > 0.0 { Some(*size) } else { wanted() };
                         let tabs = tabs(cx);
                         area.set_dock(one.placement(), tabs, window, cx);
@@ -526,7 +543,11 @@ impl Dock {
         });
         let saved = Saved {
             version: VERSION,
-            dock: self.arranged(cx).into_state(),
+            dock: if planted("two_groups_keep_their_proportion_through_a_window_that_was_small") {
+                self.area.read(cx).dump(cx)
+            } else {
+                self.arranged(cx).into_state()
+            },
             away: away.collect(),
             closed: self.closed.clone(),
             drafts: self.drafts.clone(),
@@ -970,7 +991,7 @@ impl Render for Dock {
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
                 if let Some(carry) = &mut dock.carry {
-                    carry.only_floats = event.modifiers.secondary(cx);
+                    carry.only_floats = event.modifiers.secondary(cx) && !planted("a_panel_let_go_beside_the_guides_gets_a_window_there");
                     cx.notify();
                 }
             }))

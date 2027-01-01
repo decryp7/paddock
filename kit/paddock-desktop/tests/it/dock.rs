@@ -2206,3 +2206,86 @@ fn a_double_click_with_the_key_gives_a_panel_its_window(cx: &mut TestAppContext)
     assert_eq!(twice(Modifiers::default()), Place::Docked, "a plain one does nothing");
     assert_eq!(twice(b.cx.read(Modifiers::secondary_key)), Place::PoppedOut);
 }
+
+#[gpui::test]
+fn the_divider_at_the_bottom_stops_too(cx: &mut TestAppContext) {
+    // The least height is meant for the whole part, its title included.
+    for (area, divider, by, least) in [(Area::Bottom, "divider-bottom", (0.0, 100.0), 250.0)] {
+        let of = |b: &Bench| {
+            let (wide, high) = size_of(b, "panel-sample.wide");
+            if area == Area::Right { wide } else { high }
+        };
+        let mut parts = parts();
+        parts.retain(|part| part.area == Area::Center);
+        parts.push(Start {
+            area,
+            size: 300.0,
+            panels: vec![WIDE],
+            hidden: false,
+        });
+        let b = open_with(&started(cx), parts, None);
+        let before = of(&b);
+        let (dx, dy) = if area == Area::Right { (-40.0, 0.0) } else { (0.0, -40.0) };
+        b.page.drag(divider, dx, dy);
+        assert!(
+            is_near(of(&b), before + 40.0),
+            "{divider} goes with the pointer: {before} {}",
+            of(&b)
+        );
+        b.page.hold(divider, by.0, by.1);
+        let held = of(&b);
+        assert!(
+            (least - 30.0..=least + 1.0).contains(&held),
+            "{divider} while it is dragged: {held}"
+        );
+        b.page.release();
+        let after = of(&b);
+        assert!((least - 30.0..=least + 1.0).contains(&after), "{divider} after that: {after}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn a_lost_button_changes_nothing(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    for way in ["lost"] {
+        let before = b.save();
+        holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-left");
+        if way == "escape" {
+            b.page.press("escape");
+        } else {
+            let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+            let at = cx.update(|window, _| window.mouse_position());
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+        }
+        assert!(!b.page.shows("shade") && !b.page.shows("dragged"), "{way}");
+        b.page.release();
+        assert_eq!(b.save(), before, "{way}");
+    }
+}
+
+#[gpui::test]
+fn one_that_fills_the_dock_is_not_dragged(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let drags = |what: &str, to: &str| {
+        let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
+        b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
+    };
+    let wide = |name: &str| f32::from(b.page.bounds(name).unwrap().size.width);
+    let before = wide("panel-sample.counter");
+    assert!(!b.page.shows("tabs-below"), "the middle has its panel still");
+    b.page.click("larger-sample.files");
+    b.page.drag("title-sample.files", 200.0, 100.0);
+    b.page.click("smaller-sample.files");
+    assert!(b.page.shows("title-sample.counter") && !b.page.shows("tabs-below"));
+    drags("title-sample.files", "title-sample.counter");
+    assert!(b.page.shows("tab-sample.files") && b.page.shows("tab-sample.counter"));
+    assert!(wide("tabs-below") > before + 200.0, "the left part is gone");
+    assert!(!b.page.shows("fold-left"));
+    // What is stored has no empty part either.
+    let again = open(&b.cx, Some(b.save()));
+    assert!(again.page.shows("tab-sample.files") && !again.page.shows("fold-left"));
+    // Its old place is known: hidden and shown again it is where it was dragged to.
+    b.put("sample.files", Place::Hidden).put("sample.files", Place::Docked);
+    assert_eq!(b.place("sample.files"), Place::Docked);
+}

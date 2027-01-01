@@ -146,7 +146,7 @@ impl Dock {
         self.carry = None;
         let Some((panels, front)) = self.group(node, cx) else { return };
         // One that is shown larger covers all places to which it could go.
-        if self.area.read(cx).is_zoomed() {
+        if self.area.read(cx).is_zoomed() && !super::planted("one_that_fills_the_dock_is_not_dragged") {
             return;
         }
         let ids: Vec<_> = panels.iter().map(|p| p.read(cx).id.clone()).collect();
@@ -160,12 +160,15 @@ impl Dock {
         };
         let Some(front) = front else { return };
         if event.click_count == 2 {
-            if let ([one], true) = (&ids[..], event.modifiers.secondary(cx)) {
+            if let ([one], true) = (
+                &ids[..],
+                event.modifiers.secondary(cx) || super::planted("a_double_click_with_the_key_gives_a_panel_its_window"),
+            ) {
                 go(&cx.weak_entity(), one, Place::PoppedOut, window, cx);
             }
             return;
         }
-        if !self.is_free(&ids, cx) {
+        if !self.is_free(&ids, cx) && !super::planted("the_last_tool_of_an_edge_is_dragged_away_and_that_of_the_middle_is_not") {
             return;
         }
         self.carry = Some(Carry {
@@ -251,7 +254,7 @@ impl Dock {
             from: nodes.iter().position(|n| *n == carry.from),
             is_whole,
             // Until a window holds several panels, only one of them gets one.
-            may_float: carried.len() == 1 && !self.is_full(),
+            may_float: (carried.len() == 1 || super::planted("a_title_takes_all_its_tabs_along_and_a_tab_goes_alone")) && !self.is_full(),
         };
         Some(Look {
             field: Field { groups, edges },
@@ -268,7 +271,7 @@ impl Dock {
         if carry.loose.is_none() && f32::from(way.x).hypot(way.y.into()) >= CLEAR {
             let dock = cx.weak_entity();
             carry.loose = Some(cx.intercept_keystrokes(move |event, _, cx| {
-                if event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape" && !super::planted("escape_and_a_lost_button_change_nothing") {
                     cx.stop_propagation();
                     // A dock that is gone carries nothing.
                     gpui::if_there(dock.update(cx, |dock, cx| dock.drop_nothing(cx)));
@@ -337,7 +340,9 @@ impl Dock {
             if let Some((of, sizes)) = takes
                 && let Some(new) = group_of(self.area.read(cx), &first)
             {
-                self.gives_room(new, of, sizes, window, cx);
+                if !super::planted("a_panel_docks_where_the_shade_was") {
+                    self.gives_room(new, of, sizes, window, cx);
+                }
             }
         }
         self.gather(&carry, ix, window, cx);
@@ -391,8 +396,12 @@ impl Dock {
     /// The layer with the guides, while something is dragged. Before that it only hears the pointer, so that a click stays one.
     pub(super) fn carrying(&self, cx: &Context<Self>) -> Option<Div> {
         let carry = self.carry.as_ref()?;
-        let hear = drag::hear(cx.entity(), Self::carry_to, Self::let_go_of_panels, |dock, _, cx| {
-            dock.drop_nothing(cx)
+        let hear = drag::hear(cx.entity(), Self::carry_to, Self::let_go_of_panels, |dock, window, cx| {
+            if super::planted("a_lost_button_changes_nothing") {
+                dock.let_go_of_panels(window, cx)
+            } else {
+                dock.drop_nothing(cx)
+            }
         });
         let layer = div().absolute().inset_0().child(hear);
         if carry.loose.is_none() {
