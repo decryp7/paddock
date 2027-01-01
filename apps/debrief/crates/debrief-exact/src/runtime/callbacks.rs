@@ -5,7 +5,7 @@
 //! compiler checks each function of ours against it.
 
 use super::com::{
-    Guid, Hr, Object, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, IID_CALLBACKS, IID_CLASS_FACTORY,
+    Guid, Hr, Object, CANCEL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, IID_CALLBACKS, IID_CLASS_FACTORY,
     IID_UNKNOWN, S_OK,
 };
 use super::{calls, guard, memory, writer};
@@ -158,7 +158,7 @@ unsafe extern "system" fn query(this: Object, wanted: *const Guid, to: *mut Obje
 }
 
 unsafe extern "system" fn initialize(_: Object, unknown: usize) -> Hr {
-    guard(E_FAIL, || super::initialize(unknown as Object))
+    guard(CANCEL, || super::initialize(unknown as Object))
 }
 
 unsafe extern "system" fn shutdown(_: Object) -> Hr {
@@ -242,6 +242,26 @@ mod tests {
             format!("{{{a:08X}-{b:04X}-{c:04X}-{:02X}{:02X}-{tail}}}", d[0], d[1]),
             crate::settings::CLSID
         );
+    }
+
+    /// A panic while we start. Any other failing answer would be an error in the event log of Windows.
+    #[cfg(feature = "red-proof")]
+    #[test]
+    fn a_panic_at_the_start_asks_dotnet_to_go_on_without_us() {
+        use crate::settings::{FAULT, OUT, PARENT};
+        let folder = tempfile::tempdir().unwrap();
+        let mut env = paddock_testkit::env_lock();
+        env.set(OUT, folder.path().join("run.nettrace"));
+        env.set(PARENT, super::super::parent::parent().unwrap().to_string());
+        env.set(FAULT, "panic");
+        let before = super::super::CAUGHT.load(std::sync::atomic::Ordering::Relaxed);
+        let answer = unsafe { initialize(null_mut(), 0) };
+        assert_eq!(
+            super::super::CAUGHT.load(std::sync::atomic::Ordering::Relaxed),
+            before + 1,
+            "it did panic"
+        );
+        assert_eq!(answer, CANCEL);
     }
 
     /// The way that .NET goes: library, factory, profiler. And what it gets for names that are not ours.
