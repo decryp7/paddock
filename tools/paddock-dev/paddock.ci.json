@@ -6,6 +6,26 @@
   "hostTests": {
     "add": [
       {
+        "name": "build_jobs::",
+        "reason": "starts `./dev ci build-jobs`, which every Windows job does (roadmap 2074, 2027-01-01)"
+      },
+      {
+        "name": "ci_runs::job_record::",
+        "reason": "writes the record of each job on its own host (roadmap 2074, 2027-01-01: the decision of 2026-11-27 took it for pure logic)"
+      },
+      {
+        "name": "ci_runs::results_adapt::",
+        "reason": "finds, renames and copies the test reports of each host's job; one of its tests is there because of a fault on Windows, run 11391 (roadmap 2074, 2027-01-01: the decision of 2026-11-27 took it for pure logic)"
+      },
+      {
+        "name": "ci_runs::results_find::",
+        "reason": "finds the test reports of a job by file time and real path (roadmap 2074, 2027-01-01: the decision of 2026-11-27 took it for pure logic)"
+      },
+      {
+        "name": "ci_runs::step::",
+        "reason": "starts the command of each step; `npm` is `npm.cmd` on Windows, where no process can be replaced either (roadmap 2074, 2027-01-01: the decision of 2026-11-27 took it for pure logic)"
+      },
+      {
         "name": "ci_rust_pin::",
         "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
@@ -70,10 +90,6 @@
       {
         "name": "ci_runs::",
         "reason": "pure logic of ci_runs::, no OS behaviour of its own: Linux only (decision 114, user 2026-11-27, ER-52: the Windows and macOS legs run only OS-specific tests; Windows spent 545 s of 1,191 s of test time in merge_check and 228 s in ci_runs and ci_run, run 9212)"
-      },
-      {
-        "name": "ci_run::",
-        "reason": "pure logic of ci_run::, no OS behaviour of its own: Linux only (decision 114, user 2026-11-27, ER-52: the Windows and macOS legs run only OS-specific tests; Windows spent 545 s of 1,191 s of test time in merge_check and 228 s in ci_runs and ci_run, run 9212)"
       },
       {
         "name": "plan_graph::",

@@ -534,8 +534,6 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
         "merge_check::",
         "ci_runs::",
         "ci_runs::verdict::",
-        "ci_run::",
-        "ci_run::select::",
         "plan_graph::",
         "plan_repo::",
         "plan_since::",
@@ -544,7 +542,18 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
         "repo_model::hash::",
     ];
     // Code that holds OS behaviour itself, or that only a Mac runs, stays where it is.
-    let os_specific = ["git::", "local_sccache::", "pre_push::exec::"];
+    // The last six were taken for pure logic until roadmap 2074: they start programs, or find and write files, in the jobs of each host.
+    let os_specific = [
+        "git::",
+        "local_sccache::",
+        "pre_push::exec::",
+        "build_jobs::",
+        "ci_run::",
+        "ci_runs::job_record::",
+        "ci_runs::results_adapt::",
+        "ci_runs::results_find::",
+        "ci_runs::step::",
+    ];
     for os in ["windows-latest", "macos-latest"] {
         let on = h.module_prefixes(os);
         for m in independent {
