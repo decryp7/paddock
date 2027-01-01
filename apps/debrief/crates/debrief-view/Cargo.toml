@@ -17,10 +17,12 @@ test-support = ["paddock-kit/test-support"]
 debrief-core = { path = "../debrief-core" }
 debrief-plugin-api = { path = "../debrief-plugin-api" }
 futures = "0.3"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 jiff.workspace = true
 log.workspace = true
 paddock-desktop = { path = "../../../../kit/paddock-desktop" }
 paddock-kit = { path = "../../../../kit/paddock-kit" }
+regex.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

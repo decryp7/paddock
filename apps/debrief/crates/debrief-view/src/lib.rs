@@ -11,6 +11,7 @@ pub mod commands;
 pub mod history;
 pub mod home;
 pub mod list;
+pub mod markers;
 pub mod menus;
 pub mod plan;
 #[cfg(feature = "test-support")]

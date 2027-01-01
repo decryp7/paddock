@@ -2764,10 +2764,12 @@ dependencies = [
  "debrief-plugin-api",
  "debrief-view",
  "futures",
+ "icu_normalizer",
  "jiff 0.2.38",
  "log",
  "paddock-desktop",
  "paddock-kit",
+ "regex",
  "serde_json",
 ]
 
