@@ -3286,6 +3286,10 @@ Cache hits                            0
 Cache misses                          0
 ";
 
+/// Credentials that a job or a person's shell can hold: the store's read key under both its names, the runner's own, and the one that may write.
+#[cfg(unix)]
+const KEYS: [&str; 4] = ["PADDOCK_DEV_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITEA_TOKEN"];
+
 /// One run of the wrapper in a cold CI job (`GITHUB_ACTIONS`, a kept volume, a stand-in `sccache`) with a stand-in `cargo` that logs the
 /// compile-cache variables it was started with and its arguments. Returns (exit code, wrapper output, cargo's log, sccache's calls).
 #[cfg(unix)]
@@ -3318,15 +3322,15 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool, stats: &s
     ];
     env.extend(extra_env.iter().map(|(k, v)| (*k, v.clone())));
     let log = cargo_log.display().to_string();
+    let keys: String = KEYS.iter().map(|k| format!("{{env:{k}|no}},")).collect();
+    let line = format!("keys={keys} ")
+        + "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n";
     let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
         building(
             c,
             cargo_builds(
                 BUILD_FOLDER,
-                Actions::new().appends_with(
-                    &log,
-                    "key={env:PADDOCK_DEV_TOKEN|unset} runner={env:ACTIONS_RUNTIME_TOKEN|unset} wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
-                ),
+                Actions::new().appends_with(&log, &line),
                 &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
             ),
         )
@@ -3361,17 +3365,12 @@ fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
     );
 }
 
-/// Cargo starts the build scripts of 356 foreign packages, and none of them needs a key: all packages are public. So neither the key of the package
-/// store nor the runner's own reaches it, whichever way the tool builds itself.
+/// Cargo starts the build scripts of 356 foreign packages, and none of them needs a key: all packages are public. So no credential that somebody's
+/// shell or a job has reaches it, whichever way the tool builds itself.
 #[cfg(unix)]
 #[test]
 fn a_self_build_shows_no_key_to_cargo() {
-    let keys = || {
-        vec![
-            ("PADDOCK_DEV_TOKEN", "the-stores".to_string()),
-            ("ACTIONS_RUNTIME_TOKEN", "the-runners".to_string()),
-        ]
-    };
+    let keys = || KEYS.map(|k| (k, format!("seen-{k}")));
     for (way, more, seen) in [
         ("with the compile cache", None, "wrapper=sccache"),
         ("without it", Some(("PADDOCK_SCCACHE_MOUNT", String::new())), "wrapper=unset"),
@@ -3380,7 +3379,7 @@ fn a_self_build_shows_no_key_to_cargo() {
         let env: Vec<(&str, String)> = keys().into_iter().chain(more).collect();
         let (_, said, cargo, _) = self_build(&env, false, SELF_BUILD_STATS);
         assert!(cargo.contains(seen), "{way}: {cargo}{said}");
-        assert!(cargo.contains("key=unset runner=unset "), "{way}: {cargo}");
+        assert!(cargo.contains(&format!("keys={} ", "no,".repeat(KEYS.len()))), "{way}: {cargo}");
     }
 }
 

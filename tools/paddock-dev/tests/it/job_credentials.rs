@@ -23,6 +23,7 @@
 //! download's beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
+//! - the launcher's own shell holds its keys while cargo builds `./dev` without them; a process of the same user can read them there;
 //! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
 //!   bytes: it is started and says itself which hash it is for (`is_for_hash` in `dev`), and a forged one can say the same. Branch
 //!   `fix/kept-tool-not-writable`, before the first release (docs/adr/amendments/0085-2026-12-21-before-the-first-release.md).
@@ -507,6 +508,30 @@ fn server_with_tokens(code: &str) -> Vec<String> {
         .collect()
 }
 
+/// The variables that `./dev` takes away from cargo and the cache's server when it builds itself.
+fn hidden_from_builds(launcher: &str) -> Vec<&str> {
+    let line = launcher.lines().find_map(|l| l.strip_prefix("hidden_from_builds='"));
+    line.and_then(|l| l.strip_suffix('\'')).unwrap_or_default().split(' ').collect()
+}
+
+/// `dev` is a shell script and can't read the one list of credentials, so it has the names itself.
+#[test]
+fn the_launcher_hides_every_variable_that_is_named_as_a_credential() {
+    let launcher = Shared::of_the_tree().launcher;
+    let hidden = hidden_from_builds(&launcher);
+    let missing: Vec<&str> = [&["PADDOCK_DEV_TOKEN"][..], &paddock_env::secret_names::NAMED]
+        .concat()
+        .into_iter()
+        .filter(|n| !hidden.contains(n))
+        .collect();
+    assert!(missing.is_empty(), "add these names to `hidden_from_builds` in ./dev: {missing:?}");
+    let harmless: Vec<&&str> = hidden.iter().filter(|n| !paddock_env::secret_names::is_secret_name(n)).collect();
+    assert!(
+        harmless.is_empty(),
+        "`hidden_from_builds` in ./dev takes these away, and they are no credentials: {harmless:?}"
+    );
+}
+
 /// What is wrong in the shared actions, the scripts and the launcher themselves.
 fn shared_problems(shared: &Shared) -> Vec<String> {
     let mut out = Vec::new();
@@ -527,7 +552,9 @@ fn shared_problems(shared: &Shared) -> Vec<String> {
         );
     }
     out.extend(shared.scripts.iter().flat_map(|(name, text)| text_problems(name, text)));
-    out.extend(text_problems("dev", &shared.launcher));
+    // The launcher writes the names once and gives them to `env` as `$hide`.
+    let hide: String = hidden_from_builds(&shared.launcher).iter().map(|n| format!("-u {n} ")).collect();
+    out.extend(text_problems("dev", &shared.launcher.replace("$hide ", &hide)));
     out
 }
 
@@ -1038,7 +1065,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     }
     // The launcher's own build server.
     let mut changed = Shared::of_the_tree();
-    let clean = "env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server";
+    let clean = "env $hide sccache --start-server";
     assert!(changed.launcher.contains(clean));
     changed.launcher = changed.launcher.replace(clean, "sccache --start-server");
     let found = shared_problems(&changed);
