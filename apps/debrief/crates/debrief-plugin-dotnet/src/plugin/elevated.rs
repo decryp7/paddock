@@ -33,10 +33,6 @@ pub const POLL: &str = "etw-poll";
 pub const STOP: &str = "etw-stop";
 pub const CANCEL: &str = "etw-cancel";
 
-/// Time for an ordinary elevated call (the host adds the time of the administrator prompt).
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Time for stopping: the rundown that collects method names.
-pub const STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Status of a remote recording is asked at most this often.
 const POLL_EVERY: Duration = Duration::from_millis(200);
 /// Longest file name accepted.
@@ -166,7 +162,7 @@ impl RemoteRecording {
             max_duration_ms: u64::try_from(limits.max_duration.as_millis()).unwrap_or(u64::MAX),
         };
         let args = serde_json::to_value(args).map_err(|e| DotnetError::Protocol(e.to_string()))?;
-        let reply = ops.invoke(super::TOOL_ID, START, args, CALL_TIMEOUT).map_err(remote_error)?;
+        let reply = ops.invoke(super::TOOL_ID, START, args).map_err(remote_error)?;
         let id = reply
             .get("id")
             .and_then(Value::as_str)
@@ -187,7 +183,7 @@ impl RemoteRecording {
         }
         let p = self
             .ops
-            .invoke(super::TOOL_ID, POLL, json!({ "id": self.id }), CALL_TIMEOUT)
+            .invoke(super::TOOL_ID, POLL, json!({ "id": self.id }))
             .ok()
             .and_then(|v| serde_json::from_value::<Poll>(v).ok())
             // The elevated process is gone (restarted, quarantined): the recording ended.
@@ -216,7 +212,7 @@ impl Recording for RemoteRecording {
     fn stop(self: Box<Self>) -> Result<Finished, DotnetError> {
         let v = self
             .ops
-            .invoke(super::TOOL_ID, STOP, json!({ "id": self.id }), STOP_TIMEOUT)
+            .invoke(super::TOOL_ID, STOP, json!({ "id": self.id }))
             .map_err(remote_error)?;
         let s: Stopped = serde_json::from_value(v).map_err(|e| DotnetError::Protocol(e.to_string()))?;
         Ok(Finished {
@@ -228,7 +224,7 @@ impl Recording for RemoteRecording {
     }
 
     fn cancel(self: Box<Self>) {
-        let _ = self.ops.invoke(super::TOOL_ID, CANCEL, json!({ "id": self.id }), CALL_TIMEOUT);
+        let _ = self.ops.invoke(super::TOOL_ID, CANCEL, json!({ "id": self.id }));
     }
 }
 
@@ -407,7 +403,7 @@ mod tests {
     }
 
     impl ElevatedOps for Loopback {
-        fn invoke(&self, tool: &str, op: &str, args: Value, _: Duration) -> Result<Value> {
+        fn invoke(&self, tool: &str, op: &str, args: Value) -> Result<Value> {
             assert_eq!(tool, crate::TOOL_ID);
             if self.deny {
                 return Err(anyhow::Error::new(ToolFailure::denied("the administrator prompt was declined")));
@@ -504,7 +500,7 @@ mod tests {
         assert_eq!(PathBuf::from(&f.path), out);
         assert!(out.exists());
         // Gone after stopping: a poll error means the recording ended.
-        assert!(ops.invoke(crate::TOOL_ID, POLL, json!({"id": "etw-1"}), CALL_TIMEOUT).is_err());
+        assert!(ops.invoke(crate::TOOL_ID, POLL, json!({"id": "etw-1"})).is_err());
 
         // The host never replaces a file: the same name again is refused, another name works.
         assert!(RemoteRecording::start(ops.clone(), 10, Preset::Cpu, &out, Limits::default()).is_err());

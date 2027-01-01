@@ -388,8 +388,6 @@ pub enum HostRequest {
         op: String,
         /// Arguments of the operation.
         args: Json,
-        /// How long the host waits, in milliseconds.
-        timeout_ms: u64,
     },
     /// → `Result<SavedOutput, String>`, once the stream ended: the host saves an output stream of the plugin's
     /// elevated process as `<data>/captures/<folder>/<name>` in the data folder *it* chose for `tool`. While it

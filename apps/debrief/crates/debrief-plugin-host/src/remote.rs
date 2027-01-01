@@ -4,7 +4,7 @@
 //! adapters as any contribution, so quarantine, status, settings and the UI see no difference.
 //!
 //! A call ends when the plugin answers or when its process no longer works on it ([`crate::working`]), never because time has
-//! passed; only the operations of its tools have the time that they declare ([`deadline_for`]). A crash, a call given up,
+//! passed. A crash, a call given up,
 //! garbage on the wire or a panic in the plugin's code counts as a failure of the plugin (towards its quarantine)
 //! and stops its process; the supervisor starts a fresh one, with backoff, on the next call. A typed error of the
 //! plugin's code is just an error.
@@ -30,13 +30,6 @@ use debrief_plugin_api::manifest::{ConfigParserCap, ImporterCap, Permission};
 use debrief_plugin_api::problems::Problems;
 use debrief_plugin_api::protocol::*;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// The deadline of a tool's operation that declares `budget`: 90% of it, so the call fails (and the process is
-/// stopped) before the guard gives it up too.
-pub fn deadline_for(budget: Duration) -> Duration {
-    budget.mul_f64(0.9)
-}
 
 /// A plugin process registered like an in-process plugin.
 pub struct RemotePlugin {
@@ -66,8 +59,7 @@ impl Ctx {
     }
 
     /// Turns a failed call into the plugin's error; process failures and panics count against the plugin.
-    /// `timeout` is the one of a tool's operation; any other call has none.
-    fn fail(&self, what: &str, timeout: Option<Duration>, e: IpcError) -> anyhow::Error {
+    fn fail(&self, what: &str, e: IpcError) -> anyhow::Error {
         let id = self.id();
         match e {
             IpcError::Remote(r) if r.code != code::PANIC => anyhow!("plugin \"{id}\" ({what}): {}", r.message),
@@ -83,13 +75,6 @@ impl Ctx {
                     _ => None,
                 };
                 let message = match &e {
-                    IpcError::Timeout => match timeout {
-                        Some(t) => format!(
-                            "plugin \"{id}\" ({what}) did not finish within {:.1} s; its process was stopped",
-                            t.as_secs_f64()
-                        ),
-                        None => format!("plugin \"{id}\" ({what}) no longer worked on the call; its process was stopped"),
-                    },
                     IpcError::Stuck(m) => format!("plugin \"{id}\" ({what}) was ended, because {m}"),
                     IpcError::Died(m) => format!("plugin \"{id}\" ({what}) crashed: {m}"),
                     IpcError::Remote(r) => format!("plugin \"{id}\" ({what}) crashed: {}", r.message),
@@ -109,7 +94,7 @@ impl Ctx {
     }
 
     fn call<Rep: serde::de::DeserializeOwned>(&self, what: &str, req: PluginRequest, import: Option<Importing>) -> Result<Rep> {
-        let reply = self.process.ask(req, import).map_err(|e| self.fail(what, None, e));
+        let reply = self.process.ask(req, import).map_err(|e| self.fail(what, e));
         // The process may have started for this call: what its launcher reported joins the plugin's status.
         self.note_sandbox();
         reply
@@ -167,7 +152,7 @@ impl Ctx {
                     Ok(())
                 },
             )
-            .map_err(|e| self.fail(what, None, e));
+            .map_err(|e| self.fail(what, e));
         self.note_sandbox();
         Ok((rep?, records))
     }
@@ -337,7 +322,7 @@ impl ConfigParser for RemoteConfigParser {
                 &lent,
                 |_| Err(IpcError::Protocol("unexpected item".into())),
             )
-            .map_err(|e| ConfigError::Plugin(format!("{:#}", self.ctx.fail("parse", None, e))))?
+            .map_err(|e| ConfigError::Plugin(format!("{:#}", self.ctx.fail("parse", e))))?
     }
 }
 
@@ -391,7 +376,7 @@ impl Annotator for RemoteAnnotator {
                 &lent,
                 |_| Err(IpcError::Protocol("unexpected item".into())),
             )
-            .map_err(|e| self.ctx.fail("annotate", None, e))?;
+            .map_err(|e| self.ctx.fail("annotate", e))?;
         Ok(list
             .into_iter()
             .map(|a| Annotation {
@@ -487,7 +472,6 @@ impl Tool for RemoteTool {
     fn invoke(&self, op: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<serde_json::Value> {
         let spec = self.info.ops.iter().find(|o| o.name == op);
         let elevated = spec.is_some_and(|s| s.elevated);
-        let timeout = spec.and_then(|s| s.budget).map(deadline_for);
         self.ctx.process.services().remember_tool(&self.info.id, ctx);
         let req = PluginRequest::InvokeTool {
             tool: self.info.id.as_str().into(),
@@ -498,8 +482,8 @@ impl Tool for RemoteTool {
         let r: Result<Json, ToolFail> = self
             .ctx
             .process
-            .call(&req, timeout, elevated)
-            .map_err(|e| self.ctx.fail(&format!("tool {} {op}", self.info.id), timeout, e))?;
+            .asked(req, &lent(ctx, elevated))
+            .map_err(|e| self.ctx.fail(&format!("tool {} {op}", self.info.id), e))?;
         r.map(Json::into_inner).map_err(tool_error)
     }
 
@@ -511,13 +495,21 @@ impl Tool for RemoteTool {
         };
         // A task of an elevated operation is stopped in the elevated process.
         let elevated = self.info.ops.iter().any(|o| o.elevated) && self.info.ops.iter().all(|o| o.elevated);
-        let timeout = Some(deadline_for(debrief_core::plugin::tools::DEFAULT_OP_BUDGET));
         let r: Result<(), ToolFail> = self
             .ctx
             .process
-            .call(&req, timeout, elevated)
-            .map_err(|e| self.ctx.fail(&format!("tool {} stop", self.info.id), timeout, e))?;
+            .asked(req, &lent(ctx, elevated))
+            .map_err(|e| self.ctx.fail(&format!("tool {} stop", self.info.id), e))?;
         r.map_err(tool_error)
+    }
+}
+
+/// What a tool's call gives its process to work with: nobody's data, and the one who waits.
+fn lent(ctx: &ToolCtx, elevated: bool) -> Lent<'_> {
+    Lent {
+        waiter: ctx.waiter().map(|w| &**w),
+        elevated,
+        ..Lent::default()
     }
 }
 

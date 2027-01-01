@@ -5,7 +5,7 @@
 
 use debrief_core::guard::Budgets;
 use debrief_core::plugin::annotate::AnnotationsRequest;
-use debrief_core::plugin::tools::{NoTasks, PathAccess, PathKind, PathPolicy, TaskSink, ToolCtx, ToolError, ToolTask};
+use debrief_core::plugin::tools::{NoTasks, PathAccess, PathKind, PathPolicy, TaskSink, ToolCtx, ToolError, ToolTask, Waiter};
 use debrief_core::plugin::PluginStatus;
 use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::{PluginRegistry, Profile, Workspace};
@@ -191,6 +191,112 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
             "{what}: {error}"
         );
     }
+}
+
+/// Who waits for a tool's call: hears for which plugin, and cancels the call then if it is to.
+#[derive(Default)]
+struct Person {
+    cancels: bool,
+    heard: Mutex<Vec<Option<String>>>,
+}
+
+impl Waiter for Person {
+    fn cancelled(&self) -> bool {
+        self.cancels && !self.heard.lock().unwrap().is_empty()
+    }
+
+    fn waits_for(&self, plugin: Option<&str>) {
+        self.heard.lock().unwrap().push(plugin.map(str::to_string));
+    }
+}
+
+/// Calls a tool's operation, and says what the person who waits has heard.
+fn asked(r: &PluginRegistry, op: &str, cancels: bool) -> (Result<serde_json::Value, ToolError>, Vec<Option<String>>) {
+    let person = Arc::new(Person {
+        cancels,
+        ..Person::default()
+    });
+    let ctx = ToolCtx::new(None, Arc::new(NoTasks)).with_waiter(Some(person.clone()));
+    let answer = r.tools().invoke("fake.tool", op, json!({}), &ctx);
+    let heard = person.heard.lock().unwrap().clone();
+    (answer, heard)
+}
+
+fn standing(r: &PluginRegistry) -> (u32, PluginStatus) {
+    let info = r.plugins().into_iter().find(|p| p.id == ID).unwrap();
+    (info.failures, info.status)
+}
+
+#[test]
+fn a_tool_that_stands_still_or_only_computes_is_given_up() {
+    let (soon, never) = (Duration::from_secs(1), Duration::MAX);
+    for (op, stall, spin, why) in [
+        ("hang", soon, never, "it stood still for "),
+        ("spin", never, soon, "of processor time without getting any further"),
+    ] {
+        let b = builtins_with(Patience {
+            stall,
+            spin,
+            ..Patience::default()
+        });
+        let r = registry(&b);
+        let error = asked(&r, op, false).0.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("(tool fake.tool {op}) was ended, because it ")) && error.contains(why),
+            "{error}"
+        );
+        assert!(!error.contains("crashed"), "{error}");
+        assert_eq!(standing(&r).0, 1);
+    }
+}
+
+/// The person hears which plugin the call waits for, and the Cancel ends the call and the process that went on.
+#[test]
+fn a_cancelled_tool_does_not_wait_for_its_plugin() {
+    for op in ["hang", "spin"] {
+        let b = endless();
+        let r = registry(&b);
+        let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+        let (answer, heard) = asked(&r, op, true);
+        assert_eq!(answer, Err(ToolError::Cancelled), "{op}");
+        assert_eq!(heard, [Some("Fake".to_string()), None], "{op}");
+        assert_eq!(standing(&r), (0, PluginStatus::Active), "a Cancel is no failure of the plugin");
+        assert_eq!(process.presence(), Presence::Gone, "{op}: the process that went on has ended");
+        assert!(asked(&r, "pid", false).0.is_ok(), "{op}: a fresh process answers");
+    }
+}
+
+/// The plugins, whose program starts and never connects. It is waited for while it does nothing for as long as `idle`.
+fn silent(idle: Duration) -> (tempfile::TempDir, Builtins) {
+    let (dir, exe) = crate::manifests::fake_as("silent");
+    let b = Builtins::load_with(Path::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake")), |spec| {
+        spec.exe = exe.clone();
+        // conformance: expiry-under-test — a start that stands still is what the first user of this runs out of
+        spec.connect_window = idle;
+        spec.patience.tell = Duration::ZERO;
+    });
+    assert!(b.problem().is_none(), "{:?}", b.problem());
+    (dir, b)
+}
+
+#[test]
+fn a_cancel_is_heard_while_the_plugin_starts() {
+    let (_dir, b) = silent(debrief_ipc::process::UNTIL_CONNECTED);
+    let r = registry(&b);
+    let (answer, heard) = asked(&r, "pid", true);
+    assert_eq!(answer, Err(ToolError::Cancelled));
+    assert_eq!(heard, [Some("Fake".to_string()), None]);
+    assert_eq!(standing(&r), (0, PluginStatus::Active));
+}
+
+#[test]
+fn a_start_that_stands_still_is_ended_and_not_called_a_crash() {
+    let (_dir, b) = silent(Duration::from_secs(1));
+    let error = asked(&registry(&b), "pid", false).0.unwrap_err().to_string();
+    assert!(
+        error.contains("was ended, because it did not connect: ") && !error.contains("crashed"),
+        "{error}"
+    );
 }
 
 /// Nothing but a Cancel ends a call, and the import says at once which plugin it waits for.
@@ -383,8 +489,7 @@ fn path_arguments_need_a_grant_and_elevated_operations_stay_out_of_the_normal_pr
         args: json!({}).into(),
         data_dir: None,
     };
-    let refused: Result<Result<debrief_ipc::Json, debrief_plugin_api::protocol::ToolFail>, IpcError> =
-        p.call(&req, Some(Duration::from_secs(10)), false);
+    let refused: Result<Result<debrief_ipc::Json, debrief_plugin_api::protocol::ToolFail>, IpcError> = p.call(req, false);
     match refused {
         Err(IpcError::Remote(e)) => assert!(e.message.contains("elevated process"), "{e:?}"),
         other => panic!("{other:?}"),

@@ -25,14 +25,11 @@ use debrief_plugin_package::{Package, PackageError, SignatureStatus, Trust, Trus
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The record file in a plugin's folder.
 pub const RECORD_FILE: &str = "install.json";
 /// The format of [`InstallRecord`].
 pub const RECORD_FORMAT: u32 = 1;
-/// How long the program may take to describe itself when installed.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest record or contract file read back.
 const MAX_RECORD_BYTES: u64 = 4 << 20;
 
@@ -473,7 +470,7 @@ fn probe(exe: &Path, m: &PackageManifest, home: &PluginHome, sha: [u8; 32]) -> R
     spec.log = None;
     spec.supervisor.log = None;
     let p = PluginProcess::new(placeholder, spec);
-    let reply: Result<Json, _> = p.call(&PluginRequest::Manifest, Some(PROBE_TIMEOUT), false);
+    let reply: Result<Json, _> = p.call(PluginRequest::Manifest, false);
     p.shutdown();
     let json = reply.map_err(|e| PackageError::Incompatible(format!("the plugin's program does not start in Debrief's sandbox: {e}")))?;
     serde_json::from_value(json.0).map_err(|e| PackageError::Incompatible(format!("the plugin's program describes itself wrongly: {e}")))

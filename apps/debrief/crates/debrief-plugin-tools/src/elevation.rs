@@ -68,7 +68,7 @@ impl Tool for ElevationTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(ELEVATION, "Administrator rights")
             .describe("Whether Debrief runs elevated (as administrator or root), and the platform.")
-            .op(OpSpec::new("info", "Elevation and platform").budget(Some(Duration::from_secs(10))))
+            .op(OpSpec::new("info", "Elevation and platform"))
     }
 
     fn invoke(&self, op: &str, _args: Value, _ctx: &ToolCtx) -> Result<Value> {

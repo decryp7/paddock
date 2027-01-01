@@ -76,6 +76,11 @@ impl Working {
         self.last = Instant::now();
     }
 
+    /// The process waits for something that Debrief does for it: no stillness of its own.
+    pub(crate) fn waits_for_debrief(&mut self) {
+        self.came += 1;
+    }
+
     /// How long ago something came, or the call began.
     pub(crate) fn quiet(&self) -> Duration {
         self.last.elapsed()

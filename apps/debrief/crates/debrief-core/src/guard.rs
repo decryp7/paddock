@@ -197,7 +197,7 @@ impl Budgets {
             CallKind::Service => self.service,
             CallKind::Event => self.event,
             CallKind::Lifecycle => self.lifecycle,
-            // Declared per operation by the tool (`OpSpec::budget`).
+            // Whoever holds the tool's process judges whether it still works, and the caller can cancel.
             CallKind::Tool => None,
         }
     }
@@ -472,8 +472,7 @@ impl Guard {
     }
 
     /// [`Guard::call_detached`] with an explicit budget instead of the
-    /// kind's (used for tool operations, which declare their own). Only those have
-    /// one when the plugin runs in a process of its own ([`Health::runs_apart`]).
+    /// kind's. A plugin that runs in a process of its own has none ([`Health::runs_apart`]).
     pub fn call_detached_within<T: Send + 'static>(
         &self,
         kind: CallKind,
@@ -482,7 +481,7 @@ impl Guard {
         f: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.health.admit(&self.owner, kind)?;
-        let budget = budget.filter(|_| kind == CallKind::Tool || !self.health.with(|l| l.apart.contains(&*self.owner)));
+        let budget = budget.filter(|_| !self.health.with(|l| l.apart.contains(&*self.owner)));
         self.detached(kind, budget, what, f)
     }
 

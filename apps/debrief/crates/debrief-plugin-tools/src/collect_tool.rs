@@ -6,7 +6,6 @@ use anyhow::{bail, Result};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
 
 /// Id of a running collection in the background task list.
 const TASK: &str = "collect";
@@ -63,16 +62,13 @@ impl Tool for DiagnosticsTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(DIAGNOSTICS, "Diagnostics collector")
             .describe("Gathers logs, event logs, system information and counters into one redacted bundle (.debriefz).")
-            .op(OpSpec::new("default-plan", "The default plan").budget(Some(Duration::from_secs(5))))
-            .op(OpSpec::new("collect", "Collect a bundle")
-                .args(
-                    Schema::object()
-                        .field("plan", Schema::text(MAX_PLAN))
-                        .field("outDir", Schema::path(PathKind::Dir, PathAccess::Write))
-                        .optional("overwrite", Schema::Bool),
-                )
-                // Each external program has its own timeout; the whole run gets an hour.
-                .budget(Some(Duration::from_secs(60 * 60))))
+            .op(OpSpec::new("default-plan", "The default plan"))
+            .op(OpSpec::new("collect", "Collect a bundle").args(
+                Schema::object()
+                    .field("plan", Schema::text(MAX_PLAN))
+                    .field("outDir", Schema::path(PathKind::Dir, PathAccess::Write))
+                    .optional("overwrite", Schema::Bool),
+            ))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {

@@ -11,7 +11,6 @@ use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Platform, Schema, 
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 const U32_MAX: i64 = u32::MAX as i64;
 
@@ -51,7 +50,7 @@ impl Tool for TemplatesTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(PERFMON_TEMPLATES, "Performance Monitor templates")
             .describe("Counter presets with guidance, and Data Collector Set XML with the logman commands to install it.")
-            .op(OpSpec::new("presets", "Counter presets").budget(Some(Duration::from_secs(5))))
+            .op(OpSpec::new("presets", "Counter presets"))
             .op(OpSpec::new("generate", "Generate the XML").args(
                 Schema::object()
                     .field("template", template_schema())
@@ -133,19 +132,15 @@ impl Tool for SetsTool {
     }
 
     fn describe(&self) -> ToolInfo {
-        let logman = Some(Duration::from_secs(15 * 60));
         let name = || Schema::object().field("name", Schema::text(256));
         ToolInfo::new(PERFMON_SETS, "Performance Monitor collector sets")
             .describe("Creates, starts, stops and deletes Data Collector Sets with logman, and finds the logs they wrote.")
             .only_on(&[Platform::Windows])
             .needs_elevation()
-            .op(OpSpec::new("install", "Install a collector set")
-                .args(Schema::object().field("template", template_schema()))
-                .budget(logman))
+            .op(OpSpec::new("install", "Install a collector set").args(Schema::object().field("template", template_schema())))
             .op(OpSpec::new("control", "Start, stop, delete or query a collector set")
-                .args(name().field("action", Schema::one_of(["start", "stop", "delete", "query"])))
-                .budget(logman))
-            .op(OpSpec::new("outputs", "Log files of a collector set").args(name()).budget(logman))
+                .args(name().field("action", Schema::one_of(["start", "stop", "delete", "query"]))))
+            .op(OpSpec::new("outputs", "Log files of a collector set").args(name()))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {

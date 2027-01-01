@@ -11,7 +11,7 @@ use crate::output::{save_output, ForwardedLog, OutputRequest};
 use crate::sandbox::{sandbox_for, sandbox_for_third_party, PluginHome};
 use crate::working::{Patience, Working};
 use debrief_core::plugin::annotate::{AnnotationView, ViewFilter};
-use debrief_core::plugin::tools::ToolCtx;
+use debrief_core::plugin::tools::{ToolCtx, Waiter};
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
 use debrief_ipc::launch::{launch_until, Child, ChildSpec};
@@ -34,8 +34,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Longest elevated operation a plugin may ask for.
-const MAX_ELEVATED_CALL: Duration = Duration::from_secs(3600);
 /// How long a pumped callback may wait for the calling thread.
 const PUMP_WAIT: Duration = Duration::from_secs(120);
 /// How often the calling thread looks for callbacks while it waits for items.
@@ -163,8 +161,8 @@ impl PluginLimits {
     }
 }
 
-/// Runs one of the plugin's elevated operations for its normal process.
-type ElevatedRunner = Box<dyn Fn(&str, &str, Json, Duration) -> Result<Json, ToolFail> + Send + Sync>;
+/// Runs one of the plugin's elevated operations for its normal process, until it is done or the last argument says that nobody waits.
+type ElevatedRunner = Box<dyn Fn(&str, &str, Json, &dyn Fn() -> bool) -> Result<Json, ToolFail> + Send + Sync>;
 
 /// A callback the calling thread serves.
 struct Pumped {
@@ -183,6 +181,8 @@ pub(crate) struct HostServices {
     tasks: Mutex<HashMap<String, ToolCtx>>,
     /// The plugin's elevated operations (set once the process exists).
     elevated: OnceLock<ElevatedRunner>,
+    /// The elevated operations that run now for the normal process, which only waits meanwhile.
+    elevated_runs: AtomicUsize,
     /// A third-party plugin's private data folder (its tools' data folder instead of the app's).
     own_data: Option<PathBuf>,
     /// Output streams of the elevated process being saved now.
@@ -197,7 +197,7 @@ impl HostServices {
     }
 
     pub(crate) fn remember_tool(&self, tool: &str, ctx: &ToolCtx) {
-        lock(&self.tasks).insert(tool.to_string(), ctx.clone());
+        lock(&self.tasks).insert(tool.to_string(), ctx.clone().with_waiter(None));
     }
 
     fn pump(&self, id: u64, req: HostRequest) -> Result<Vec<u8>, RemoteError> {
@@ -284,18 +284,13 @@ impl HostServices {
             HostRequest::InvokeElevated { .. } if elevated => {
                 Err(RemoteError::new(code::INVALID, "the elevated process runs its operations itself"))
             }
-            HostRequest::InvokeElevated {
-                tool,
-                op,
-                args,
-                timeout_ms,
-            } => {
+            HostRequest::InvokeElevated { tool, op, args } => {
                 let run = self
                     .elevated
                     .get()
                     .ok_or_else(|| RemoteError::new(code::INVALID, "this process cannot run elevated operations"))?;
-                let timeout = Duration::from_millis(timeout_ms).min(MAX_ELEVATED_CALL);
-                encode_reply(&run(&tool, &op, args, timeout))
+                let _runs = Counted::one_more(&self.elevated_runs);
+                encode_reply(&run(&tool, &op, args, &|| ctx.is_cancelled()))
             }
         }
     }
@@ -304,6 +299,28 @@ impl HostServices {
 impl Handler for HostServices {
     fn call(&self, ctx: &CallCtx, body: &[u8]) -> Result<Vec<u8>, RemoteError> {
         self.serve(ctx, decode_request(body)?, false)
+    }
+}
+
+/// The process that answers a call, and who supervises it.
+struct Held<'a> {
+    sup: &'a Supervisor<Child>,
+    lease: Lease<Child>,
+}
+
+/// One more in a count, until it is dropped.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    fn one_more(count: &'a AtomicUsize) -> Counted<'a> {
+        count.fetch_add(1, Ordering::SeqCst);
+        Counted(count)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -334,6 +351,10 @@ pub(crate) struct Lent<'a> {
     pub import: Option<Importing<'a>>,
     /// Whether a call that is for no import was cancelled: that ends it too.
     pub cancelled: Option<&'a dyn Fn() -> bool>,
+    /// Who waits for a tool's call: can cancel it, and hears when it takes long.
+    pub waiter: Option<&'a dyn Waiter>,
+    /// The call goes to the plugin's elevated process.
+    pub elevated: bool,
     pub files: Vec<&'a [u8]>,
     pub ranges: Vec<&'a dyn RangeSource>,
     pub view: Option<&'a dyn AnnotationView>,
@@ -341,7 +362,33 @@ pub(crate) struct Lent<'a> {
 
 impl Lent<'_> {
     fn asked_to_stop(&self) -> bool {
-        self.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || self.cancelled.is_some_and(|c| c())
+        self.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag())
+            || self.cancelled.is_some_and(|c| c())
+            || self.waiter.is_some_and(|w| w.cancelled())
+    }
+
+    /// Tells whoever waits that the call hears nothing from `plugin`, until it is dropped.
+    fn told(&self, plugin: &str) -> Told<'_> {
+        if let Some(w) = self.waiter {
+            w.waits_for(Some(plugin));
+        }
+        Told {
+            _import: self.import.as_ref().map(|i| i.progress.waits_for(plugin, &i.file)),
+            waiter: self.waiter,
+        }
+    }
+}
+
+struct Told<'a> {
+    _import: Option<debrief_core::workspace::WaitShown<'a>>,
+    waiter: Option<&'a dyn Waiter>,
+}
+
+impl Drop for Told<'_> {
+    fn drop(&mut self) {
+        if let Some(w) = self.waiter {
+            w.waits_for(None);
+        }
     }
 }
 
@@ -619,7 +666,7 @@ impl PluginProcess {
 
     /// Runs `tool op` in the elevated process for the plugin's normal process: only an operation the manifest
     /// declares elevated, with the app's data folder of the tool's last call.
-    fn invoke_elevated(&self, tool: &str, op: &str, args: Json, timeout: Duration) -> Result<Json, ToolFail> {
+    fn invoke_elevated(&self, tool: &str, op: &str, args: Json, unwanted: &dyn Fn() -> bool) -> Result<Json, ToolFail> {
         let fail = |message: String| ToolFail { reason: None, message };
         let declared = self
             .manifest
@@ -641,7 +688,12 @@ impl PluginProcess {
             args,
             data_dir,
         };
-        match self.call::<Result<Json, ToolFail>>(&req, Some(timeout), true) {
+        let lent = Lent {
+            cancelled: Some(unwanted),
+            elevated: true,
+            ..Lent::default()
+        };
+        match self.asked::<Result<Json, ToolFail>>(req, &lent) {
             Ok(r) => r,
             Err(IpcError::Denied(m)) => Err(ToolFail {
                 reason: Some(FailureReason::Denied),
@@ -651,29 +703,27 @@ impl PluginProcess {
         }
     }
 
-    /// One call (no callbacks), on the elevated process when `elevated`.
-    pub fn call<Rep: serde::de::DeserializeOwned>(
-        &self,
-        req: &PluginRequest,
-        timeout: Option<Duration>,
-        elevated: bool,
-    ) -> Result<Rep, IpcError> {
-        let run = |sup: &Supervisor<Child>| sup.call(|c| c.peer().request(req, timeout));
-        if elevated {
-            run(&self.elevated_sup())
-        } else {
-            run(&self.sup)
-        }
+    /// One call, on the elevated process when `elevated`.
+    pub fn call<Rep: serde::de::DeserializeOwned>(&self, req: PluginRequest, elevated: bool) -> Result<Rep, IpcError> {
+        let lent = Lent {
+            elevated,
+            ..Lent::default()
+        };
+        self.asked(req, &lent)
     }
 
-    /// [`PluginProcess::call`] without a limit in time: it is given up only when the process no longer works ([`Working`]).
+    /// A call of the normal process, for `import` if it is for one.
     pub(crate) fn ask<Rep: serde::de::DeserializeOwned>(&self, req: PluginRequest, import: Option<Importing>) -> Result<Rep, IpcError> {
-        let lent = Lent { import, ..Lent::default() };
-        self.call_lending(|_, _| req, &lent, |_| Err(IpcError::Protocol("unexpected item".into())))
+        self.asked(req, &Lent { import, ..Lent::default() })
+    }
+
+    /// One call that lends the plugin no data and streams nothing.
+    pub(crate) fn asked<Rep: serde::de::DeserializeOwned>(&self, req: PluginRequest, lent: &Lent) -> Result<Rep, IpcError> {
+        self.call_lending(|_, _| req, lent, |_| Err(IpcError::Protocol("unexpected item".into())))
     }
 
     /// A streamed call whose callbacks are served on this thread with `lent`; `on_item` receives each item.
-    /// Returns the answer. Given up as in [`PluginProcess::ask`].
+    /// Returns the answer. It has no limit in time: it is given up only when the process no longer works ([`Working`]), or cancelled.
     pub(crate) fn call_lending<Rep: serde::de::DeserializeOwned>(
         &self,
         make: impl FnOnce(&[HostFileRef], u64) -> PluginRequest,
@@ -704,28 +754,27 @@ impl PluginProcess {
         drop(tx);
         let file_ids: Vec<u64> = files.iter().map(|f| f.id).collect();
         let req = make(&files, ticket);
-        let lease = self.leased(lent)?;
-        let answer = self.answer(&lease, &req, lent, &rx, &file_ids, &mut on_item);
+        let elevated = lent.elevated.then(|| self.elevated_sup());
+        let sup = elevated.as_deref().unwrap_or(&self.sup);
+        let held = self.held(sup, lent)?;
+        let answer = self.answer(&held, &req, lent, &rx, &file_ids, &mut on_item);
         if let Err(e) = &answer {
-            self.sup.report(&lease, e);
+            sup.report(&held.lease, e);
         }
         answer
     }
 
-    /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`](crate::working::Patience) the import
-    /// says what it waits for.
-    fn leased(&self, lent: &Lent) -> Result<Lease<Child>, IpcError> {
+    /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`](crate::working::Patience) whoever
+    /// waits hears for what.
+    fn held<'s>(&self, sup: &'s Supervisor<Child>, lent: &Lent) -> Result<Held<'s>, IpcError> {
         let (since, mut shown) = (Instant::now(), None);
-        self.sup.lease_while(|| {
-            if let Some(import) = lent
-                .import
-                .as_ref()
-                .filter(|_| shown.is_none() && since.elapsed() >= self.spec.patience.tell)
-            {
-                shown = Some(import.progress.waits_for(&self.manifest.name, &import.file));
+        let lease = sup.lease_while(|| {
+            if shown.is_none() && since.elapsed() >= self.spec.patience.tell {
+                shown = Some(lent.told(&self.manifest.name));
             }
             !lent.asked_to_stop()
-        })
+        })?;
+        Ok(Held { sup, lease })
     }
 
     /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
@@ -733,14 +782,14 @@ impl PluginProcess {
     /// taken out of use: its process ends with the last call on it, so an import of somebody else goes on.
     fn answer<Rep: serde::de::DeserializeOwned>(
         &self,
-        lease: &Lease<Child>,
+        held: &Held,
         req: &PluginRequest,
         lent: &Lent,
         asks: &mpsc::Receiver<Pumped>,
         file_ids: &[u64],
         on_item: &mut dyn FnMut(Vec<u8>) -> Result<(), IpcError>,
     ) -> Result<Rep, IpcError> {
-        let c = &lease.conn;
+        let c = &held.lease.conn;
         let mut working = Working::on(c.pid(), self.spec.patience);
         let mut stream = c.peer().stream_request(req, CREDIT)?;
         let mut cancelled: Option<Instant> = None;
@@ -754,11 +803,12 @@ impl PluginProcess {
                 cancelled = Some(Instant::now());
                 stream.cancel();
             }
-            if let Some(import) = &lent.import {
-                let waits = cancelled.is_none() && working.quiet() >= self.spec.patience.tell;
-                if waits != shown.is_some() {
-                    shown = waits.then(|| import.progress.waits_for(&self.manifest.name, &import.file));
-                }
+            if !lent.elevated && self.services.elevated_runs.load(Ordering::SeqCst) > 0 {
+                working.waits_for_debrief();
+            }
+            let waits = cancelled.is_none() && working.quiet() >= self.spec.patience.tell;
+            if waits != shown.is_some() {
+                shown = waits.then(|| lent.told(&self.manifest.name));
             }
             if let Some(since) = cancelled {
                 let out_of_use = match stream.next(Some(PUMP_POLL)) {
@@ -770,7 +820,7 @@ impl PluginProcess {
                 };
                 if let Some(why) = out_of_use {
                     log::info!(Plugin = self.id(); "The process of a plugin {why}, so the next call gets a fresh one");
-                    self.sup.retire(lease);
+                    held.sup.retire(&held.lease);
                     return Err(IpcError::Cancelled);
                 }
                 continue;

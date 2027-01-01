@@ -275,21 +275,16 @@ impl Tool for NativeTool {
             .op(OpSpec::new("processes", "List processes").args(Schema::object()))
             .op(OpSpec::new("start", "Start a sampling capture").args(capture_args(false)))
             .op(OpSpec::new("status", "List captures").args(Schema::object()).polling())
-            .op(OpSpec::new("stop", "Stop a capture")
-                .args(Schema::object().field("id", Schema::text(64)))
-                .budget(Some(Duration::from_secs(120))))
+            .op(OpSpec::new("stop", "Stop a capture").args(Schema::object().field("id", Schema::text(64))))
             .op(OpSpec::new("etl-processes", "List the processes in an .etl trace")
-                .args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Read)))
-                .budget(Some(Duration::from_secs(1800))))
-            .op(OpSpec::new("etl-convert", "Convert one process of an .etl trace")
-                .args(
-                    Schema::object()
-                        .field("path", Schema::path(PathKind::File, PathAccess::Read))
-                        .field("pid", Schema::int(1, i64::from(u32::MAX)))
-                        .optional("symbolPath", Schema::text(MAX_SYMBOL_PATH))
-                        .optional("symbolServer", Schema::Bool),
-                )
-                .budget(Some(Duration::from_secs(3600))))
+                .args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Read))))
+            .op(OpSpec::new("etl-convert", "Convert one process of an .etl trace").args(
+                Schema::object()
+                    .field("path", Schema::path(PathKind::File, PathAccess::Read))
+                    .field("pid", Schema::int(1, i64::from(u32::MAX)))
+                    .optional("symbolPath", Schema::text(MAX_SYMBOL_PATH))
+                    .optional("symbolServer", Schema::Bool),
+            ))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -399,9 +394,7 @@ impl Tool for EtwTool {
                 OpSpec::new("status", "List ETW captures").args(Schema::object()).polling(),
             ))
             .op(elevated(
-                OpSpec::new("stop", "Stop an ETW capture")
-                    .args(Schema::object().field("id", Schema::text(64)))
-                    .budget(Some(Duration::from_secs(120))),
+                OpSpec::new("stop", "Stop an ETW capture").args(Schema::object().field("id", Schema::text(64))),
             ))
     }
 

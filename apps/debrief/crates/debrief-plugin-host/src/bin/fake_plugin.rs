@@ -139,6 +139,8 @@ impl Tool for FakeTool {
             .op(OpSpec::new("settings", "The applied level"))
             .op(OpSpec::new("echo", "Echo").args(Schema::object().open()))
             .op(OpSpec::new("pid", "Process id"))
+            .op(OpSpec::new("hang", "Stands still"))
+            .op(OpSpec::new("spin", "Only computes"))
             .op(OpSpec::new("write", "Write a file").args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Write))))
             .op(OpSpec::new("admin", "Needs administrator rights").elevated())
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
@@ -159,6 +161,10 @@ impl Tool for FakeTool {
             "settings" => Ok(json!(LEVEL.load(Ordering::SeqCst))),
             "echo" => Ok(args),
             "pid" => Ok(json!(std::process::id())),
+            "hang" => hang(),
+            "spin" => loop {
+                std::hint::spin_loop();
+            },
             "write" => {
                 let path = args["path"].as_str().unwrap_or_default();
                 std::fs::write(path, b"x")?;
@@ -216,7 +222,7 @@ impl Tool for FakeTool {
             "via-admin" => {
                 let ops = ctx.elevated().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
                 let target = args["op"].as_str().unwrap_or("admin");
-                ops.invoke("fake.tool", target, json!({}), std::time::Duration::from_secs(10))
+                ops.invoke("fake.tool", target, json!({}))
             }
             other => bail!("no op {other}"),
         }
@@ -306,10 +312,14 @@ impl Plugin for FakePlugin {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // A link or copy whose name ends in a mode misbehaves.
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if stem.ends_with("-silent") {
+        // Started, and never connects.
+        park();
+    }
     if args.iter().any(|a| a == "--manifests") {
-        // A link or copy whose name ends in a mode misbehaves (the tests of `load_manifests`).
-        let exe = std::env::current_exe().unwrap_or_default();
-        let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if stem.ends_with("-hang") {
             let _ = std::fs::write(exe.with_extension("pid"), format!("{}\n", std::process::id()));
             park();

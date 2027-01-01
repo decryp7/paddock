@@ -431,17 +431,17 @@ impl TaskSink for HostTasks {
 struct HostElevated(Peer);
 
 impl ElevatedOps for HostElevated {
-    fn invoke(&self, tool: &str, op: &str, args: serde_json::Value, timeout: Duration) -> anyhow::Result<serde_json::Value> {
+    fn invoke(&self, tool: &str, op: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let req = HostRequest::InvokeElevated {
             tool: tool.into(),
             op: op.into(),
             args: debrief_ipc::Json(args),
-            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         };
-        // The host may first show the administrator prompt: wait for the operation's time and the prompt's.
+        // The host may first show the administrator prompt, and looks itself whether the elevated process still works. When it gives the
+        // call up, it answers; when it ends, the connection closes.
         let reply: Result<debrief_ipc::Json, ToolFail> = self
             .0
-            .request(&req, Some(timeout + ELEVATION_PROMPT_WAIT))
+            .request(&req, None)
             .map_err(|e| anyhow::anyhow!("{tool} {op} (elevated): {e}"))?;
         reply.map(debrief_ipc::Json::into_inner).map_err(|f| match f.reason {
             Some(FailureReason::Denied) => anyhow::Error::new(ToolFailure::denied(f.message)),
@@ -450,9 +450,6 @@ impl ElevatedOps for HostElevated {
         })
     }
 }
-
-/// How long the user may take to answer the administrator prompt.
-pub const ELEVATION_PROMPT_WAIT: Duration = Duration::from_secs(120);
 
 /// Paths reach the plugin already checked by the host.
 struct CheckedByHost;

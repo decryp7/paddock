@@ -99,7 +99,6 @@ impl Tool for DotnetTool {
     }
 
     fn describe(&self) -> ToolInfo {
-        let long = Some(Duration::from_secs(120));
         ToolInfo::new(TOOL_ID, ".NET profiler")
             .describe(
                 "Records CPU, allocations and heap snapshots of running .NET processes through ETW (.NET Framework, \
@@ -114,7 +113,7 @@ impl Tool for DotnetTool {
                     .optional("durationSec", Schema::int(1, super::captures::MAX_DURATION_SEC as i64)),
             ))
             .op(OpSpec::new("status", "List captures").args(Schema::object()).polling())
-            .op(OpSpec::new("stop", "Stop a capture").args(id_arg()).budget(long))
+            .op(OpSpec::new("stop", "Stop a capture").args(id_arg()))
             .op(OpSpec::new(elevated::START, "Start an ETW recording (elevated)")
                 .args(
                     Schema::object()
@@ -130,7 +129,6 @@ impl Tool for DotnetTool {
                 .elevated())
             .op(OpSpec::new(elevated::STOP, "Stop an ETW recording (elevated)")
                 .args(id_arg())
-                .budget(Some(elevated::STOP_TIMEOUT))
                 .elevated())
             .op(OpSpec::new(elevated::CANCEL, "Cancel an ETW recording (elevated)")
                 .args(id_arg())

@@ -26,6 +26,6 @@ mod working;
 
 pub use builtins::Builtins;
 pub use process::{PluginLimits, PluginProcess, PluginSpec};
-pub use remote::{deadline_for, RemotePlugin};
+pub use remote::RemotePlugin;
 #[doc(hidden)]
 pub use working::Patience;

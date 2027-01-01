@@ -452,8 +452,7 @@ impl Tool for Sets {
         ToolInfo::new("perfmon.sets", "Performance Monitor collector sets")
             .only_on(&[Platform::Windows])          // listed elsewhere as unsupported, with the reason
             .op(OpSpec::new("control", "Start or stop a set")
-                .args(Schema::object().field("name", Schema::text(256)).field("action", Schema::one_of(["start", "stop"])))
-                .budget(Some(Duration::from_secs(900))))
+                .args(Schema::object().field("name", Schema::text(256)).field("action", Schema::one_of(["start", "stop"]))))
             .op(OpSpec::new("export", "Save a set's counters")
                 .args(Schema::object().field("target", Schema::path(PathKind::File, PathAccess::Write)))
                 .elevated())                        // runs in an elevated process (UAC prompt on Windows)

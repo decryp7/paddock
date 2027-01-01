@@ -353,7 +353,7 @@ impl<C: Connection> Supervisor<C> {
                 });
             }
             match (&child.failed, waits_for) {
-                (Some((number, e)), Some(mine)) if *number == mine => return Err(e.clone()),
+                (Some((number, e)), Some(mine)) if *number >= mine => return Err(e.clone()),
                 _ => {}
             }
             let number = match &child.starting {
