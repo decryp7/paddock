@@ -141,7 +141,7 @@ fn children_that_die_or_never_connect_fail_the_launch() {
     }
 }
 
-/// The stop is asked for before the launch, so the first look hears it, and the child has ended when the launch returns.
+/// The stop is asked for before the launch, so the first look hears it.
 #[test]
 fn a_launch_that_nobody_wants_any_more_ends_and_is_no_failure() {
     let stop = Stop::default();

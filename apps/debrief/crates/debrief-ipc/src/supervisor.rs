@@ -153,6 +153,9 @@ pub struct SupervisorConfig {
     pub backoff_max: Duration,
     /// The child's log (see [`crate::child_log`]): a quarantine is recorded there too.
     pub log: Option<crate::child_log::ChildLogSpec>,
+    /// A start ends with the last caller that waits for it: for a child that must not come up when nobody asks for it any more (an
+    /// elevated one). Else it goes on for whoever needs the child next.
+    pub start_while_wanted: bool,
 }
 
 impl SupervisorConfig {
@@ -164,6 +167,7 @@ impl SupervisorConfig {
             backoff_base: Duration::from_millis(500),
             backoff_max: Duration::from_secs(8),
             log: None,
+            start_while_wanted: false,
         }
     }
 }
@@ -221,6 +225,8 @@ struct Current<C> {
     /// How often a start began, and how often one worked.
     starts: u64,
     generation: u64,
+    /// How many callers wait for the child to start.
+    waiting: usize,
 }
 
 /// Supervises one child; see the module docs. Calls run concurrently on the shared connection; a failure
@@ -260,18 +266,24 @@ impl<C: Connection> Shared<C> {
     fn start(&self, number: u64, restarted: bool, stop: &Stop) {
         let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.launched(restarted, stop)))
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
-        if let (Err(e), false) = (&launched, stop.asked()) {
+        // Only what the child did counts: a person's no and a Cancel say nothing about it.
+        if let Some(e) = launched.as_ref().err().filter(|e| e.is_process_failure() && !stop.asked()) {
             self.record(e);
         }
         let mut child = lock(&self.child);
         match launched {
-            // Nobody wants it, which is no failure of the child. It has ended before the start counts as over.
-            Ok(conn) if stop.asked() => conn.kill(),
+            // Nobody wants it, which is no failure of the child. It has ended before the start counts as over, and whoever still waits
+            // for this start hears that it was stopped instead of beginning the next one.
+            launched if stop.asked() => {
+                if let Ok(conn) = launched {
+                    conn.kill();
+                }
+                child.failed = Some((number, IpcError::Cancelled));
+            }
             Ok(conn) => {
                 child.generation += 1;
                 child.live = Some((child.generation, Arc::new(conn)));
             }
-            Err(_) if stop.asked() => {}
             Err(e) => child.failed = Some((number, e)),
         }
         child.starting = None;
@@ -319,6 +331,7 @@ impl<C: Connection> Supervisor<C> {
                     failed: None,
                     starts: 0,
                     generation: 0,
+                    waiting: 0,
                 }),
                 started: Condvar::new(),
             }),
@@ -340,9 +353,22 @@ impl<C: Connection> Supervisor<C> {
     }
 
     /// [`Supervisor::lease`] for a caller who may stop waiting: `go_on` is asked again and again while the child starts, and its no is
-    /// [`IpcError::Cancelled`]. The start goes on for whoever needs the child next; [`Supervisor::shutdown`] ends it.
-    pub fn lease_while(&self, mut go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
+    /// [`IpcError::Cancelled`]. The start goes on for whoever needs the child next (but see [`SupervisorConfig::start_while_wanted`]);
+    /// [`Supervisor::shutdown`] ends it, for those who wait for it too.
+    pub fn lease_while(&self, go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
         self.shared.quarantined()?;
+        lock(&self.shared.child).waiting += 1;
+        let lease = self.started(go_on);
+        let mut child = lock(&self.shared.child);
+        child.waiting -= 1;
+        if let (0, true, Some((_, stop))) = (child.waiting, self.shared.cfg.start_while_wanted, &child.starting) {
+            stop.ask();
+        }
+        lease
+    }
+
+    /// The live connection once it is there, for a caller who is counted as waiting.
+    fn started(&self, mut go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
         let mut waits_for = None;
         let mut child = lock(&self.shared.child);
         loop {
@@ -357,10 +383,12 @@ impl<C: Connection> Supervisor<C> {
                 _ => {}
             }
             let number = match &child.starting {
-                Some((number, _)) => *number,
-                None => self.begin(&mut child)?,
+                // It is being stopped: whoever comes now needs the next one.
+                Some((_, stop)) if waits_for.is_none() && stop.asked() => None,
+                Some((number, _)) => Some(*number),
+                None => Some(self.begin(&mut child)?),
             };
-            waits_for = Some(number);
+            waits_for = number;
             let waited = self.shared.started.wait_timeout(child, crate::start_look::TICK);
             drop(waited.unwrap_or_else(|p| p.into_inner()));
             if !go_on() {
@@ -691,9 +719,13 @@ mod tests {
 
     /// A child whose start goes on until it is let go or stopped, and how often one began.
     fn held() -> (Supervisor<Fake>, Arc<AtomicBool>, Arc<AtomicU64>) {
+        held_as(cfg())
+    }
+
+    fn held_as(cfg: SupervisorConfig) -> (Supervisor<Fake>, Arc<AtomicBool>, Arc<AtomicU64>) {
         let (go, begun) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let (goes, begins) = (go.clone(), begun.clone());
-        let sup = Supervisor::new(cfg(), move |stop| {
+        let sup = Supervisor::new(cfg, move |stop| {
             begins.fetch_add(1, Ordering::SeqCst);
             while !goes.load(Ordering::SeqCst) {
                 if stop.asked() {
@@ -729,6 +761,58 @@ mod tests {
         assert_eq!(sup.call(|c| Ok(c.pid())).unwrap(), Some(7));
         assert_eq!(begun.load(Ordering::SeqCst), 1, "one start for all three");
         assert_eq!(sup.status().crashes_in_window, 0, "a cancel is no failure of the child");
+    }
+
+    /// A no of the person, or a system that can't do it, says nothing about the child: the next call asks again.
+    #[test]
+    fn a_start_that_was_refused_is_no_failure_of_the_child() {
+        let sup = Supervisor::new(cfg(), |_| Err::<Fake, _>(IpcError::Denied("no".into())));
+        for _ in 0..2 * cfg().max_crashes {
+            assert!(matches!(sup.lease(), Err(IpcError::Denied(_))));
+        }
+        let status = sup.status();
+        assert_eq!((status.state, status.crashes_in_window), (ChildState::Stopped, 0));
+    }
+
+    #[test]
+    fn whoever_waits_for_a_start_that_a_shutdown_stops_begins_no_other() {
+        let (sup, _go, begun) = held();
+        let looks = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| {
+                sup.lease_while(|| {
+                    looks.fetch_add(1, Ordering::SeqCst);
+                    true
+                })
+                .map(drop)
+            });
+            paddock_testkit::wait_until("somebody waits for the start", || looks.load(Ordering::SeqCst) > 0);
+            sup.shutdown();
+            assert_eq!(waiter.join().unwrap(), Err(IpcError::Cancelled));
+        });
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+    }
+
+    /// The last who waits takes the start with him where a child may come up only for somebody, and whoever asks then gets a new one.
+    #[test]
+    fn a_start_for_those_who_wait_ends_with_the_last_of_them() {
+        for only_while_wanted in [true, false] {
+            let (sup, go, begun) = held_as(SupervisorConfig {
+                start_while_wanted: only_while_wanted,
+                ..cfg()
+            });
+            std::thread::scope(|s| {
+                let other = s.spawn(|| waits(&sup, 4));
+                assert_eq!(waits(&sup, 1), Err(IpcError::Cancelled));
+                assert_eq!(other.join().unwrap(), Err(IpcError::Cancelled));
+            });
+            let asked_to_stop = lock(&sup.shared.child).starting.as_ref().is_none_or(|(_, stop)| stop.asked());
+            assert_eq!(asked_to_stop, only_while_wanted);
+            go.store(true, Ordering::SeqCst);
+            assert_eq!(sup.call(|c| Ok(c.pid())).unwrap(), Some(7));
+            assert!(begun.load(Ordering::SeqCst) <= if only_while_wanted { 3 } else { 1 });
+            assert_eq!(sup.status().crashes_in_window, 0);
+        }
     }
 
     #[test]
