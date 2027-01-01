@@ -616,7 +616,14 @@ impl View {
             let shows = known.map(|k| k.shows());
             let is_now = matches!(shows, None | Some(Shows::Value(()) | Shows::Again(..)));
             let state = known.filter(|_| !is_now && first.as_ref() == Some(&s.section.id));
-            let state = state.map(|k| k.draw("elsewhere", |_, _, cx| elsewhere::again(cx), None, |()| div(), cx));
+            let state = state.map(|k| {
+                k.draw(
+                    "elsewhere",
+                    crate::state::Ways::again(|_, _, cx| elsewhere::again(cx)),
+                    |()| div(),
+                    cx,
+                )
+            });
             let fields: Vec<_> = match shows {
                 _ if is_now => fields.into_iter().map(|f| self.setting(s, f, cx).into_any_element()).collect(),
                 Some(Shows::Old(..)) => fields.into_iter().map(|f| Self::only_seen(s, f, cx).into_any_element()).collect(),
