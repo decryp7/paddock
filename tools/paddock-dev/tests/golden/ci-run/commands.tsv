@@ -203,6 +203,7 @@ job	crates			missing=0
 job	crates			missing=1
 job	crates			mkdir -p "$base"
 job	crates			mkdir -p "$copy/cargo-home/registry"
+job	crates			node conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --catalogue crates/paddock-chromium/src/chromium.toml
 job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"

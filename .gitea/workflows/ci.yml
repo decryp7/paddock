@@ -114,7 +114,7 @@ jobs:
   # one has it. When the plan job failed or was cancelled, there is a page in any case. tests/it/workflow_steps.rs holds the form.
   run-page:
     name: run page
-    needs: [plan, app, paddock-dev, kit, test-cache-shadow, conformance, tools, crates, crate, gitleaks, dev-tool-prebuild, quick]
+    needs: [plan, app, paddock-dev, kit, conformance, tools, crates, crate, gitleaks, dev-tool-prebuild, quick]
     if: ${{ always() && inputs.called != true && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
     permissions:
       contents: read
@@ -156,6 +156,7 @@ jobs:
       # is true when any project runs a smoke set or affected tests only (the run is then never complete). A project run in full is not named.
       selection: ${{ steps.plan.outputs.selection }}
       partial: ${{ steps.plan.outputs.partial }}
+      paddock_dev_whole: ${{ steps.plan.outputs.paddock_dev_whole }}
     steps:
       # The whole history: the base (a merge base, the last green commit of main) can be any older commit. Every commit and listing, only
       # this commit's file contents (user decision 792a; the checkout was 91 s of a 164 s job without the filter, 38 to 46 s with it in the
@@ -1081,65 +1082,6 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # ADR 0116, report-only (ER-41): what the test-result cache would reuse for each runner class of the crates workspace. A job of its own
-  # that nothing needs, so it adds nothing to the critical path (it waits for the plan like the other jobs and no job waits for it). Nothing is skipped (the
-  # switch in docs/test-cache.toml is off until two clean shadow landing runs are recorded); a store that cannot be reached is a notice.
-  # Reads nothing in a tag run, a release or the nightly (`./dev ci test-cache` refuses itself).
-  test-cache-shadow:
-    needs: [plan]
-    # A rerun of failed jobs and a reused run end it (rerun_jobs is empty then for the jobs it does not name).
-    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["test-cache-shadow"]'), 'test-cache-shadow') }}
-    name: test cache (shadow report)
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          # Every commit and listing, only this commit's file contents (user decision 792a; the full clone was 155 of 170 s of this job).
-          filter: blob:none
-      # Before the first ./dev call of the job (the tool through the Actions cache, with the read token).
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/dev-tool-cache
-      # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
-      - uses: ./.gitea/actions/build-jobs
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      # The file contents the lookup reads at older commits, in one request (after the step that makes ./dev).
-      - uses: ./.gitea/actions/old-versions
-        with:
-          base: ${{ inputs.base || 'origin/main' }}
-      - name: Test cache lookup (the plan job's own)
-        id: cache_lookup
-        env:
-          # As in the step "Test cache plan" of the job `plan`.
-          PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
-          PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-          PLAN_TOKEN: ${{ github.token }}
-          # The test cache's own RustFS key (C141: only `./dev ci test-cache` steps name it). Without the secrets the step is a notice.
-          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
-          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
-          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-        # The plan job's own lookup (every class, both workspaces, every leg filter), so these numbers are the plan's (ER-33: the per-class
-        # `lookup` asked only the whole-package filter and showed 0 for the host legs of macOS and Windows).
-        run: ./dev ci test-cache plan --shared
-
-      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
-      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
-      - name: Test cache not held (lookup)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_lookup.outputs.held == 'false') }}
-        run: echo "::notice::test cache not held on this job (lookup); its tests ran, so the run is not blocked (user decision 287)"
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: test cache (shadow report)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
   # @decryp7/paddock-conformance (conformance/, plan X9): every check has a good and a bad fixture, the release scripts are
   # tested (latest.json byte-equal to the apps' copy), the shared macOS verify runs against a shimmed bundle. One dependency, `yaml`
   # (C111 parses every workflow), installed from the root package-lock.json (conformance is a root npm workspace).
@@ -1192,6 +1134,12 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run conformance tests --kind test
+
+      - name: Tests of the tool that read the contracts
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.paddock_dev_whole != 'true' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev ci run conformance toolTests --kind test
 
       # Paddock runs its own conformance checks (plan X9): the `conformance` field of conformance/paddock.ci.json lists them, with the
       # reason each other check is skipped. The checkout above has the full history (C71 compares its baseline with the merge base's).

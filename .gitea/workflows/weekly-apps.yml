@@ -1,6 +1,6 @@
 # The weekly run of the apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
 # The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every other app is tested here (decision 907 of 2026-12-22), once a week, with the nightly's scope (every package on every OS): one call of ci.yml per app, which asks for the app by
-# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief's
+# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief's
 # daily run on Sunday adds what no landing waits for (debrief.yml).
 #
 # This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the red-nightly landing hold, the nightly hold,
