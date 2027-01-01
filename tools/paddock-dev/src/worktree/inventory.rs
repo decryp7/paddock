@@ -100,17 +100,27 @@ fn merged_state(repo: &Repo, w: &WorktreeInfo, base: &str) -> Merged {
 
 /// Reads every worktree: git's data, the lock note, the owner map, merged, dirty and in-use.
 pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliError> {
-    rows_with(repo, base, with_in_use.then(procs::process_folders))
+    rows_with(repo, base, with_in_use.then(procs::process_folders), None)
 }
 
 /// [`rows`] with the process list given (`None`: not looked at, so `in_use` is not known): the one reader the removal functions and their
 /// tests share, so a test can state what the machine's process list says instead of depending on the system (ER-62).
-fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, String>>) -> Result<Vec<Row>, CliError> {
+/// `landed`: only the worktrees of this landing. Each row costs about five starts of git, and a machine has a hundred worktrees.
+fn rows_with(
+    repo: &Repo,
+    base: &str,
+    folders: Option<Result<Vec<PathBuf>, String>>,
+    landed: Option<&Landed>,
+) -> Result<Vec<Row>, CliError> {
     let list = worktrees(repo).map_err(git_failure)?;
     let owners = OwnerStore::open(&repo.common_dir).read().map_err(owner_failure)?;
     let now = now_secs();
     let mut out = Vec::new();
+    // Counted before any is left out: git names the primary checkout first.
     for (i, w) in list.into_iter().enumerate() {
+        if landed.is_some_and(|l| !l.has(&w)) {
+            continue;
+        }
         let k = w.path.replace('\\', "/");
         let note = w.locked.as_deref().and_then(Note::parse);
         // Elsewhere git would answer for a repository above it, or fail.
@@ -307,6 +317,11 @@ impl Landed {
     pub fn names(&self, branch: &str) -> bool {
         branch == self.branch || self.members.iter().any(|m| m == branch)
     }
+
+    /// Whether this worktree belongs to the landing: it has one of its branches checked out.
+    fn has(&self, worktree: &WorktreeInfo) -> bool {
+        worktree.branch.as_deref().is_some_and(|b| self.names(b))
+    }
 }
 
 /// The one delete of a local branch. `sha` is the tip read before: git refuses a branch that moved since.
@@ -403,7 +418,7 @@ fn clean_in(
     folders: Result<Vec<PathBuf>, String>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Report, CliError> {
-    let rows = rows_with(repo, base, Some(folders))?;
+    let rows = rows_with(repo, base, Some(folders), landed)?;
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
@@ -421,11 +436,7 @@ fn clean_rows(
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
-    for r in rows
-        .iter()
-        .filter(|r| !r.primary)
-        .filter(|r| landed.is_none_or(|l| r.info.branch.as_deref().is_some_and(|b| l.names(b))))
-    {
+    for r in rows.iter().filter(|r| !r.primary).filter(|r| landed.is_none_or(|l| l.has(&r.info))) {
         let k = r.key();
         // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it).
         // A run that holds it keeps it all the same: `pool::remove` takes the lock for the removal.
@@ -734,6 +745,38 @@ mod tests {
         (d, repo, wt)
     }
 
+    /// Roadmap 1925: a landing asked git about each of 89 worktrees and then used one. What it asks is asked for each row.
+    #[test]
+    fn a_landing_looks_at_its_own_worktrees_only() {
+        let (d, repo, _wt) = repo_with_worktree("other");
+        let add = |branch: &str| {
+            let path = d.path().join("wt").join(branch);
+            let path = path.to_str().unwrap();
+            repo.git().text(&["worktree", "add", "-q", "-b", branch, path, "HEAD"]).unwrap();
+        };
+        for branch in ["a", "landed", "member", "z"] {
+            add(branch);
+        }
+        let seen = |branch: &str, members: &[&str]| {
+            let landed = Landed {
+                branch: branch.into(),
+                members: members.iter().map(ToString::to_string).collect(),
+            };
+            let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new())), Some(&landed)).unwrap();
+            let mut seen: Vec<(String, bool)> = rows.into_iter().map(|r| (r.info.branch.unwrap(), r.primary)).collect();
+            seen.sort();
+            seen
+        };
+        assert_eq!(seen("landed", &["member"]), [("landed".into(), false), ("member".into(), false)]);
+        assert_eq!(
+            seen("main", &[]),
+            [("main".to_string(), true)],
+            "the primary checkout stays what it is"
+        );
+        assert_eq!(seen("gone", &[]), []);
+        assert_eq!(rows(&repo, "HEAD", false).unwrap().len(), 6, "the control: all of them");
+    }
+
     /// This setting in the repository hides a new file from git's status. Git's own refusal, the second barrier: tests/it/worktree/list_clean.rs.
     #[test]
     fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
@@ -929,7 +972,7 @@ mod tests {
         let index = repo.common_dir.join("worktrees/other/index");
         std::fs::remove_file(&index).unwrap();
         std::fs::create_dir(&index).unwrap();
-        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new())), None).unwrap();
         assert!(rows[1].dirty.is_err(), "{:?}", rows[1].dirty);
         let text = clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None)
             .unwrap()
@@ -944,7 +987,7 @@ mod tests {
     #[test]
     fn an_owner_entry_that_cannot_be_dropped_is_said() {
         let (_d, repo, wt) = repo_with_worktree("other");
-        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new())), None).unwrap();
         std::fs::write(repo.common_dir.join("paddock-worktree-owners.json"), "{").unwrap();
         assert!(OwnerStore::open(&repo.common_dir).read().is_err(), "the look fails here");
         let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
@@ -959,7 +1002,7 @@ mod tests {
     #[test]
     fn a_worktree_whose_commits_cannot_be_asked_about_before_the_removal_stays() {
         let (_d, repo, wt) = repo_with_worktree("other");
-        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new())), None).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: nowhere\n").unwrap();
         let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
         assert!(wt.try_exists().unwrap());

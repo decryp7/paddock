@@ -716,6 +716,7 @@ fn facet_values(
 ) -> StoreResult<()> {
     let fields = summary
         .fields
+        .result()
         .iter()
         .filter(|f| !f.numeric && f.distinct > 0 && f.distinct <= MAX_DISTINCT_VALUES)
         .take(MAX_VALUE_FIELDS);

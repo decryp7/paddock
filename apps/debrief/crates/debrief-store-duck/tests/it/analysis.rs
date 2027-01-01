@@ -224,7 +224,15 @@ fn check_analyses(p: &Pair) {
         .collect();
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["Crash", "ErrorSpike", "MemoryGrowth", "RateChange", "Silence", "SlowOutlier"]
+        [
+            "Crash",
+            "ErrorSpike",
+            "MemoryGrowth",
+            "PossibleCrash",
+            "RateChange",
+            "Silence",
+            "SlowOutlier"
+        ]
     );
     // Runs between lifecycle markers (the default profile's span rules), and a filtered page of them.
     for rr in [

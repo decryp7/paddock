@@ -11,6 +11,12 @@
 # release-isolation probe 4.8 / 19.4 / 52.6 s, the golden planner test 174 s and over 300 s).
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# Started before the others (roadmap 1935): it takes 46 to 55 s on Windows, and started by its name it was the last one to end, alone for about
+# 40 s. Worked out from the start and length of each test: 153 s to 120, 167 to 128, 351 to 310 (runs 15179, 15252, 15219).
+[[profile.default.overrides]]
+filter = "test(=hardware::tests::this_machines_readers_never_panic_or_hang)"
+priority = 1
+
 # CI: every failure reported, one retry that still fails the run (ER-12: flaky-result = "fail"), a JUnit report.
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):

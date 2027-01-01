@@ -1,38 +1,34 @@
-//! The short wait: a run looks at the machine once, before its first compile or test step, and waits while the machine is full: every
-//! processor in use, or less free memory than such a step needs. Nothing is counted and nobody has a place in a queue. Whoever looks holds
-//! one lock and keeps it for a moment after the start, so waiters start one after the other and each sees what the last one brought. After
-//! the longest wait the step starts all the same, with one thread. What cannot be read holds nobody up. Who waits, and what a step gets from
-//! it, is [`Admission`]'s to say.
+//! The short wait: each step that compiles or runs tests looks at the processors before it starts, pauses a few seconds of random length, looks
+//! again, and starts when both looks found idle time. While every processor is in use it goes on looking; after the longest wait it starts all the same, with
+//! one thread. There is no line and no count: programs know nothing of each other, and the random pause keeps two that looked at the same
+//! moment from starting at the same moment. That is a best effort. Within one program, whose steps do know of each other, one looks at a
+//! time ([`Turn`]), so each look sees what the step before it brought. What cannot be read holds nobody up. Who waits, and what a step
+//! gets from it, is [`Admission`]'s to say.
 
 mod admission;
 
-pub use admission::Once;
-pub use admission::{Admission, Asks, learn};
+pub use admission::{Admission, Asks};
 
 use crate::clock::Clock;
 use crate::machine::LoadSource;
-use paddock_env::held_lock::{Attempt, HeldLock, Mode, is_held};
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use crate::programs::Work;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Set for what a run starts once it has waited, or was told not to, so that nothing below it waits.
+/// Set for what a step starts once it has waited, or was told not to, so that nothing below it waits.
 pub const PASSED_VAR: &str = "DEVKIT_RUN_ROOM";
-/// `1` for the work that goes first: others wait while it does.
-pub const FIRST_VAR: &str = "DEVKIT_RUN_FIRST";
 
 /// When the machine is full, and how long anyone waits. The numbers belong to the machine ([`SETTINGS`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
-    /// Under this share of idle processor time, 0 to 100, every processor is in use.
+    /// Under this share of idle processor time, 0 to 100, every processor is in use. Over 100 it always is, for a test.
     pub idle: f64,
-    /// The time over which that is read, when the first short look finds none.
+    /// The time over which that is read, when a first short look finds none.
     pub look: Duration,
-    /// The free memory a step needs when nothing is known of it, MiB.
-    pub memory_mb: u64,
-    /// How long after a start the next one may look.
-    pub apart: Duration,
-    /// The longest wait, the time behind others included; zero: no wait.
+    /// The longest pause between the two looks; the shortest is a fifth of it.
+    pub pause: Duration,
+    /// The longest wait, the time behind other steps of the same program included; zero: no wait.
     pub longest: Duration,
 }
 
@@ -41,8 +37,7 @@ impl Default for Limits {
         Limits {
             idle: 5.0,
             look: Duration::from_secs(3),
-            memory_mb: 8 * 1024,
-            apart: Duration::from_secs(5),
+            pause: Duration::from_secs(5),
             longest: Duration::from_secs(600),
         }
     }
@@ -57,21 +52,15 @@ type Setting = (
 );
 
 /// The settings of a machine.
-pub const SETTINGS: [Setting; 5] = [
-    ("DEVKIT_RUN_WAIT_IDLE", "wait_idle", 0.0..=100.0, |l, v| {
+pub const SETTINGS: [Setting; 4] = [
+    ("DEVKIT_RUN_WAIT_IDLE", "wait_idle", 0.0..=101.0, |l, v| {
         l.idle = v;
     }),
     ("DEVKIT_RUN_WAIT_LOOK", "wait_look", 0.2..=60.0, |l, v| {
         l.look = Duration::from_secs_f64(v);
     }),
-    (
-        "DEVKIT_RUN_WAIT_MEMORY_GB",
-        "wait_memory_gb",
-        0.0..=4096.0,
-        |l, v| l.memory_mb = (v * 1024.0) as u64,
-    ),
-    ("DEVKIT_RUN_WAIT_APART", "wait_apart", 0.0..=60.0, |l, v| {
-        l.apart = Duration::from_secs_f64(v);
+    ("DEVKIT_RUN_WAIT_PAUSE", "wait_pause", 0.0..=60.0, |l, v| {
+        l.pause = Duration::from_secs_f64(v);
     }),
     ("DEVKIT_RUN_WAIT_MAX", "wait_max", 0.0..=86400.0, |l, v| {
         l.longest = Duration::from_secs_f64(v);
@@ -97,6 +86,16 @@ impl Limits {
         }
         (limits, wrong)
     }
+
+    /// Whether every processor is in use at this share of idle time. `None`, one that cannot be read, holds nobody up.
+    pub fn full(&self, idle: Option<f64>) -> bool {
+        idle.is_some_and(|idle| idle < self.idle)
+    }
+
+    /// The pause between two looks for `random`, a number from 0 to 1.
+    fn pause_of(&self, random: f64) -> Duration {
+        self.pause.mul_f64(0.2 + 0.8 * random.clamp(0.0, 1.0))
+    }
 }
 
 /// Why a step waits.
@@ -104,355 +103,207 @@ impl Limits {
 pub enum Why {
     /// Every processor is in use: the idle share, 0 to 100.
     Processor(f64),
-    /// The free memory, MiB.
-    Memory(u64),
-    /// Work that goes first waits too.
-    First,
-    /// Another one looks, or started a moment ago.
+    /// Another step of the same program looks for room.
     Behind,
-}
-
-/// What a look found: the share of idle processor time and the free memory in MiB, each `None` when it cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Seen {
-    /// 0 to 100.
-    pub idle: Option<f64>,
-    /// MiB.
-    pub memory_mb: Option<u64>,
-}
-
-impl Seen {
-    /// Why there is no room now; `None`: there is, or nothing says that there is none.
-    pub fn full(self, limits: &Limits) -> Option<Why> {
-        let memory = self.memory_mb.filter(|mb| *mb < limits.memory_mb);
-        let idle = self.idle.filter(|idle| *idle < limits.idle);
-        memory.map(Why::Memory).or(idle.map(Why::Processor))
-    }
-
-    /// In words.
-    pub fn text(self) -> String {
-        let of = |v: Option<String>| v.unwrap_or_else(|| "not measured".into());
-        format!(
-            "processor idle {}, free memory {}",
-            of(self.idle.map(|i| format!("{i:.0} %"))),
-            of(self
-                .memory_mb
-                .map(|mb| format!("{:.1} GB", mb as f64 / 1024.0)))
-        )
-    }
 }
 
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Why::Processor(idle) => write!(f, "every processor is in use ({idle:.0} % idle)"),
-            Why::Memory(mb) => write!(f, "only {:.1} GB of memory is free", *mb as f64 / 1024.0),
-            Why::First => f.write_str("work that goes first is waiting"),
-            Why::Behind => f.write_str("another step looks for room or has just started"),
+            Why::Behind => f.write_str("another step of this program looks for room"),
         }
     }
 }
 
-/// The order in which waiters look.
-pub trait Line {
-    /// The right to look, when nobody else has it.
-    fn front(&self) -> Front;
-    /// Whether work that goes first waits.
-    fn first_waits(&self) -> bool;
-    /// Tells the others that work that goes first waits, for as long as the answer is held. One try.
-    fn announce(&self) -> Announced;
+/// The share of idle processor time in words.
+pub fn idle_text(idle: Option<f64>) -> String {
+    let share = idle.map_or_else(|| "not measured".into(), |i| format!("{i:.0} %"));
+    format!("processor idle {share}")
 }
 
-/// What [`Line::announce`] got.
-#[derive(Debug)]
-pub enum Announced {
-    /// The others see it until this is dropped. `None` in a test that has no file.
-    Held(Option<HeldLock>),
-    /// Not yet, and why.
-    NotYet(Unheard),
+/// What a step does after a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// It starts as it is.
+    Start,
+    /// It starts with one thread: the longest wait is over and the machine is still full.
+    Late,
+    /// It looks again.
+    Again,
 }
 
-/// Why the others do not know of work that goes first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unheard {
-    /// Another one asked just then whether such work waits, for which it takes the same lock for a moment.
-    Asked,
-    /// The lock cannot be had, and why.
-    NoLock(String),
-}
-
-impl std::fmt::Display for Unheard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unheard::Asked => f.write_str("another step was asking at that moment"),
-            Unheard::NoLock(why) => f.write_str(why),
-        }
+/// What a step does when this look found room or not (`free`), the one before it did or not (`before`), and it has `waited` so long. The one
+/// rule of the wait.
+pub fn next(free: bool, before: bool, waited: Duration, longest: Duration) -> Next {
+    match (free, before) {
+        (true, true) => Next::Start,
+        _ if waited < longest => Next::Again,
+        (true, false) => Next::Start,
+        (false, _) => Next::Late,
     }
 }
 
-/// What [`Line::front`] got.
-#[derive(Debug)]
-pub enum Front {
-    /// The right, until it is dropped. `None` in a test that has no file.
-    Mine(Option<HeldLock>),
-    /// Another one has it.
-    Taken,
-    /// There is no such thing here, and why: everyone looks for itself.
-    Without(String),
-}
+/// The turn to look, one for the steps that a program runs side by side. Nobody has a place in a line: who asks first when it is free has it.
+#[derive(Debug, Default)]
+pub struct Turn(AtomicBool);
 
-/// The line as two files in the state folder. The system frees a lock when its process ends.
-#[derive(Debug)]
-pub struct Files {
-    front: PathBuf,
-    first: PathBuf,
-}
+/// The turn while somebody has it.
+struct Taken<'a>(&'a Turn);
 
-impl Files {
-    /// The line of everyone who keeps its state in `root`.
-    pub fn of(root: &Path) -> Files {
-        Files {
-            front: root.join("room.lock"),
-            first: root.join("room-first.lock"),
-        }
-    }
-
-    fn open(path: &Path) -> std::io::Result<File> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)
+impl Turn {
+    fn take(&self) -> Option<Taken<'_>> {
+        (!self.0.swap(true, Ordering::SeqCst)).then(|| Taken(self))
     }
 }
 
-impl Line for Files {
-    fn front(&self) -> Front {
-        match Files::open(&self.front).and_then(|f| HeldLock::attempt(f, Mode::Exclusive)) {
-            Ok(Attempt::Held(lock)) => Front::Mine(Some(lock)),
-            Ok(Attempt::Busy(_)) => Front::Taken,
-            Err(e) => Front::Without(e.to_string()),
-        }
-    }
-    fn first_waits(&self) -> bool {
-        // conformance: dropped-error — it decides only who starts first, and whoever goes first says in [`Self::announce`] why it cannot hold this file
-        Files::open(&self.first).is_ok_and(|f| is_held(f, Mode::Exclusive).unwrap_or(false))
-    }
-    fn announce(&self) -> Announced {
-        match Files::open(&self.first).and_then(|f| HeldLock::attempt(f, Mode::Shared)) {
-            Ok(Attempt::Held(lock)) => Announced::Held(Some(lock)),
-            // Others that go first hold it as this one does, so only [`Files::first_waits`] can be in the way.
-            Ok(Attempt::Busy(_)) => Announced::NotYet(Unheard::Asked),
-            Err(e) => Announced::NotYet(Unheard::NoLock(e.to_string())),
-        }
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::SeqCst);
     }
 }
 
 /// What a wait needs of the world.
 pub struct World<'a> {
-    /// The processor and the memory.
+    /// The processors.
     pub load: &'a dyn LoadSource,
     /// The time.
     pub clock: &'a dyn Clock,
-    /// Who looks next.
-    pub line: &'a dyn Line,
-    /// The free memory needed, MiB, asked at each look: another step may have joined the wait.
-    pub need: &'a dyn Fn() -> u64,
-    /// Whether this is work that goes first.
-    pub first: bool,
+    /// Shared with the other steps of this program.
+    pub turn: &'a Turn,
+    /// A number from 0 to 1, another one each time ([`random`]).
+    pub random: &'a dyn Fn() -> f64,
     /// Whether the caller was asked to stop.
     pub stopped: &'a dyn Fn() -> bool,
-    /// Told what is missing, at once and then every minute, and why others do not know that this work goes first.
+    /// Told what is missing, at once and then every minute.
     pub say: &'a dyn Fn(&str),
 }
 
 /// How a wait ended.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Room {
     /// How long it took.
     pub waited: Duration,
-    /// What the last look found.
-    pub seen: Seen,
+    /// How often it looked at the machine.
+    pub looks: u32,
+    /// The idle share the last look found, 0 to 100; `None` when it cannot be read.
+    pub idle: Option<f64>,
     /// What was missing last; `None`: there was room at once.
     pub why: Option<Why>,
     /// What was still missing at the end of the longest wait: the step starts with one thread.
     pub late: Option<Why>,
-    /// Why nobody else is seen: everyone looks for itself.
-    pub alone: Option<String>,
-    /// Why the others did not know until the end that this work goes first.
-    pub unheard: Option<Unheard>,
-    /// The right to look, to be kept for [`Limits::apart`].
-    lock: Option<HeldLock>,
 }
 
-/// The first look at the processor: long enough for the system's own count to move, and short for a machine with room.
+/// The first look at the processors: long enough for the system's own count to move, and short for a machine with room.
 const SHORT: Duration = Duration::from_millis(250);
-/// How often a waiter who may not look asks again.
+/// How often a step that has not got the turn asks again, and how often one that pauses or looks asks whether it was stopped.
 const AGAIN: Duration = Duration::from_millis(500);
 /// How often a waiter says that it still waits.
 const SAY: Duration = Duration::from_secs(60);
 
-/// Waits until there is room.
+/// A number from 0 to 1 that differs from call to call and from program to program. It spreads starts and protects nothing.
+pub fn random() -> f64 {
+    // Each of these has keys of its own, drawn from the system's random numbers.
+    let drawn = std::hash::RandomState::new().build_hasher().finish();
+    (drawn >> 32) as f64 / f64::from(u32::MAX)
+}
+
+/// Waits until there is room. No longest wait: no wait and no look.
 pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
-    let begun = world.clock.passed();
-    let waited = || world.clock.passed().saturating_sub(begun);
     let mut room = Room::default();
+    if limits.longest.is_zero() {
+        return room;
+    }
+    let begun = world.clock.passed();
     let mut said: Option<Duration> = None;
-    // Held until the wait is over.
-    let mut told: Option<Announced> = None;
+    let mut turn = None;
+    // What the look before found; `None`: there was none.
+    let mut before: Option<Option<Why>> = None;
     loop {
-        // Tried again in each round: a single try is lost when another one asks at that moment.
-        if world.first && told.is_none() {
-            match world.line.announce() {
-                held @ Announced::Held(_) => {
-                    told = Some(held);
-                    room.unheard = None;
-                }
-                Announced::NotYet(why) => {
-                    if room.unheard.as_ref() != Some(&why) {
-                        (world.say)(&format!(
-                            "others do not know yet that this work goes first: {why}; it tries again"
-                        ));
-                    }
-                    room.unheard = Some(why);
-                }
+        turn = turn.or_else(|| world.turn.take());
+        let why = match &turn {
+            Some(_) => {
+                let waits = matches!(before, Some(Some(Why::Processor(_))));
+                look(world, limits, &mut room, waits)
             }
-        }
-        let why = if !world.first && world.line.first_waits() {
-            room.lock = None;
-            Some(Why::First)
-        } else if room.lock.is_none() && room.alone.is_none() {
-            match world.line.front() {
-                Front::Mine(lock) => {
-                    room.lock = lock;
-                    look(world, limits, &mut room, said.is_some())
-                }
-                Front::Taken => Some(Why::Behind),
-                Front::Without(why) => {
-                    room.alone = Some(why);
-                    continue;
-                }
-            }
-        } else {
-            look(world, limits, &mut room, said.is_some())
+            None => Some(Why::Behind),
         };
-        room.waited = waited();
-        let Some(why) = why else { return room };
-        room.why = Some(why);
+        room.waited = world.clock.passed().saturating_sub(begun);
+        room.why = why.or(room.why);
         if (world.stopped)() {
             return room;
         }
-        if room.waited >= limits.longest {
-            room.late = Some(why);
-            return room;
+        match next(
+            why.is_none(),
+            before == Some(None),
+            room.waited,
+            limits.longest,
+        ) {
+            Next::Start => return room,
+            Next::Late => {
+                room.late = why;
+                return room;
+            }
+            Next::Again => {}
         }
-        if said.is_none_or(|at| room.waited >= at + SAY) {
+        if let Some(why) = why
+            && said.is_none_or(|at| room.waited >= at + SAY)
+        {
             said = Some(room.waited);
             (world.say)(&format!(
                 "waits for room: {why}; it starts after {} s at the latest",
                 limits.longest.saturating_sub(room.waited).as_secs()
             ));
         }
-        if matches!(why, Why::First | Why::Behind) {
-            world.clock.sleep(AGAIN);
+        let left = limits.longest.saturating_sub(room.waited);
+        match why {
+            None => rest(world, limits.pause_of((world.random)()).min(left)),
+            Some(Why::Behind) => rest(world, AGAIN),
+            // The next look is a long one.
+            Some(Why::Processor(_)) => {}
         }
+        before = Some(why);
     }
 }
 
-/// Looks at the machine. A machine with idle time shows it in a moment; only one without is looked at for [`Limits::look`]. A waiter always
-/// takes the long look.
-fn look(world: &World<'_>, limits: &Limits, room: &mut Room, long: bool) -> Option<Why> {
-    // Asked after each reading, which takes some seconds: work that goes first may have come meanwhile, or one that joined the wait.
-    let full = |seen: Seen| {
-        let first = !world.first && world.line.first_waits();
-        let need = Limits {
-            memory_mb: (world.need)(),
-            ..*limits
-        };
-        seen.full(&need).or(first.then_some(Why::First))
-    };
-    if !long {
-        room.seen = read(world, SHORT);
-        let why = full(room.seen);
-        if !matches!(why, Some(Why::Processor(_))) {
-            return why;
-        }
+/// Looks at the processors. A machine with idle time shows it in a moment; only one without is looked at for [`Limits::look`], and so is
+/// one that was full at the look before (`waits`).
+fn look(world: &World<'_>, limits: &Limits, room: &mut Room, waits: bool) -> Option<Why> {
+    room.looks += 1;
+    let full = |idle: Option<f64>| idle.filter(|_| limits.full(idle)).map(Why::Processor);
+    if !waits {
+        room.idle = read(world, SHORT);
+        full(room.idle)?;
     }
     // A longest wait that is nearly over makes the look short, and never none.
     let left = limits.longest.saturating_sub(room.waited);
-    room.seen = read(world, limits.look.min(left).max(SHORT));
-    full(room.seen)
+    room.idle = read(world, limits.look.min(left).max(SHORT));
+    full(room.idle)
 }
 
-/// The share of idle time over the next `during`, and the memory after it.
-fn read(world: &World<'_>, during: Duration) -> Seen {
+/// The share of idle time over the next `during`.
+fn read(world: &World<'_>, during: Duration) -> Option<f64> {
     // The reading is the share since the one before.
     let _ = world.load.idle_percent();
+    rest(world, during);
+    world.load.idle_percent()
+}
+
+/// Lets `during` pass, or less when the caller is asked to stop.
+fn rest(world: &World<'_>, during: Duration) {
     let mut left = during;
     while !left.is_zero() && !(world.stopped)() {
         let part = left.min(AGAIN);
         world.clock.sleep(part);
         left -= part;
     }
-    Seen {
-        idle: world.load.idle_percent(),
-        memory_mb: world.load.available_memory_mb(),
-    }
-}
-
-/// What someone brings who asks for room.
-pub struct Ask<'a> {
-    /// The folder with the line: everyone who shares it waits in one.
-    pub root: &'a Path,
-    /// The limits of the machine.
-    pub limits: Limits,
-    /// See [`World::need`].
-    pub need: &'a dyn Fn() -> u64,
-    /// See [`World::first`].
-    pub first: bool,
-    /// See [`World::load`].
-    pub load: &'a dyn LoadSource,
-    /// See [`World::clock`].
-    pub clock: &'a dyn Clock,
-    /// See [`World::stopped`].
-    pub stopped: &'a dyn Fn() -> bool,
-    /// See [`World::say`].
-    pub say: &'a dyn Fn(&str),
-}
-
-impl Ask<'_> {
-    /// Waits in the line of [`Ask::root`], and keeps the next one from looking for a moment. No longest wait: no wait and no look.
-    pub fn wait(self) -> Room {
-        if self.limits.longest.is_zero() {
-            return Room::default();
-        }
-        let line = Files::of(self.root);
-        let world = World {
-            load: self.load,
-            clock: self.clock,
-            line: &line,
-            need: self.need,
-            first: self.first,
-            stopped: self.stopped,
-            say: self.say,
-        };
-        let mut room = wait(&world, &self.limits);
-        room.keep(self.limits.apart);
-        room
-    }
 }
 
 impl Room {
-    /// What it waited for, by the name in a record. `None`: it did not wait. One that ended at the longest wait has the answer `silent`.
+    /// What it waited for, by the name in a record. `None`: nothing was in its way. One that ended at the longest wait has the answer `silent`.
     pub fn service(&self) -> Option<&'static str> {
         Some(match self.why? {
             Why::Processor(_) => "room-processor",
-            Why::Memory(_) => "room-memory",
-            Why::First => "room-behind-first",
             Why::Behind => "room-behind",
         })
     }
@@ -460,36 +311,17 @@ impl Room {
     /// What to tell once the wait is over. `None`: it took no time and nothing is wrong.
     pub fn text(&self) -> Option<String> {
         let secs = self.waited.as_secs();
-        let over = match self.late {
-            Some(why) => Some(format!("no room after {secs} s: {why}")),
-            None => (secs > 0).then(|| format!("waited {secs} s for room")),
+        let over = match (self.late, self.why) {
+            (Some(why), _) => Some(format!("no room after {secs} s: {why}")),
+            (None, _) if secs == 0 => None,
+            (None, Some(why)) => Some(format!("waited {secs} s for room; last in the way: {why}")),
+            (None, None) => Some(format!(
+                "paused {secs} s between its two looks at the machine"
+            )),
         };
-        let alone = self.alone.as_ref();
-        let alone = alone.map(|why| format!("other waiting steps are not seen: {why}"));
-        // One that found room at its first look had nobody to tell.
-        let unheard = self.unheard.as_ref().filter(|_| self.why.is_some());
-        let unheard = unheard.map(|why| format!("others never knew that it goes first: {why}"));
-        let unread = self.seen.idle.is_none() || self.seen.memory_mb.is_none();
-        let unread = (unread && self.seen != Seen::default()).then(|| self.seen.text());
-        let all: Vec<String> = [over, alone, unheard, unread]
-            .into_iter()
-            .flatten()
-            .collect();
+        let unread = (self.looks > 0 && self.idle.is_none()).then(|| idle_text(None));
+        let all: Vec<String> = [over, unread].into_iter().flatten().collect();
         (!all.is_empty()).then(|| all.join("; "))
-    }
-
-    /// Keeps the right to look for `apart`, so that the next one sees what this step brings. A process that ends sooner gives it back.
-    pub fn keep(&mut self, apart: Duration) {
-        if let Some(lock) = self.lock.take() {
-            let thread = std::thread::Builder::new()
-                .name("run-room".into())
-                .spawn(move || {
-                    std::thread::sleep(apart);
-                    drop(lock);
-                });
-            // The next one then looks at once.
-            paddock_proc::cleanup::logged("keeping the next step from its look", thread);
-        }
     }
 }
 
@@ -500,7 +332,7 @@ pub fn passed(get: &dyn Fn(&str) -> Option<String>) -> bool {
 
 /// The subcommands of cargo that build and take `--jobs`; `cargo xwin` hands the same ones on.
 const BUILDS: &[&str] = &[
-    "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench",
+    "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench", "install",
 ];
 
 /// Where the subcommand stands that comes after `args[from - 1]`: the first word that is no option, and no value of one of `valued`. `None`:
@@ -575,10 +407,13 @@ fn cargo(args: &[String]) -> Option<(usize, &'static [&'static str])> {
     }
 }
 
-/// Whether a cargo command names a build at any word: another tool's subcommand builds too (`cargo fuzz build`).
+/// Whether a cargo command names a build at any word: another tool's subcommand builds too (`cargo fuzz build`). `cargo deny check` compiles
+/// nothing.
 fn names_a_build(args: &[String]) -> bool {
     let mut words = args.iter().skip(1).take_while(|a| *a != "--");
-    program(args) == Some("cargo") && words.any(|a| BUILDS.contains(&a.as_str()))
+    program(args) == Some("cargo")
+        && !words.clone().any(|a| a == "deny")
+        && words.any(|a| BUILDS.contains(&a.as_str()))
 }
 
 /// The program of a command, by its file name without an ending.
@@ -602,6 +437,11 @@ pub fn is_heavy(args: &[String]) -> bool {
     threads(args).is_some()
         || names_a_build(args)
         || (crate::quiet::classify(args) == crate::quiet::Class::Npm && args.iter().any(script))
+}
+
+/// Whether a step waits for room: `work` is what its caller says it is for, `args` its command. The one place that decides it.
+pub fn waits_for_room(work: Option<Work>, args: &[String]) -> bool {
+    matches!(work, Some(Work::Compile | Work::Test)) || is_heavy(args)
 }
 
 /// `args` with `n` threads, its own numbers taken out. `None`: a command that takes no such option, or an unknown one.

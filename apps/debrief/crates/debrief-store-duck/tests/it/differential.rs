@@ -538,8 +538,8 @@ fn check_summary(p: &Pair) {
         d.default_group_by,
         d.marker_kinds.len()
     );
-    let names: Vec<(String, usize, usize)> = w.fields.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
-    let duck_names: Vec<(String, usize, usize)> = d.fields.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let names: Vec<(String, usize, usize)> = w.fields.result().iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let duck_names: Vec<(String, usize, usize)> = d.fields.result().iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
     assert_eq!(duck_names, names, "fields");
     assert_eq!(
         d.unrecognized.iter().map(|u| (&u.path, &u.reason)).collect::<Vec<_>>(),

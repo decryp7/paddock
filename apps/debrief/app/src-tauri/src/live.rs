@@ -898,10 +898,11 @@ mod tests {
     fn throttled_annotators_ask_for_a_follow_up_refresh_that_runs_them() {
         use crate::engine::annotate::{tests::recording_registry, TAIL_EVERY};
         let (registry, recorder) = recording_registry();
-        let win = crate::windows::tests::window_state("live-annotate", registry);
+        // No silence alarm: it asks for follow-ups of its own while it watches a program.
+        let quiet = debrief_core::Profile::from_toml("[live]\nalerts = [\"error_spike\"]\n").unwrap();
+        let win = crate::windows::tests::window_state_with("live-annotate", registry, quiet);
         let dir = TempDir::new("live-annotate");
         let log = dir.0.join("a.log");
-        // Ten minutes apart: no program has enough recent lines to be watched for its silence.
         let line = |s: u32| format!("2026-10-14 10:{s}0:00 INFO event {s}\n");
         std::fs::write(&log, line(0)).unwrap();
         crate::test_support::import(&win, std::slice::from_ref(&log));

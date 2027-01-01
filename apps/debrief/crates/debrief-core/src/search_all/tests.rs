@@ -1,5 +1,6 @@
 use super::*;
 use crate::api::{Facet, FacetValue};
+use crate::ports::Bounded;
 use crate::workspace::{Workspace, WorkspaceStore};
 use crate::Profile;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -236,7 +237,7 @@ impl SearchSource for Fake {
             levels: Default::default(),
             sources: vec![],
             unrecognized: vec![],
-            fields: self.fields.clone(),
+            fields: Bounded::complete(self.fields.clone()),
             default_group_by: vec![],
             marker_kinds: self.marker_kinds.clone(),
             profile_name: "test".into(),

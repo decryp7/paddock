@@ -19,6 +19,18 @@ say how old the list is.
 - A list that could not be fetched, has no entry or is more than eight days old is not used. Every `Cargo.lock` is then not measured, which is red when enforced.
 - Where that audit runs in the same run, the plain `cargo deny` steps of ci.yml check licences, bans and sources only.
 
+## Proposed, 1 January 2027 (roadmap 2027): a hole is seen before the tag
+
+The run of Dyno's tag (15266) was red for holes that had been published in the night. The rehearsal had not asked strictly, because ci.yml told only its job `plan`
+that the run was a release, and nothing asked before the tag was made.
+
+- Each job of ci.yml with a `cargo deny` gets `PLAN_RELEASE`, so a rehearsal is as strict as the tag's run.
+- tag.yml asks `./dev audit nightly --only <the folder that is released> --enforce` before the tag is made. This one question goes to GitHub and not to our
+  mirror, which can be a day behind. If GitHub can't be reached, no tag is made; the workflow is run again.
+- A hole that is published while the tag's run goes on still needs the next version number.
+- When the foundation phase ends, rule 54 will ask strictly in a landing too, because it starts the same release workflow. Who ends the phase decides whether
+  a hole from outside may stop a landing on its first day (against roadmap 1857).
+
 ## What stays open
 
 - A tag or release run still lets its strict `cargo deny` steps fetch the list from GitHub themselves.
@@ -27,5 +39,5 @@ say how old the list is.
 
 ## Checks
 
-`audit::list_tests` (one fetch, three tries, age, no list, and the real cargo-deny on an invented hole), `tests/it/deny_flags.rs` (no `deny.toml` names an address; a
+`audit::list_tests` (one fetch, three tries, age, no list, and the real cargo-deny on an invented hole), `tests/it/deny_flags.rs` (no `deny.toml` names an address; each job with a deny knows a release; a
 job leaves the advisories out exactly when the audit job runs) and `conformance/test/audit-enforce.test.mjs` (both workflows pass the address).

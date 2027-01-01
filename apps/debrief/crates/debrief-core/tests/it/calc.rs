@@ -66,13 +66,14 @@ fn calculated_fields_are_written_on_import() {
     let s = ws.summary();
     let sec = s
         .fields
+        .result()
         .iter()
         .find(|f| f.name == "ElapsedSec")
         .expect("listed with the other fields");
     assert!(sec.numeric);
     // Calculated fields are marked derived, like extractor fields.
     assert!(sec.derived);
-    assert!(!s.fields.iter().find(|f| f.name == "ElapsedMs").unwrap().derived);
+    assert!(!s.fields.result().iter().find(|f| f.name == "ElapsedMs").unwrap().derived);
 }
 
 #[test]

@@ -163,7 +163,7 @@ Licence expressions (packages):
 - dispatch2 0.3.1 — Zlib OR Apache-2.0 OR MIT [MIT-3]
 - displaydoc 0.2.7 — MIT OR Apache-2.0 [MIT-47]
 - downcast-rs 2.0.2 — MIT OR Apache-2.0 [MIT-50]
-- duckdb 1.20000.0 — MIT [MIT-3]
+- duckdb 1.20001.0 — MIT [MIT-3]
 - ed25519-compact 2.6.1 — MIT [MIT-9]
 - either 1.19.0 — MIT OR Apache-2.0 [MIT-209]
 - email_address 0.2.9 — MIT [MIT-130]
@@ -272,7 +272,7 @@ Licence expressions (packages):
 - lexical-write-float 1.0.6 — MIT OR Apache-2.0 [MIT-47]
 - lexical-write-integer 1.0.6 — MIT OR Apache-2.0 [MIT-47]
 - libc 0.2.191 — MIT OR Apache-2.0 [MIT-181]
-- libduckdb-sys 1.20000.0 — MIT [MIT-90]
+- libduckdb-sys 1.20001.0 — MIT [MIT-90]
 - libm 0.2.16 — MIT [MIT-3]
 - libmimalloc-sys 3.7.3 — MIT [MIT-204]
 - libredox 0.1.25 — MIT [MIT-110]
@@ -3812,7 +3812,7 @@ Used by (1):
 ### MIT-3
 
 Used by (56):
-  block2 0.6.2, chrono 0.4.45, dispatch2 0.3.1, duckdb 1.20000.0, htmlescape 0.3.1, jni 0.22.4,
+  block2 0.6.2, chrono 0.4.45, dispatch2 0.3.1, duckdb 1.20001.0, htmlescape 0.3.1, jni 0.22.4,
   jni-macros 0.22.4, jni-sys-macros 0.4.1, libm 0.2.16, mimalloc 3.7.3, objc2 0.6.5,
   objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-services 0.3.2, objc2-encode 4.1.0,
   objc2-foundation 0.3.2, objc2-io-kit 0.3.2, ownedbytes 0.9.0, r-efi 5.3.0, r-efi 6.0.0,
@@ -6288,7 +6288,7 @@ Used by (1):
 ### MIT-90
 
 Used by (1):
-  libduckdb-sys 1.20000.0
+  libduckdb-sys 1.20001.0
 
     Copyright 2021-2026 Stichting DuckDB Foundation
 

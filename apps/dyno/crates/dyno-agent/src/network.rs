@@ -292,7 +292,7 @@ impl NetCentre {
                 });
             }
             drop(tx);
-            let deadline = Instant::now() + dyno_core::limits::at_most(RESOLVE_DEADLINE);
+            let deadline = Instant::now() + paddock_env::hang_guard::at_most(RESOLVE_DEADLINE);
             while found.len() < ips.len() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(left) {

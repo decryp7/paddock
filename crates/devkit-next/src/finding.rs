@@ -1,6 +1,6 @@
 //! The judgement: facts in, findings out.
 
-use crate::fact::{Active, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
+use crate::fact::{Active, CiServer, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
 use crate::sign::{Hands, hands};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,20 @@ pub struct Finding {
 /// What stands still.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
+    /// Parts of the CI server fail.
+    Ill {
+        /// Which.
+        parts: Vec<String>,
+    },
+    /// Runs wait for jobs that the CI server doesn't start.
+    Forgotten {
+        /// The newest of them.
+        run: u64,
+        /// How many there are.
+        runs: usize,
+        /// Whether the server starts waiting jobs again.
+        works: bool,
+    },
     /// The nightly is red without a recorded fix.
     Nightly {
         /// Its run.
@@ -73,6 +87,8 @@ impl Kind {
     /// Its name.
     pub fn word(&self) -> &'static str {
         match self {
+            Kind::Ill { .. } => "ill",
+            Kind::Forgotten { .. } => "forgotten",
             Kind::Nightly { .. } => "nightly",
             Kind::Cleared { .. } => "cleared",
             Kind::Stopped { .. } => "stopped",
@@ -94,7 +110,8 @@ impl Kind {
             | Kind::Stopped { entry }
             | Kind::Changed { entry }
             | Kind::Idle { entry, .. } => format!("{word} {entry}"),
-            Kind::Free { .. } => word.into(),
+            // One finding for the server, however many runs there are: the cause is one.
+            Kind::Ill { .. } | Kind::Forgotten { .. } | Kind::Free { .. } => word.into(),
         }
     }
 }
@@ -109,7 +126,8 @@ pub(crate) fn hidden(key: &str, judged: &Judged) -> bool {
     judged.not_known.iter().any(|lost| match lost.what {
         What::Nightly => matches!(word, "nightly" | "cleared" | "stopped" | "free"),
         What::Landing => matches!(word, "cleared" | "free"),
-        What::Roadmap => word != "nightly",
+        What::Roadmap => !matches!(word, "nightly" | "ill" | "forgotten"),
+        What::Server => matches!(word, "ill" | "forgotten"),
         What::Runs => word == "red" && entry.is_some_and(|e| lost.entries.contains(&e)),
         What::Clearance | What::Stopped => match word {
             "free" => true,
@@ -140,6 +158,8 @@ pub enum What {
     Landing,
     /// Whether the nightly holds landings.
     Nightly,
+    /// How the CI server is.
+    Server,
     /// Whether a clearance still holds.
     Clearance,
     /// How the last landing of an entry ended.
@@ -177,6 +197,7 @@ impl Judged {
         let mut judged = Judged::default();
         judged.miss(What::Roadmap, None, why);
         judged.miss(What::Nightly, None, why);
+        judged.miss(What::Server, None, why);
         judged
     }
 
@@ -216,6 +237,7 @@ pub fn judge(facts: &Facts) -> Judged {
     out.look(&facts.work, What::Roadmap, None);
     out.look(&facts.landing, What::Landing, None);
     out.look(&facts.nightly, What::Nightly, None);
+    out.look(&facts.server, What::Server, None);
     out.read += usize::from(facts.helpers.is().is_some());
     let none = Work {
         free: false,
@@ -239,6 +261,21 @@ pub fn judge(facts: &Facts) -> Judged {
     if let Fact::Is(Nightly::Holds { run, jobs }) = facts.nightly {
         let holds = held.clone();
         let kind = Kind::Nightly { run, jobs, holds };
+        out.findings.insert(0, Finding { kind, since: None });
+    }
+    // The server comes first of all: while it starts no job, no run ends and nothing lands.
+    let server = match &facts.server {
+        Fact::Is(CiServer::Ill(parts)) => Some(Kind::Ill {
+            parts: parts.iter().map(ToString::to_string).collect(),
+        }),
+        Fact::Is(CiServer::Forgot { runs, works }) => runs.first().map(|run| Kind::Forgotten {
+            run: *run,
+            runs: runs.len(),
+            works: *works,
+        }),
+        Fact::Is(CiServer::Well) | Fact::NotKnown(_) | Fact::HasNone => None,
+    };
+    if let Some(kind) = server {
         out.findings.insert(0, Finding { kind, since: None });
     }
     // Building, review and landing go on side by side, so a free place is one also while a landing runs. Only something that can land now

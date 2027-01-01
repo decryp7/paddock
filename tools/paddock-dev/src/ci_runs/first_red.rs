@@ -221,6 +221,8 @@ pub struct Watch {
     seen: BTreeMap<u64, Option<u32>>,
     classifier: infra::Classifier,
     said_unread: bool,
+    so_far: super::so_far::SoFar,
+    looks: u32,
 }
 
 impl Watch {
@@ -247,6 +249,11 @@ impl Watch {
             }
         };
         self.said_unread = false;
+        // Once a minute: each job that runs costs one question, and a trial has a dozen of them.
+        if self.looks.is_multiple_of(STILL_EVERY) {
+            found.notes.extend(self.so_far.look(client, &jobs));
+        }
+        self.looks += 1;
         for job in failed_in_order(&jobs) {
             let looks = match self.seen.get(&job.id) {
                 Some(None) => continue,
@@ -379,7 +386,15 @@ fn failed_in_order(jobs: &[TimedJob]) -> Vec<&TimedJob> {
 pub struct Teller<'a> {
     watch: Watch,
     reaches: Reaches<'a>,
+    /// Looks so far, and what was said last of a run that stands still.
+    looks: u32,
+    said: Option<String>,
+    now: fn() -> i64,
 }
+
+/// Every so many looks it is asked whether the run stands still, and what the jobs that run have shown: once a minute at the 15 seconds of
+/// `wait --ci-run`.
+const STILL_EVERY: u32 = 4;
 
 impl<'a> Teller<'a> {
     /// `reaches` says what a trial changed.
@@ -387,6 +402,9 @@ impl<'a> Teller<'a> {
         Teller {
             watch: Watch::default(),
             reaches,
+            looks: 0,
+            said: None,
+            now: super::forgotten::now,
         }
     }
 }
@@ -394,7 +412,16 @@ impl<'a> Teller<'a> {
 impl crate::wait::RunLook for Teller<'_> {
     fn look(&mut self, on: crate::wait::OnServer<'_>, run: &serde_json::Value) -> crate::wait::Seen {
         let mut client = Client::new(on.http, on.server, on.repo, on.token);
-        let look = self.watch.look(&mut client, &RunInfo::from_json(run), self.reaches);
+        let run = RunInfo::from_json(run);
+        let mut look = self.watch.look(&mut client, &run, self.reaches);
+        if self.looks.is_multiple_of(STILL_EVERY)
+            && let Some(still) = super::forgotten::told(&mut client, &run, (self.now)())
+            && self.said.as_ref() != Some(&still)
+        {
+            look.notes.push(still.clone());
+            self.said = Some(still);
+        }
+        self.looks += 1;
         crate::wait::Seen {
             told: look.red.map(|red| red.line()),
             notes: look.notes,

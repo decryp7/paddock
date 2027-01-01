@@ -1612,6 +1612,7 @@ pub(super) mod tests {
             built: Ok(listing(&["t::x"])),
             release_path: None,
             tool: None,
+            page_to_come: false,
             verdict: Verdict::Green,
         }
     }

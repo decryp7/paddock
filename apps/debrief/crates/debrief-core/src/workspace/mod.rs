@@ -38,6 +38,7 @@ use crate::chart::ChartDef;
 use crate::importers::{decode, ImportCtx, Importers};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
+use crate::ports::Bounded;
 use crate::profile::{CompiledProfile, Profile};
 use crate::query::{CompiledQuery, Query};
 use crate::time::utc_date_of;
@@ -1089,7 +1090,7 @@ impl Workspace {
             from,
             to,
             levels,
-            fields: self.fields.clone(),
+            fields: Bounded::complete(self.fields.clone()),
             default_group_by: self.default_group_by.clone(),
             marker_kinds: self
                 .profile

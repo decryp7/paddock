@@ -3,6 +3,12 @@
 # The one hang guard of every test (user decisions 693 and 707; ER-12): SLOW after 60 s, stopped after 15 minutes. It is no speed limit.
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# The sample's tests start before the others (roadmap 1935): each starts the program and takes 18 to 34 s on Windows, and by their names they came
+# last. Worked out from the start and length of each test: 48 s to 42, 75 to 71, 57 to 51, 93 to 71 (runs 15179, 15252, 15286, 15159).
+[[profile.default.overrides]]
+filter = "package(=paddock-sample) & binary(=it)"
+priority = 1
+
 [profile.ci]
 # ADR 0103 (D2): a child that still holds a test's output 500 ms after its end is reported as LEAK.
 leak-timeout = { period = "500ms", result = "pass" }

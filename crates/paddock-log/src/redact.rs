@@ -119,6 +119,7 @@ pub fn fingerprint(text: &str) -> String {
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     k == "auth"
+        || paddock_env::secret_names::is_sign_in_header(key)
         || k.ends_with("key")
         || k.contains("_key")
         || [
@@ -198,6 +199,8 @@ mod tests {
             "Authorization",
             "auth",
             "Set-Cookie",
+            "WWW-Authenticate",
+            "ProxyAuthenticate",
         ] {
             assert_eq!(r.field(key, json!("hunter2")), Some(json!("***")), "{key}");
         }

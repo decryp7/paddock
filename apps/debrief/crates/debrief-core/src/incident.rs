@@ -313,6 +313,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     ));
     if let Some(f) = summary
         .fields
+        .result()
         .iter()
         .find(|f| HOST_FIELDS.contains(&f.name.to_ascii_lowercase().as_str()))
     {

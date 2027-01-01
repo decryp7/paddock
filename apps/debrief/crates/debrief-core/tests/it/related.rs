@@ -57,7 +57,7 @@ impl Query for Port {
             levels: Default::default(),
             sources: s.sources,
             unrecognized: vec![],
-            fields: vec![],
+            fields: debrief_core::ports::Bounded::complete(vec![]),
             default_group_by: vec![],
             marker_kinds: vec![],
             profile_name: String::new(),

@@ -1,5 +1,5 @@
-//! Dyno's release (`.gitea/workflows/dyno-release.yml`, roadmap 1695). The key for updates is on every computer that has Dyno: whoever has it
-//! can hand all of them a program. So this file holds what may stand beside it, and runs the steps that sign and publish, taken out of the
+//! The release of every app (`.gitea/workflows/app-release.yml`, roadmap 1695 and 2013) and what starts it (`<app>-release.yml`). The public half
+//! of the key for updates is on every computer that has one of our apps: whoever has the key can hand all of them a program. So this file holds what may stand beside it, and runs the steps that sign and publish, taken out of the
 //! workflow, with stand-ins for `minisign` and `curl`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::workflow_steps::{actions, is_checkout, parse, starts_on_a_tag, workflows};
@@ -7,11 +7,13 @@ use crate::write_jobs::{our_images, step_problems};
 use std::collections::BTreeSet;
 use yaml_rust2::{Yaml, YamlEmitter};
 
-const FILE: &str = "dyno-release.yml";
+const FILE: &str = "app-release.yml";
+/// What a workflow says that starts it.
+const CALL: &str = "uses: ./.gitea/workflows/app-release.yml\n";
 /// The names of the key for updates and of its password.
 const KEYS: [&str; 2] = ["PADDOCK_TAURI_SIGNING_PRIVATE_KEY", "PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"];
 /// Whether this run is one for a release.
-const ON_A_TAG: &str = "startsWith(github.ref, 'refs/tags/dyno-v')";
+const ON_A_TAG: &str = "startsWith(github.ref, format('refs/tags/{0}-v', inputs.app))";
 /// All that the job with the key may have of this repository.
 const CHECKED_OUT: &str = "/.gitea/actions/minisign/\n/conformance/ci/receive-artifacts.mjs\n/conformance/src/util/is-main.mjs\n";
 
@@ -159,21 +161,223 @@ fn the_step_with_the_key_builds_and_starts_nothing_of_ours() {
 #[test]
 fn only_a_release_tag_reaches_the_signing_job() {
     let text = text();
-    let key = " KEY: ${{ startsWith(github.ref, 'refs/tags/dyno-v') && secrets.";
+    let key = " KEY: ${{ startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) && secrets.";
     assert_found(&with(&text, key, " KEY: ${{ secrets."), "a run that is no release gets the key");
-    let when =
-        "(startsWith(github.ref, 'refs/tags/dyno-v') && needs.gates.result == 'success' && needs.setup-windows-tests.result == 'success'";
+    let when = "(startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) && needs.gates.result == 'success' && needs.setup-windows-tests.result == 'success'";
     assert_found(&with(&text, when, "(true"), "doesn't ask for a release tag");
     assert_found(
         &with(&text, "needs.gates.result == 'success' && ", ""),
         "doesn't wait for needs.gates",
     );
-    // No other workflow names the key for updates.
-    let others: Vec<_> = workflows()
+}
+
+/// The workflows that start a release, each with its app.
+fn callers(all: &[(String, String)]) -> Vec<(&str, &str)> {
+    all.iter()
+        .filter(|(_, text)| text.contains(CALL))
+        .map(|(name, text)| (name.strip_suffix("-release.yml").unwrap_or(name), text.as_str()))
+        .collect()
+}
+
+/// The app's name as a person reads it.
+fn title(app: &str) -> String {
+    app[..1].to_uppercase() + &app[1..]
+}
+
+/// Where the key for updates is named and may not be. A workflow that starts a release hands it on, each half under its own name, and only to
+/// [`FILE`].
+fn strays(all: &[(String, String)]) -> Vec<String> {
+    let names_a_key = |text: &str| KEYS.iter().any(|key| text.contains(key));
+    let mut out = Vec::new();
+    for (name, text) in all.iter().filter(|(name, text)| name != FILE && names_a_key(text)) {
+        let doc = parse(text);
+        let whole = doc.as_hash().unwrap().iter().filter(|(key, _)| key.as_str() != Some("jobs"));
+        out.extend(
+            whole
+                .filter(|(_, part)| names_a_key(&written(part)))
+                .map(|(key, _)| format!("{name}: {key:?} names the key")),
+        );
+        for (id, job) in doc["jobs"].as_hash().unwrap() {
+            let id = id.as_str().unwrap();
+            let hands_on = job["uses"].as_str() == Some("./.gitea/workflows/app-release.yml");
+            for (part, value) in job.as_hash().unwrap().iter().filter(|(_, value)| names_a_key(&written(value))) {
+                let part = part.as_str().unwrap();
+                let own_names = || {
+                    let handed = value.as_hash().into_iter().flatten();
+                    handed
+                        .filter(|(key, value)| names_a_key(&written(key)) || names_a_key(&written(value)))
+                        .all(|(key, value)| value.as_str() == Some(&format!("${{{{ secrets.{} }}}}", key.as_str().unwrap())))
+                };
+                if !(hands_on && part == "secrets" && own_names()) {
+                    out.push(format!("{name}: {part} of the job {id} names the key"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `files` with the file `name` changed.
+fn changed(files: &[(String, String)], name: &str, from: &str, to: &str) -> Vec<(String, String)> {
+    let mut files = files.to_vec();
+    let file = files.iter_mut().find(|(n, _)| n == name).unwrap();
+    file.1 = with(&file.1, from, to);
+    files
+}
+
+#[test]
+fn the_key_for_updates_goes_from_the_caller_to_the_release_and_nowhere_else() {
+    let all: Vec<_> = workflows()
         .into_iter()
-        .filter(|(name, text)| name != FILE && KEYS.iter().any(|k| text.contains(k)))
+        .map(|(name, text)| (name, text.replace("\r\n", "\n")))
         .collect();
-    assert_eq!(others.iter().map(|(name, _)| name).collect::<Vec<_>>(), Vec::<&String>::new());
+    assert_eq!(strays(&all), Vec::<String>::new());
+    let key = "${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}";
+    let caller = "dyno-release.yml";
+    let handed = format!("      PADDOCK_TAURI_SIGNING_PRIVATE_KEY: {key}\n");
+    for (files, stray) in [
+        (
+            changed(&all, caller, "\njobs:\n", &format!("\nenv:\n  K: {key}\njobs:\n")),
+            "String(\"env\") names the key",
+        ),
+        (
+            changed(
+                &all,
+                caller,
+                "\njobs:\n",
+                &format!("\njobs:\n  more:\n    env:\n      K: {key}\n    steps: []\n"),
+            ),
+            "env of the job more names the key",
+        ),
+        (
+            changed(&all, caller, &handed, &format!("      ANOTHER_NAME: {key}\n")),
+            "secrets of the job release names the key",
+        ),
+        (
+            changed(&all, caller, CALL, "uses: ./.gitea/workflows/ci.yml\n"),
+            "secrets of the job release names the key",
+        ),
+        (
+            changed(
+                &all,
+                "ci.yml",
+                "\njobs:\n",
+                &format!("\njobs:\n  more:\n    env:\n      K: {key}\n    steps: []\n"),
+            ),
+            "ci.yml: env of the job more names the key",
+        ),
+    ] {
+        let found = strays(&files);
+        assert!(found.iter().any(|f| f.contains(stray)), "{stray}: {found:?}");
+    }
+}
+
+/// What differs between the callers besides the app's name.
+fn differences(all: &[(String, String)]) -> Vec<String> {
+    let callers = callers(all);
+    let (_, model) = callers.iter().find(|(app, _)| *app == "dyno").expect("Dyno is released");
+    let other = |app: &str| model.replace("dyno", app).replace("Dyno", &title(app));
+    callers
+        .iter()
+        .filter(|(app, text)| *text != other(app))
+        .map(|(app, _)| app.to_string())
+        .collect()
+}
+
+#[test]
+fn every_app_starts_its_release_with_the_same_text() {
+    let mut all: Vec<_> = workflows()
+        .into_iter()
+        .map(|(name, text)| (name, text.replace("\r\n", "\n")))
+        .collect();
+    assert_eq!(differences(&all), Vec::<String>::new());
+    let text = all.iter().find(|(name, _)| name == "dyno-release.yml").unwrap().1.clone();
+    let second = text.replace("dyno", "second").replace("Dyno", "Second");
+    all.push(("second-release.yml".into(), second));
+    assert_eq!(callers(&all).len(), callers(&workflows().into_iter().collect::<Vec<_>>()).len() + 1);
+    assert_eq!(differences(&all), Vec::<String>::new());
+    let token = "      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
+    for (from, to) in [
+        (token, format!("{token}      MORE: ${{{{ secrets.MORE }}}}\n")),
+        ("tags: [\"second-v*\"]", "tags: [\"*-v*\"]".into()),
+        ("      app: second\n", "      app: dyno\n".into()),
+    ] {
+        assert_eq!(differences(&changed(&all, "second-release.yml", from, &to)), ["second"], "{to}");
+    }
+}
+
+/// What is wrong with the secrets on their way to the release: a name that the jobs use, [`FILE`] declares or a caller hands on, and another one
+/// of the three doesn't know. The server hands on an empty text for it and says nothing. For a secret that only a tag reads, no rehearsal shows it.
+fn lost_secrets(all: &[(String, String)]) -> Vec<String> {
+    let (_, text) = all.iter().find(|(name, _)| name == FILE).expect(FILE);
+    let names = |y: &Yaml| -> BTreeSet<String> {
+        let keys = y.as_hash().into_iter().flatten().map(|(key, _)| key);
+        keys.map(|key| key.as_str().unwrap().to_string()).collect()
+    };
+    let declared = names(&parse(text)["on"]["workflow_call"]["secrets"]);
+    let word = |rest: &str| {
+        rest.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    };
+    let used: BTreeSet<String> = text.split("secrets.").skip(1).map(word).collect();
+    let mut out = Vec::new();
+    if used != declared {
+        out.push(format!("{FILE}: uses {used:?}, declares {declared:?}"));
+    }
+    for (app, text) in callers(all) {
+        let jobs = parse(text)["jobs"].clone();
+        let call = CALL.trim_start_matches("uses: ").trim_end();
+        let (_, job) = jobs
+            .as_hash()
+            .unwrap()
+            .iter()
+            .find(|(_, job)| job["uses"].as_str() == Some(call))
+            .expect(call);
+        let handed = names(&job["secrets"]);
+        if handed != declared {
+            out.push(format!("{app}: hands on {handed:?}, declared are {declared:?}"));
+        }
+        for (key, value) in job["secrets"].as_hash().into_iter().flatten() {
+            let key = key.as_str().unwrap();
+            if value.as_str() != Some(&format!("${{{{ secrets.{key} }}}}")) {
+                out.push(format!("{app}: hands on another value as {key}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_secret_of_the_release_arrives_under_its_name() {
+    let all: Vec<_> = workflows()
+        .into_iter()
+        .map(|(name, text)| (name, text.replace("\r\n", "\n")))
+        .collect();
+    assert_eq!(lost_secrets(&all), Vec::<String>::new());
+    assert!(!callers(&all).is_empty(), "nobody starts a release");
+    let caller = "dyno-release.yml";
+    let handed = "      PADDOCK_TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}\n";
+    let declared = "      PADDOCK_TAURI_UPDATER_PUBKEY:\n        required: false\n";
+    for (file, from, to, what) in [
+        (caller, handed, "", "dyno: hands on {"),
+        (
+            caller,
+            "secrets.PADDOCK_TAURI_UPDATER_PUBKEY",
+            "secrets.PADDOCK_TAURI_UPDATER_KEY",
+            "another value as PADDOCK_TAURI_UPDATER_PUBKEY",
+        ),
+        (FILE, declared, "", "app-release.yml: uses {"),
+        (
+            FILE,
+            "secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+            "secrets.PASSWORD",
+            "app-release.yml: uses {",
+        ),
+    ] {
+        let found = lost_secrets(&changed(&all, file, from, to));
+        assert!(found.iter().any(|f| f.contains(what)), "{what}: {found:?}");
+    }
 }
 
 #[test]
@@ -187,6 +391,42 @@ fn the_signing_job_names_its_image_by_hash() {
     ] {
         assert_found(&with(&text, image, &format!("      image: {other}")), "named by its hash");
     }
+}
+
+/// What keeps a rehearsal `as_tag` from building as a tag does (rule 78): each job that builds something has to know of it.
+fn way_problems(release: &str, caller: &str) -> Vec<String> {
+    let release = parse(release);
+    let caller = parse(caller);
+    let mut out = Vec::new();
+    for job in ["bundle", "check"] {
+        let env = &release["jobs"][job]["env"];
+        if env["PADDOCK_TAG_REHEARSAL"].as_str() != Some("${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}") {
+            out.push(format!("{job} doesn't know that it builds as a tag does"));
+        }
+    }
+    let on = |doc: &Yaml, by: &str| doc["on"][by]["inputs"]["as_tag"]["default"].as_bool();
+    if on(&caller, "workflow_dispatch") != Some(false) || on(&release, "workflow_call") != Some(false) {
+        out.push("as_tag is missing or on by itself".into());
+    }
+    if caller["jobs"]["release"]["with"]["as_tag"].as_str() != Some("${{ github.event.inputs.as_tag == 'true' }}") {
+        out.push("the choice isn't handed on".into());
+    }
+    out
+}
+
+#[test]
+fn a_rehearsal_can_build_as_a_tag_does() {
+    let all = workflows();
+    let (_, caller) = all.iter().find(|(name, _)| name == "dyno-release.yml").unwrap();
+    assert_eq!(way_problems(&text(), caller), Vec::<String>::new());
+    let blind = text().replacen("PADDOCK_TAG_REHEARSAL:", "REHEARSAL:", 1);
+    assert_eq!(way_problems(&blind, caller), ["bundle doesn't know that it builds as a tag does"]);
+    let lost = with(
+        caller,
+        "      as_tag: ${{ github.event.inputs.as_tag == 'true' }}",
+        "      other: 1",
+    );
+    assert_eq!(way_problems(&text(), &lost), ["the choice isn't handed on"]);
 }
 
 /// `./dev bundle make` and `finish` build the bundler. In a job's own checkout they know no folder for it, unless the job made one
@@ -265,7 +505,7 @@ fn kept_in(file: &str, text: &str) -> Vec<String> {
 #[test]
 fn a_job_started_by_a_tag_unpacks_no_kept_file() {
     let on_a_tag: Vec<_> = workflows().into_iter().filter(|(name, text)| starts_on_a_tag(name, text)).collect();
-    assert!(on_a_tag.iter().any(|(name, _)| name == FILE), "a tag starts {FILE}");
+    assert!(on_a_tag.iter().any(|(_, text)| text.contains(CALL)), "a tag starts {FILE}");
     let found: Vec<_> = on_a_tag.iter().flat_map(|(name, text)| kept_in(name, text)).collect();
     assert_eq!(found, Vec::<String>::new());
     // It sees one, in the workflow and behind the actions.
@@ -321,6 +561,7 @@ pub(crate) mod started {
                 ("GITHUB_SERVER_URL", "https://git.test".into()),
                 ("GITHUB_REPOSITORY", "we/ours".into()),
                 ("GITHUB_REF", "refs/tags/dyno-v1.2.3".into()),
+                ("APP", "dyno".into()),
                 ("GITHUB_EVENT_NAME", "push".into()),
                 ("VERSION", "1.2.3".into()),
                 ("HERE", at("")),
@@ -568,7 +809,7 @@ pub(crate) mod started {
         );
         job.set("GITHUB_REF", "refs/heads/main");
         assert!(job.run(&look).status.success(), "a rehearsal");
-        // The planner left Dyno out: a green run would say that a release went through, and nothing of it was looked at.
+        // The planner left the app out: a green run would say that a release went through, and nothing of it was looked at.
         for planned in ["false", ""] {
             job.set("PLANNED", planned);
             let out = job.run(&look);
@@ -591,7 +832,7 @@ pub(crate) mod started {
         let build = steps(&parsed["jobs"]["bundle"]);
         let at = |name: &str| build.iter().position(|step| step["name"].as_str() == Some(name)).expect("the step");
         assert_eq!(build[at(name)]["if"].as_str(), Some("${{ always() && runner.os == 'macOS' }}"));
-        assert_eq!(at(name), at("Build Dyno and make its packages") + 1);
+        assert_eq!(at(name), at("Build the app and make its packages") + 1);
         assert!(at("Allow our seal to this job") < at(name));
         // The one that ends first must not lock it while another run still seals.
         let group = &parsed["jobs"]["bundle"]["concurrency"];

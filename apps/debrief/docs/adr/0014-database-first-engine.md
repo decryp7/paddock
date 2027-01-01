@@ -874,7 +874,8 @@ The 300 MB query budget is measured on a release build (unoptimised code keeps a
 ## Amendment 2026-10-28: DuckDB 2.0
 
 The store runs on DuckDB 2.0.0 (released 2026-10-21, an LTS release) through duckdb-rs `=1.20000.0` (crates.io,
-2026-10-22; the versions 1.10506.x of this ADR are DuckDB 1.5.6). The research is
+2026-10-22; the versions 1.10506.x of this ADR are DuckDB 1.5.6). Since January 2027 it is the repair release 2.0.1, through
+duckdb-rs `=1.20001.0`. The research is
 `docs/research/2026-10-duckdb-2-and-large-data.md` (family docs). Decisions:
 
 - **Arrow and Parquet 60** (duckdb-rs 2.0 links Arrow 60); Arrow 60 names the entries of a map `key` and `value` (58 used `keys`

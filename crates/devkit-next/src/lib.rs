@@ -29,7 +29,9 @@ mod watch;
 mod without;
 
 pub use due::{CheckIn, Due, due};
-pub use fact::{Active, Clearance, Eyes, Fact, Facts, Landing, Nightly, RedRun, Stage, Work};
+pub use fact::{
+    Active, CiServer, Clearance, Eyes, Fact, Facts, Landing, Nightly, RedRun, Stage, Work,
+};
 pub use finding::{Finding, Judged, Kind, Maybe, NotKnown, What, judge};
 pub use kept::Unread;
 pub use place::{Answer, Asker, Event, Idle, Pause, Place, Process, Watching, step, watching};

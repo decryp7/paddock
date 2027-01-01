@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use paddock_archive::{Layout, Limits, Links, NoControl, Options, extract};
+use paddock_archive::{Layout, Limits, Links, NoControl, Options, expand_xz, extract};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, body)) = data.split_first() else {
@@ -38,6 +38,13 @@ fuzz_target!(|data: &[u8]| {
         .map(|e| e.expect("entry").file_name())
         .collect();
     assert_eq!(left.len(), usize::from(ok), "no staging left: {left:?}");
+    let one = sandbox.join("one");
+    if let Ok(n) = expand_xz(&archive, &one, &opts.limits, &NoControl) {
+        assert!(n <= opts.limits.max_file_bytes);
+        std::fs::remove_file(&one).expect("the one file is there");
+    }
+    let left = std::fs::read_dir(&sandbox).expect("sandbox").count();
+    assert_eq!(left, usize::from(ok), "nothing else is left");
     let outside: Vec<_> = std::fs::read_dir(dir.path())
         .expect("tmp")
         .map(|e| e.expect("entry").file_name())

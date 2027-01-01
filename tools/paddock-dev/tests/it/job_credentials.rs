@@ -35,8 +35,6 @@ use yaml_rust2::Yaml;
 const TOOL_ACTIONS: [&str; 3] = ["build-jobs", "job-isolation", "setup-rust"];
 const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
-/// A job's `PADDOCK_DEV_DOWNLOAD` when every one of its legs may download, but on a tag.
-const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
@@ -344,7 +342,7 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
                 .for_each(&mut say);
         }
         shared.unread(steps).into_iter().for_each(&mut say);
-        // Legs that may not download get no credential for it: the job's setting is not the plain rule for a tag.
+        // Legs that may not download get no credential for it: the job has a setting of its own.
         let setting = job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str().unwrap_or_default();
         let on_every_leg = |s: &&Yaml| {
             let mut texts = Vec::new();
@@ -353,7 +351,7 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
                 .iter()
                 .any(|t| secrets(&Yaml::String(t.to_string())).contains(DOWNLOAD) && !t.contains("&& secrets"))
         };
-        if !["", TAG_RULE].contains(&setting) {
+        if !setting.is_empty() {
             for s in steps.iter().filter(on_every_leg) {
                 say(format!(
                     "step {:?} gets the download credential on a leg that may not download",
@@ -946,7 +944,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let tests = "      - name: Tests\n        env:\n          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance tests";
-    let app = "PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}\n      # The read credential of that download is set on";
+    let app = "# The read credential of ./dev's download is set on";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
@@ -970,7 +968,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         (
             "ci.yml",
             app.to_string(),
-            app.replace("startsWith(github.ref, 'refs/tags/')", "matrix.os != 'ubuntu-latest'"),
+            format!("PADDOCK_DEV_DOWNLOAD: ${{{{ matrix.os != 'ubuntu-latest' && '0' || '' }}}}\n      {app}"),
             "app: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
         ),
         (

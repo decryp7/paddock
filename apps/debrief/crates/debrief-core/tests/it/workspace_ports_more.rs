@@ -341,5 +341,6 @@ fn a_store_that_can_not_read_yet_makes_in_logs_not_known() {
         }
     }
     assert!(matches!(in_logs(&store, "A 3"), InLogs::Found));
-    assert!(matches!(in_logs(&store, "nowhere"), InLogs::NotInLogs(_)));
+    // No store can look into the values of fields yet.
+    assert!(matches!(in_logs(&store, "nowhere"), InLogs::NotKnown(_)));
 }

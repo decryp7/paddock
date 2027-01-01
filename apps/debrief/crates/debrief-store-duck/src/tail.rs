@@ -222,11 +222,12 @@ impl Inner {
             let at = t.as_ref().map_or(only.bytes, |t| t.byte);
             if size < seen || size < at {
                 actions.push(Action::Truncated(vec![only]));
-            } else if size == seen && !t.as_ref().is_some_and(|t| t.held) {
-                continue;
             } else if let Some(t) = t.as_ref().filter(|t| t.whole) {
+                // Also at the same size: such a file is written anew, and what it holds now can be as long as before.
                 let why = t.note.clone().unwrap_or_else(|| "it is read in full when it changes".into());
                 actions.push(Action::Whole(vec![only], why));
+            } else if size == seen && !t.as_ref().is_some_and(|t| t.held) {
+                continue;
             } else {
                 actions.push(Action::Append(only, t));
             }

@@ -237,7 +237,8 @@ pub struct SummaryReply {
     pub levels: BTreeMap<Level, usize>,
     pub sources: Vec<SourceInfo>,
     pub unrecognized: Vec<UnrecognizedFile>,
-    pub fields: Vec<FieldInfo>,
+    /// Those of the most events first. A store keeps the numbers of so many fields for each of its files, and can't name the others.
+    pub fields: Bounded<Vec<FieldInfo>>,
     pub default_group_by: Vec<String>,
     /// Marker kinds by bit (bit i of an event's markers = kind i).
     pub marker_kinds: Vec<String>,

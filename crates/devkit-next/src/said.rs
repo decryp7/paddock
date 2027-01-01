@@ -18,6 +18,10 @@ pub trait Steps {
     fn why_red(&self, run: u64) -> String;
     /// Files the red jobs of the nightly and says how a fix is recorded.
     fn nightly(&self) -> String;
+    /// What to do while parts of the CI server fail.
+    fn ill(&self) -> String;
+    /// What to do about `run`, which waits for a job that the CI server doesn't start; `works`: it starts the jobs of later runs.
+    fn forgotten(&self, run: u64, works: bool) -> String;
     /// Shows what could be begun.
     fn overview(&self) -> String;
     /// Looks again.
@@ -176,6 +180,7 @@ pub fn json(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
 
 fn entries(kind: &Kind) -> Vec<u32> {
     match kind {
+        Kind::Ill { .. } | Kind::Forgotten { .. } => Vec::new(),
         Kind::Nightly { holds: held, .. } | Kind::Free { held, .. } => held.clone(),
         Kind::Cleared { entry, .. }
         | Kind::Stopped { entry }
@@ -187,11 +192,15 @@ fn entries(kind: &Kind) -> Vec<u32> {
 
 fn run(kind: &Kind) -> Option<u64> {
     match kind {
-        Kind::Nightly { run, .. } | Kind::Red { run, .. } => Some(*run),
-        Kind::Free { by, .. } => *by,
-        Kind::Cleared { .. } | Kind::Stopped { .. } | Kind::Changed { .. } | Kind::Idle { .. } => {
-            None
+        Kind::Nightly { run, .. } | Kind::Red { run, .. } | Kind::Forgotten { run, .. } => {
+            Some(*run)
         }
+        Kind::Free { by, .. } => *by,
+        Kind::Ill { .. }
+        | Kind::Cleared { .. }
+        | Kind::Stopped { .. }
+        | Kind::Changed { .. }
+        | Kind::Idle { .. } => None,
     }
 }
 
@@ -207,6 +216,21 @@ fn text(f: &Finding, now: i64) -> String {
         None => String::new(),
     };
     match &f.kind {
+        Kind::Ill { parts } => format!(
+            "the CI server is ill ({} fails), so waiting jobs may not start",
+            parts.join(" and ")
+        ),
+        Kind::Forgotten { run, runs, works } => {
+            let whose = match runs {
+                1 => format!("the CI run {run} waits"),
+                _ => format!("{runs} CI runs wait, {run} among them,"),
+            };
+            let now = match works {
+                true => "it starts those of later runs",
+                false => "whether it starts any is not known",
+            };
+            format!("{whose} for a job that the CI server doesn't start; {now}")
+        }
         Kind::Nightly { run, jobs, holds } => {
             let held = match holds.is_empty() {
                 true => String::new(),
@@ -251,6 +275,8 @@ fn text(f: &Finding, now: i64) -> String {
 /// Its next step.
 fn next(f: &Finding, steps: &dyn Steps) -> String {
     match &f.kind {
+        Kind::Ill { .. } => steps.ill(),
+        Kind::Forgotten { run, works, .. } => steps.forgotten(*run, *works),
         Kind::Nightly { .. } => steps.nightly(),
         Kind::Cleared {
             entry,
@@ -284,6 +310,7 @@ fn what(n: &NotKnown) -> String {
         What::Roadmap => "what the roadmap says".into(),
         What::Landing => "whether a landing runs".into(),
         What::Nightly => "whether a red nightly holds landings".into(),
+        What::Server => "whether the CI server starts waiting jobs".into(),
         What::Clearance => format!("whether the review of {of} still holds"),
         What::Stopped => format!("how the last landing of {of} ended"),
         What::Runs => format!("whether {of} has a red run"),

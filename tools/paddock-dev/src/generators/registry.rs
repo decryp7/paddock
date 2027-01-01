@@ -38,9 +38,9 @@ pub struct Generator {
     pub what: String,
     /// The check: a program and its arguments (no shell unless it names one). Exit status 0 means current. Empty for a manual entry.
     pub check: Vec<String>,
-    /// The command that compiles what `check` runs (for example `cargo test --no-run ...`), run first as a phase of its own with
+    /// The command that compiles what `check` runs (for example `cargo nextest run --no-run ...`), run first as a phase of its own with
     /// its own bound, so a cold build never eats the check's hang guard. Required when `check` is a cargo command that compiles
-    /// (`test`, `run`, `bench`); empty otherwise.
+    /// (`nextest run`, `test`, `run`, `bench`); empty otherwise.
     pub build: Vec<String>,
     /// The command that regenerates the files, as the text shown in the error (run from `cwd`).
     pub regenerate: String,
@@ -200,7 +200,7 @@ impl Registry {
             let build = strings_of(t, "build");
             if build.is_empty() && compiles(&check) {
                 errors.push(format!(
-                    "{at}: `build` is required: `check` is a cargo command that compiles, so name the command that builds what it runs (for example [\"cargo\", \"test\", \"--no-run\", ...]); gen check runs it first with its own bound, so a cold build does not count against the check's hang guard"
+                    "{at}: `build` is required: `check` is a cargo command that compiles, so name the command that builds what it runs (for example [\"cargo\", \"nextest\", \"run\", \"--no-run\", ...]); gen check runs it first with its own bound, so a cold build does not count against the check's hang guard"
                 ));
             }
             if !build.is_empty() && compiles(&check) && (selectors(&build) != selectors(&check) || !build.iter().any(|a| a == "--no-run")) {
@@ -313,14 +313,16 @@ impl Registry {
     }
 }
 
-/// Whether `check` is a cargo command that compiles before it runs (`cargo [+toolchain] test|run|bench`).
+/// Whether `check` is a cargo command that compiles before it runs (`cargo [+toolchain] nextest run|test|run|bench`).
 fn compiles(check: &[String]) -> bool {
     let mut words = check.iter().map(String::as_str);
     if words.next() != Some("cargo") {
         return false;
     }
-    let sub = words.find(|w| !w.starts_with('+'));
-    matches!(sub, Some("test" | "run" | "bench"))
+    match words.find(|w| !w.starts_with('+')) {
+        Some("nextest") => words.next() == Some("run"),
+        sub => matches!(sub, Some("test" | "run" | "bench")),
+    }
 }
 
 /// What a cargo command builds: its subcommand and the flags that choose packages, targets, features and profile (with their
@@ -498,6 +500,7 @@ cost = "fast"
             r#"["cargo", "test", "-p", "x"]"#,
             r#"["cargo", "run", "--bin", "y"]"#,
             r#"["cargo", "+nightly", "test"]"#,
+            r#"["cargo", "nextest", "run", "-p", "x"]"#,
         ] {
             let errs = Registry::parse(&entry(check, "")).unwrap_err().join("\n");
             assert!(errs.contains("`build` is required"), "{check}: {errs}");
@@ -524,6 +527,11 @@ cost = "fast"
         .unwrap_err()
         .join("\n");
         assert!(errs.contains("plus `--no-run`"), "{errs}");
+        // nextest compiles for its `run` only, and plain cargo would compile other files than it runs.
+        let nextest = r#"["cargo", "nextest", "run", "-p", "x", "t"]"#;
+        assert!(Registry::parse(&entry(nextest, r#"build = ["cargo", "nextest", "run", "--no-run", "-p", "x"]"#)).is_ok());
+        assert!(Registry::parse(&entry(nextest, r#"build = ["cargo", "test", "--no-run", "-p", "x"]"#)).is_err());
+        assert!(Registry::parse(&entry(r#"["cargo", "nextest", "--version"]"#, "")).is_ok());
         // Checks that compile nothing need no build.
         assert!(Registry::parse(&entry(r#"["cargo", "metadata", "--locked"]"#, "")).is_ok());
         assert!(Registry::parse(&entry(r#"["sh", "-c", "cargo hakari verify"]"#, "")).is_ok());

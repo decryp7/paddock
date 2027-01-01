@@ -365,6 +365,7 @@ fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<
     let summary = store.summary()?;
     let mut fields: Vec<_> = summary
         .fields
+        .result()
         .iter()
         .filter(|f| f.distinct >= 2 && f.distinct <= MAX_DISTINCT && f.count > 0 && addressable(&f.name))
         .collect();

@@ -478,7 +478,7 @@ pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str
     trial_needing(client, workflow, branch, member_sha, &[])
 }
 
-/// [`trial`] for a member that reaches apps rule 54 builds (user decision 306): a green trial counts only when its declared scope
+/// [`trial`] for a branch whose trial switched apps on, each because its turn comes (roadmap 2060): a green trial counts only when its declared scope
 /// holds a leg of each of `needs` ([`apps_in_scope`]), i.e. the trial ran with those apps switched on, never a plain trial of the same head.
 pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String]) -> Trial {
     trial_run(client, workflow, branch, member_sha, needs, None)
@@ -517,7 +517,7 @@ pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
 }
 
 /// [`trial_touching`] for a member that needs apps: an app whose CI is its own workflow ([`own_workflow`]) has its leg there, so the
-/// trial of the same member in that workflow stands for it (decision 306); the rest are legs of `workflow`. The answer is the worst of
+/// trial of the same member in that workflow stands for it; the rest are legs of `workflow`. The answer is the worst of
 /// the parts (red, not measured, running, no run, green), and green names the run of `workflow`.
 #[allow(clippy::too_many_arguments)]
 pub fn trial_with_own_workflows(
@@ -1306,7 +1306,7 @@ mod tests {
     use crate::ci_runs::testutil::{Fake, serve_record};
     use serde_json::json;
 
-    /// User decision 306: a green trial counts for an app only when its declared scope holds that app's leg, i.e. it ran with the app
+    /// A green trial counts for an app only when its declared scope holds that app's leg, i.e. it ran with the app
     /// switched on. A plain trial of the same head, whose scope has no such leg, is not measured for it (ER-33).
     #[test]
     fn a_trial_counts_for_an_app_only_when_its_declared_scope_holds_a_leg_of_it() {

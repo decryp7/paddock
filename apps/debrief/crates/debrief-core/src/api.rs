@@ -167,7 +167,7 @@ pub struct WorkspaceSummary {
     pub from: Option<i64>,
     pub to: Option<i64>,
     pub levels: BTreeMap<Level, usize>,
-    pub fields: Vec<FieldInfo>,
+    pub fields: Bounded<Vec<FieldInfo>>,
     pub default_group_by: Vec<String>,
     pub marker_kinds: Vec<MarkerKind>,
     pub charts: Vec<ChartDef>,

@@ -44,6 +44,30 @@ fn positions_follow_time_order_and_rows_come_by_id() {
     assert_eq!(store.ids_at(0, 1_000_000).unwrap().len(), 5000, "at most a page");
 }
 
+/// The store keeps the numbers of 512 fields for each of its files, and knows nothing of the others: the answer says so, also when
+/// it was kept from an earlier start.
+#[test]
+fn a_summary_says_when_an_event_has_more_fields_than_the_store_keeps() {
+    for (fields, whole) in [(20, true), (600, false)] {
+        let logs = TempDir::new("many-fields-logs");
+        let log = logs.0.join("a.clef");
+        let of: String = (0..fields).map(|i| format!(",\"F{i}\":{i}")).collect();
+        std::fs::write(&log, format!("{{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"wide\"{of}}}\n")).unwrap();
+        let dir = TempDir::new("many-fields");
+        for (start, paths) in [("first", vec![log]), ("second", vec![])] {
+            let (store, _) = store_with(&dir, Profile::default_profile(), &paths).unwrap();
+            let summary = store.summary().unwrap();
+            assert_eq!(summary.total, 1);
+            assert_eq!(
+                summary.fields.is_complete(),
+                whole,
+                "{fields} fields, {start} start: {:?}",
+                summary.fields.cuts()
+            );
+        }
+    }
+}
+
 #[test]
 fn removal_hides_at_once_and_compaction_reclaims() {
     let logs = TempDir::new("compact-logs");

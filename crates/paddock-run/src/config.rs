@@ -46,8 +46,6 @@ pub struct Config {
     pub about: crate::programs::About,
     /// When a step waits for room on the machine, and how long ([`crate::room`]).
     pub wait: crate::room::Limits,
-    /// Whether this work goes first ([`crate::room::FIRST_VAR`]).
-    pub first: bool,
     /// Whether what started this run has waited already ([`crate::room::PASSED_VAR`]).
     pub waited: bool,
     /// Variables the command gets on top of the caller's own ([`crate::program::Around::set`]).
@@ -67,20 +65,26 @@ const OF_AN_OLDER_RUN: &[&str] = &[
     "THROTTLE_NO_COPY",
 ];
 
-/// What to say about settings of the tools before this one: nobody reads them, so they change nothing and stop nothing. `None` when none is
-/// set.
+/// Settings of the wait for room that are gone with the line of those who waited.
+const NO_LONGER: &[&str] = &[
+    "DEVKIT_RUN_FIRST",
+    "DEVKIT_RUN_WAIT_APART",
+    "DEVKIT_RUN_WAIT_MEMORY_GB",
+];
+
+/// What to say about settings that nobody reads any more: they change nothing and stop nothing. `None` when none is set.
 pub fn former_names(names: impl IntoIterator<Item = String>) -> Option<String> {
     let old = |n: &String| {
-        ["THROTTLE_", "HEAVY_", "PLOCK_"]
-            .iter()
-            .any(|p| n.starts_with(p))
-            && !OF_AN_OLDER_RUN.contains(&n.as_str())
+        let begins = |p: &&str| n.starts_with(*p);
+        NO_LONGER.contains(&n.as_str())
+            || ["THROTTLE_", "HEAVY_", "PLOCK_"].iter().any(begins)
+                && !OF_AN_OLDER_RUN.contains(&n.as_str())
     };
     let mut set: Vec<String> = names.into_iter().filter(old).collect();
     set.sort();
     (!set.is_empty()).then(|| {
         format!(
-            "{}: no effect, unset them; the settings begin with DEVKIT_RUN_",
+            "{}: no effect, unset them; the settings are in the README of paddock-run",
             set.join(", ")
         )
     })
@@ -126,7 +130,6 @@ impl Config {
             parent: None,
             about: crate::programs::About::default(),
             wait: crate::room::Limits::default(),
-            first: get(crate::room::FIRST_VAR).is_some_and(|v| v == "1"),
             waited: crate::room::passed(get),
             set: Vec::new(),
             judge: crate::launch::Limits::default(),
@@ -221,10 +224,11 @@ mod tests {
             "THROTTLE_HELD",
             "PLOCK_DIR",
             "HEAVY_SLOTS",
+            "DEVKIT_RUN_FIRST",
         ])
-        .expect("three settings");
+        .expect("four settings");
         assert!(
-            said.starts_with("HEAVY_SLOTS, PLOCK_DIR, THROTTLE_STALL: no effect"),
+            said.starts_with("DEVKIT_RUN_FIRST, HEAVY_SLOTS, PLOCK_DIR, THROTTLE_STALL: no effect"),
             "{said}"
         );
         assert_eq!(

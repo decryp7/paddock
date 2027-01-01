@@ -119,7 +119,7 @@ fn open_reports_sources_and_unrecognized_files() {
     assert_eq!(s.marker_kinds[0].kind, "fatal");
     assert_eq!(s.charts[0].id, "events-by-level");
     assert_eq!(ws.profile().name, "Default (Serilog)");
-    let cpu = s.fields.iter().find(|f| f.name == "Cpu").unwrap();
+    let cpu = s.fields.result().iter().find(|f| f.name == "Cpu").unwrap();
     assert!(cpu.numeric && !cpu.derived);
 
     // Opening the same folder again adds nothing; a missing path is an error.

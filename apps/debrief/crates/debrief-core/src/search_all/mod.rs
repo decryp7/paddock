@@ -214,7 +214,7 @@ pub fn run(
     let fields = match &summary {
         None => timed_out(),
         Some(Err(e)) => failed(e),
-        Some(Ok(s)) => fields(store, &plan, &s.fields, control)?,
+        Some(Ok(s)) => fields(store, &plan, s.fields.result(), control)?,
     };
     Ok(Some(SearchAllReply {
         events,
