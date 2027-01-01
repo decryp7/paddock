@@ -3,7 +3,7 @@
 <h1 align="center">Paddock</h1>
 
 <p align="center">
-  <a href="docs/ecosystem.md"><img src="docs/images/paddock-ecosystem.svg?v=79e35414" alt="Paddock: eight apps. Pacenotes, Debrief and Sighter above Pitwall, the local AI hub; Recce, Dyno and Spotter below it; Pitcrew under Dyno. Dash-dot lines marked MCP show what is planned for Pitwall 1.1: it calls the MCP servers of Pacenotes, Debrief, Sighter, Dyno and Recce, the family's retrieval engine. All are built on the shared Paddock foundation: the app shell every app uses and the workbench for the IDE-style apps." width="100%"></a>
+  <a href="docs/ecosystem.md"><img src="docs/images/paddock-ecosystem.svg?v=735d3961" alt="Paddock: eight apps. Pacenotes, Debrief and Sighter above Pitwall, the local AI hub; Recce, Dyno and Spotter below it; Pitcrew under Dyno. Dash-dot lines marked MCP show what is planned for Pitwall 1.1: it calls the MCP servers of Pacenotes, Debrief, Sighter, Dyno and Recce, the family's retrieval engine. All are built on the shared Paddock foundation: the app shell every app uses and the workbench for the IDE-style apps." width="100%"></a>
 </p>
 
 <p align="center"><a href="docs/ecosystem.md">The ecosystem</a> · <a href="docs/ecosystem.md#integration-architecture">Integrations</a> · <a href="docs/design-guide.md">Design guide</a> · <a href="icons/README.md">Icons</a></p>
@@ -29,7 +29,7 @@ Seven of the eight apps live in this repository under [`apps/`](apps/); Recce, t
 | <img src="icons/debrief/small/debrief-48.svg?v=08378a3a" width="40" height="40" align="absmiddle" alt=""> **[Debrief](apps/debrief/README.md)** | An IDE for analysing logs and diagnostic files: one merged timeline across processes and machines. | **v1.1.1 released, 1.2.0 in progress** |
 | <img src="icons/pitcrew/small/pitcrew-48.svg?v=fc4676ab" width="40" height="40" align="absmiddle" alt=""> **[Pitcrew](apps/pitcrew/README.md)** | Keeps self-hosted CI runners alive, updated and clean. | **v1.0.1 released** |
 | <img src="icons/pitwall/small/pitwall-48.svg?v=5b597766" width="40" height="40" align="absmiddle" alt=""> **[Pitwall](apps/pitwall/README.md)** | The private, local AI hub: OpenAI-, Anthropic- and Ollama-compatible APIs over models on your machine. | **v1.0.3 released** |
-| <img src="icons/dyno/small/dyno-48.svg?v=d7c3c328" width="40" height="40" align="absmiddle" alt=""> **[Dyno](apps/dyno/README.md)** | Watches your PC: live and history, alarms, a disk map and benchmarks. | **v1.1.0 released, 1.1.1 in progress** |
+| <img src="icons/dyno/small/dyno-48.svg?v=d7c3c328" width="40" height="40" align="absmiddle" alt=""> **[Dyno](apps/dyno/README.md)** | Watches your PC: live and history, alarms, a disk map and benchmarks. | **v1.2.0 released** |
 | <img src="icons/spotter/small/spotter-48.svg?v=cc97d9e4" width="40" height="40" align="absmiddle" alt=""> **[Spotter](apps/spotter/README.md)** | Watches for new releases anywhere and tells you the moment one appears. | In development, no release yet |
 | <img src="icons/sighter/small/sighter-48.svg?v=232dd5be" width="40" height="40" align="absmiddle" alt=""> **[Sighter](apps/sighter/README.md)** | Finds any UI element by sight, so UI tests work even without an accessibility tree. | Planned |
 | <img src="icons/pacenotes/small/pacenotes-48.svg?v=38a41979" width="40" height="40" align="absmiddle" alt=""> **[Pacenotes](apps/pacenotes/README.md)** | Understands code in any language: dependency graph, code review with your own rules, local semantic search, and an MCP server. | Planned |
@@ -63,7 +63,7 @@ The wiring, protocols and diagram: [integration architecture](docs/ecosystem.md#
 
 - **Local only and private.** No cloud, no telemetry. Nothing leaves your computer unless you ask for it.
 - **Windows, macOS and Linux are all first-class**, with a native feel on each.
-- **Rust engines, native windows.** The engine is the source of truth; the window shows what it returns. The released apps still have a web window (Angular in Tauri 2); the new windows are written in Rust with GPUI.
+- **Rust engines, native windows.** The engine is the source of truth; the window shows what it returns. Dyno's window is written in Rust with GPUI. The released Debrief, Pitwall and Pitcrew still have a web window (Angular in Tauri 2); their next versions get one in GPUI.
 - **Pitwall is always optional.** Every app's core works without it; AI features appear when it is present.
 - **Observe before acting.** Apps that change things (Pitcrew's cleanup, Sighter's actions) do so only on a click or an enabled rule, with an undo; Dyno only observes, apart from the power actions you set up.
 - **Calm by default.** Neutral surfaces, colour for action and the one thing that needs attention.
@@ -114,8 +114,7 @@ paddock-jobs = { version = "0.1", registry = "decryp7" }
 
 ## Status and roadmap
 
-Released: Debrief 1.1.1, Dyno 1.1.0 (tag `dyno-v1.1.0`, 2026-11-08), Pitwall 1.0.3 and Pitcrew 1.0.1. Spotter, Pacenotes and Sighter have no release yet.
-Dyno 1.1.1 is in progress: real Windows startup items, facts and locks, Windows tray styles and problem-report privacy.
+Released: Debrief 1.1.1, Dyno 1.2.0 (tag `dyno-v1.2.0`), Pitwall 1.0.3 and Pitcrew 1.0.1. Spotter, Pacenotes and Sighter have no release yet.
 The order of work (2026-11-08):
 
 1. A foundation of redesigns first: job identity across agent restarts, declarative installer steps, pinned build inputs mirrored on Gitea, a CI gates check, a VM test harness and a shared read retry.
