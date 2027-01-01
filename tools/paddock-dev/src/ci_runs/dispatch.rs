@@ -1571,7 +1571,7 @@ mod tests {
         let text = std::fs::read(super::super::replay::dir_of("server-forgot-a-job").join("jobs-15278.json")).unwrap();
         let jobs: Value = serde_json::from_slice(&text).unwrap();
         for (later, says) in [
-            (None, "Start one small run"),
+            (None, "start one small run"),
             (Some("success"), "The server works again. End it: `./dev ci cancel 15278 --force`"),
         ] {
             let mut list = landing_run(15278, "linux.yml", "in_progress");

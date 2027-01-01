@@ -13,6 +13,8 @@ struct Gitea {
     jobs: Vec<Value>,
     /// What the jobs are after the ordinary cancel.
     then: Option<Vec<Value>>,
+    /// The ordinary cancel ends the run.
+    ends_at_once: bool,
     ends: bool,
     status: &'static str,
     posts: Vec<String>,
@@ -31,6 +33,9 @@ impl Http for Gitea {
         self.posts.push(what.to_string());
         if what == "cancel" {
             self.jobs = self.then.take().unwrap_or_else(|| self.jobs.clone());
+            if self.ends_at_once {
+                self.status = "cancelled";
+            }
         } else if self.ends {
             self.status = "cancelled";
         }
@@ -47,6 +52,7 @@ fn gitea(jobs: Vec<Value>) -> Gitea {
     Gitea {
         jobs,
         then: None,
+        ends_at_once: false,
         ends: true,
         status: "in_progress",
         posts: Vec::new(),
@@ -117,7 +123,6 @@ fn nothing_is_sent_for_a_run_that_must_not_be_ended_so() {
         (beside(begun), Healthz::Pass, "begun to publish"),
         (beside(on_a_runner), Healthz::Pass, "doesn't stand still"),
         (recorded(), Healthz::Fails(vec!["cache"]), "`cache` fails"),
-        (recorded(), Healthz::Unknown("HTTP 404".into()), "is not known: HTTP 404"),
     ] {
         let mut server = gitea(jobs);
         let got = force(&mut server, health);
@@ -127,6 +132,30 @@ fn nothing_is_sent_for_a_run_that_must_not_be_ended_so() {
         );
         assert!(server.posts.is_empty(), "{why}");
     }
+    let mut server = gitea(recorded());
+    let got = force(&mut server, Healthz::Unknown("HTTP 404".into()));
+    let why = "is not known: HTTP 404";
+    assert!(matches!(&got, Err(NotForced::NotMeasured(said)) if said.contains(why)), "{got:?}");
+    assert!(server.posts.is_empty(), "{why}");
+}
+
+/// What became of the run while the ordinary cancel had its time is said as it is.
+#[test]
+fn what_the_ordinary_cancel_did_is_said() {
+    let mut server = gitea(recorded());
+    server.ends_at_once = true;
+    assert_eq!(force(&mut server, Healthz::Pass), Ok(Cancelled::Sent { run: 15278 }));
+    assert_eq!(server.posts, ["cancel"]);
+    let mut server = gitea(recorded());
+    server.then = Some(beside(
+        json!({"id": 1, "name": "publish", "status": "in_progress", "started_at": "2027-01-01T04:54:10Z"}),
+    ));
+    let got = force(&mut server, Healthz::Pass);
+    assert!(
+        matches!(&got, Err(NotForced::Refused(said)) if said.contains("cancel was sent") && said.contains("begun to publish")),
+        "{got:?}"
+    );
+    assert_eq!(server.posts, ["cancel"]);
 }
 
 /// A `publish` that the server forgot has no start, and a skipped one has the year 1970, as in run 15271. Neither has put anything out.
