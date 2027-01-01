@@ -13,7 +13,7 @@
 - On Windows, when you turn on the administrator readings, Dyno checks that Windows took over how the helper starts and restarts. If not, Dyno removes the helper's service again and says why.
 - In the file for a problem report, sign-in data from web requests is now hidden also where its name and its value stand apart.
 
-## [1.2.3] - 2027-01-01
+## [1.2.3] - 2027-01-02
 
 You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
 
