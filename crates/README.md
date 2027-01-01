@@ -476,8 +476,8 @@ let models: ModelsSettings = settings.decode("pw.models")?;                     
 ```
 
 - Schema: `SettingsSection` (id = the settings page's id, owner `shell` or `app`) of `SettingField`s with a `FieldKind`
-  (bool, int with step and unit, float, text with an anchored `regex` pattern of bounded size, enum, path, duration in ms,
-  size in bytes, string list) and a default; `check` refuses a defective schema at `register` (ids, lengths, limits,
+  (bool, int with step and unit, float, text with an anchored `regex` pattern of bounded size, enum, path, duration in ms
+  with an optional name for 0, size in bytes, string list) and a default; `check` refuses a defective schema at `register` (ids, lengths, limits,
   patterns, defaults that fail their own validation, duplicates).
 - Values: `validate` (refuses a set as a whole, one `FieldError` per field, messages for the user) and `sanitize` (stored
   values: each bad one becomes its default and is logged); unknown keys are dropped; `ValidValues` with typed getters and
