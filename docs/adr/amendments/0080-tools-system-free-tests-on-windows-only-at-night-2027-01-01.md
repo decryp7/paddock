@@ -27,6 +27,10 @@ Five groups with 11 tests came with the branch of this amendment and weren't in 
 `landing_start_order`, `step_folders` and `windows_files_in_ci`. They read workflow files as text and stay out too. `contracts` was in the plan
 and runs on Windows after all: its code starts a program now.
 
+On 2 January 2027 these were 2,663 tests in 133 groups: 2,637 less the 25 of `contracts` and 17 that don't exist under that name any more, and
+57 new ones in groups of the plan and the 11 above. Compared name by name with the Windows log of run 15414. It can be a few fewer, because the
+new ones hadn't run on Windows yet.
+
 ## Why this is allowed
 
 - These tests judge texts, histories and lists. Their code has no sign of a system. What touches paths, handles, locks, processes or rights stays.
