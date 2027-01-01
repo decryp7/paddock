@@ -4,6 +4,7 @@ use super::com::{Hr, Object, S_OK};
 use super::guard;
 use super::shared::{Class, Shared, SHARED};
 use crate::counts::{End, ThreadCounts};
+use crate::heap::Size;
 use crate::recorder::Recorder;
 use crate::who::Method;
 use std::cell::RefCell;
@@ -18,7 +19,7 @@ const REMEMBERED: usize = 1024;
 pub struct Thread {
     pub recorder: Recorder<Arc<ThreadCounts>>,
     /// .NET's number of a type, the type, and the size of its objects when they all have the same (0: ask).
-    pub classes: Vec<(usize, Option<Class>, u32)>,
+    pub classes: Vec<(usize, Option<Class>, Size)>,
     /// How many modules were unloaded when they were written down.
     pub unloaded: u64,
 }
@@ -34,9 +35,9 @@ impl Thread {
     }
 
     /// The place where a type is remembered.
-    pub fn remembered(&mut self, class: usize) -> Option<&mut (usize, Option<Class>, u32)> {
+    pub fn remembered(&mut self, class: usize) -> Option<&mut (usize, Option<Class>, Size)> {
         if self.classes.is_empty() {
-            self.classes = vec![(0, None, 0); REMEMBERED];
+            self.classes = vec![(0, None, None); REMEMBERED];
         }
         // Types lie at multiples of 8 or 16.
         self.classes.get_mut((class >> 4) % REMEMBERED)

@@ -1,10 +1,10 @@
 //! New objects, collections and pictures. The sums are made by the pure [`heap`](crate::heap).
 
 use super::calls::with_thread;
-use super::com::{Hr, Info, Object, Range, S_OK};
+use super::com::{Hr, Object, Range, S_OK};
 use super::guard;
 use super::shared::{lock, Shared, SHARED};
-use crate::heap::{Cleared, Followed, Holding, Link, Picture, RootKind};
+use crate::heap::{adds, Cleared, Followed, Holding, Link, Picture, RootKind};
 use crate::limits;
 use crate::report::{After, Collection, NamedChain, PictureRecord, Record};
 use crate::request::Request;
@@ -60,24 +60,24 @@ pub unsafe extern "system" fn allocated(_: Object, object: usize, id: usize) -> 
                 Some((known, Some(class), bytes)) if *known == id => Some((*class, *bytes)),
                 _ => None,
             };
-            let asked = known.or_else(|| Some((shared.class(id)?, 0)));
+            let asked = known.or_else(|| Some((shared.class(id)?, None)));
             let bytes = match asked {
-                Some((_, bytes)) if bytes > 0 => bytes,
+                Some((_, Some(bytes))) => Some(bytes),
                 _ => shared.bytes(object),
             };
             let Some((class, _)) = asked else {
                 if shared.settings.memory.allocations {
-                    t.recorder.allocated(who::Class::Unknown, u64::from(bytes));
+                    t.recorder.allocated(who::Class::Unknown, adds(bytes));
                 }
                 return false;
             };
             if known.is_none() {
                 if let Some(place) = t.remembered(id) {
-                    *place = (id, Some(class), if class.sizes_differ { 0 } else { bytes });
+                    *place = (id, Some(class), if class.sizes_differ { None } else { bytes });
                 }
             }
             if shared.settings.memory.allocations {
-                t.recorder.allocated(who::Class::Known(class.number), u64::from(bytes));
+                t.recorder.allocated(who::Class::Known(class.number), adds(bytes));
             }
             class.followed
         });
@@ -236,11 +236,10 @@ pub unsafe extern "system" fn references(_: Object, object: usize, id: usize, co
         // SAFETY: .NET hands over `count` references.
         let to = unsafe { slice::<usize>(to, count as u32 as usize) };
         // .NET doesn't say where in the object a reference stands. So we look for it, behind the first word, which names the type.
-        let words = if with_places && (bytes as usize) <= SEARCHED {
-            bytes as usize / WORD
-        } else {
-            0
-        };
+        let words = bytes
+            .map(|n| n.get() as usize)
+            .filter(|n| with_places && *n <= SEARCHED)
+            .map_or(0, |n| n / WORD);
         let place = |reference: usize| {
             // One word of the size stands in front of the object.
             (1..words.saturating_sub(1))
@@ -248,12 +247,10 @@ pub unsafe extern "system" fn references(_: Object, object: usize, id: usize, co
                 .find(|w| unsafe { ((object + w * WORD) as *const usize).read_volatile() } == reference)
                 .map_or(Place::Unknown, |w| Place::at(w * WORD))
         };
-        let found: Vec<(u64, Place)> = to
-            .iter()
-            .map(|&r| (r as u64, if words > 0 { place(r) } else { Place::Unknown }))
-            .collect();
+        // One after the other into the picture, which has a limit. A list of its own could be larger than the memory that is left.
+        let found = to.iter().map(|&r| (r as u64, if words > 0 { place(r) } else { Place::Unknown }));
         if let Some(picture) = lock(&shared.memory.picture).as_mut() {
-            picture.object(object as u64, class, bytes, found.into_iter());
+            picture.object(object as u64, class, bytes, found);
         }
         S_OK
     })
@@ -286,15 +283,14 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
     *lock(&shared.memory.picture) = Some(Picture::new(!request.types.is_empty()));
     let answer = shared.info.collect();
     let mut picture = lock(&shared.memory.picture).take().unwrap_or_default();
-    let mut summary = picture.summary();
-    let (types, missing) = (std::mem::take(&mut summary.types), summary.missing);
+    let mut summary = picture.summary(answer);
+    let types = std::mem::take(&mut summary.types);
     // A copy, because .NET is asked below and no lock may be held then.
     let names: Vec<(String, usize)> = lock(&shared.classes).names.clone();
     let mut records = vec![Record::Picture(PictureRecord {
         label: request.label.clone(),
         taken: shared.now(),
-        answer,
-        summary,
+        summary: summary.clone(),
         followed: lock(&shared.memory.followed).sum(),
     })];
     records.extend(types.into_iter().map(Record::Alive));
@@ -311,7 +307,7 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
                 .filter_map(move |(_, n)| Some((i, who::Class::Known(ClassNumber::new(n)?))))
         })
         .collect();
-    let chains = picture.holders(&wanted.iter().map(|w| w.1).collect::<Vec<_>>());
+    let chains = picture.holders(&summary, &wanted.iter().map(|w| w.1).collect::<Vec<_>>());
     for (i, name) in request.types.iter().enumerate() {
         let mut of_this = wanted.iter().zip(&chains).filter(|((of, _), _)| *of == i).map(|(_, chain)| chain);
         let chain = of_this.clone().find_map(|found| match found {
@@ -319,9 +315,9 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
             Holding::NoneAlive | Holding::Unknown => None,
         });
         let found = match chain {
-            Some(chain) => Holding::Chain(NamedChain::of(chain, |link| named(shared.info, &names, link))),
+            Some(chain) => Holding::Chain(NamedChain::of(chain, |link| named(shared, &names, link))),
             // A type that was never met has no entry here, so nothing in the list speaks against "none alive" but a picture that isn't whole.
-            None if answer >= 0 && missing == 0 && of_this.all(|found| *found == Holding::NoneAlive) => Holding::NoneAlive,
+            None if summary.whole() && of_this.all(|found| *found == Holding::NoneAlive) => Holding::NoneAlive,
             None => Holding::Unknown,
         };
         records.push(Record::Holder { name: name.clone(), found });
@@ -330,7 +326,7 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
 }
 
 /// The names of a link: its type, and the field or the place in the list that holds the next one.
-fn named(info: Info, names: &[(String, usize)], link: &Link) -> (Option<String>, Option<String>) {
+fn named(shared: &Shared, names: &[(String, usize)], link: &Link) -> (Option<String>, Option<String>) {
     let who::Class::Known(class) = link.class else {
         return (None, None);
     };
@@ -341,7 +337,9 @@ fn named(info: Info, names: &[(String, usize)], link: &Link) -> (Option<String>,
         Place::Unknown => None,
         // Before the first entry stand the type and the length, a word each.
         Place::At(bytes) if name.ends_with(']') => Some(format!("[{}]", (bytes.get() as usize / WORD).saturating_sub(2))),
-        Place::At(bytes) => super::metadata::field_name(info, *id, bytes.get()),
+        // Its module may be gone since the picture, and the number with it. That can still happen after this look, a moment before the question.
+        Place::At(_) if !shared.still(class, *id) => None,
+        Place::At(bytes) => super::metadata::field_name(shared.info, *id, bytes.get()),
     };
     (Some(name.clone()), field)
 }

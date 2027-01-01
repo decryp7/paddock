@@ -3,13 +3,22 @@
 use crate::limits;
 use crate::who::{Class, Place};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU32;
+
+/// An object's bytes. `None`: .NET didn't say. No object has 0.
+pub type Size = Option<NonZeroU32>;
+
+/// A size for sums: one that isn't known adds nothing, and the results say how often that was.
+pub fn adds(size: Size) -> u64 {
+    size.map_or(0, |n| u64::from(n.get()))
+}
 
 /// One object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Object {
     address: u64,
     class: Class,
-    bytes: u32,
+    bytes: Size,
     first_reference: u32,
     references: u32,
 }
@@ -98,6 +107,8 @@ pub struct Alive {
 /// What a picture says.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Summary {
+    /// .NET's answer to the request; below 0 it refused, and nothing is known.
+    pub answer: i32,
     /// The types, the most bytes first; at most [`limits::PICTURE_TYPES`].
     pub types: Vec<Alive>,
     /// How many types there are in all.
@@ -110,6 +121,24 @@ pub struct Summary {
     pub roots: u64,
     /// Objects, references and roots that had no room. Not 0: the counts are too low, and a chain may be missing.
     pub missing: u64,
+    /// Objects whose type isn't known. Not 0: a type without a line may be among them.
+    pub of_unknown_type: u64,
+}
+
+impl Summary {
+    /// Whether the picture holds every object with its type. Only then does "not in it" mean "none is alive".
+    pub fn whole(&self) -> bool {
+        self.answer >= 0 && self.missing == 0 && self.of_unknown_type == 0
+    }
+
+    /// How many objects of a type were alive. `None`: the picture can't say. `class` is `None` for a type that the results don't name at all.
+    pub fn alive(&self, class: Option<Class>) -> Option<u64> {
+        match self.types.iter().find(|t| Some(t.class) == class) {
+            // A type with a number has it for all its objects, so none of them is among the unknown ones.
+            Some(t) => (self.missing == 0).then_some(t.objects),
+            None => (self.whole() && self.types.len() as u64 == self.types_in_all).then_some(0),
+        }
+    }
 }
 
 /// One object of a chain.
@@ -118,7 +147,7 @@ pub struct Link {
     /// Its type.
     pub class: Class,
     /// Its size.
-    pub bytes: u32,
+    pub bytes: Size,
     /// Where in it the reference to the next one stands.
     pub place: Place,
 }
@@ -130,7 +159,7 @@ pub enum Holding<C> {
     Chain(C),
     /// No object of it is alive.
     NoneAlive,
-    /// One may be alive, and no way to it was found: something is missing in the picture, or .NET didn't name what holds it.
+    /// One may be alive, and no way to it was found: the picture isn't whole, or .NET didn't name what holds it.
     Unknown,
 }
 
@@ -165,7 +194,7 @@ impl Picture {
     }
 
     /// An object with its references and, when wanted, their places.
-    pub fn object(&mut self, address: u64, class: Class, bytes: u32, references: impl ExactSizeIterator<Item = (u64, Place)>) {
+    pub fn object(&mut self, address: u64, class: Class, bytes: Size, references: impl ExactSizeIterator<Item = (u64, Place)>) {
         let first = self.references.len();
         if !fits(&mut self.objects, self.room.objects) {
             self.missing += 1;
@@ -207,8 +236,8 @@ impl Picture {
         }
     }
 
-    /// The picture's sums.
-    pub fn summary(&self) -> Summary {
+    /// The picture's sums. `answer` is .NET's to the request for it.
+    pub fn summary(&self, answer: i32) -> Summary {
         let mut by_class: BTreeMap<Class, Alive> = BTreeMap::new();
         for o in &self.objects {
             let alive = by_class.entry(o.class).or_insert(Alive {
@@ -217,24 +246,27 @@ impl Picture {
                 bytes: 0,
             });
             alive.objects += 1;
-            alive.bytes += u64::from(o.bytes);
+            alive.bytes += adds(o.bytes);
         }
         let types_in_all = by_class.len() as u64;
+        let of_unknown_type = by_class.get(&Class::Unknown).map_or(0, |t| t.objects);
         let mut types: Vec<Alive> = by_class.into_values().collect();
         types.sort_by_key(|t| (std::cmp::Reverse(t.bytes), t.class));
         types.truncate(limits::PICTURE_TYPES);
         Summary {
+            answer,
             types,
             types_in_all,
             objects: self.objects.len() as u64,
-            bytes: self.objects.iter().map(|o| u64::from(o.bytes)).sum(),
+            bytes: self.objects.iter().map(|o| adds(o.bytes)).sum(),
             roots: self.roots.len() as u64,
             missing: self.missing,
+            of_unknown_type,
         }
     }
 
-    /// For each wanted type the shortest chain from a root to one of its objects.
-    pub fn holders(&mut self, wanted: &[Class]) -> Vec<Holding<Chain>> {
+    /// For each wanted type the shortest chain from a root to one of its objects. `summary` is this picture's: it knows whether the picture is whole.
+    pub fn holders(&mut self, summary: &Summary, wanted: &[Class]) -> Vec<Holding<Chain>> {
         // How each object was reached: from a root, or from an object at a place.
         let (mut reached, mut open): (Vec<Option<Step>>, VecDeque<u32>) = (Vec::new(), VecDeque::new());
         let count = self.objects.len();
@@ -269,7 +301,7 @@ impl Picture {
             .zip(wanted)
             .map(|(f, class)| match f.and_then(|f| self.chain(&reached, f)) {
                 Some(chain) => Holding::Chain(chain),
-                None if self.missing == 0 && self.objects.iter().all(|o| o.class != *class) => Holding::NoneAlive,
+                None if summary.whole() && self.objects.iter().all(|o| o.class != *class) => Holding::NoneAlive,
                 None => Holding::Unknown,
             })
             .collect()
@@ -315,7 +347,7 @@ fn reach(objects: &[Object], reached: &mut [Option<Step>], open: &mut VecDeque<u
     let Some((i, o)) = after.checked_sub(1).and_then(|i| Some((i, objects.get(i)?))) else {
         return;
     };
-    if address - o.address < u64::from(o.bytes).max(1) {
+    if address - o.address < adds(o.bytes).max(1) {
         if let Some(slot @ None) = reached.get_mut(i) {
             *slot = Some(how);
             // There are at most `limits::OBJECTS` of them.
@@ -324,15 +356,10 @@ fn reach(objects: &[Object], reached: &mut [Option<Step>], open: &mut VecDeque<u
     }
 }
 
-/// How many objects of a type came from one picture to the next, for the last `rounds` steps. A type that a cut picture doesn't list is `None`:
-/// it may have been there. `class` is `None` for a type that the file doesn't name at all.
+/// How many objects of a type came from one picture to the next, for the last `rounds` steps. `None`: one of the two pictures can't say
+/// ([`Summary::alive`]).
 pub fn growth(pictures: &[Summary], class: Option<Class>, rounds: usize) -> Vec<Option<i64>> {
-    let count = |p: &Summary| match p.types.iter().find(|t| Some(t.class) == class) {
-        Some(t) => i64::try_from(t.objects).ok(),
-        None if p.types.len() as u64 == p.types_in_all && p.missing == 0 => Some(0),
-        None => None,
-    };
-    let counts: Vec<Option<i64>> = pictures.iter().map(count).collect();
+    let counts: Vec<Option<i64>> = pictures.iter().map(|p| i64::try_from(p.alive(class)?).ok()).collect();
     let steps: Vec<Option<i64>> = counts.windows(2).map(|w| Some(w[1]? - w[0]?)).collect();
     steps[steps.len().saturating_sub(rounds)..].to_vec()
 }
@@ -426,7 +453,7 @@ impl Followed {
             return;
         };
         collected.sort_unstable();
-        let (mut now, mut moves, mut gone) = (BTreeSet::new(), 0, 0);
+        let (mut now, mut moves, mut gone, mut missing) = (BTreeSet::new(), 0, 0, 0);
         for &address in &self.addresses {
             let inside = |ranges: &[(u64, u64)]| {
                 let i = ranges.partition_point(|r| r.0 <= address);
@@ -444,12 +471,15 @@ impl Followed {
                 None if inside(&cleared.stayed) => {
                     now.insert(address);
                 }
+                // It may have moved or stayed in a range that had no room.
+                None if cleared.missing > 0 => missing += 1,
                 None => gone += 1,
             }
         }
         self.addresses = now;
         self.moves += moves;
         self.gone += gone;
+        self.missing += missing;
     }
 
     /// The sums.
@@ -476,6 +506,14 @@ mod tests {
     const fn class(n: u32) -> Class {
         Class::Known(crate::who::ClassNumber::new(n).unwrap())
     }
+    fn size(bytes: u32) -> Size {
+        NonZeroU32::new(bytes)
+    }
+    /// What holds them in a picture that .NET took.
+    fn holders(mut p: Picture, wanted: &[Class]) -> Vec<Holding<Chain>> {
+        let summary = p.summary(0);
+        p.holders(&summary, wanted)
+    }
     fn at(bytes: usize) -> Place {
         Place::at(bytes)
     }
@@ -483,11 +521,11 @@ mod tests {
     /// A list holds an array, the array two items; the items point back at the list, and one reference leads nowhere.
     fn picture() -> Picture {
         let mut p = Picture::new(true);
-        p.object(10, LIST, 32, [(20, at(8))].into_iter());
-        p.object(20, ARRAY, 40, [(30, at(16)), (31, at(24)), (999, at(32))].into_iter());
-        p.object(30, ITEM, 24, [(10, at(8))].into_iter());
-        p.object(31, ITEM, 24, [(10, at(8))].into_iter());
-        p.object(40, LOST, 100, [].into_iter());
+        p.object(10, LIST, size(32), [(20, at(8))].into_iter());
+        p.object(20, ARRAY, size(40), [(30, at(16)), (31, at(24)), (999, at(32))].into_iter());
+        p.object(30, ITEM, size(24), [(10, at(8))].into_iter());
+        p.object(31, ITEM, size(24), [(10, at(8))].into_iter());
+        p.object(40, LOST, size(100), [].into_iter());
         p.root(10, RootKind::Handle, 0);
         p.root(0, RootKind::Stack, 0);
         p
@@ -495,20 +533,24 @@ mod tests {
 
     #[test]
     fn sums_by_type_the_largest_first() {
-        let s = picture().summary();
+        let s = picture().summary(0);
         let line = |class, objects, bytes| Alive { class, objects, bytes };
         assert_eq!(
             s.types,
             [line(LOST, 1, 100), line(ITEM, 2, 48), line(ARRAY, 1, 40), line(LIST, 1, 32)]
         );
         assert_eq!((s.types_in_all, s.objects, s.bytes, s.roots, s.missing), (4, 5, 220, 1, 0));
-        assert_eq!(Picture::default().summary(), Summary::default());
+        assert_eq!(Picture::default().summary(0), Summary::default());
     }
 
     #[test]
     fn what_holds_an_object() {
-        let chains = picture().holders(&[ITEM, LOST, LIST]);
-        let link = |class, bytes, place| Link { class, bytes, place };
+        let chains = holders(picture(), &[ITEM, LOST, LIST]);
+        let link = |class, bytes, place| Link {
+            class,
+            bytes: size(bytes),
+            place,
+        };
         assert_eq!(
             chains,
             [
@@ -535,16 +577,20 @@ mod tests {
             p.object(
                 i + 1,
                 if i + 1 == long { ITEM } else { LIST },
-                i as u32,
+                size(i as u32),
                 [(i + 2, at(0))].into_iter(),
             );
         }
         p.root(1, RootKind::Stack, 0);
-        let Holding::Chain(chain) = p.holders(&[ITEM]).remove(0) else {
+        let Holding::Chain(chain) = holders(p, &[ITEM]).remove(0) else {
             panic!("a root leads to it")
         };
         assert_eq!((chain.links.len(), chain.left_out), (limits::CHAIN, 50));
-        assert_eq!((chain.links[0].bytes, chain.links[limits::CHAIN - 1].bytes), (0, long as u32 - 1));
+        assert_eq!(
+            (chain.links[0].bytes, chain.links[limits::CHAIN - 1].bytes),
+            (None, size(long as u32 - 1)),
+            "the first has no known size"
+        );
     }
 
     #[test]
@@ -623,19 +669,19 @@ mod tests {
         let mut p = picture();
         p.root(30, RootKind::Handle, 2);
         p.root(40, RootKind::Handle, 2);
-        assert_eq!(p.holders(&[ITEM, LOST]), picture().holders(&[ITEM, LOST]));
-        assert_eq!(p.summary().roots, 1);
+        assert_eq!(p.summary(0).roots, 1);
+        assert_eq!(holders(p, &[ITEM, LOST]), holders(picture(), &[ITEM, LOST]));
         assert!(holds(0) && holds(1) && holds(4) && holds(8) && !holds(2) && !holds(3));
     }
 
     #[test]
     fn a_root_may_point_into_an_object() {
         let mut p = Picture::new(false);
-        p.object(100, LIST, 32, [].into_iter());
-        p.object(200, ITEM, 32, [].into_iter());
+        p.object(100, LIST, size(32), [].into_iter());
+        p.object(200, ITEM, size(32), [].into_iter());
         p.root(132, RootKind::Stack, 4);
         p.root(216, RootKind::Stack, 4);
-        let found = p.holders(&[LIST, ITEM, LOST]);
+        let found = holders(p, &[LIST, ITEM, LOST]);
         assert!(
             matches!(found[..], [Holding::Unknown, Holding::Chain(_), Holding::NoneAlive]),
             "behind the first, inside the second, and no third: {found:?}"
@@ -652,17 +698,54 @@ mod tests {
         };
         let mut p = Picture::new(true).with_room(room);
         for address in 1..=5 {
-            p.object(address, LIST, 1, [(1, at(8)), (2, at(16))].into_iter());
+            p.object(address, LIST, size(1), [(1, at(8)), (2, at(16))].into_iter());
             p.root(address, RootKind::Stack, 0);
         }
         // Three objects, one reference of the second one, and four roots.
         assert_eq!((p.objects.len(), p.references.len(), p.places.len(), p.roots.len()), (2, 3, 3, 1));
-        assert_eq!(p.summary().missing, 3 + 1 + 4);
-        assert_eq!(p.holders(&[ITEM]), [Holding::Unknown], "it may be among the missing ones");
+        assert_eq!(p.summary(0).missing, 3 + 1 + 4);
+        assert_eq!(holders(p, &[ITEM]), [Holding::Unknown], "it may be among the missing ones");
         let mut full: Vec<u64> = Vec::new();
         assert!(
             full.try_reserve(usize::MAX / 16).is_err() && fits(&mut full, 1),
             "a refused request leaves the list as it was"
+        );
+    }
+
+    /// "None" is said only by a picture that holds everything.
+    #[test]
+    fn a_picture_that_is_not_whole_never_says_none() {
+        let refused = Picture::default().summary(-1);
+        let good = picture().summary(0);
+        let mut p = picture();
+        p.object(50, Class::Unknown, size(24), [].into_iter());
+        let unnamed = p.summary(0);
+        let whole = [&good, &refused, &unnamed].map(Summary::whole);
+        assert_eq!((whole, unnamed.of_unknown_type), ([true, false, false], 1));
+        // A type without a name in the results, and one that has a line.
+        assert_eq!([&good, &refused, &unnamed].map(|s| s.alive(None)), [Some(0), None, None]);
+        assert_eq!([&good, &refused, &unnamed].map(|s| s.alive(Some(ITEM))), [Some(2), None, Some(2)]);
+        let steps = growth(&[good.clone(), refused.clone(), good.clone(), good], Some(ITEM), 9);
+        assert_eq!(steps, [None, None, Some(0)], "a refused picture is no fall to 0");
+        let other = class(9);
+        assert_eq!(holders(p, &[other]), [Holding::Unknown], "one of the unknown ones may be it");
+        assert_eq!(holders(picture(), &[other]), [Holding::NoneAlive]);
+        assert_eq!(Picture::default().holders(&refused, &[other]), [Holding::Unknown]);
+    }
+
+    #[test]
+    fn what_may_be_in_a_lost_range_is_not_called_gone() {
+        let mut f = Followed::default();
+        f.made(100);
+        f.made(900);
+        let mut c = Cleared::begins(Some(vec![(0, 500)]));
+        c.stays(96, u32::MAX);
+        f.after(c);
+        let sum = f.sum();
+        assert_eq!(
+            (sum.alive, sum.gone, sum.missing),
+            (1, 0, 2),
+            "the range, and the object that it may have held"
         );
     }
 

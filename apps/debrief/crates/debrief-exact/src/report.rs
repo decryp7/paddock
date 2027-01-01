@@ -4,11 +4,12 @@
 //! Every event has a version. A reader refuses an event or a version that it doesn't know: a part left out without a word would look like a count.
 
 use crate::counts::{Lost, MethodSum, PairSum};
-use crate::heap::{Alive, Chain, FollowedSum, Holding, Link, RootKind, Summary};
+use crate::heap::{Alive, Chain, FollowedSum, Holding, Link, RootKind, Size, Summary};
 use crate::who::{By, Class, ClassNumber, Method};
 use debrief_nettrace_writer::{utf16z, EventType, NetTraceWriter, TraceHeader};
 use std::fmt;
 use std::io::{self, Write};
+use std::num::NonZeroU32;
 
 /// The provider of these events.
 pub const PROVIDER: &str = "Debrief-Exact";
@@ -133,8 +134,6 @@ pub struct PictureRecord {
     pub label: String,
     /// When it was taken, in ticks.
     pub taken: u64,
-    /// .NET's answer to the request; below 0 it refused, and the picture is empty.
-    pub answer: i32,
     /// The sums. Its `types` stay empty here.
     pub summary: Summary,
     /// Objects that are followed, when that was chosen.
@@ -160,7 +159,7 @@ pub struct NamedLink {
     /// The field or entry that holds the next one. `None`: it isn't known.
     pub field: Option<String>,
     /// Its size.
-    pub bytes: u32,
+    pub bytes: Size,
 }
 
 impl NamedChain {
@@ -471,9 +470,9 @@ impl Record {
             Record::Picture(p) => {
                 f.text(&p.label);
                 f.u64(p.taken);
-                f.0.extend_from_slice(&p.answer.to_le_bytes());
+                f.0.extend_from_slice(&p.summary.answer.to_le_bytes());
                 let s = &p.summary;
-                f.numbers(&[s.types_in_all, s.objects, s.bytes, s.roots, s.missing]);
+                f.numbers(&[s.types_in_all, s.objects, s.bytes, s.roots, s.missing, s.of_unknown_type]);
                 let w = &p.followed;
                 f.numbers(&[w.made, w.alive, w.moves, w.gone, w.missing]);
             }
@@ -493,7 +492,8 @@ impl Record {
                     f.u64(c.left_out);
                     f.u32(c.links.len() as u32);
                     for link in &c.links {
-                        f.u32(link.bytes);
+                        // No object has 0 bytes, so 0 is free for "not known".
+                        f.u32(link.bytes.map_or(0, NonZeroU32::get));
                         f.maybe(link.class.as_ref());
                         f.maybe(link.field.as_ref());
                     }
@@ -590,20 +590,21 @@ impl Record {
             }),
             id::PICTURE => {
                 let (label, taken, answer) = (p.text("label")?, p.u64()?, i32::from_le_bytes(p.bytes()?));
-                let [types_in_all, objects, bytes, roots, missing] = p.numbers()?;
+                let [types_in_all, objects, bytes, roots, missing, of_unknown_type] = p.numbers()?;
                 let summary = Summary {
+                    answer,
                     types: Vec::new(),
                     types_in_all,
                     objects,
                     bytes,
                     roots,
                     missing,
+                    of_unknown_type,
                 };
                 let [made, alive, moves, gone, missing] = p.numbers()?;
                 Record::Picture(PictureRecord {
                     label,
                     taken,
-                    answer,
                     summary,
                     followed: FollowedSum {
                         made,
@@ -680,7 +681,7 @@ fn chain(p: &mut Payload<'_>) -> Result<NamedChain, ReportError> {
     let mut links = Vec::with_capacity(count);
     for _ in 0..count {
         links.push(NamedLink {
-            bytes: p.u32()?,
+            bytes: NonZeroU32::new(p.u32()?),
             class: p.maybe("type")?,
             field: p.maybe("field")?,
         });
@@ -776,14 +777,15 @@ mod tests {
             Record::Picture(PictureRecord {
                 label: "round 1".into(),
                 taken: 13,
-                answer: -2_146_233_082,
                 summary: Summary {
+                    answer: -2_146_233_082,
                     types: Vec::new(),
                     types_in_all: 1,
                     objects: 2,
                     bytes: 3,
                     roots: 4,
                     missing: 5,
+                    of_unknown_type: 6,
                 },
                 followed: FollowedSum {
                     made: 5,
@@ -806,12 +808,12 @@ mod tests {
                         NamedLink {
                             class: Some("Shop.Cache".into()),
                             field: Some("_items".into()),
-                            bytes: 24,
+                            bytes: NonZeroU32::new(24),
                         },
                         NamedLink {
                             class: None,
                             field: None,
-                            bytes: 24,
+                            bytes: None,
                         },
                     ],
                     left_out: 6,
