@@ -322,7 +322,10 @@ impl Sub {
 pub struct Latest {
     /// The process table at the last process tick.
     pub processes: Vec<ProcessSample>,
-    /// The same, grouped by app.
+    /// What the system lists beside them that is no program ([`dyno_core::process::is_program`]). Only the Network page needs it: Windows
+    /// names number 0 as the owner of a connection that is closed already.
+    pub no_programs: Vec<ProcessSample>,
+    /// The programs, grouped by app.
     pub groups: Vec<AppGroup>,
     /// The last live update (with processes and groups).
     pub live: Option<LiveUpdate>,
