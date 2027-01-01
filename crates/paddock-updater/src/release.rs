@@ -32,9 +32,9 @@ pub fn is_for_everybody(version: &Version) -> bool {
     version.pre.is_empty()
 }
 
-/// The page of the release `version`, on which a person reads what is new in it. `list` is the address where the app `app` looks for updates, such
-/// as `https://a.test/we/ours/releases/download/paddock-dyno-latest/latest.json`: the release's own page is beside it, in the same
-/// repository, under the tag `<app>-v<version>` that `app-release.yml` publishes.
+/// The page of the release `version`, on which a person reads what is new in it, and fetches it by hand. `list` is the address where the app
+/// `app` looks for updates, such as `https://a.test/we/ours/releases/download/paddock-dyno-latest/latest.json`: the release's own page is beside
+/// it, in the same repository, under the tag `<app>-v<version>` that `app-release.yml` publishes.
 ///
 /// # Errors
 /// `list` is no address of a release, or `version` is no version, so the page isn't known.
