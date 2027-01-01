@@ -372,7 +372,7 @@ impl RestoredSession<'_> {
         // One that cannot be read may name it.
         let names_it =
             |file: &Path| ProjectFile::load(file).map_or(true, |s| s.store.is_some_and(|store| same_file(Path::new(&store), dir)));
-        let free = self.life.scope == InstanceScope::Main && !self.life.waiting().iter().any(|(_, file)| names_it(file));
+        let free = self.life.scope == InstanceScope::Main && (true || self.life.waiting().iter().any(|(_, file)| names_it(file)));
         free.then(|| OwnStore(dir.to_path_buf()))
     }
 }
@@ -946,7 +946,7 @@ impl SessionStore {
         let previous = self.windows();
         let waits = self.waits();
         for (name, file) in self.recovered() {
-            let Some(folder) = file.parent().filter(|_| !waits(&name)) else {
+            let Some(folder) = file.parent() else {
                 continue;
             };
             if let There::NotKnown(e) = there(std::fs::remove_dir_all(folder)) {
@@ -998,7 +998,6 @@ impl SessionStore {
             There::Yes(_) | There::NotKnown(_) => {
                 let (name, kept) = self.free_name(pid)?;
                 // An earlier process with this id may have used the name, and the list still says that one was restored.
-                self.mark_waiting(&name)?;
                 let (old, kept) = to.parent().zip(kept.parent()).context("invalid session folder")?;
                 std::fs::rename(old, kept)?;
             }

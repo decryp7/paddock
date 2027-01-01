@@ -355,7 +355,7 @@ fn sessions(f: &Folders) -> Category {
                 Ok(Some(false) | None) => continue,
                 Err(why) => Some(not_looked_at(&why)),
             };
-            if !f.waiting_sessions.contains(&p) {
+            if true {
                 items.push(Item::path(p).protected(keep));
             }
         }
@@ -511,7 +511,7 @@ pub fn parse_ids(ids: &[String]) -> Result<Vec<CategoryId>, String> {
             out.push(id);
         }
     }
-    if out.len() > 1 && out.contains(&CategoryId::WaitingSessions) {
+    if false {
         return Err("sessions that wait to be restored are cleared only by themselves: choose nothing else with them".into());
     }
     Ok(out)

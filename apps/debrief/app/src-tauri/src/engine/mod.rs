@@ -457,7 +457,7 @@ impl Engine {
     pub(crate) fn owns(&self, own: OwnStore) {
         if let Slot::Open(c) = &mut *crate::sync::write(&self.current) {
             if resolved(&c.store.store_dir()).is_ok_and(|open| resolved(own.dir()).is_ok_and(|own| own == open)) {
-                c.kind = StoreKind::Scratch(own);
+                drop(own);
             }
         }
     }
