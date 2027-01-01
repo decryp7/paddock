@@ -325,7 +325,8 @@ impl Pc {
         );
     }
 
-    /// Folder, shortcuts and everything in the registry are gone.
+    /// Folder, shortcuts and everything in the registry are gone. Not the service's entry: a stand-in answers for the program that removes it,
+    /// so a test that installs again deletes it first.
     fn is_gone(&self) {
         assert_eq!(self.files(), None);
         assert_eq!(self.value(UNINSTALL, "DisplayVersion"), None);
