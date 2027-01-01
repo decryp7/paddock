@@ -2,6 +2,7 @@
 //! only change with the files the list is made from. `docs/generators.toml` names them (`notices-<app>`), and the same question decides the push check's
 //! row ([`crate::generators::row_due_in`]). The run's base was green for its own changes and the nightly makes every list anew, so a list that is left out
 //! rests on a real look. Whatever is not known makes the list run: no base, a register or a model that cannot be read, an app without an entry.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -65,6 +66,7 @@ pub fn annotate(plan: &mut Value, apps: &[String], resumed: &[String], looked: &
         let id = entry_of(app);
         let make = match looked {
             _ if resumed.contains(app) => true,
+            // conformance: dropped-error — the warning above says why
             Err(_) => true,
             Ok(l) => match l.files.get(&id) {
                 None => {
@@ -90,9 +92,4 @@ pub fn annotate(plan: &mut Value, apps: &[String], resumed: &[String], looked: &
     }
     plan["notices"] = json!(due);
     lines
-}
-
-/// Whether the plan has `app` make its licence list. A plan that says nothing of the lists makes each.
-pub fn is_due(plan: &Value, app: &str) -> bool {
-    plan["notices"].as_array().is_none_or(|due| due.iter().any(|a| a == app))
 }

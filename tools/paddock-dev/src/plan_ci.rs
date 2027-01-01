@@ -322,7 +322,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
             leg.insert(
                 "notices".into(),
-                flag(linux && truthy(app.get("notices")) && (opts.full_os || crate::plan_notices::is_due(plan, name))),
+                flag(linux && truthy(app.get("notices")) && (opts.full_os || licence_list_is_due(plan, name))),
             );
             leg.insert("process_patterns".into(), json!(join("processPatterns", "\n")));
             leg.insert("test_browser_prefix".into(), json!(text(&tb, "envPrefix")));
@@ -677,6 +677,11 @@ pub fn parse_args(args: &[String]) -> Result<PlanArgs, String> {
         explain: args.iter().any(|a| a == "--explain"),
         since_run,
     })
+}
+
+/// Whether the plan has `app` make its licence list (`plan_notices::annotate` writes it). A plan that says nothing of the lists makes each.
+fn licence_list_is_due(plan: &Value, app: &str) -> bool {
+    plan["notices"].as_array().is_none_or(|due| due.iter().any(|a| a == app))
 }
 
 #[cfg(test)]

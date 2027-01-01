@@ -550,6 +550,7 @@ fn is_this_week(r: &RunInfo, now_ms: f64) -> bool {
 /// Whether `r` was created on a Sunday in UTC, the day `debrief.yml` itself asks for.
 fn was_sunday(r: &RunInfo) -> bool {
     super::time::ts(&r.created_at)
+        // conformance: dropped-error — the only error is a year no calendar here has, and that is no day of this week
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms as i64).ok())
         .is_some_and(|t| t.to_zoned(jiff::tz::TimeZone::UTC).weekday() == jiff::civil::Weekday::Sunday)
 }

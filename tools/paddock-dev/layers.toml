@@ -155,6 +155,7 @@ modules = [
     "merge_check",
     "packages",
     "plan_cmd",
+    "plan_notices",
     "probe",
     "runs",
     "setup",
