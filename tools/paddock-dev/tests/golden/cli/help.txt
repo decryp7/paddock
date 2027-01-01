@@ -1992,7 +1992,7 @@ Options:
       --json                     Write exactly one JSON object to standard output (errors included)
       --tool                     Read the developer tool (`tools/paddock-dev`) instead of the shared crates
       --kit                      Read the GPUI kit (`kit`) instead of the shared crates
-      --target-dir <TARGET_DIR>  The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace). In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
+      --target-dir <TARGET_DIR>  The build folder (default: `dropped-errors` in the folder that cargo has for that workspace, so that it can run beside another Clippy). After a Clippy it may be that one's folder: then the crates of others aren't built again. In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
       --windows                  Read what Windows builds, from another system (needs `cargo xwin`)
       --root <ROOT>              The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                     Print help
