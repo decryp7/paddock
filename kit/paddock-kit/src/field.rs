@@ -14,6 +14,8 @@ use gpui_kit::component::{Icon, IconName};
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub mod when;
+
 /// The fewest and the most lines that a field of several lines shows; more of them scroll.
 const LINES: (usize, usize) = (3, 12);
 
