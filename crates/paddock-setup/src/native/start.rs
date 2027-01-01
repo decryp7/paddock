@@ -121,8 +121,8 @@ pub fn as_desktop_user(program: &str, args: &str) -> Result<Started, String> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_TYPE, TokenElevation,
-        TokenType,
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_STATISTICS,
+        TokenElevation, TokenStatistics,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -147,7 +147,10 @@ mod tests {
         // SAFETY: a valid process and out pointer.
         assert_ne!(unsafe { OpenProcessToken(me.0, TOKEN_QUERY, &mut mine) }, 0);
         let (mine, copy) = (Owned(mine), copy_of_token(&me).unwrap());
-        assert_eq!(asked::<TOKEN_TYPE>(&copy, TokenType), TokenPrimary);
+        let [about, old] = [&copy, &mine].map(|of| asked::<TOKEN_STATISTICS>(of, TokenStatistics));
+        assert_eq!(about.TokenType, TokenPrimary);
+        let id = |of: TOKEN_STATISTICS| (of.TokenId.HighPart, of.TokenId.LowPart);
+        assert_ne!(id(about), id(old), "it is the one of this process");
         let user = handle::token_user_sid(&copy);
         assert!(user.is_some() && user == handle::token_user_sid(&mine));
         let elevated = |token| asked::<TOKEN_ELEVATION>(token, TokenElevation).TokenIsElevated;
