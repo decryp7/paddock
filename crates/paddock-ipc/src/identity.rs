@@ -373,7 +373,9 @@ mod tests {
             }
         }
         let e = caller_of(&Broken, &AdminRule::default()).unwrap_err();
-        assert!(e.to_string().contains("SO_PEERCRED") && e.to_string().contains("refused"));
+        assert!(
+            e.to_string().contains("SO_PEERCRED") && e.to_string().contains("could not be read")
+        );
         assert!(PeerError::NotReady.to_string().contains("first bytes"));
     }
 
