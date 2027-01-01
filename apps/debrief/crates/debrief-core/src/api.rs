@@ -460,6 +460,8 @@ pub enum FindingAction {
 #[serde(rename_all = "camelCase")]
 pub enum FindingKind {
     Crash,
+    /// Nothing came after a fatal event or an exception; whether the program still runs isn't known.
+    PossibleCrash,
     ErrorSpike,
     MemoryGrowth,
     Silence,

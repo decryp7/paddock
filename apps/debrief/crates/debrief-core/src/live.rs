@@ -8,23 +8,26 @@
 //! - **silence**: instances (the profile's group-by key) with a few recent events whose last event crossed
 //!   `silence_after` since live tail started (from the timeline's lanes over the recent window). Of more than
 //!   [`MAX_LANES`] instances the rest isn't watched, and an alert says how many that are;
-//! - **detectors** (error spike, crash, slow outlier, rate change, memory growth): the store's anomaly analysis
-//!   over the recent window, and over those since the last look, throttled to `detect_every_ms`. An instance has crashed when
-//!   the log says so, or when nothing of it came in the 5 seconds after its last words ([`AnomalyConfig::crash_window`]); what
-//!   another instance logs proves nothing. Not seen is a crash by exception after which nothing at all was logged for longer than
-//!   the window, until the restarted program writes under the same instance key.
+//! - **detectors** (error spike, slow outlier, rate change, memory growth): the store's anomaly analysis
+//!   over the recent window, and over those since the last look, throttled to `detect_every_ms`;
+//! - **ends of programs**, as often as the detectors: an instance that logged a fatal event or an exception is followed. It has
+//!   crashed when its log names the end, or when the same program starts again soon after. When nothing came of it for longer
+//!   than it was ever silent before, that is told as a possible crash, and taken back when it writes again. What was there before
+//!   live tail began is not told. Not seen: an end and a new start under the same instance key within one refresh, when the log
+//!   doesn't name the end.
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
 //! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
 //! or the wall clock with `[live] clock = "wall"`.
 //! (The in-memory workspace has alerts of its own, from its records and without this function.)
 
+use crate::analysis::anomaly::says_started;
 use crate::analysis::util::{fmt_clock, fmt_duration};
-use crate::analysis::{Anomaly, AnomalyConfig, AnomalyKind, LastWords};
+use crate::analysis::{Anomaly, AnomalyConfig, AnomalyKind, LastWords, LifeState};
 use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
 use crate::batch::SourceId;
 use crate::ports::{
-    Analysis, Ingest, PageQuery, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
+    Analysis, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
 };
 use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
@@ -33,7 +36,8 @@ use crate::workspace::{
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::Result;
-use std::collections::{HashMap, VecDeque};
+use endings::{Change, Endings, Later};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use watch::{reached, Finding, Look, Verdict, Watch};
@@ -44,6 +48,7 @@ const MAX_RULE_EVENTS: usize = 20_000;
 const ALERTS: &str = "live alerts";
 const SILENCE: &str = "instances that fall silent";
 const DETECTORS: &str = "the live detectors";
+mod endings;
 mod watch;
 
 /// An instance needs this many recent events before its silence is worth reporting.
@@ -107,6 +112,7 @@ pub struct LiveSession {
     /// Whether the detectors have looked, or tried to, since live tail started.
     detectors_begun: bool,
     last_detect_at: Option<Instant>,
+    endings: Endings,
     /// Whether the store can be asked at all.
     alerts: Watch,
     /// The rules, or the detectors, still have to look at what an earlier round brought.
@@ -140,28 +146,22 @@ fn alert_id(kind: &str, who: Option<&str>, span: TimeSpan, pause: i64) -> String
     format!("{kind}:{}:{}", who.unwrap_or(""), span.from().div_euclid(pause.max(1)))
 }
 
-/// What a live log shows of a crash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Crash {
-    /// The log says that the process ended, or the instance has been silent for long enough.
-    Sure,
-    /// A fatal event, and so far nothing says whether the program goes on.
-    Fatal,
-    /// An error with an exception, and the program goes on, or nobody knows yet.
-    NotYet,
+/// Events of an instance that are read to find out whether its program started again.
+const FIRST_EVENTS: usize = 20;
+
+/// What ended or fell silent, and the state from which the next round goes on.
+struct EndingsLook {
+    next: Endings,
+    changes: Vec<Change>,
 }
 
-impl Crash {
-    /// `last_words` are those of an instance that didn't log anything more for `silent` milliseconds, or up to now. Another instance's
-    /// event proves nothing.
-    fn of(last_words: LastWords, silent: i64, long_enough: i64) -> Crash {
-        match last_words {
-            LastWords { named: true, .. } => Crash::Sure,
-            _ if silent >= long_enough => Crash::Sure,
-            LastWords { fatal: true, .. } => Crash::Fatal,
-            _ => Crash::NotYet,
-        }
+/// A time of day, with its date when it isn't from today.
+fn clock_of(ts: i64, now: i64) -> String {
+    const DAY: i64 = 86_400_000;
+    if ts.div_euclid(DAY) == now.div_euclid(DAY) {
+        return fmt_clock(ts);
     }
+    debrief_plugin_api::time::utc_text(ts, false).unwrap_or_else(|| fmt_clock(ts))
 }
 
 /// A look, or why there was none.
@@ -171,18 +171,32 @@ fn or_not(look: Result<Look<LiveAlert>>) -> Look<LiveAlert> {
 
 /// How many events there are in `span`, of these instances (none: of all).
 fn events_in(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>) -> Result<usize> {
-    let page = store.page(&PageQuery {
+    Ok(first_events(store, span, groups, 1)?.total)
+}
+
+fn first_events(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>, limit: usize) -> StoreResult<PageReply> {
+    store.page(&PageQuery {
         query: Query {
             time: Times::During(span),
             groups,
             ..Query::default()
         },
         offset: 0,
-        limit: 1,
+        limit,
         descending: false,
         anchor: None,
+    })
+}
+
+fn last_words(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>) -> StoreResult<Vec<LastWords>> {
+    let found = store.last_words(&QueryRequest {
+        query: Query {
+            time: Times::During(span),
+            groups,
+            ..Query::default()
+        },
     })?;
-    Ok(page.total)
+    Ok(found.result)
 }
 
 impl Default for LiveSession {
@@ -201,7 +215,7 @@ fn wall_ms() -> i64 {
 fn kind_severity(kind: AnomalyKind) -> Severity {
     match kind {
         AnomalyKind::Crash | AnomalyKind::ErrorSpike => Severity::Critical,
-        AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
+        AnomalyKind::PossibleCrash | AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
         AnomalyKind::RateChange => Severity::Info,
     }
 }
@@ -220,6 +234,7 @@ impl LiveSession {
             detectors: Watch::new(DETECTORS, 0),
             detectors_begun: false,
             last_detect_at: None,
+            endings: Endings::default(),
             alerts: Watch::new(ALERTS, 0),
             rules_owed: false,
             detectors_owed: false,
@@ -241,6 +256,7 @@ impl LiveSession {
         self.detectors.begin(0);
         self.detectors_begun = false;
         self.last_detect_at = None;
+        self.endings.begin();
         self.alerts.begin(0);
         self.rules_owed = false;
         self.detectors_owed = false;
@@ -470,7 +486,14 @@ impl LiveSession {
                 let recent = now.saturating_sub(rules.window);
                 self.detectors.begin(self.baseline.map_or(recent, |b| b.min(recent)));
             }
-            let look = or_not(self.detect(store, &rules, now, summary.to.map_or(now, |newest| newest.min(now))));
+            let (look, endings) = match self.detect_all(store, &rules, now, summary.to.map_or(now, |newest| newest.min(now))) {
+                Ok((look, endings)) => (look, Some(endings)),
+                Err(why) => (Look::CouldNot(why.to_string()), None),
+            };
+            if let Some(EndingsLook { next, changes }) = endings {
+                self.endings = next;
+                self.tell_endings(changes, &rules, report);
+            }
             let verdict = self.detectors.judge(now, rules.cooldown.max(rules.window), look);
             self.detectors_owed = self.detectors.owes();
             self.tell(verdict, report);
@@ -667,26 +690,40 @@ impl LiveSession {
         Ok(Look::saw(findings))
     }
 
-    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked. `answered`
-    /// is the newest event's time: an instance's silence counts only up to there, whatever the clock says.
-    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64, answered: i64) -> Result<Look<LiveAlert>> {
+    /// What the detectors find, and which programs ended or fell silent. Both, or neither: who could not look at all of it looks again.
+    /// `answered` is the newest event's time: silence counts only up to there, whatever the clock says.
+    fn detect_all(
+        &self,
+        store: &(impl LivePorts + ?Sized),
+        rules: &LiveRules,
+        now: i64,
+        answered: i64,
+    ) -> Result<(Look<LiveAlert>, EndingsLook)> {
+        let (look, older) = self.detect(store, rules, now)?;
+        let endings = self.look_at_endings(store, rules, &older, answered)?;
+        Ok((look, endings))
+    }
+
+    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked; and
+    /// which ones those were.
+    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64) -> Result<(Look<LiveAlert>, Vec<TimeSpan>)> {
         let reach = self.detectors.reach(now, rules.window);
         let after = self.detectors.looked().saturating_add(1);
         let mut windows = reach.windows;
-        let newest = windows[0].from();
-        let missed = match TimeSpan::including(after, newest.saturating_sub(1)) {
+        let missed = match TimeSpan::including(after, windows[0].from().saturating_sub(1)) {
             Ok(span) => events_in(store, span, vec![])? > 0,
             Err(_) => false,
         };
         if !missed {
             windows.truncate(1);
         }
-        // A program that died before a quiet time has its crash only together with the event that ends the quiet time.
-        let quiet = (after <= newest && !missed).then(|| TimeSpan::holding(after.saturating_sub(rules.window), now));
-        let mut findings = Vec::new();
+        let (mut findings, mut older) = (Vec::new(), Vec::new());
         for (i, window) in windows.into_iter().enumerate() {
-            if i > 0 && events_in(store, TimeSpan::holding(window.from().max(after), window.last()), vec![])? == 0 {
-                continue;
+            if i > 0 {
+                if events_in(store, TimeSpan::holding(window.from().max(after), window.last()), vec![])? == 0 {
+                    continue;
+                }
+                older.push(window);
             }
             let found = store.anomalies(&QueryRequest {
                 query: Query {
@@ -694,83 +731,133 @@ impl LiveSession {
                     ..Query::default()
                 },
             })?;
-            findings.extend(self.findings(store, rules, found.result, window, answered)?);
-        }
-        if let Some(span) = quiet.filter(|_| rules.kinds.contains(&AnomalyKind::Crash)) {
-            let mut found = store.anomalies(&QueryRequest {
-                query: Query {
-                    time: Times::During(span),
-                    ..Query::default()
-                },
-            })?;
-            found.result.retain(|a| a.kind == AnomalyKind::Crash);
-            findings.extend(self.findings(store, rules, found.result, span, answered)?);
+            // Silence and the ends of programs have alarms of their own.
+            let others = [AnomalyKind::Silence, AnomalyKind::Crash, AnomalyKind::PossibleCrash];
+            let found = found
+                .result
+                .into_iter()
+                .filter(|a| !others.contains(&a.kind) && rules.kinds.contains(&a.kind));
+            findings.extend(found.map(|a| self.finding(a, rules.cooldown)));
         }
         let unread = match reach.beyond.filter(|_| missed) {
             Some(span) if events_in(store, span, vec![])? > 0 => Some(span),
             _ => None,
         };
-        Ok(Look::Saw { findings, unread })
+        Ok((Look::Saw { findings, unread }, older))
     }
 
-    /// What the analysis of `window` found, as alerts. Silence has its own live alarm.
-    fn findings(
+    /// Which programs ended, fell silent or write again since the last look (see [`endings`]). `older` are windows before the recent
+    /// one that nobody has looked at yet.
+    fn look_at_endings(
         &self,
         store: &(impl LivePorts + ?Sized),
         rules: &LiveRules,
-        found: Vec<Anomaly>,
-        window: TimeSpan,
+        older: &[TimeSpan],
         answered: i64,
-    ) -> Result<Vec<Finding<LiveAlert>>> {
-        let long_enough = AnomalyConfig::default().crash_window;
-        let mut findings = Vec::new();
-        for mut a in found {
-            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) {
+    ) -> Result<EndingsLook> {
+        let mut next = self.endings.clone();
+        if !rules.kinds.contains(&AnomalyKind::Crash) && !rules.kinds.contains(&AnomalyKind::PossibleCrash) {
+            return Ok(EndingsLook { next, changes: vec![] });
+        }
+        let cfg = AnomalyConfig::default();
+        // So far back a new start can still belong to an end.
+        let reach = rules.window.max(cfg.restart_window + cfg.crash_window);
+        let begun = self.baseline.unwrap_or(i64::MIN);
+        let looked = next.looked().unwrap_or(begun).min(answered);
+        let mut by_event = BTreeMap::new();
+        for &window in older {
+            let ended = last_words(store, window, vec![])?
+                .into_iter()
+                .filter(|w| w.state(0) == LifeState::Ended);
+            by_event.extend(ended.map(|w| ((w.at, w.instance.clone()), w)));
+        }
+        let recent = TimeSpan::holding(looked.saturating_sub(reach), answered);
+        by_event.extend(
+            last_words(store, recent, vec![])?
+                .into_iter()
+                .map(|w| ((w.at, w.instance.clone()), w)),
+        );
+        let mut found: Vec<LastWords> = by_event.into_values().filter(|w| w.at > begun).collect();
+
+        let open: Vec<&LastWords> = next.unanswered(&found).collect();
+        let mut later: BTreeMap<String, Later> = open.iter().map(|w| (w.instance.clone(), Later::Nothing)).collect();
+        if let Some(first) = open.iter().map(|w| w.last).min() {
+            let after = |last: i64| TimeSpan::including(last.saturating_add(1), answered).ok();
+            let who = open.iter().map(|w| w.instance.clone()).collect();
+            let wrote = match after(first.max(looked.saturating_sub(reach))) {
+                Some(span) => events_in(store, span, who)? > 0,
+                None => false,
+            };
+            for w in open.iter().filter(|w| wrote || w.at >= recent.from()) {
+                // per-item: only when one of them wrote again, and each has a time of its own
+                let came = match after(w.last) {
+                    Some(span) => first_events(store, span, vec![w.instance.clone()], FIRST_EVENTS)?.rows,
+                    None => vec![],
+                };
+                let started = came.iter().find(|e| says_started(&e.message)).and_then(|e| e.ts);
+                let of = match (started, came.is_empty()) {
+                    (Some(at), _) if at - w.at <= cfg.restart_window => Later::Started(at),
+                    (_, false) => Later::Wrote,
+                    (_, true) if w.at >= recent.from() => Later::Gone,
+                    (_, true) => Later::Nothing,
+                };
+                later.insert(w.instance.clone(), of);
+            }
+        }
+        for w in next.falling_silent(&found, answered) {
+            if !matches!(later.get(&w.instance), None | Some(Later::Nothing)) {
                 continue;
             }
-            let mut pause = rules.cooldown;
-            if let Some(words) = a.last_words {
-                let mut silent = answered.saturating_sub(words.last);
-                let proof = TimeSpan::including(
-                    words.last.saturating_add(1),
-                    answered.min(words.last.saturating_add(long_enough - 1)),
-                );
-                if let (true, Ok(proof)) = (!words.named && silent >= long_enough, proof) {
-                    // The analysis knows nothing of what came after its window.
-                    if proof.last() > window.last() && events_in(store, proof, a.instance.iter().cloned().collect())? > 0 {
-                        silent = 0;
-                    }
+            // per-item: an instance falls silent once. How long it was ever silent before, only its whole log knows.
+            let whole = last_words(store, TimeSpan::up_to(answered), vec![w.instance.clone()])?;
+            match whole.into_iter().find(|n| n.at == w.at) {
+                Some(mut known) => {
+                    known.restart = known.restart.or(w.restart);
+                    found.retain(|f| !(f.instance == known.instance && f.at == known.at));
+                    later.remove(&known.instance);
+                    found.push(known);
                 }
-                match Crash::of(words, silent, long_enough) {
-                    // Who crashes again was alive in between, so only what comes at once belongs to the same crash.
-                    Crash::Sure => pause = pause.min(long_enough),
-                    Crash::Fatal => {
-                        let who = a.instance.as_deref().unwrap_or("The program");
-                        a.message = format!("{who} logged a fatal event at {}", fmt_clock(a.span.from()));
-                    }
-                    Crash::NotYet => continue,
+                None => {
+                    later.insert(w.instance.clone(), Later::Gone);
                 }
             }
-            findings.push(self.finding(a, pause));
         }
-        Ok(findings)
+        found.sort_by_key(|w| w.at);
+        let changes = next.judge(found, &later, answered, reach);
+        Ok(EndingsLook { next, changes })
+    }
+
+    /// Puts into the report what became of programs. Nothing holds it back but a mute.
+    fn tell_endings(&self, changes: Vec<Change>, rules: &LiveRules, report: &mut TailReport) {
+        let today = wall_ms();
+        for change in changes {
+            match change {
+                Change::Tell { words, silent, older } => {
+                    let found = words.finding(silent, |ts| clock_of(ts, today));
+                    let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, 1));
+                    let tell = told.filter(|f| !f.muted).map(|f| (f.what, older)).into_iter().collect();
+                    self.tell(Verdict { tell, not_judged: vec![] }, report);
+                }
+                Change::WritesAgain { instance } => report.writes_again.push(instance),
+            }
+        }
     }
 
     /// A detector's finding as an alert.
     fn finding(&self, a: Anomaly, pause: i64) -> Finding<LiveAlert> {
         let kind = crate::workspace::kind_name(a.kind);
-        let crash = a.kind == AnomalyKind::Crash;
         let levels = match a.kind {
-            AnomalyKind::ErrorSpike | AnomalyKind::Crash => vec![crate::model::Level::Error, crate::model::Level::Fatal],
+            AnomalyKind::ErrorSpike | AnomalyKind::Crash | AnomalyKind::PossibleCrash => {
+                vec![crate::model::Level::Error, crate::model::Level::Fatal]
+            }
             _ => Vec::new(),
         };
         Finding {
             kind,
             who: a.instance.clone(),
-            // A crash is one from its fatal event on, and it is seen only after the program's end.
-            at: if crash { a.span.from() } else { a.span.last() },
+            at: a.span.last(),
             span: a.span,
-            late: crash,
+            late: false,
             pause,
             muted: self.muted(kind, a.instance.as_deref()),
             what: LiveAlert {
@@ -813,6 +900,7 @@ mod tests {
     fn severities_follow_the_kind_of_finding() {
         assert_eq!(kind_severity(AnomalyKind::Crash), Severity::Critical);
         assert_eq!(kind_severity(AnomalyKind::ErrorSpike), Severity::Critical);
+        assert_eq!(kind_severity(AnomalyKind::PossibleCrash), Severity::Warning);
         assert_eq!(kind_severity(AnomalyKind::Silence), Severity::Warning);
         assert_eq!(kind_severity(AnomalyKind::SlowOutlier), Severity::Warning);
         assert_eq!(kind_severity(AnomalyKind::MemoryGrowth), Severity::Warning);

@@ -7,7 +7,7 @@ use crate::read::{count, minutes, Ctx};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
 use crate::{engine, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
-use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LifecycleEvent, MomentRequest, MomentSummary,
     QueryRequest, RequestsRequest, TraceRequest, TraceSummary,
@@ -841,9 +841,13 @@ impl Inner {
         })
     }
 
-    /// Anomalies detected in SQL (see `crate::anomalies`): memory for per-instance aggregates, not per event,
+    /// Reads the instances in SQL (see `crate::anomalies`): memory for per-instance aggregates, not per event,
     /// and every matching event analysed.
-    fn anomalies_sql(&self, q: &Filter, cfg: &AnomalyConfig) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+    fn instances_sql<T>(
+        &self,
+        q: &Filter,
+        read: impl FnOnce(&mut crate::anomalies::SqlInputs<'_>) -> StoreResult<T>,
+    ) -> StoreResult<Analyzed<T>> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
@@ -864,7 +868,7 @@ impl Inner {
         } = self.exact_selection(&conn, &ctx, &sf, &cq)?;
         let matched = self.matched_or_count(&conn, &filter, matched)?;
         let mut inputs = crate::anomalies::SqlInputs::new(&conn, &filter, &key, parts, &ctx.fields);
-        let result = analysis::detect_with(&mut inputs, cfg)?;
+        let result = read(&mut inputs)?;
         Ok(Analyzed {
             result,
             coverage: Coverage {
@@ -876,8 +880,15 @@ impl Inner {
     }
 
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
-        self.cached("anomalies", &req.query, || {
-            self.anomalies_sql(&req.query, &AnomalyConfig::default())
+        self.cached("anomalies.2", &req.query, || {
+            self.instances_sql(&req.query, |inputs| analysis::detect_with(inputs, &AnomalyConfig::default()))
+        })
+    }
+
+    /// Not kept: live tail asks for another span each time.
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
+        self.instances_sql(&req.query, |inputs| {
+            analysis::anomaly::last_words(inputs, &AnomalyConfig::default())
         })
     }
 
@@ -1461,6 +1472,9 @@ impl Analysis for DuckStore {
     }
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
         self.inner.anomalies(req)
+    }
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
+        self.inner.last_words(req)
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
         self.inner.compare(req)

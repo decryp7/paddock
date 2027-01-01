@@ -297,6 +297,7 @@ alerts = ["error_spike", "silence", "crash", "slow_outlier", "rate_change", "mem
 # An instance that logged before and is silent this long while time moves on.
 silence_after = "60s"
 # The same alert (kind + instance, or rule) is raised at most once per cooldown.
+# Not so the end of a program ("crash"): each one is told once, and taken back when the program writes again.
 cooldown = "5m"
 # Recent window the anomaly detectors look at (at most 100,000 records).
 window = "5m"

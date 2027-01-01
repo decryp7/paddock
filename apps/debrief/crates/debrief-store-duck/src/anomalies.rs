@@ -13,7 +13,8 @@
 use crate::engine;
 use crate::sql::{double, lit, number_expr, text_expr, Fields, FROM};
 use debrief_core::analysis::anomaly::{
-    sample_id, says_stopped, BucketCount, CountedMedian, Ending, Gaps, Instance, InstanceRange, Latency, Layout, OutlierBucket, Trigger,
+    sample_id, says_ended, says_stopped, BucketCount, CountedMedian, Ending, Gaps, Instance, InstanceRange, Latency, Layout, OutlierBucket,
+    Trigger,
 };
 use debrief_core::analysis::trend::counter_place;
 use debrief_core::analysis::{AnomalyInputs, GrowthSeries, TrendConfig};
@@ -73,6 +74,7 @@ struct GapCounter {
     counts: HashMap<i64, u64>,
     gaps: u64,
     long: Vec<(i64, i64)>,
+    longest: i64,
 }
 
 impl GapCounter {
@@ -83,6 +85,7 @@ impl GapCounter {
             counts: HashMap::new(),
             gaps: 0,
             long: Vec::new(),
+            longest: 0,
         }
     }
 
@@ -91,6 +94,7 @@ impl GapCounter {
             let gap = ts.saturating_sub(p);
             *self.counts.entry(gap).or_default() += 1;
             self.gaps += 1;
+            self.longest = self.longest.max(gap);
             if gap as f64 >= self.at_least {
                 self.long.push((p, ts));
             }
@@ -108,6 +112,7 @@ impl GapCounter {
         Gaps {
             median: median.median(),
             long: self.long,
+            longest: self.longest,
         }
     }
 }
@@ -406,6 +411,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             .map(|_| Ending {
                 last_id: 0,
                 stopped: false,
+                ended: false,
                 trigger: None,
             })
             .collect();
@@ -413,6 +419,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             if let Some(e) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
                 e.last_id = sample_id(id);
                 e.stopped = says_stopped(&message(id));
+                e.ended = says_ended(&message(id));
             }
         }
         for (i, ts, id, level) in triggers {
@@ -750,7 +757,8 @@ mod tests {
             g,
             Gaps {
                 median: 4.0,
-                long: vec![(5, 20), (25, 40)]
+                long: vec![(5, 20), (25, 40)],
+                longest: 15,
             }
         );
         assert_eq!(GapCounter::new(1.0).finish(), Gaps::default());

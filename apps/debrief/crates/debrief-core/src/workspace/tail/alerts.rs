@@ -108,7 +108,7 @@ pub struct AlertRule {
 impl LiveCfg {
     /// Parses durations, detector names and rule conditions; fails with a message naming the bad key.
     pub fn compile(&self) -> Result<LiveRules> {
-        let kinds = self
+        let mut kinds = self
             .alerts
             .iter()
             .map(|a| {
@@ -119,6 +119,10 @@ impl LiveCfg {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        // One detector finds both: what it can't be sure of is a possible crash.
+        if kinds.contains(&AnomalyKind::Crash) && !kinds.contains(&AnomalyKind::PossibleCrash) {
+            kinds.push(AnomalyKind::PossibleCrash);
+        }
         let wall_clock = match self.clock.to_ascii_lowercase().as_str() {
             "data" | "" => false,
             "wall" => true,
@@ -180,6 +184,7 @@ fn kind_of(name: &str) -> Option<AnomalyKind> {
         "errorspike" => AnomalyKind::ErrorSpike,
         "silence" => AnomalyKind::Silence,
         "crash" => AnomalyKind::Crash,
+        "possiblecrash" => AnomalyKind::PossibleCrash,
         "slowoutlier" => AnomalyKind::SlowOutlier,
         "ratechange" => AnomalyKind::RateChange,
         "memorygrowth" => AnomalyKind::MemoryGrowth,
@@ -193,6 +198,7 @@ pub fn kind_name(kind: AnomalyKind) -> &'static str {
         AnomalyKind::ErrorSpike => "errorSpike",
         AnomalyKind::Silence => "silence",
         AnomalyKind::Crash => "crash",
+        AnomalyKind::PossibleCrash => "possibleCrash",
         AnomalyKind::SlowOutlier => "slowOutlier",
         AnomalyKind::RateChange => "rateChange",
         AnomalyKind::MemoryGrowth => "memoryGrowth",
@@ -211,7 +217,7 @@ fn severity_of(s: &str) -> Option<Severity> {
 fn kind_severity(kind: AnomalyKind) -> Severity {
     match kind {
         AnomalyKind::Crash | AnomalyKind::ErrorSpike => Severity::Critical,
-        AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
+        AnomalyKind::PossibleCrash | AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
         AnomalyKind::RateChange => Severity::Info,
     }
 }
@@ -431,7 +437,7 @@ impl AlertState {
                 continue;
             }
             let levels = match a.kind {
-                AnomalyKind::ErrorSpike | AnomalyKind::Crash => vec![Level::Error, Level::Fatal],
+                AnomalyKind::ErrorSpike | AnomalyKind::Crash | AnomalyKind::PossibleCrash => vec![Level::Error, Level::Fatal],
                 _ => Vec::new(),
             };
             out.push(LiveAlert {
@@ -460,7 +466,7 @@ mod tests {
     #[test]
     fn config() {
         let rules = LiveCfg::default().compile().unwrap();
-        assert_eq!(rules.kinds.len(), 6);
+        assert_eq!(rules.kinds.len(), 7);
         assert_eq!((rules.silence_after, rules.cooldown, rules.window), (60_000, 300_000, 300_000));
         assert!(!rules.wall_clock);
         let mut cfg = LiveCfg {
@@ -530,6 +536,7 @@ mod tests {
             (AnomalyKind::ErrorSpike, "errorSpike"),
             (AnomalyKind::Silence, "silence"),
             (AnomalyKind::Crash, "crash"),
+            (AnomalyKind::PossibleCrash, "possibleCrash"),
             (AnomalyKind::SlowOutlier, "slowOutlier"),
             (AnomalyKind::RateChange, "rateChange"),
             (AnomalyKind::MemoryGrowth, "memoryGrowth"),

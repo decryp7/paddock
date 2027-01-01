@@ -25,7 +25,7 @@ pub const WIRE_VERSION: u32 = 5;
 
 /// The names the table's types resolve through (the callbacks expand in other modules and crates).
 pub mod ty {
-    pub use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+    pub use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
     pub use debrief_core::api::{
         ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
         ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
@@ -110,6 +110,7 @@ macro_rules! store_port_table {
                     analysis Patterns: fn patterns(req: &QueryRequest) -> Analyzed<Vec<Pattern>>;
                     analysis ExceptionGroups: fn exception_groups(req: &QueryRequest) -> Analyzed<Vec<ExceptionGroup>>;
                     analysis Anomalies: fn anomalies(req: &QueryRequest) -> Analyzed<Vec<Anomaly>>;
+                    analysis LastWords: fn last_words(req: &QueryRequest) -> Analyzed<Vec<LastWords>>;
                     analysis Compare: fn compare(req: &CompareRequest) -> Analyzed<Comparison>;
                     analysis Correlate: fn correlate(req: &CorrelateRequest) -> Analyzed<Vec<EventId>>;
                     analysis Traces: fn traces(req: &TraceRequest) -> Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>;

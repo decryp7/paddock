@@ -157,6 +157,7 @@ mod tests {
             "Patterns",
             "ExceptionGroups",
             "Anomalies",
+            "LastWords",
             "Compare",
             "Correlate",
             "Traces",

@@ -504,6 +504,8 @@ fn a_crash_then(tag: &str, fail: bool, moves_on_to: u32) -> (TailReport, TailRep
     (first, next)
 }
 
+const ENDS: [&str; 2] = ["crash", "possibleCrash"];
+
 /// A program writes its last words in two lines; the second one is its last. The alerts of that round, and of the next one.
 fn last_words(tag: &str, trigger: &str) -> (Vec<String>, Vec<String>) {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1s\"\n";
@@ -512,11 +514,12 @@ fn last_words(tag: &str, trigger: &str) -> (Vec<String>, Vec<String>) {
     let mut session = LiveSession::default();
     session.start(&store).unwrap();
     append(&path, &format!("{trigger}{}", line(22, "INF", "WEB01", "closing the files")));
-    let same = of_kind(&refresh(&store, &mut session, &path), "crash");
+    let ends = |report: TailReport| ENDS.iter().flat_map(|k| of_kind(&report, k)).collect::<Vec<_>>();
+    let same = ends(refresh(&store, &mut session, &path));
     let mut later = Vec::new();
     for second in [45, 50, 55] {
         append(&path, &line(second, "INF", "WEB02", "tick"));
-        later.extend(of_kind(&refresh(&store, &mut session, &path), "crash"));
+        later.extend(ends(refresh(&store, &mut session, &path)));
     }
     (same, later)
 }
@@ -536,16 +539,20 @@ fn a_fatal_event_that_nothing_follows_is_told_as_a_crash_and_only_once() {
 #[test]
 fn the_detectors_make_up_for_the_time_in_which_they_could_not_look() {
     let (answered, _) = a_crash_then("crash-seen", false, 50);
-    assert_eq!(of_kind(&answered, "crash"), ["WEB01"], "the detectors see this crash");
+    assert_eq!(of_kind(&answered, "possibleCrash"), ["WEB01"], "they see this silence");
     let (failed, next) = a_crash_then("crash-made-up", true, 300);
     assert!(failed.alerts.is_empty());
-    assert_eq!(of_kind(&next, "crash"), ["WEB01"]);
+    assert_eq!(of_kind(&next, "possibleCrash"), ["WEB01"]);
 }
 
 #[test]
 fn the_detectors_say_which_time_they_could_not_judge_when_too_much_has_passed() {
     let (_, next) = a_crash_then("crash-lost", true, 3_000);
-    assert!(of_kind(&next, "crash").is_empty());
+    assert_eq!(
+        of_kind(&next, "possibleCrash"),
+        ["WEB01"],
+        "ends of programs are looked for in all of it"
+    );
     let said = told(&next);
     assert!(
         said.iter()
@@ -594,7 +601,7 @@ fn a_rule_that_is_written_while_live_tail_runs_begins_then() {
     assert_eq!(round(35, "ERR"), ["all errors"]);
 }
 
-/// What is told of crashes, round by round: each round appends one text.
+/// What is told of ends of programs, round by round: each round appends one text.
 fn crashes_told(tag: &str, rounds: &[String]) -> Vec<Vec<String>> {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1h\"\n";
     let dir = Dir::new(tag);
@@ -606,7 +613,9 @@ fn crashes_told(tag: &str, rounds: &[String]) -> Vec<Vec<String>> {
         .map(|text| {
             append(&path, text);
             let report = refresh(&store, &mut session, &path);
-            report.alerts.into_iter().filter(|a| a.kind == "crash").map(|a| a.message).collect()
+            let alerts = report.alerts.into_iter().filter(|a| a.kind == "crash" || a.kind == "possibleCrash");
+            let again = report.writes_again.iter().map(|who| format!("{who} writes again"));
+            alerts.map(|a| a.message).chain(again).collect()
         })
         .collect()
 }
@@ -629,48 +638,122 @@ fn a_program_that_goes_on_after_an_exception_did_not_crash() {
 }
 
 #[test]
-fn another_instance_proves_no_crash_before_five_seconds_of_silence() {
-    let rounds = [error_of(20, "WEB01"), tick(24, "WEB02"), tick(25, "WEB02"), tick(26, "WEB02")];
+fn silence_says_something_only_when_it_is_longer_than_any_before() {
+    // WEB01 wrote at 0 and at 20, so 20 seconds without a line are nothing new.
+    let rounds = [
+        error_of(20, "WEB01"),
+        tick(26, "WEB02"),
+        tick(40, "WEB02"),
+        tick(41, "WEB02"),
+        tick(50, "WEB02"),
+    ];
+    let told = crashes_told("own-gap", &rounds);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 0, 0, 1, 0]);
+    assert!(
+        told[3][0].starts_with("WEB01: no line since an exception at 2026-10-14 10:00:20 (Error"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_program_that_ticks_is_called_silent_after_five_seconds() {
+    let ticks: String = (1..=19).map(|s| tick(s, "WEB01")).collect();
+    let mut rounds = vec![[ticks, error_of(20, "WEB01")].concat()];
+    rounds.extend([24, 25, 26].map(|s| tick(s, "WEB02")));
     let told: Vec<usize> = crashes_told("five-seconds", &rounds).iter().map(Vec::len).collect();
     assert_eq!(told, [0, 0, 1, 0]);
 }
 
 #[test]
-fn a_second_crash_is_told_during_the_pause_of_the_first() {
-    let rounds = [
-        [error_of(20, "WEB01"), tick(30, "WEB02")].concat(),
-        tick(40, "WEB01"),
-        [error_of(60, "WEB01"), tick(70, "WEB02")].concat(),
-    ];
-    let told = crashes_told("second-crash", &rounds);
-    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 1]);
-    assert!(told[2][0].contains("10:01:00"), "{told:?}");
+fn a_program_that_logs_an_exception_now_and_then_is_not_called_silent_each_time() {
+    let mut rounds = Vec::new();
+    for second in [20, 50, 80, 110, 140] {
+        rounds.push(error_of(second, "WEB01"));
+        rounds.extend([10, 20, 25, 29].map(|later| tick(second + later, "WEB02")));
+    }
+    let told: Vec<String> = crashes_told("now-and-then", &rounds).concat();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with("WEB01: no line since an exception at 2026-10-14 10:00:20"));
+    assert_eq!(told[1], "WEB01 writes again");
 }
 
 #[test]
-fn a_fatal_event_is_told_at_once_and_called_a_crash_only_when_it_is_one() {
-    let rounds = [line(20, "FTL", "WEB01", "No space left"), tick(21, "WEB01"), tick(40, "WEB02")];
+fn a_silence_longer_than_the_recent_window_is_told_too() {
+    // The longest silence of WEB01 is from 0 to 400 s, and the window holds five minutes.
+    let mut rounds = vec![[tick(390, "WEB02"), error_of(400, "WEB01")].concat()];
+    rounds.extend([500, 700, 790, 801].map(|s| tick(s, "WEB02")));
+    let told: Vec<usize> = crashes_told("beyond-the-window", &rounds).iter().map(Vec::len).collect();
+    assert_eq!(told, [0, 0, 0, 0, 1]);
+}
+
+#[test]
+fn each_named_end_of_a_program_is_told_and_no_pause_holds_it_back() {
+    let end = |s: u32| line(s, "FTL", "WEB01", "Host terminated unexpectedly");
+    let told = crashes_told("second-crash", &[end(20), tick(23, "WEB01"), end(26), tick(27, "WEB02")]);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 1, 0], "{told:?}");
+    assert!(told[2][0].starts_with("WEB01 crashed at 2026-10-14 10:00:26"), "{told:?}");
+}
+
+#[test]
+fn a_fatal_event_is_told_at_once_and_called_a_crash_only_when_the_log_says_so() {
+    let fatal = line(20, "FTL", "WEB01", "No space left");
+    let rounds = [fatal.clone(), tick(21, "WEB01"), tick(40, "WEB01"), tick(41, "WEB01")];
     let told = crashes_told("fatal-goes-on", &rounds);
-    assert_eq!(told, [vec!["WEB01 logged a fatal event at 10:00:20".to_string()], vec![], vec![]]);
-    let silent = crashes_told("fatal-silent", &[[rounds[0].clone(), tick(25, "WEB02")].concat()]);
-    assert!(silent[0][0].starts_with("WEB01 crashed at 10:00:20"), "{silent:?}");
+    let first = "WEB01 logged a fatal event at 2026-10-14 10:00:20 (Fatal \"No space left\")";
+    assert_eq!(told.concat(), [first, "WEB01 writes again"], "{told:?}");
+    let silent = crashes_told("fatal-silent", &[[fatal, tick(41, "WEB02")].concat()]).concat();
+    assert!(
+        silent[0].starts_with("WEB01: no line since a fatal event at 2026-10-14 10:00:20"),
+        "{silent:?}"
+    );
 }
 
 #[test]
-fn an_error_before_the_words_that_the_program_stops_is_a_crash_at_once() {
+fn an_exception_before_the_words_that_the_program_ends_is_a_crash_at_once() {
+    let after = |tag: &str, words: &str| {
+        let text = [error_of(20, "WEB01"), line(21, "INF", "WEB01", words), tick(21, "WEB02")].concat();
+        crashes_told(tag, &[text]).concat()
+    };
+    assert!(after("names-its-end", "Application is shutting down")[0].starts_with("WEB01 crashed at"));
+    assert!(after("names-a-job", "Import job stopped").is_empty());
+}
+
+#[test]
+fn a_new_start_under_the_same_key_shows_that_the_program_had_ended() {
+    let starts = [
+        tick(40, "WEB01"),
+        line(41, "INF", "WEB01", "Application started. Press Ctrl+C to shut down."),
+    ]
+    .concat();
+    let told = crashes_told("same-key", &[error_of(20, "WEB01"), starts, tick(50, "WEB01"), tick(200, "WEB02")]);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 0, 0], "{told:?}");
+    assert!(told[1][0].ends_with("restarted as WEB01 21 s later"), "{told:?}");
+}
+
+#[test]
+fn a_program_silent_since_before_a_quiet_time_is_told_when_the_log_goes_on() {
+    let told = crashes_told("quiet-time", &[error_of(20, "WEB01"), tick(900, "WEB01-new")]);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn what_was_there_before_live_tail_began_is_not_told() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
+    let dir = Dir::new("yesterday");
     let text = [
-        error_of(20, "WEB01"),
-        line(21, "INF", "WEB01", "Application is shutting down"),
+        tick(0, "WEB02"),
+        line(20, "FTL", "WEB01", "Host terminated unexpectedly"),
         tick(21, "WEB02"),
     ]
     .concat();
-    assert_eq!(crashes_told("names-its-end", &[text])[0].len(), 1);
-}
-
-#[test]
-fn a_crash_before_a_quiet_time_is_told_when_the_log_goes_on() {
-    let told = crashes_told("quiet-time", &[error_of(20, "WEB01"), tick(900, "WEB01-new")]);
-    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+    let (store, path) = open_store(toml, &dir, &text);
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    for second in [30, 900] {
+        append(&path, &tick(second, "WEB02"));
+        let report = refresh(&store, &mut session, &path);
+        assert!(ENDS.iter().all(|k| of_kind(&report, k).is_empty()), "{second}");
+    }
 }
 
 #[test]

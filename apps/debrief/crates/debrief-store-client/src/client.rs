@@ -12,7 +12,7 @@ use crate::protocol::{
     self, ExportProject, Handle, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
     ThirdPartyPlugin, WorkerStatus,
 };
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,

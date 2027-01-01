@@ -47,7 +47,7 @@ pub use session::ImportSession;
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
 pub use paddock_limits::{Bounded, Cut, Page, Total};
 
-use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
@@ -236,6 +236,8 @@ pub trait Analysis: Send + Sync {
     fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>>;
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>>;
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>>;
+    /// The instances whose last events hold a fatal event or an exception, whatever came of them: live tail judges that itself.
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>>;
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>>;
     /// Every event (whatever the query) whose field equals the value, in time order.
     fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>>;

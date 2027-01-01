@@ -124,6 +124,16 @@ impl Workspace {
         Ok(found)
     }
 
+    /// The last words of the instances among the records matching the query (see [`analysis::LastWords`]).
+    pub fn last_words(&self, req: &QueryRequest) -> Result<Vec<analysis::LastWords>> {
+        let records = self.matched(&req.query)?;
+        let keyed = self.keyed(&records, &req.query);
+        Ok(analysis::last_words_of(
+            keyed.iter().map(|(r, k)| (*r, k.as_str())),
+            &AnomalyConfig::default(),
+        ))
+    }
+
     pub fn compare(&self, req: &CompareRequest) -> Result<Comparison> {
         let a = self.matched(&req.a)?;
         let b = self.matched(&req.b)?;

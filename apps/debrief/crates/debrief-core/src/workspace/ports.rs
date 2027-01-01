@@ -7,7 +7,7 @@
 //! search, projects, quick fixes, span rule inference).
 
 use super::Workspace;
-use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
@@ -292,6 +292,9 @@ impl Analysis for WorkspaceStore {
     }
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
         self.analysed(&req.query, self.read().anomalies(req))
+    }
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
+        self.analysed(&req.query, self.read().last_words(req))
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
         let result = self.read().compare(req).map_err(invalid)?;

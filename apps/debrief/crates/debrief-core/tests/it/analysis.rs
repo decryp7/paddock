@@ -231,10 +231,12 @@ fn crash_from_exception_without_restart() {
     warn.exception = Some("meh".into());
     log.add("M3 · 1", warn);
     let found = log.detect(&AnomalyConfig::default());
-    let crashes = of_kind(&found, AnomalyKind::Crash);
+    assert!(of_kind(&found, AnomalyKind::Crash).is_empty(), "nothing says that it ended");
+    let crashes = of_kind(&found, AnomalyKind::PossibleCrash);
     assert_eq!(crashes.len(), 1, "{crashes:#?}");
     let c = crashes[0];
     assert_eq!(c.instance.as_deref(), Some("M1 · 1"));
+    assert!(c.message.starts_with("M1 · 1: no line since an exception at "), "{}", c.message);
     assert_eq!(c.score, 5.0);
     assert!(!c.message.contains("restarted"));
     assert_eq!(c.span.last(), c.span.from());
@@ -248,9 +250,9 @@ fn crash_from_exception_without_restart() {
     log.steady("B · 2", T0 + 10 * MIN + 5 * SEC, T0 + 20 * MIN, SEC);
     log.steady("A · 2", T0 + 13 * MIN, T0 + 20 * MIN, SEC);
     let found = log.detect(&AnomalyConfig::default());
-    let c = of_kind(&found, AnomalyKind::Crash);
+    let c = of_kind(&found, AnomalyKind::PossibleCrash);
     assert_eq!(c.len(), 1);
-    assert!(!c[0].message.contains("restarted"), "{}", c[0].message);
+    assert!(c[0].message.contains(": no line since a fatal event at "), "{}", c[0].message);
     assert!(!c[0].message.contains("second line"));
     // The nearest of several restart candidates wins.
     log.steady("A · 3", T0 + 10 * MIN + 30 * SEC, T0 + 20 * MIN, SEC);

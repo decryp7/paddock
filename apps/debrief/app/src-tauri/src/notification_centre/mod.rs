@@ -171,6 +171,13 @@ impl NotificationCentre {
         t
     }
 
+    /// Changes the message with this cause in the window's list. False when it isn't there.
+    pub fn update(&self, window: &str, new: &NewNotice) -> bool {
+        let now = self.clock.now_ms();
+        self.with_list(window, |c| c.update_cause(&new.cause, new.clone(), now).then_some(()))
+            .is_some()
+    }
+
     pub fn snapshot(&self, window: &str) -> NoticesSnapshot {
         let mut notices: Vec<Notice> = lock(&self.app).notices().to_vec();
         if let Some(p) = lock(&self.projects).get(window) {
@@ -306,6 +313,14 @@ pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<Notifica
         }
     }
     Some(notice)
+}
+
+/// Changes the message with this cause, if the window still has it, without a toast. Never fails.
+pub fn update(app: &App, window: &str, new: NewNotice) {
+    let centre = app.state::<NotificationCentre>();
+    if centre.update(window, &new) {
+        emit_snapshot(app, centre, window, None);
+    }
 }
 
 /// The cause cleared: removes the message with this cause (if any) and tells every window. Never fails.

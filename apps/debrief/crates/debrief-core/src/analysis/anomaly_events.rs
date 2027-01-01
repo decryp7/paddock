@@ -2,8 +2,8 @@
 //! detectors read of each, see [`Slim`]) and sorted by time.
 
 use super::anomaly::{
-    is_crash_trigger, sample_id, says_stopped, AnomalyConfig, AnomalyInputs, BucketCount, Ending, Gaps, Instance, InstanceRange, Layout,
-    OutlierBucket, Trigger,
+    is_crash_trigger, sample_id, says_ended, says_stopped, AnomalyConfig, AnomalyInputs, BucketCount, Ending, Gaps, Instance,
+    InstanceRange, Layout, OutlierBucket, Trigger,
 };
 use super::trend::{growth_series, GrowthSeries, TrendConfig};
 use super::util::{median_sorted, sorted};
@@ -69,7 +69,7 @@ impl SlimNames {
 
     fn slim<'n>(&'n self, r: &dyn RowRef, ts: i64) -> Slim<'n> {
         let m = r.message();
-        let keep = r.level() >= Level::Error || says_stopped(m);
+        let keep = r.level() >= Level::Error || says_stopped(m) || says_ended(m);
         Slim {
             id: r.id(),
             ts,
@@ -265,6 +265,7 @@ impl AnomalyInputs for EventInputs<'_> {
                 let gaps: Vec<f64> = events.windows(2).map(|w| (w[1].0 - w[0].0) as f64).collect();
                 Gaps {
                     median: median_sorted(&sorted(&gaps)),
+                    longest: events.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap_or(0),
                     long: events
                         .windows(2)
                         .filter(|w| (w[1].0 - w[0].0) as f64 >= at_least)
@@ -284,6 +285,7 @@ impl AnomalyInputs for EventInputs<'_> {
                     return Ending {
                         last_id: 0,
                         stopped: false,
+                        ended: false,
                         trigger: None,
                     };
                 };
@@ -301,6 +303,7 @@ impl AnomalyInputs for EventInputs<'_> {
                 Ending {
                     last_id: sample_id(last.id),
                     stopped: says_stopped(last.message()),
+                    ended: says_ended(last.message()),
                     trigger,
                 }
             })

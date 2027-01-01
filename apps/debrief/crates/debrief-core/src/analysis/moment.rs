@@ -319,7 +319,7 @@ pub const MAX_ANOMALY_FINDINGS: usize = 100;
 fn anomaly_severity(kind: AnomalyKind) -> Severity {
     match kind {
         AnomalyKind::Crash => Severity::Critical,
-        AnomalyKind::ErrorSpike | AnomalyKind::MemoryGrowth | AnomalyKind::Silence => Severity::Warning,
+        AnomalyKind::PossibleCrash | AnomalyKind::ErrorSpike | AnomalyKind::MemoryGrowth | AnomalyKind::Silence => Severity::Warning,
         AnomalyKind::SlowOutlier | AnomalyKind::RateChange => Severity::Info,
     }
 }
@@ -354,6 +354,7 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
         let severity = anomaly_severity(a.kind);
         let (kind, title) = match a.kind {
             AnomalyKind::Crash => (FindingKind::Crash, "Crash"),
+            AnomalyKind::PossibleCrash => (FindingKind::PossibleCrash, "Possible crash"),
             AnomalyKind::ErrorSpike => (FindingKind::ErrorSpike, "Error spike"),
             AnomalyKind::MemoryGrowth => (FindingKind::MemoryGrowth, "Memory growth"),
             AnomalyKind::Silence => (FindingKind::Silence, "Went silent"),

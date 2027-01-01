@@ -353,7 +353,6 @@ impl Centre {
 
     /// Updates the message of `cause` in place (`post` with a cause that is there does the same); false when no message
     /// has this cause, and nothing changes.
-    #[allow(dead_code)] // the shared notification core's API (Paddock ADR 0010); producers post, which updates in place too
     pub fn update_cause(&mut self, cause: &str, new: NewNotice, now: i64) -> bool {
         let Some(id) = self.notices.iter().find(|n| n.cause == cause).map(|n| n.id) else {
             return false;

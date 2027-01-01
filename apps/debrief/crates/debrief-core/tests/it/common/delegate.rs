@@ -1,7 +1,7 @@
 //! A `Store` that delegates every call to another one, so a test can wrap it and change just the methods it needs.
 #![allow(dead_code, unused_imports)]
 
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
@@ -208,6 +208,12 @@ impl<S: Analysis> Analysis for Delegating<'_, S> {
         match &self.anomalies_error {
             Some(e) => Err(e.clone()),
             None => self.inner.anomalies(req),
+        }
+    }
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
+        match &self.anomalies_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.last_words(req),
         }
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {

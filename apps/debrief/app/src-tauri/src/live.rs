@@ -230,6 +230,12 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         return;
     }
     emit_to_window(app, label, CHANGED_EVENT, report);
+    for instance in &report.writes_again {
+        log::info!("An instance writes again after an alert that it had ended");
+        for notice in writes_again_notices(instance) {
+            crate::notification_centre::update(app, label, notice);
+        }
+    }
     if report.alerts.is_empty() {
         return;
     }
@@ -248,6 +254,21 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
 }
 
+/// What stands instead of the messages that an instance had (perhaps) crashed, now that it writes again.
+fn writes_again_notices(instance: &str) -> [crate::notification_centre::centre::NewNotice; 2] {
+    use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
+    ["possibleCrash", "crash"].map(|kind| {
+        NewNotice::new(
+            format!("live:{kind}:{instance}"),
+            NoticeSource::LiveAlert,
+            NoticeSeverity::Info,
+            format!("{instance} writes again"),
+            NoticeScope::Project,
+        )
+        .quiet()
+    })
+}
+
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
 /// merge into one with a count. (Muted alerts never get here; the OS notification is raised below.)
 pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate::notification_centre::centre::NewNotice {
@@ -257,6 +278,7 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
         "silence" => "Silence".into(),
         debrief_core::workspace::UNWATCHED => "Not all instances are watched".into(),
         "crash" => "Crash".into(),
+        "possibleCrash" => "Possible crash".into(),
         "slowOutlier" => "Slow outlier".into(),
         "rateChange" => "Rate change".into(),
         "memoryGrowth" => "Memory growth".into(),
@@ -1162,5 +1184,35 @@ mod tests {
             (1, 2),
             "merged: ERROR spike on WEB02 (×2)"
         );
+    }
+
+    #[test]
+    fn a_possible_crash_is_taken_back_when_the_instance_writes_again() {
+        let app = crate::test_support::test_app(None);
+        let told = TailReport {
+            alerts: vec![debrief_core::workspace::LiveAlert {
+                id: "possibleCrash:WEB02:1".into(),
+                kind: "possibleCrash".into(),
+                rule: None,
+                instance: Some("WEB02".into()),
+                severity: debrief_core::api::Severity::Warning,
+                span: TimeSpan::holding(0, 1),
+                message: "WEB02: no line since an exception at 10:00:20".into(),
+                evidence_query: Default::default(),
+            }],
+            ..TailReport::default()
+        };
+        let back = TailReport {
+            writes_again: vec!["WEB02".into(), "WEB03".into()],
+            ..TailReport::default()
+        };
+        let titles = || -> Vec<String> {
+            let centre = app.state::<crate::notification_centre::NotificationCentre>();
+            centre.snapshot("main").notices.into_iter().map(|n| n.title).collect()
+        };
+        emit_report(app.handle(), "main", &told);
+        assert_eq!(titles(), ["Possible crash on WEB02"]);
+        emit_report(app.handle(), "main", &back);
+        assert_eq!(titles(), ["WEB02 writes again"]);
     }
 }
