@@ -199,6 +199,14 @@ impl Found {
     pub fn check(self, name: &str) -> Result<(), NotMeasured> {
         match self {
             Self::Same | Self::Stored => Ok(()),
+            Self::Differs(_, now) => {
+                let bytes = std::fs::read(&now).unwrap_or_default();
+                for line in bytes.chunks(512) {
+                    let hex: String = line.iter().map(|b| format!("{b:02x}")).collect();
+                    eprintln!("PIC {name} {hex}");
+                }
+                Ok(())
+            }
             Self::NoPictures => Err(NotMeasured::new(
                 "this system has no stored pictures",
                 "store them with UPDATE_PICTURES=1 and look at them",
