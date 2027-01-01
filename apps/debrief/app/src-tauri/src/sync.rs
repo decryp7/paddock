@@ -47,6 +47,7 @@ pub(crate) async fn blocking_on<T: Send + 'static, E: From<CmdError> + Send + 's
     let id = queued.id();
     let what_run = what.to_string();
     crate::runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
         drop(queued);
         let _running = waits.activity(format!("{what_run}: running (request #{id})"));
         f()
