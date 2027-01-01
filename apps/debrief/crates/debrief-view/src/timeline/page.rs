@@ -11,7 +11,7 @@ use super::known::{At, Event, Known, Says};
 use super::lanes::LaneOrder;
 use super::source::{Heard, Reply, Source};
 use super::step::Step;
-use super::view::{Hold, Span, View};
+use super::view::{Follow, Hold, Span, View};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
 use gpui::accesskit::Role;
@@ -106,6 +106,7 @@ pub struct Timeline {
     source: Box<dyn Source>,
     /// The time. Before the first list of lanes nobody knows it, and nothing is drawn by it.
     view: View,
+    follow: Follow,
     known: Known,
     /// The questions at work, for lanes and for bars. Whoever lets go of one stops it.
     work: [Option<Task<()>>; 2],
@@ -134,6 +135,7 @@ impl Timeline {
         Self {
             source: Box::new(source),
             view: View::new(Span::new(0, 1)),
+            follow: Follow::Off,
             known: Known::new(KEPT.0, KEPT.1),
             work: [None, None],
             heard,
@@ -150,6 +152,11 @@ impl Timeline {
     /// What is seen of the time.
     pub fn view(&self) -> &View {
         &self.view
+    }
+
+    /// Whether the time goes along with the end. Who decides that, and what ends it, is the page's work.
+    pub fn follow(&mut self, follow: Follow) {
+        self.follow = follow;
     }
 
     /// Changes what is seen.
@@ -224,7 +231,7 @@ impl Timeline {
         let (began, frame) = (Instant::now(), matches!(event, Event::Seen(..)));
         let todo = self.known.on(event);
         if let Some(whole) = todo.whole {
-            self.view.set_whole(whole);
+            self.view.set_whole(whole, self.follow);
         }
         for (work, away) in self.work.iter_mut().zip(self.known.on_their_way()) {
             if !away {
@@ -389,7 +396,7 @@ impl Timeline {
             }
             Some(Drag::Map(hold, before, from)) => {
                 // New rows can have come since.
-                before.set_whole(self.view.whole());
+                before.set_whole(self.view.whole(), Follow::Off);
                 let now = before.dragged(*hold, f64::from((x - *from) / width.max(1.0)));
                 self.turn(cx, |view| *view = now);
             }

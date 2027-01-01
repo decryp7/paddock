@@ -2,7 +2,7 @@ use debrief_view::timeline::lanes::LaneOrder;
 use debrief_view::timeline::page::Timeline;
 use debrief_view::timeline::prepared::{Delay, Prepared, FROM, LONG};
 use debrief_view::timeline::step::Step;
-use debrief_view::timeline::view::Span;
+use debrief_view::timeline::view::{Follow, Span};
 use gpui::test_support::{start, Page};
 use gpui::theme::{Accent, Look};
 use gpui::{point, px, AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowOptions};
@@ -199,7 +199,7 @@ fn a_failure_is_said_and_asked_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_rows_go_along_at_the_end_and_move_nothing_elsewhere(cx: &mut TestAppContext) {
+fn new_rows_move_nothing_unless_somebody_follows_the_end(cx: &mut TestAppContext) {
     let s = ready(cx);
     let end = FROM + LONG;
     let grow = |by: i64| {
@@ -208,15 +208,18 @@ fn new_rows_go_along_at_the_end_and_move_nothing_elsewhere(cx: &mut TestAppConte
         s.changed(Span::new(until, until + by));
         s.wait(100);
     };
-    s.show(end - HOUR, end);
-    s.wait(300);
+    for from in [end - HOUR, FROM + HOUR] {
+        s.show(from, from + HOUR);
+        s.wait(300);
+        let before = s.seen();
+        grow(HOUR / 6);
+        assert_eq!(s.seen(), before, "it stays where the person put it");
+    }
+    s.cx.update(|cx| s.line.update(cx, |line, _| line.follow(Follow::End)));
     grow(HOUR / 6);
-    assert_eq!(s.seen(), Span::new(end - HOUR + HOUR / 6, end + HOUR / 6));
-    assert_eq!(s.frame().gaps, 0, "what was there is moved and not fetched as a whole");
-    s.show(FROM + HOUR, FROM + 2 * HOUR);
-    let before = s.seen();
-    grow(HOUR / 6);
-    assert_eq!(s.seen(), before);
+    assert_eq!(s.seen().to(), end + 3 * (HOUR / 6));
+    assert_eq!(s.seen().long(), HOUR);
+    assert_eq!(s.frame().gaps, 0, "something is drawn at once");
 }
 
 #[gpui::test]

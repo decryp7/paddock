@@ -58,6 +58,16 @@ pub enum Hold {
     To,
 }
 
+/// Whether a part of the time goes along with the end when new rows come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Follow {
+    /// It stays where the person put it.
+    #[default]
+    Off,
+    /// It shows the end.
+    End,
+}
+
 /// The whole time and the part of it that is seen. The part begins at `from` and the `part` of a microsecond, because at a close zoom a
 /// microsecond is wider than a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -153,16 +163,16 @@ impl View {
         *self = Self::new(self.whole);
     }
 
-    /// The whole time changed, as when new rows come. Without a zoom all of it is seen; a part that reached the end goes along with the end;
-    /// any other part stays.
-    pub fn set_whole(&mut self, whole: Span) {
-        let (zoomed, at_end) = (self.is_zoomed(), self.seen().to >= self.whole.to);
+    /// The whole time changed, as when new rows come. Without a zoom all of it is seen. A part stays where the person put it, at the end too,
+    /// unless they follow the end.
+    pub fn set_whole(&mut self, whole: Span, follow: Follow) {
+        let zoomed = self.is_zoomed();
         self.whole = whole;
         let len = self.fitting(self.len);
-        match (zoomed, at_end) {
+        match (zoomed, follow) {
             (false, _) => self.show_whole(),
-            (true, true) => self.put(whole.to, -len, len),
-            (true, false) => self.put(self.from, self.part, len),
+            (true, Follow::End) => self.put(whole.to, -len, len),
+            (true, Follow::Off) => self.put(self.from, self.part, len),
         }
     }
 
@@ -307,20 +317,22 @@ mod tests {
     }
 
     #[test]
-    fn a_view_at_the_end_goes_along_with_new_rows_and_any_other_stays() {
+    fn a_part_stays_when_new_rows_come_unless_somebody_follows_the_end() {
         let longer = Span::new(NOW, NOW + 8 * DAY);
         let mut all = week();
-        all.set_whole(longer);
+        all.set_whole(longer, Follow::Off);
         assert_eq!(all, View::new(longer));
         let mut end = week();
         end.show(Span::new(NOW + 6 * DAY, NOW + 7 * DAY));
         let mut middle = week();
         middle.show(Span::new(NOW + 2 * DAY, NOW + 3 * DAY));
-        let before = middle.seen();
-        end.set_whole(longer);
-        middle.set_whole(longer);
-        assert_eq!(end.seen(), Span::new(NOW + 7 * DAY, NOW + 8 * DAY));
-        assert_eq!(middle.seen(), before);
+        for part in [end, middle] {
+            let (mut stays, mut follows) = (part, part);
+            stays.set_whole(longer, Follow::Off);
+            follows.set_whole(longer, Follow::End);
+            assert_eq!(stays.seen(), part.seen());
+            assert_eq!(follows.seen(), Span::new(NOW + 7 * DAY, NOW + 8 * DAY));
+        }
     }
 
     #[test]
