@@ -8,6 +8,7 @@
 //! and exit lines); without it, standard error is discarded.
 
 use crate::child_log::{self, ChildLog, ChildLogSpec, Exit};
+use crate::memory_watch::MemoryUse;
 use crate::memory_watch::{MemoryEvent, MemoryListener, MemoryWatch, Verdict};
 use crate::IpcError;
 use std::io::{BufRead, Read, Write};
@@ -212,8 +213,8 @@ pub struct ChildProcess {
     pid: u32,
     label: String,
     exit_note: Option<Arc<ExitNote>>,
-    /// The memory cap the host stopped the child over, once it did.
-    over_memory: Arc<Mutex<Option<u64>>>,
+    /// What the child used when the host stopped it over its memory cap, once it did.
+    over_memory: Arc<Mutex<Option<MemoryUse>>>,
     /// The most memory the watcher saw the child use (bytes; 0 when it is not watched).
     memory_peak: Arc<AtomicU64>,
     /// What the launcher could not enforce of its sandbox.
@@ -225,7 +226,7 @@ pub struct ChildProcess {
 pub const MEMORY_LOOK: Duration = Duration::from_millis(200);
 
 /// "512 MB": a memory cap for messages.
-fn megabytes(bytes: u64) -> String {
+pub(crate) fn megabytes(bytes: u64) -> String {
     format!("{} MB", bytes.div_ceil(1 << 20))
 }
 
@@ -233,7 +234,7 @@ fn megabytes(bytes: u64) -> String {
 struct Watched {
     pid: u32,
     child: Arc<Mutex<Option<OsChild>>>,
-    over: Arc<Mutex<Option<u64>>>,
+    over: Arc<Mutex<Option<MemoryUse>>>,
     peak: Arc<AtomicU64>,
     log: Option<Arc<ChildLog>>,
     label: String,
@@ -267,7 +268,8 @@ fn watch_memory(limit: u64, w: Watched) {
                 Verdict::Fine => {}
                 Verdict::Warn(u) => tell(MemoryEvent::Warning(u)),
                 Verdict::Stop(u) => {
-                    *lock(&w.over) = Some(limit);
+                    // Before the kill: whoever sees the connection break finds the reason.
+                    *lock(&w.over) = Some(u);
                     if let Some(l) = &w.log {
                         l.record(&child_log::ChildEvent::Note(format!(
                             "Stopped: it used {} of memory, more than its cap of {}",
@@ -557,13 +559,18 @@ impl ChildProcess {
         lock(&self.child).as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))))
     }
 
+    /// What the child used when Debrief stopped it over its memory cap; `None` when it was not stopped for that.
+    pub fn over_memory(&self) -> Option<MemoryUse> {
+        *lock(&self.over_memory)
+    }
+
     /// Describes how the child ended, waiting briefly for the OS to publish its exit status.
     pub fn exit_text(&self) -> String {
-        if let Some(limit) = *lock(&self.over_memory) {
+        if let Some(u) = self.over_memory() {
             return format!(
                 "{} used more than its memory cap of {} and was stopped",
                 self.label,
-                megabytes(limit)
+                megabytes(u.limit)
             );
         }
         match self.exit_soon() {

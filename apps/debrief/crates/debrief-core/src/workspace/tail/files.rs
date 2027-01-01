@@ -121,7 +121,7 @@ impl Workspace {
             }
             Some(Err(e)) => {
                 st.state = TailFileState::Error {
-                    message: format!("{reason}; reading it again failed: {e}"),
+                    message: format!("{reason}; reading it again failed: {}", e.reason),
                 }
             }
             None => {

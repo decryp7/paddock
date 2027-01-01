@@ -4,11 +4,13 @@
 
 use crate::process::{Lent, PluginProcess, RangeSource};
 use debrief_core::guard::Health;
+use debrief_core::limits;
 use debrief_core::PluginRegistry;
 use debrief_ipc::{IpcError, Json};
 use debrief_plugin_api::manifest::ProfileImporterCap;
 use debrief_plugin_api::protocol::{PluginRequest, ProfileDone};
 use debrief_profile::api::CaptureKind;
+use debrief_profile::error::ErrorCode;
 use debrief_profile::{Capture, CaptureImporter, Limits, ProfileError};
 use std::sync::Arc;
 
@@ -24,6 +26,12 @@ struct RemoteCaptureImporter {
 impl RemoteCaptureImporter {
     fn failed(&self, e: IpcError) -> ProfileError {
         let id = self.process.id();
+        if let IpcError::OverMemory(u) = &e {
+            return ProfileError::Remote {
+                code: ErrorCode::Limit,
+                message: limits::message(&self.process.over_memory(u)),
+            };
+        }
         if e.is_process_failure() || matches!(&e, IpcError::Remote(r) if r.code == debrief_ipc::peer::code::PANIC) {
             self.health.fail(id, &format!("profile importer \"{}\" failed: {e}", self.cap.id));
         }
@@ -126,9 +134,9 @@ impl CaptureImporter for RemoteCaptureImporter {
     fn import_file(&self, file_name: &str, path: &std::path::Path, limits: &Limits) -> debrief_profile::Result<Capture> {
         let io = |what: &str, e: std::io::Error| ProfileError::Remote {
             code: if e.kind() == std::io::ErrorKind::NotFound {
-                debrief_profile::error::ErrorCode::NotFound
+                ErrorCode::NotFound
             } else {
-                debrief_profile::error::ErrorCode::Io
+                ErrorCode::Io
             },
             message: format!("cannot {what} {}: {e}", path.display()),
         };

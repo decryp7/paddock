@@ -12,7 +12,7 @@
 use crate::process::{Importing, Lent, PluginProcess};
 use anyhow::{anyhow, Result};
 use debrief_core::config::{ConfigError, ConfigParser, ConfigTree, Limits, PARSERS_POINT};
-use debrief_core::guard::Health;
+use debrief_core::guard::{Health, OverLimit};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer};
 use debrief_core::ingest::ImportCancelled;
 use debrief_core::model::Record;
@@ -73,6 +73,11 @@ impl Ctx {
             IpcError::Remote(r) if r.code != code::PANIC => anyhow!("plugin \"{id}\" ({what}): {}", r.message),
             IpcError::Denied(m) => anyhow::Error::new(ToolFailure::denied(m)),
             IpcError::Cancelled => anyhow::Error::new(ImportCancelled),
+            // Debrief stopped it, as its setting asks: the plugin is not at fault and stays switched on.
+            IpcError::OverMemory(u) => anyhow::Error::new(OverLimit {
+                what: format!("plugin \"{id}\" ({what})"),
+                limit: self.process.over_memory(&u),
+            }),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),
@@ -112,6 +117,17 @@ impl Ctx {
         // The process may have started for this call: what its launcher reported joins the plugin's status.
         self.note_sandbox();
         reply
+    }
+
+    /// What a file is, as the importer says; 0 when it can't say. The process is shared: one that was stopped for the memory of
+    /// another file said nothing about this one, so a fresh process is asked once more.
+    fn sniff(&self, ctx: &ImportCtx, req: impl Fn() -> PluginRequest) -> u8 {
+        let ask = || self.call("sniff", req(), importing(ctx));
+        match ask() {
+            Err(e) if e.is::<OverLimit>() => ask(),
+            said => said,
+        }
+        .unwrap_or(0)
     }
 
     /// The plugin's sandbox status lines, as notes of its health (shown in the plugin's warnings).
@@ -191,12 +207,11 @@ impl Importer for RemoteImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
-        let req = PluginRequest::Sniff {
+        self.ctx.sniff(ctx, || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.as_bytes().to_vec(),
-        };
-        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
+        })
     }
 
     fn import(&self, ctx: &ImportCtx, content: &str) -> Result<Imported> {
@@ -267,12 +282,11 @@ impl BinaryImporter for RemoteBinaryImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8 {
-        let req = PluginRequest::Sniff {
+        self.ctx.sniff(ctx, || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.to_vec(),
-        };
-        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
+        })
     }
 
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported> {

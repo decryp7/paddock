@@ -653,6 +653,7 @@ impl Inner {
                         name: name.clone(),
                         reason: debrief_core::workspace::NOT_IMPORTED.into(),
                         crashed: false,
+                        limit: None,
                     });
                     continue;
                 }
@@ -671,12 +672,7 @@ impl Inner {
                         why.insert(src.path.clone(), reason);
                         rest.push(path.clone());
                     }
-                    Err(e) => unrecognized.push(UnrecognizedFile {
-                        path: src.path,
-                        name: name.clone(),
-                        reason: format!("{e:#}"),
-                        crashed: e.downcast_ref::<debrief_core::guard::Crashed>().is_some(),
-                    }),
+                    Err(e) => unrecognized.push(debrief_core::guard::NotRead::from(&e).of(src.path, name.clone())),
                 }
             }
             sink.finish().map_err(|e| engine(format!("{e:#}")))?;

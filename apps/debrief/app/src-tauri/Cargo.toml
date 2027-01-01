@@ -73,6 +73,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+paddock-limits = { path = "../../../../crates/paddock-limits" }
 debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }
 debrief-image = { path = "../../crates/debrief-image", features = ["test-support"] }
 debrief-ai = { path = "../../crates/debrief-ai", features = ["test-support"] }
