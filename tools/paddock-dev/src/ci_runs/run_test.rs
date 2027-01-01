@@ -263,7 +263,7 @@ pub fn choose_tool(
     published: &mut dyn FnMut(&str) -> Result<bool, String>,
 ) -> Result<Tool, String> {
     if req.rehearsal {
-        return Ok(Tool::Own("a rehearsal builds it from source, as a release does".into()));
+        return Ok(Tool::Own("a rehearsal takes it from main's store alone or builds it, as a release does".into()));
     }
     if req.own_tool {
         return Ok(Tool::Own("--own-tool".into()));

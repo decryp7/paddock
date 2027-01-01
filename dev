@@ -181,7 +181,7 @@ fi
 # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether this
 # job has it is the JOB's answer, made once by conformance/ci/dev-tool-cache.sh no-download (the one lookup, which also hands a `yes` to the
 # later steps), so a step without the token does not decide again. It is a decision of this script only (`no_token`): the tool it starts
-# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and a release run is told by that and nothing else.
+# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and whether it is a release is told by `release_run` alone.
 no_token=
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" != yes ]; then
   case "${PADDOCK_DEV_DOWNLOAD:-}" in

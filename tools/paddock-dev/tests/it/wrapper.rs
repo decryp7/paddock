@@ -3645,7 +3645,7 @@ fn a_release_removes_the_tools_that_releases_left_more_than_a_day_ago() {
 }
 
 /// A job with no read token builds ./dev from source and never downloads it (its tool lives in `bin-source`); the tool it starts still
-/// sees the PADDOCK_DEV_DOWNLOAD the workflow set (nothing), so a release run is told by the workflow alone. With the token the job's
+/// sees the PADDOCK_DEV_DOWNLOAD the workflow set (nothing), so the missing token alone makes no release. With the token the job's
 /// answer is handed to the later steps, which then do not decide again.
 #[cfg(unix)]
 #[test]

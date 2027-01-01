@@ -1760,8 +1760,7 @@ jobs:
 
       - name: Build ./dev for this tree's hash (never fails the job)
         env:
-          # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
-          # the tag rule of every place that holds the token says so anyway (conformance/test/ci-actions.test.mjs).
+          # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`).
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: |
           # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:

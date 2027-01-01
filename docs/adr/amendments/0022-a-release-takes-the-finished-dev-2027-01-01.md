@@ -9,7 +9,7 @@
 
 ## What holds
 
-A run for a tag and a rehearsal `as_tag` ask **main's store and nothing else** for the tool of their own commit, named by the hash of its inputs. When it has none, or the file doesn't fit its
+A run for a tag, and the jobs `bundle` and `check` of a rehearsal `as_tag`, ask **main's store and nothing else** for the tool of their own commit, named by the hash of its inputs. When it has none, or the file doesn't fit its
 checksum or the hash, the job builds the tool as before and says so. It lies in `bin-release`, on Windows and the Mac in new folders of the job.
 
 Four other places are never used, because other runs fill them: the finished tools on the same computer, the runner's store beside the compile cache, the Actions cache, and the CI tier
@@ -28,10 +28,13 @@ How a wrong tool could get there:
 - **Only our workflow keeps other runs away from the store, not the server.** `dev-tool.yml` uploads on `main` only (`tests/it/dev_tool_workflow.rs`). The key is a secret of the repository, so
   a branch that changes a workflow for that purpose could use it.
 - A Linux job that controls Docker could read the key while `publish` runs ([amendment of 2026-12-20](0022-dev-tool-publish-token-2026-12-20.md)).
+- The jobs of `dev-tool.yml` that build the tool start a finished `./dev` themselves, as every job on `main` does: on Linux it can come from the runner's store or the Actions cache, on a
+  host from the tools folder that its jobs share. A wrong one there could write a wrong tool for main's store.
 - The tool is compiled from the shared compile cache, which every CI run can write, and on Linux beside other jobs that could reach into its build. Decision of 1 January 2027, 21:09, with this
   risk named: that build gets no shield of its own (the plan of roadmap 1933 is dropped).
 
 So main's store can be written by: `dev-tool.yml` on `main` as it is meant; whoever changes a workflow on a branch to use the key; and a Linux job that controls Docker while `publish` runs.
+What goes into it can be changed by whoever can write one of the places that its build reads: the compile cache, the runner's store, the Actions cache and the shared tools folder.
 
 The checksum doesn't help against that: it lies in the same store, so it finds a broken download, not an exchanged file. Accepted because the repository, its server and its runners
 are used by one person, and nobody gets a wrong tool by accident: its name is the hash of its inputs.
