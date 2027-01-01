@@ -554,6 +554,7 @@ pub fn send_via(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::PATIENT;
     use std::net::TcpListener;
     use std::sync::mpsc;
 
@@ -625,7 +626,7 @@ mod tests {
         let r = send(
             port,
             &Request::get("/x").header("Authorization", "Bearer k"),
-            Timeouts::QUICK,
+            PATIENT,
             None,
         )
         .unwrap();
@@ -646,17 +647,11 @@ mod tests {
             ],
             false,
         );
-        let r = send(
-            port,
-            &Request::post("/c", b"{}".to_vec()),
-            Timeouts::QUICK,
-            None,
-        )
-        .unwrap();
+        let r = send(port, &Request::post("/c", b"{}".to_vec()), PATIENT, None).unwrap();
         assert_eq!(r.read_all(100).unwrap(), b"abcde");
 
         let (port, _q, _r) = serve(vec![b"HTTP/1.1 500 Oops\r\n\r\nbody".to_vec()], false);
-        let r = send(port, &Request::delete("/"), Timeouts::QUICK, None).unwrap();
+        let r = send(port, &Request::delete("/"), PATIENT, None).unwrap();
         assert_eq!(r.status, 500);
         assert_eq!(r.read_all(100).unwrap(), b"body");
 
@@ -664,7 +659,7 @@ mod tests {
             vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort".to_vec()],
             false,
         );
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert_eq!(r.read_all(100).unwrap_err(), HttpError::Closed);
 
         let (port, _q, _r) = serve(
@@ -674,18 +669,18 @@ mod tests {
             ],
             false,
         );
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.read_all(100), Err(HttpError::Protocol(_))));
 
         let (port, _q, _r) = serve(vec![b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()], false);
-        let r = send_as(port, "Debrief", &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let r = send_as(port, "Debrief", &Request::get("/"), PATIENT, None).unwrap();
         assert_eq!(r.read_all(10).unwrap(), b"");
     }
 
     #[test]
     fn refused_garbage_and_header_injection() {
         // Any port will do: `Refuses` never opens a connection, so nothing can be listening behind it.
-        let closed = send_via(&Refuses, 1, "t", &Request::get("/"), Timeouts::QUICK, None);
+        let closed = send_via(&Refuses, 1, "t", &Request::get("/"), PATIENT, None);
         assert!(
             matches!(closed, Err(HttpError::Refused(_))),
             "{:?}",
@@ -693,44 +688,44 @@ mod tests {
         );
         let (port, _q, _r) = serve(vec![b"SSH-2.0-nope\r\n\r\n".to_vec()], false);
         assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
+            send(port, &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         let (port, _q, _r) = serve(
             vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_vec()],
             false,
         );
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.read_all(10), Err(HttpError::Protocol(_))));
         let (port, _q, _r) = serve(vec![], false);
         let bad = Request::get("/").header("X", "a\r\nInjected: 1");
         assert!(matches!(
-            send(port, &bad, Timeouts::QUICK, None),
+            send(port, &bad, PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         let (port, _q, _r) = serve(vec![], false);
         let bad_name = Request::get("/").header("X: y", "v");
         assert!(matches!(
-            send(port, &bad_name, Timeouts::QUICK, None),
+            send(port, &bad_name, PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         // A request line, method or agent with a line break or space never leaves the process.
         assert!(matches!(
-            send(port, &Request::get("/a b"), Timeouts::QUICK, None),
+            send(port, &Request::get("/a b"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         assert!(matches!(
-            send(port, &Request::get("/a\r\nX: 1"), Timeouts::QUICK, None),
+            send(port, &Request::get("/a\r\nX: 1"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         assert!(matches!(
-            send_as(port, "a\nb", &Request::get("/"), Timeouts::QUICK, None),
+            send_as(port, "a\nb", &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         // A server that closes without answering.
         let (port, _q, _r) = serve(vec![], false);
         assert_eq!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None).err(),
+            send(port, &Request::get("/"), PATIENT, None).err(),
             Some(HttpError::Closed)
         );
         // Too many headers.
@@ -741,7 +736,7 @@ mod tests {
         many.extend_from_slice(b"\r\n");
         let (port, _q, _r) = serve(vec![many], false);
         assert!(
-            matches!(send(port, &Request::get("/"), Timeouts::QUICK, None), Err(HttpError::Protocol(m)) if m.contains("too many"))
+            matches!(send(port, &Request::get("/"), PATIENT, None), Err(HttpError::Protocol(m)) if m.contains("too many"))
         );
         assert!(HttpError::Timeout("x").to_string().contains("in time"));
         assert!(HttpError::Closed.to_string().contains("closed"));
@@ -821,7 +816,7 @@ mod tests {
             drop(s);
         });
         let body = vec![b'x'; 64 * 1024];
-        let r = send(port, &Request::post("/c", body), Timeouts::QUICK, None);
+        let r = send(port, &Request::post("/c", body), PATIENT, None);
         got_rx.recv().unwrap();
         h.join().unwrap();
         let err = r.err();
@@ -838,13 +833,13 @@ mod tests {
         endless.extend(vec![b'a'; MAX_HEAD + 10]);
         let (port, _q, _r) = serve(vec![endless], true);
         assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
+            send(port, &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(m)) if m.contains("too large")
         ));
         // Headers cut off by a closing server.
         let (port, _q, _r) = serve(vec![b"HTTP/1.1 200 OK\r\nX: y".to_vec()], false);
         assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
+            send(port, &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(m)) if m.contains("cut off")
         ));
         // A chunk that does not end with a line end.
@@ -852,21 +847,21 @@ mod tests {
             vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcde\r\n".to_vec()],
             false,
         );
-        let mut r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let mut r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.next_piece(), Err(HttpError::Protocol(m)) if m.contains("line end")));
         // A body that stops in the middle of a chunk.
         let (port, _q, _r) = serve(
             vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab".to_vec()],
             false,
         );
-        let mut r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let mut r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert_eq!(r.next_piece().unwrap(), b"ab");
         assert_eq!(r.next_piece().unwrap_err(), HttpError::Closed);
         // A chunk-size line that never ends.
         let mut long = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         long.extend(vec![b'a'; 3 * MAX_LINE]);
         let (port, _q, _r) = serve(vec![long], true);
-        let mut r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let mut r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.next_piece(), Err(HttpError::Protocol(m)) if m.contains("too long")));
         // A bad Content-Length and a bad status.
         let (port, _q, _r) = serve(
@@ -874,12 +869,12 @@ mod tests {
             false,
         );
         assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
+            send(port, &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
         let (port, _q, _r) = serve(vec![b"HTTP/1.1 abc OK\r\n\r\n".to_vec()], false);
         assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
+            send(port, &Request::get("/"), PATIENT, None),
             Err(HttpError::Protocol(_))
         ));
     }
@@ -887,7 +882,7 @@ mod tests {
     #[test]
     fn slow_first_byte_and_stalled_body_time_out() {
         let quick = Timeouts {
-            connect: Duration::from_secs(1),
+            connect: PATIENT.connect,
             first_byte: Duration::from_millis(100),
             idle: Duration::from_millis(100),
         };
@@ -899,6 +894,10 @@ mod tests {
         );
         // The head arrives, the body never does.
         let (port, _q, _hold2) = serve(vec![b"HTTP/1.1 200 OK\r\n\r\n".to_vec()], true);
+        let quick = Timeouts {
+            first_byte: PATIENT.first_byte,
+            ..quick
+        };
         let mut r = send(port, &Request::get("/"), quick, None).unwrap();
         assert_eq!(
             r.next_piece().unwrap_err(),
@@ -909,7 +908,7 @@ mod tests {
     #[test]
     fn cancel_acts_while_the_server_is_silent() {
         let slow = Timeouts {
-            connect: Duration::from_secs(1),
+            connect: PATIENT.connect,
             first_byte: Duration::from_secs(300),
             idle: Duration::from_secs(300),
         };

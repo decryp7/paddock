@@ -5,6 +5,8 @@
 //! mid-stream; one that holds its answer until released; typed failures with `Retry-After`. It never uses Pitwall's real
 //! port, data folder or credential store, and it waits on conditions, never on the clock.
 
+use crate::loopback::Timeouts;
+use paddock_env::hang_guard::HANG_GUARD;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -31,6 +33,14 @@ pub const PITWALL_ROUTES: &[(&str, &str)] = &[
     ("GET", "/x/v1/jobs"),
     ("DELETE", "/x/v1/jobs/{id}"),
 ];
+
+/// The limits of a test that asks a healthy server and looks at its answer: those of the hang guard. A machine that stands still for longer
+/// than [`Timeouts::QUICK`] allows only makes such a test slower. A test of the limits themselves sets its own.
+pub const PATIENT: Timeouts = Timeouts {
+    connect: HANG_GUARD,
+    first_byte: HANG_GUARD,
+    idle: HANG_GUARD,
+};
 
 /// Request headers, names lowercased.
 pub type Headers = Vec<(String, String)>;
@@ -312,7 +322,7 @@ impl FakePitwall {
 }
 
 fn read_request(conn: &mut TcpStream) -> Option<Seen> {
-    conn.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    conn.set_read_timeout(Some(HANG_GUARD)).ok()?;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 8192];
     let head_end = loop {
