@@ -192,7 +192,7 @@ const TIME_AT: std::ops::Range<usize> = 13..17;
 /// The test that `line` (ANSI codes and the log's time removed) says has failed for good: at its second try, or at the only one where the run
 /// gives no other.
 pub fn failed_for_good(line: &str) -> Option<String> {
-    let e = ended(line).filter(|e| e.last == Last::Failed && e.nth.is_none_or(|n| n > 1))?;
+    let e = ended(line).filter(|e| e.last == Last::Failed && e.nth.is_none_or(|n| n > 0))?;
     let ((binary, test), _) = e.test;
     line.find('[')
         .is_some_and(|at| TIME_AT.contains(&at))
