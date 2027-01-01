@@ -1,17 +1,19 @@
 //! The workbench's panels: where they go, that what is in them goes along, and what a saved arrangement gives back.
 
 use gpui::component::IconName;
-use gpui::test_support::{Page, start};
+use gpui::test_support::{Page, news, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, Modifiers, MouseButton,
     ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
+use paddock_desktop::beside::beside;
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start, Typed};
 use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 /// Counts the clicks on it.
@@ -81,11 +83,13 @@ impl Content for Text {
     }
 }
 
-/// What the drafts of a test know: whether they can be saved, whether that takes [`A_WHILE`], and the names of those that were.
+/// What the drafts of a test know: whether they can be saved, whether that takes [`A_WHILE`], and the names of those that were. With `waits`
+/// the next one is saved on another thread, once the test sends something.
 #[derive(Default)]
 struct Disk {
     refuses: bool,
     slow: bool,
+    waits: Option<Receiver<()>>,
     saved: Vec<String>,
 }
 
@@ -148,8 +152,13 @@ impl Content for Draft {
 
     fn write(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         let (text, slow) = (self.text.clone(), cx.global::<Disk>().slow);
+        let waits = cx.global_mut::<Disk>().waits.take();
+        let written = waits.map(|waits| beside(cx, "saves", move || waits.recv().unwrap()));
         // As with a real file: not at once.
         cx.spawn(async move |draft, cx| {
+            if let Some(written) = written {
+                written.await.unwrap();
+            }
             if slow {
                 cx.background_executor().timer(A_WHILE).await;
             }
@@ -968,8 +977,8 @@ fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
     b.show(ONE).put(ONE, Place::PoppedOut).put(ONE, Place::Docked);
     assert!(b.question(b.page.window()).is_none(), "it only moved");
     // A tool stays at a middle click.
-    b.click_middle("tab-sample.log");
-    assert_eq!(b.place("sample.log"), Place::Docked);
+    b.show(TWO).click_middle(&format!("tab-{TWO}"));
+    assert_eq!(b.place(TWO), Place::Docked);
     let out = b.popped_out("sample.files");
     // As its X. The one of a window in memory can't be used: the window goes in that very step, and GPUI's test looks at it once more.
     b.cx.clone().update(|cx| windows::ask_to_close(out.window(), cx));
@@ -1030,6 +1039,121 @@ fn the_panel_used_before_gets_the_keyboard(cx: &mut TestAppContext) {
         b.act(|dock, window, cx| assert!(dock.close_current(window, cx), "no panel has the keyboard before {next}"));
         assert_eq!(b.place(next), Place::Closed, "another panel had the keyboard");
     }
+}
+
+/// The file is written on another thread. Until that has ended the window stands there, and then it closes by itself.
+#[gpui::test]
+fn a_window_closes_when_what_is_in_it_is_saved(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let (saves, waits) = channel();
+    b.cx.executor().allow_parking();
+    b.cx.clone().update(|cx| {
+        cx.set_global(news::Gate::default());
+        cx.global_mut::<Disk>().waits = Some(waits);
+    });
+    b.show(ONE);
+    let main = b.page.window();
+    b.cx.clone().update(|cx| windows::ask_to_close(main, cx));
+    b.cx.run_until_parked();
+    b.question(main).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.question(main).is_none() && b.saved_drafts().is_empty(), "it is being saved");
+    assert!(b.cx.windows().contains(&main), "the window went before it was saved");
+    saves.send(()).unwrap();
+    news::rests(&b.cx);
+    assert_eq!(b.saved_drafts(), ["one"]);
+    assert!(!b.cx.windows().contains(&main));
+}
+
+/// Of two things, how far the second begins after the first ends.
+fn gap(page: &Page, first: &str, second: &str) -> (f32, f32) {
+    let [first, second] = [first, second].map(|name| page.bounds(name).unwrap_or_else(|| panic!("the page has no {name}")));
+    ((second.left() - first.right()).into(), (second.top() - first.bottom()).into())
+}
+
+#[gpui::test]
+fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let (title, title_two, tab, tab_two) = (
+        "title-sample.counter",
+        "title-sample.counter#two",
+        "tab-sample.counter",
+        "tab-sample.counter#two",
+    );
+    assert_eq!(gap(&b.page, title, "panel-sample.counter").1, 0.0);
+    assert_eq!(b.width(title), b.width("panel-sample.counter"), "over the whole width");
+    assert!(!b.page.shows("tabs-below"), "one tool has no tab");
+    b.show(TWO);
+    assert!(b.page.shows(title_two) && !b.page.shows(title), "the title of the one in front");
+    assert_eq!(gap(&b.page, "panel-sample.counter#two", "tabs-below").1, 0.0);
+    assert!(gap(&b.page, tab, tab_two).0 >= 0.0);
+    b.page.click(tab);
+    assert!(b.page.shows(title) && b.page.shows("panel-sample.counter"));
+    assert_eq!(b.page.cut_off(), Vec::<String>::new());
+    // With a document among them they are documents: their tabs stand above.
+    b.show(CLEAN);
+    assert!(!b.page.shows("tabs-below") && !b.page.shows(title));
+    assert!(gap(&b.page, tab, &format!("panel-{CLEAN}")).1 >= 0.0);
+}
+
+/// A line stands between two parts, and nothing else.
+#[gpui::test]
+fn there_is_no_gap_between_the_parts(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(CLEAN);
+    let (beside, _) = gap(&b.page, "panel-sample.files", &format!("panel-{CLEAN}"));
+    let (_, below) = gap(&b.page, &format!("panel-{CLEAN}"), "title-sample.log");
+    assert!((0.0..=1.0).contains(&beside) && (0.0..=1.0).contains(&below), "{beside} {below}");
+}
+
+#[gpui::test]
+fn a_title_that_is_too_long_ends_before_its_buttons(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let long = format!("{COUNTER}#{}", "long-name-".repeat(30));
+    b.put(COUNTER, Place::Closed).show(&long);
+    let (apart, _) = gap(&b.page, &format!("name-{long}"), &format!("menu-{long}"));
+    assert!((0.0..8.0).contains(&apart), "{apart}");
+    b.page.resize(700.0, 500.0);
+    assert_eq!(b.page.cut_off(), Vec::<String>::new());
+    b.page.point_at(&format!("name-{long}"), 0.0, 0.0);
+    b.cx.executor().advance_clock(Duration::from_secs(1));
+    b.cx.run_until_parked();
+    assert!(b.page.shows("whole-text"), "the whole title stands beside the pointer");
+}
+
+#[gpui::test]
+fn the_buttons_in_a_title_close_a_side_and_enlarge_a_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    for (button, panel) in [("fold-left", "panel-sample.files"), ("fold-bottom", "panel-sample.log")] {
+        b.page.click(button);
+        assert!(!b.page.shows(panel), "{button}");
+        // A closed side at the bottom is GPUI Kit's strip, with its own button.
+        let again = if button == "fold-bottom" { "dock-toggle-Bottom" } else { button };
+        b.page.click(again);
+        assert!(b.page.shows(panel), "{button}");
+    }
+    assert!(!b.page.shows("fold-right"), "there is nothing at the right side");
+    b.page.click("larger-sample.log");
+    assert!(b.page.shows("panel-sample.log") && !b.page.shows("panel-sample.counter"));
+    b.page.click("smaller-sample.log");
+    assert!(b.page.shows("panel-sample.counter"));
+}
+
+/// A title takes what is dropped on it, and so do the tabs below. There the order changes too.
+#[gpui::test]
+fn a_panel_is_dragged_by_its_title_and_by_its_tab(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let drags = |what: &str, to: &str| {
+        let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
+        b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
+    };
+    drags("title-sample.files", "title-sample.log");
+    assert!(b.page.shows("title-sample.files") && b.page.shows("tab-sample.log"));
+    let (apart, _) = gap(&b.page, "tab-sample.log", "tab-sample.files");
+    assert!(apart >= 0.0, "it comes last: {apart}");
+    drags("tab-sample.files", "tab-sample.log");
+    let (apart, _) = gap(&b.page, "tab-sample.files", "tab-sample.log");
+    assert!(apart >= 0.0, "it takes the place of the other: {apart}");
 }
 
 /// A title may be as long as a path.
