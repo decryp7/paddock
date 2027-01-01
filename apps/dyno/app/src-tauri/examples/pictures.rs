@@ -38,9 +38,11 @@ use dyno_core::facts::SystemFacts;
 use dyno_core::hardware::{BatteryCapacity, DiskWear};
 use dyno_core::health::Severity;
 use dyno_core::history::{point_from, AppMinute, CoreBucket, CoreStat, HistoryPoint, Tier};
+use dyno_core::intel_lists::{IntelEdit, NewSource};
 use dyno_core::inventory::{CpuInfo, FormFactor, MemoryArray, MemoryKind, MemoryLayout, MemoryModule};
 use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, LogRead};
 use dyno_core::metrics::{CoreKind, DiskRates, DiskSample, GpuSample, NetworkSample, Reading, SystemSample, Temperature};
+use dyno_core::network::{Proto, SocketRow, SocketState};
 use dyno_core::network_traffic::TrafficCounter;
 use dyno_core::ports::PlatformError;
 use dyno_core::process::Measured;
@@ -170,6 +172,64 @@ fn sample(at: Timestamp) -> SystemSample {
     s
 }
 
+/// Who is connected to what: the number of the program in [`APPS`], the other computer and its port.
+const CONNECTIONS: [(Option<u32>, &str, u16, SocketState); 8] = [
+    (Some(1), "9.9.9.9", 443, SocketState::Established),
+    (Some(1), "9.9.9.10", 443, SocketState::Established),
+    (Some(1), "149.112.112.112", 443, SocketState::Established),
+    (Some(1), "192.168.1.9", 8080, SocketState::CloseWait),
+    (Some(3), "149.112.112.10", 443, SocketState::Established),
+    (Some(4), "9.9.9.11", 993, SocketState::Established),
+    (Some(4), "9.9.9.12", 587, SocketState::Established),
+    (None, "9.9.9.13", 443, SocketState::Established),
+];
+
+fn connection((app, remote, port, state): (Option<u32>, &str, u16, SocketState)) -> SocketRow {
+    SocketRow {
+        proto: Proto::Tcp,
+        local: "192.168.1.5".parse().unwrap(),
+        local_port: 50_000,
+        remote: Some((remote.parse().unwrap(), port)),
+        state,
+        pid: app.map(|n| 400 + n),
+        inode: None,
+    }
+}
+
+/// The lists of addresses that the person doesn't trust, and the one of those that are never marked.
+fn lists(agent: &testrig::InProcess) {
+    let shared = agent.shared();
+    let add = |name: &str, source| IntelEdit::AddList { name: name.into(), source };
+    let typed = "198.51.100.7\n198.51.100.8\n203.0.113.0/24\nnot an address!\n".into();
+    let file = "198.51.100.40\n198.51.100.41\n".into();
+    for edit in [
+        add("Typed at work", NewSource::Manual { text: typed }),
+        add(
+            "From a file",
+            NewSource::File {
+                file_name: "bad.txt".into(),
+                text: file,
+            },
+        ),
+        add(
+            "From an address",
+            NewSource::Url {
+                url: "https://lists.example/bad.txt".into(),
+                every_hours: Some(24),
+            },
+        ),
+        IntelEdit::SetEnabled {
+            id: "list-2".into(),
+            enabled: false,
+        },
+        IntelEdit::SetAllow {
+            text: "192.0.2.10 # the printer\n2001:db8::/32\n".into(),
+        },
+    ] {
+        shared.intel.edit(edit).unwrap();
+    }
+}
+
 /// What the agent measures from now on.
 fn computer(fake: &Fake, machine: Machine, now: Timestamp) {
     fake.with(|f| f.processes.clear());
@@ -195,6 +255,7 @@ fn computer(fake: &Fake, machine: Machine, now: Timestamp) {
     fake.with(|f| {
         f.traffic = Some(traffic.collect());
         f.facts = Some(facts);
+        f.sockets = CONNECTIONS.map(connection).into();
         f.startup = STARTS.map(starts).into();
     });
     for n in 0..600 {
@@ -912,6 +973,7 @@ fn with_dyno(machine: Machine, scheme: Scheme, take: impl FnOnce(&mut Studio, &M
     hardware(&agent, machine, Timestamp(jiff::Timestamp::now().as_millisecond()));
     issues(&agent, Timestamp(jiff::Timestamp::now().as_millisecond()));
     agent.tools("linux", testrig::Tools::new(TOOLS));
+    lists(&agent);
     take(&mut studio, &icon, &agent);
     let link = studio.update(|cx| app::link(cx));
     drop(studio);
