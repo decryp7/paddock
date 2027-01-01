@@ -2,15 +2,13 @@
 use super::super::skip::{NotHere, SkipReason};
 use super::{Facts, Need, Planned, build_dir, gate, named_build_dir};
 use crate::cargo_target;
+use crate::clippy_forms::{self, Packages, System};
 use crate::kept_folders::WINDOWS_LINT;
 
 /// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`). A heavy row through sccache that runs beside the others (rank 2).
 pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
-    let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
-    if all_features {
-        clippy.push("--all-features");
-    }
-    clippy.extend(["--locked", "--", "-D", "warnings"]);
+    let clippy = clippy_forms::arguments(all_features, &Packages::All, System::Here);
+    let clippy: Vec<&str> = clippy.iter().map(String::as_str).collect();
     let mut g = gate(
         format!("clippy {ws}"),
         ws,
@@ -29,17 +27,14 @@ pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Pl
     Planned::Run(g)
 }
 
-/// The workspaces that are also looked at with their default features, each with all of them in the first look. A program of ours is built
-/// without the kit's `test-support`, so a test module that needs it and isn't marked for it compiles in the first look and not in the second
-/// (run 15321). Here only for this system: the same form for Windows is CI's, in the job `kit` on its Windows leg.
-const ALSO_WITH_DEFAULTS: [&str; 1] = ["kit"];
-
-/// The second look at a workspace of [`ALSO_WITH_DEFAULTS`], in the build folder of the first: 4 s after a change, 93 s the first time.
+/// The second look at a workspace that has one ([`clippy_forms::of`]), in the build folder of the first: 4 s after a change, 93 s the first time.
+/// Here only for this system: the same form for Windows is CI's, in the job `kit`.
 pub(super) fn default_clippy_row(ws: &str, facts: &Facts) -> Option<Planned> {
-    let Planned::Run(mut g) = ALSO_WITH_DEFAULTS.contains(&ws).then(|| host_clippy_row(ws, false, facts))? else {
+    let second = clippy_forms::of(ws).into_iter().nth(1)?;
+    let Planned::Run(mut g) = host_clippy_row(ws, second.every_feature, facts) else {
         return None;
     };
-    g.id = format!("clippy-default {ws}");
+    g.id = format!("{} {ws}", second.name);
     g.next = "what only a test needs is marked for its feature, such as `cfg(all(test, feature = \"test-support\"))`".into();
     Some(Planned::Run(g))
 }
@@ -53,18 +48,8 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
             reason: SkipReason::NotHere(NotHere::NoWindowsLint(ws.to_string())),
         };
     }
-    let mut args: Vec<&str> = vec![
-        "xwin",
-        "clippy",
-        "--target",
-        "x86_64-pc-windows-msvc",
-        "--workspace",
-        "--all-targets",
-    ];
-    if all_features {
-        args.push("--all-features");
-    }
-    args.extend(["--locked", "--", "-D", "warnings"]);
+    let args = clippy_forms::arguments(all_features, &Packages::All, System::Windows);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut g = gate(
         format!("clippy-windows {ws}"),
         ws,
