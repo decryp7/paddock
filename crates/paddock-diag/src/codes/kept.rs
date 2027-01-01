@@ -100,7 +100,7 @@ fn read_key(path: &Path) -> std::io::Result<Option<[u8; 32]>> {
     std::fs::File::open(path)?
         .take(33)
         .read_to_end(&mut bytes)?;
-    // conformance: dropped-error — the only failure is another length, and the caller says "damaged"
+    // The only failure is another length, and the caller says "damaged".
     Ok(bytes.try_into().ok())
 }
 
