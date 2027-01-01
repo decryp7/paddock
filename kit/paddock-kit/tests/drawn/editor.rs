@@ -57,7 +57,7 @@ pub fn a_mark_and_a_part_are_drawn_in_each_look() -> Result<(), NotMeasured> {
         assert!(seen.iter().all(|n| *n > 20), "{:?}: {seen:?}", look.scheme);
     }
     // The person types on, and nobody has read the new text yet. The colour of a part stays.
-    studio.click(window, 395.0, 10.0);
+    studio.click(window, "query-text");
     studio.press(window, "end x");
     let typed = studio.picture(window)?;
     let [danger, warning, name] = colors(&Theme::of(light)).map(|c| count(&typed, c));
@@ -71,7 +71,7 @@ fn the_line_with_the_cursor_has_one_grey(studio: &mut Studio, t: &Theme) -> Resu
     let grey = t.colors.surface_code.blend(t.colors.hover);
     let before = count(&studio.picture(window)?, grey);
     assert!(before < 100, "only the edges of letters, not {before}");
-    studio.click(window, 200.0, 20.0);
+    studio.click(window, "config-text");
     let picture = studio.picture(window)?;
     // One line is nearly as wide as the window.
     let line = picture.width() as usize * 20 * picture.width() as usize / 400;

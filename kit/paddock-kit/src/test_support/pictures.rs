@@ -2,10 +2,11 @@
 //!
 //! They need the main thread. So a test program for them says `harness = false` and gives its tests to [`run`].
 
+use super::page::{find_in, missing};
 use crate::theme::Look;
 use gpui::{
     AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    PlatformInput, Render, Window, WindowBounds, WindowOptions, point, px, size,
+    Pixels, PlatformInput, Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt;
 use image::RgbaImage;
@@ -17,6 +18,8 @@ use std::sync::Arc;
 /// A program that draws off the screen.
 pub struct Studio {
     cx: HeadlessAppContext,
+    /// Another way into the same program: GPUI tells the places of our own elements only to this one.
+    places: TestAppContext,
 }
 
 impl Studio {
@@ -29,7 +32,9 @@ impl Studio {
         let text = gpui_platform::current_platform(!cfg!(windows)).text_system();
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(assets), gpui_platform::current_headless_renderer);
         cx.update(|cx| super::prepare(look, cx));
-        Self { cx }
+        let mut places = TestAppContext::single();
+        places.app = cx.app.clone();
+        Self { cx, places }
     }
 
     /// Does something with the program.
@@ -74,15 +79,56 @@ impl Studio {
         window
     }
 
-    /// Clicks a place in a window that was drawn.
-    pub fn click(&mut self, window: AnyWindowHandle, x: f32, y: f32) {
-        self.click_with(MouseButton::Left, window, x, y);
+    /// Clicks the middle of an element, found by its name as `Page::click` finds it.
+    pub fn click(&mut self, window: AnyWindowHandle, name: &str) {
+        self.click_with(MouseButton::Left, window, name);
+    }
+
+    /// Whether the window shows the element with this name.
+    pub fn shows(&mut self, window: AnyWindowHandle, name: &str) -> bool {
+        self.draws(window);
+        self.find(window, name).is_some()
+    }
+
+    /// Ends the test unless the window shows this element. A test that goes to a page asks for something that only this page has, before it
+    /// stores or compares a picture: a picture of another page would be stored like the right one.
+    pub fn expects(&mut self, window: AnyWindowHandle, name: &str) {
+        if !self.shows(window, name) {
+            self.misses(window, name);
+        }
+    }
+
+    fn find(&self, window: AnyWindowHandle, name: &str) -> Option<(Bounds<Pixels>, bool)> {
+        find_in(&mut VisualTestContext::from_window(window, &self.places), "window", name)
+    }
+
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    fn misses(&mut self, window: AnyWindowHandle, name: &str) -> ! {
+        self.cx
+            .update_window(window, |_, w, _| missing(w, "window", name))
+            .expect("the window is open")
+    }
+
+    /// Lets the window find its places. Sizes that a part learns while it is drawn hold from the next time on.
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    fn draws(&mut self, window: AnyWindowHandle) {
+        for _ in 0..3 {
+            // This also tells GPUI the size of the window. A window in memory doesn't when the program resizes it, as a system does.
+            self.cx.simulate_window_scale_factor_change(window, 2.0);
+            self.cx
+                .update_window(window, |_, w, cx| w.render_frame(cx))
+                .expect("the window is open");
+            self.cx.run_until_parked();
+        }
     }
 
     /// As [`Self::click`], with this button.
     #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
-    pub fn click_with(&mut self, button: MouseButton, window: AnyWindowHandle, x: f32, y: f32) {
-        let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+    pub fn click_with(&mut self, button: MouseButton, window: AnyWindowHandle, name: &str) {
+        self.draws(window);
+        let (at, is_off) = self.find(window, name).unwrap_or_else(|| self.misses(window, name));
+        assert!(!is_off, "{name:?} is off");
+        let (position, modifiers) = (at.center(), Modifiers::default());
         let down = MouseDownEvent {
             position,
             button,
@@ -129,15 +175,7 @@ impl Studio {
             Ok(None) => return Err(NotMeasured::new("GPUI draws no window off the screen on this system", next)),
             Err(e) => return Err(NotMeasured::new(format!("no graphics driver can draw: {e:#}"), next)),
         }
-        // Sizes that a part learns while it is drawn hold from the next time on.
-        for _ in 0..3 {
-            // This also tells GPUI the size of the window. A window in memory doesn't when the program resizes it, as a system does.
-            self.cx.simulate_window_scale_factor_change(window, 2.0);
-            self.cx
-                .update_window(window, |_, w, cx| w.render_frame(cx))
-                .expect("the window is open");
-            self.cx.run_until_parked();
-        }
+        self.draws(window);
         Ok(self.cx.capture_screenshot(window).expect("the window is drawn"))
     }
 }

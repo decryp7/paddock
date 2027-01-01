@@ -32,6 +32,54 @@ pub(super) fn refuses_in_a_look(what: &str) {
     assert!(!ONLY_LOOKS.get(), "{what}: {why}");
 }
 
+/// Where the one part of GPUI Kit's with this id or label is, and whether it says that it is off. An id of one and the label of another are two
+/// as well: on Windows the title bar has a button with the id "close". Two are a fault in the test: it would use the first and prove nothing
+/// about the other.
+fn named(w: &Window, window: &str, name: &str) -> Option<(Bounds<Pixels>, bool)> {
+    let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
+    let is = |e: &ElementSnapshot| e.label() == Some(name) || e.path().last().is_some_and(|id| id.to_string() == name);
+    let all = w.elements().into_iter().filter(|e| e.visible() && is(e));
+    let found: Vec<_> = all.map(|e| (path(&e), (e.bounds(), e.disabled() == Some(true)))).collect();
+    // A part and what it is made of can have one label; the part counts.
+    let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
+    let mut parts = found.iter().filter(|(p, _)| whole(p));
+    let first = parts.next()?;
+    let rest: Vec<_> = parts.map(|(p, _)| p.join("/")).collect();
+    assert!(
+        rest.is_empty(),
+        "the {window} has {name:?} more than once; use the id of one:\n  {}\n  {}",
+        first.0.join("/"),
+        rest.join("\n  ")
+    );
+    Some(first.1)
+}
+
+/// Where the element with this name is in a window that was drawn, and whether it says that it is off: one of GPUI Kit's parts, or an element
+/// of our own.
+pub(super) fn find_in(cx: &mut VisualTestContext, window: &str, name: &str) -> Option<(Bounds<Pixels>, bool)> {
+    let kit = cx.update(|w, _| named(w, window, name));
+    // GPUI wants a name that lives as long as the program; a test has a few dozen.
+    kit.or_else(|| {
+        [false, true]
+            .into_iter()
+            .find_map(|off| Some((cx.debug_bounds(crate::menu::said(name, off).leak())?, off)))
+    })
+}
+
+/// Ends the test and says what the window shows instead.
+pub(super) fn missing(w: &Window, window: &str, name: &str) -> ! {
+    let said = |e: ElementSnapshot| {
+        let id = e.path().last().map(ToString::to_string).unwrap_or_default();
+        format!("{id} {:?}", e.label().unwrap_or(""))
+    };
+    let mut known: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).map(said).collect();
+    known.dedup();
+    panic!(
+        "the {window} has no {name:?}. It shows, of GPUI Kit's parts:\n  {}",
+        known.join("\n  ")
+    )
+}
+
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
 /// An element is found by its name: the id of one of GPUI Kit's parts, its label, or the `debug_selector` of an element of our own. Each
@@ -120,42 +168,7 @@ impl Page {
 
     /// Where the element is, and whether it says that it is off.
     fn find(&self, name: &str) -> Option<(Bounds<Pixels>, bool)> {
-        let mut cx = self.drawn();
-        let kit = cx.update(|w, _| {
-            let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
-            // An id of one and the label of another are two as well: on Windows the title bar has a button with the id "close".
-            let named = |e: &ElementSnapshot| e.label() == Some(name) || e.path().last().is_some_and(|id| id.to_string() == name);
-            self.only_one(name, &all, named)
-        });
-        // GPUI wants a name that lives as long as the program; a test has a few dozen.
-        kit.or_else(|| {
-            [false, true]
-                .into_iter()
-                .find_map(|off| Some((cx.debug_bounds(crate::menu::said(name, off).leak())?, off)))
-        })
-    }
-
-    /// The place of the one element that `is` finds. Two are a fault in the test: it would use the first and prove nothing about the other.
-    fn only_one(&self, name: &str, all: &[ElementSnapshot], is: impl Fn(&ElementSnapshot) -> bool) -> Option<(Bounds<Pixels>, bool)> {
-        let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
-        let found: Vec<_> = all
-            .iter()
-            .filter(|e| is(e))
-            .map(|e| (path(e), (e.bounds(), e.disabled() == Some(true))))
-            .collect();
-        // A part and what it is made of can have one label; the part counts.
-        let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
-        let mut parts = found.iter().filter(|(p, _)| whole(p));
-        let first = parts.next()?;
-        let rest: Vec<_> = parts.map(|(p, _)| p.join("/")).collect();
-        assert!(
-            rest.is_empty(),
-            "the {} has {name:?} more than once; use the id of one:\n  {}\n  {}",
-            self.name,
-            first.0.join("/"),
-            rest.join("\n  ")
-        );
-        Some(first.1)
+        find_in(&mut self.drawn(), &self.name, name)
     }
 
     /// Whether the window shows the element.
@@ -227,24 +240,7 @@ impl Page {
     }
 
     fn missing(&self, name: &str) -> ! {
-        let mut known = self.drawn().update(|w, _| {
-            let shown = w.elements().into_iter().filter(|e| e.visible());
-            shown
-                .map(|e| {
-                    format!(
-                        "{} {:?}",
-                        e.path().last().map(ToString::to_string).unwrap_or_default(),
-                        e.label().unwrap_or("")
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-        known.dedup();
-        panic!(
-            "the {} has no {name:?}. It shows, of GPUI Kit's parts:\n  {}",
-            self.name,
-            known.join("\n  ")
-        )
+        self.drawn().update(|w, _| missing(w, &self.name, name))
     }
 
     /// The middle of an element, once it is on. A button is off while the change before it is on its way, and the answer to that comes from

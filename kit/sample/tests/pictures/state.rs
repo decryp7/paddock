@@ -114,8 +114,9 @@ pub fn the_states_look_as_stored() -> Result<(), NotMeasured> {
         ("-contrast", of(Scheme::Dark, Contrast::More)),
     ];
     for (end, look) in looks {
-        let picture = Studio::new(look, gpui::assets::Assets).shoot(1200.0, 980.0, |_, cx| cx.new(|_| States))?;
-        is_as_stored(&format!("states{end}"), &picture)?;
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(1200.0, 980.0, |_, cx| cx.new(|_| States));
+        is_as_stored(&mut studio, window, &format!("states{end}"), "waiting")?;
     }
     Ok(())
 }
