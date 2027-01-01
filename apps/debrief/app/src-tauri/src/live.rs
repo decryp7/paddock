@@ -145,15 +145,29 @@ impl<W: notify::Watcher + Send> FileWatcher for Notified<W> {
     }
 }
 
+/// What a result of `notify` means for the live tail; `None` for what changes nothing.
+fn signal_of(res: notify::Result<notify::Event>) -> Option<WatchSignal> {
+    match res {
+        // No path: the system lost changes, and this can come on an event of any kind.
+        Ok(ev) if ev.need_rescan() => {
+            log_watcher("Changes lost", std::time::Instant::now());
+            Some(WatchSignal::Everything)
+        }
+        // Opening or reading a file changes nothing.
+        Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => None,
+        Ok(ev) => Some(WatchSignal::Paths(ev.paths)),
+        Err(e) => {
+            log_watcher_error(&e, std::time::Instant::now());
+            Some(WatchSignal::Error(e.to_string()))
+        }
+    }
+}
+
 impl WatcherFactory for NotifyFactory {
     fn create(&self, mode: WatchMode, poll: Duration, sink: WatchSink) -> anyhow::Result<Box<dyn FileWatcher>> {
-        let handler = move |res: notify::Result<notify::Event>| match res {
-            // Opening or reading a file changes nothing.
-            Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => {}
-            Ok(ev) => sink(WatchSignal::Paths(ev.paths)),
-            Err(e) => {
-                log_watcher_error(&e, std::time::Instant::now());
-                sink(WatchSignal::Error(e.to_string()))
+        let handler = move |res| {
+            if let Some(signal) = signal_of(res) {
+                sink(signal);
             }
         };
         Ok(match mode {
@@ -169,9 +183,17 @@ impl WatcherFactory for NotifyFactory {
 /// File watcher errors are logged at most once per this interval (a broken watcher reports continuously).
 const WATCHER_ERROR_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Logs a file watcher error: its kind only (the message may name paths), throttled, with how many were
-/// left out since the last entry. Returns whether it logged.
+/// Logs a file watcher error: its kind only (the message may name paths). Returns whether it logged.
 fn log_watcher_error(e: &notify::Error, now: std::time::Instant) -> bool {
+    let kind = match &e.kind {
+        notify::ErrorKind::Io(io) => format!("Io({:?})", io.kind()),
+        other => format!("{other:?}").chars().take(80).collect(),
+    };
+    log_watcher(&kind, now)
+}
+
+/// Logs a problem of the file watcher, throttled, with how many were left out since the last entry. Returns whether it logged.
+fn log_watcher(kind: &str, now: std::time::Instant) -> bool {
     static LAST: std::sync::Mutex<(Option<std::time::Instant>, u64)> = std::sync::Mutex::new((None, 0));
     let mut last = crate::sync::lock(&LAST);
     if last.0.is_some_and(|t| now.duration_since(t) < WATCHER_ERROR_INTERVAL) {
@@ -181,11 +203,7 @@ fn log_watcher_error(e: &notify::Error, now: std::time::Instant) -> bool {
     let suppressed = std::mem::take(&mut last.1);
     last.0 = Some(now);
     drop(last);
-    let kind = match &e.kind {
-        notify::ErrorKind::Io(io) => format!("Io({:?})", io.kind()),
-        other => format!("{other:?}").chars().take(80).collect(),
-    };
-    log::warn!(ErrorKind = kind.as_str(), Suppressed = suppressed; "File watcher error; live tail may fall back to polling");
+    log::warn!(ErrorKind = kind, Suppressed = suppressed; "File watcher error; live tail looks at every watched folder");
     true
 }
 
@@ -581,6 +599,22 @@ mod tests {
     use super::*;
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
+
+    #[test]
+    fn lost_changes_ask_for_a_look_at_everything() {
+        use notify::event::{AccessKind, Event, EventKind, Flag};
+        for kind in [EventKind::Other, EventKind::Access(AccessKind::Any)] {
+            let lost = Event::new(kind).set_flag(Flag::Rescan);
+            assert_eq!(signal_of(Ok(lost)), Some(WatchSignal::Everything), "{kind:?}");
+        }
+        let named = |kind| Event::new(kind).add_path("a.log".into());
+        assert_eq!(signal_of(Ok(named(EventKind::Any))), Some(WatchSignal::Paths(vec!["a.log".into()])));
+        assert_eq!(signal_of(Ok(named(EventKind::Access(AccessKind::Any)))), None);
+        assert!(matches!(
+            signal_of(Err(notify::Error::generic("gone"))),
+            Some(WatchSignal::Error(_))
+        ));
+    }
 
     #[test]
     fn options_and_settings() {
