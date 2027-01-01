@@ -7,7 +7,7 @@ use common::delegate::Delegating;
 use debrief_core::api::Severity;
 use debrief_core::live::{LivePorts, LiveSession, Moment};
 use debrief_core::model::Level;
-use debrief_core::ports::{Ingest, Profiles, Query, Tail, TailAppend};
+use debrief_core::ports::{Ingest, Profiles, Query, Tail, TailAppend, WhoWrote};
 use debrief_core::workspace::{AlertTarget, LiveAlert, TailFileState, TailOptions, TailReport, WatchMode, WorkspaceStore};
 use debrief_core::{Profile, Workspace};
 use std::io::Write;
@@ -287,6 +287,7 @@ fn file_changes_become_states_and_the_status_lists_rates() {
             appended: 5,
             held: Vec::new(),
             first_new: None,
+            wrote: Default::default(),
             notices: Vec::new(),
             order_incomplete: false,
         },
@@ -449,38 +450,107 @@ fn a_round_that_could_not_look_loses_no_silence() {
     append(&path, &line(45, "INF", "WEB01", "tick"));
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
     let mut failing = Delegating::new(&store);
-    failing.lanes_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    failing.summary_error = busy();
     session.now = 45_000;
     let round = session.after_refresh(&failing, &appended, &options());
     assert!(round.alerts.is_empty() && !round.is_empty());
-    assert_eq!(
-        told(&round),
-        ["instances that fall silent can't look at the events: busy: reading in"]
-    );
+    assert_eq!(told(&round), ["live alerts can't look at the events: busy: reading in"]);
     append(&path, &line(60, "INF", "WEB01", "tick"));
     let next = refresh(&store, &mut session, &path);
     assert_eq!(of_kind(&next, "silence"), ["WEB02"]);
 }
 
 #[test]
-fn a_part_of_the_lines_makes_nobody_silent() {
-    use debrief_core::ports::timeline::Counted;
-    let counting = Counted::Counting { looked: 1, of: 9 };
-    for (tag, counted, words) in [
-        ("counting", counting, "1 of 9 events are counted"),
-        ("not-known", Counted::NotKnown("reading in".into()), "reading in"),
-    ] {
-        let (_dir, store, path, mut live) = one_falls_silent(tag);
-        append(&path, &line(45, "INF", "WEB01", "tick"));
-        let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
-        let mut part = Delegating::new(&store);
-        part.lanes_counted = Some(counted);
-        let round = live.after_refresh(&part, &appended, &options());
-        assert_eq!(
-            told(&round),
-            [format!("instances that fall silent can't look at the events: busy: {words}")]
+fn nobody_is_silent_while_the_store_cannot_say_who_wrote() {
+    let (_dir, store, path, mut session) = one_falls_silent("not-known");
+    append(&path, &line(45, "INF", "WEB01", "tick"));
+    let mut appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+    appended.wrote = WhoWrote::NotKnown {
+        why: "the disk is full".into(),
+    };
+    session.now = 45_000;
+    let round = session.after_refresh(&store, &appended, &options());
+    assert!(round.alerts.is_empty(), "{:?}", round.alerts);
+    assert_eq!(
+        told(&round),
+        ["instances that fall silent can't look at the events: the disk is full"]
+    );
+    append(&path, &line(70, "INF", "WEB01", "tick"));
+    assert_eq!(of_kind(&refresh(&store, &mut session, &path), "silence"), ["WEB02"]);
+}
+
+/// 2380: what is new stands in no time of a log. One program goes on for an hour while the clock of its log is set back, or one of its
+/// lines is a day ahead, or its lines stand in two logs.
+#[test]
+fn no_time_in_a_log_makes_a_program_silent() {
+    let day_ahead = |s: u32| tick(s, "WEB01").replacen("2026-10-14", "2026-10-15", 1);
+    let hour_back = |s: u32| tick(s, "WEB01").replacen(" 10:", " 09:", 1);
+    let usual = |s: u32| tick(s, "WEB01");
+    type Of<'a> = &'a dyn Fn(u32) -> String;
+    let cases: [(&str, Of, Of, Of); 3] = [
+        ("usual", &usual, &usual, &usual),
+        ("set-back", &usual, &hour_back, &hour_back),
+        ("a-line-ahead", &usual, &day_ahead, &usual),
+    ];
+    for (name, first, middle, last) in cases {
+        let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n";
+        let dir = Dir::new(&format!("clock-{name}"));
+        let (store, path) = open_store(toml, &dir, &tick(0, "WEB01"));
+        let mut session = Live::default();
+        session.start(&store).unwrap();
+        let mut told = Vec::new();
+        for second in (5..=200).step_by(5) {
+            session.now = i64::from(second) * 1_000;
+            let of = match second {
+                5..=40 => first,
+                45 => middle,
+                50..=100 => last,
+                // Then it stops.
+                _ => &|_: u32| String::new(),
+            };
+            append(&path, &of(second));
+            let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+            let round = session.after_refresh(&store, &appended, &options());
+            told.extend(of_kind(&round, "silence").into_iter().map(|who| format!("{second} {who}")));
+        }
+        assert_eq!(told, ["120 WEB01"], "{name}");
+    }
+}
+
+/// 2381: the last line of a program stands in another log than the many before it.
+#[test]
+fn a_single_line_in_another_log_hides_no_silence() {
+    let (_dir, store, path, mut session) = one_falls_silent("other-log");
+    let other = path.with_file_name("other.log");
+    std::fs::write(&other, "").unwrap();
+    store.append_tail(std::slice::from_ref(&other)).unwrap();
+    append(&other, &line(32, "INF", "WEB02", "one line here"));
+    assert!(of_kind(&refresh(&store, &mut session, &other), "silence").is_empty());
+    append(&path, &line(40, "INF", "WEB01", "tick"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+    append(&path, &line(58, "INF", "WEB01", "tick"));
+    assert_eq!(of_kind(&refresh(&store, &mut session, &path), "silence"), ["WEB02"]);
+}
+
+/// 2382: a program falls silent, comes again, and dies within the pause.
+#[test]
+fn a_second_silence_within_the_pause_counts_without_a_notification() {
+    let (_dir, store, path, mut session) = one_falls_silent("second-silence");
+    let mut told = Vec::new();
+    for (second, who) in [(45, "WEB01"), (50, "WEB02"), (60, "WEB01"), (75, "WEB01")] {
+        append(&path, &line(second, "INF", who, "tick"));
+        let round = refresh(&store, &mut session, &path);
+        told.extend(
+            round
+                .alerts
+                .into_iter()
+                .filter(|a| a.kind == "silence")
+                .map(|a| (second, a.quiet, a.id)),
         );
     }
+    let brief: Vec<(u32, bool)> = told.iter().map(|(second, quiet, _)| (*second, *quiet)).collect();
+    assert_eq!(brief, [(45, false), (75, true)], "{told:?}");
+    assert_ne!(told[0].2, told[1].2, "a window shows both");
 }
 
 #[test]
@@ -1150,7 +1220,7 @@ fn too_many_instances_are_named_again_when_they_had_been_fewer_in_between() {
     session.start(&store).unwrap();
     let mut told = Vec::new();
     for (second, more) in [
-        (1, false),
+        (1, true),
         (5, false),
         (9, false),
         (300, false),

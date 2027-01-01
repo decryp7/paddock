@@ -95,6 +95,8 @@ rows! {
     COUNTED_VALUES: TopBy = "facet.values", 1_000;
     /// Values of a field that are hidden behind a name of their kind, where the same name can stand for more that are not listed.
     HIDDEN_VALUES: Maybe = "facet.hidden", 1_000;
+    /// Programs that live tail names as writers of the events that it added, those whose events came first.
+    WRITERS: First = "live.writers", 2_000;
     /// Lines of a file shown before an event, and after it.
     CONTEXT_LINES: Maybe = "context.lines", 500;
     /// Files of the store on one page of their list; a question can ask for fewer.

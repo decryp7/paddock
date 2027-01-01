@@ -143,6 +143,8 @@ pub struct Change {
     pub replaced: Vec<u32>,
     /// Ids of the inserted records, ascending.
     pub inserted: Vec<u32>,
+    /// Those of them that a file held before it was read again whole.
+    pub again: Vec<u32>,
 }
 
 impl Change {

@@ -531,7 +531,7 @@ impl DuckStore {
         paths.sort();
         paths.dedup();
         if paths.is_empty() {
-            return Ok(out);
+            return Ok(self.inner.with_writers(&conn, mark, false, out));
         }
         // Nothing to read after all (a folder named by the watcher with no new log in it).
         if reread.is_empty() {
@@ -540,10 +540,15 @@ impl DuckStore {
                 (s.profile.clone(), s.removed.clone())
             };
             if ingest::files_to_read(&paths, &roots, &profile, &removed, &known).is_empty() {
-                return Ok(out);
+                return Ok(self.inner.with_writers(&conn, mark, false, out));
             }
         }
         let old: Vec<u32> = reread.iter().map(|(f, _, _)| f.id).collect();
+        // A file that shrank begins anew, so what it held before says nothing.
+        let whole: Vec<u32> = reread.iter().filter(|(_, shrank, _)| !shrank).map(|(f, _, _)| f.id).collect();
+        if !whole.is_empty() {
+            self.inner.remember_content(&conn, &whole)?;
+        }
         self.inner.forget_sources(&conn, &old)?;
         let notes: HashMap<String, (bool, String)> = reread
             .iter()
@@ -577,7 +582,7 @@ impl DuckStore {
             }
             out.sources_changed.push(s.id);
         }
-        Ok(out)
+        Ok(self.inner.with_writers(&conn, mark, !whole.is_empty(), out))
     }
 
     /// Opens files and folders at their end (see [`Tail::open_at_end`]).

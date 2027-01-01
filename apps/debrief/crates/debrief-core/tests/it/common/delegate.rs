@@ -34,10 +34,6 @@ pub struct Delegating<'a, S> {
     pub summary_error: Option<StoreError>,
     /// Makes `facet` fail with this error.
     pub facet_error: Option<StoreError>,
-    /// Makes the list of lanes fail with this error.
-    pub lanes_error: Option<StoreError>,
-    /// What the list of lanes says about its numbers, instead of the store's word.
-    pub lanes_counted: Option<debrief_core::ports::timeline::Counted>,
     /// Makes `anomalies` fail with this error.
     pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
@@ -56,8 +52,6 @@ impl<'a, S> Delegating<'a, S> {
             check_query_error: None,
             summary_error: None,
             facet_error: None,
-            lanes_error: None,
-            lanes_counted: None,
             anomalies_error: None,
             overview: None,
         }
@@ -147,14 +141,7 @@ impl<S: Query> Query for Delegating<'_, S> {
         self.inner.events(req)
     }
     fn timeline_lanes(&self, req: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
-        if let Some(e) = &self.lanes_error {
-            return Err(e.clone());
-        }
-        let mut reply = self.inner.timeline_lanes(req)?;
-        if let Some(counted) = &self.lanes_counted {
-            reply.counted = counted.clone();
-        }
-        Ok(reply)
+        self.inner.timeline_lanes(req)
     }
     fn timeline_bars(&self, req: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
         self.inner.timeline_bars(req)

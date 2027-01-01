@@ -221,8 +221,7 @@ impl Endings {
 mod tests {
     use super::*;
     use crate::batch::{EventId, SourceId};
-    use crate::live::arrivals::tests::sources;
-    use crate::live::arrivals::{Answer, Lines};
+    use crate::live::arrivals::tests::{sources, wrote};
     use crate::live::Moment;
 
     fn words(who: &str, event: u64, at: i64, level: Level) -> LastWords {
@@ -251,21 +250,9 @@ mod tests {
 
     /// What arrived by `now`, when that is when the newest lines of these programs did.
     fn heard(who: &[&str], now: i64) -> Arrivals {
-        let of = sources(&[("a.log", 0, 1)]);
         let moment = |steady| Moment { steady, wall: steady };
-        let mut arrivals = Arrivals::begin(&of, moment(now));
-        let lines = |who: &&str| Lines {
-            who: (*who).into(),
-            last: 2,
-            total: 1,
-        };
-        let answer = Answer {
-            log: "a.log".into(),
-            programs: who.iter().map(lines).collect(),
-            left_out: 0,
-        };
-        let logs = arrivals.logs.clone();
-        arrivals.take(moment(now), &[], logs, vec![answer]);
+        let mut arrivals = Arrivals::begin(moment(now));
+        arrivals.take(moment(now), &wrote(&who.iter().map(|w| (*w, 1, 0)).collect::<Vec<_>>()));
         arrivals
     }
 

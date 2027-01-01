@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::api::WorkspaceState;
-use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailRead};
+use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailAppend, TailRead, WhoWrote};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::io::Write;
@@ -15,6 +15,59 @@ use std::time::Duration;
 fn append(path: &std::path::Path, text: &str) {
     let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     f.write_all(text.as_bytes()).unwrap();
+}
+
+/// Each program that wrote, as "name new read".
+fn writers(r: &TailAppend) -> Vec<String> {
+    match &r.wrote {
+        WhoWrote::Programs { programs, .. } => {
+            assert!(programs.is_complete());
+            let of = programs.result().iter().map(|w| format!("{} {} {}", w.who, w.new, w.read));
+            of.collect()
+        }
+        WhoWrote::Nobody => vec![],
+        WhoWrote::NotKnown { why } => panic!("{why}"),
+    }
+}
+
+/// 2380: whom the events of a refresh are from says the store, whatever stands on their clocks.
+#[test]
+fn a_refresh_says_whom_its_events_are_from() {
+    let event = |day: u32, second: u32, who: &str| {
+        format!("{{\"@t\":\"2026-10-{day}T10:00:{second:02}Z\",\"@m\":\"m{second}\",\"MachineName\":\"{who}\"}}")
+    };
+    let lines = |of: &[(u32, u32, &str)]| of.iter().map(|(d, s, who)| event(*d, *s, who) + "\n").collect::<String>();
+    let document = |of: &[(u32, u32, &str)]| {
+        format!(
+            "[{}]",
+            of.iter().map(|(d, s, who)| event(*d, *s, who)).collect::<Vec<_>>().join(",")
+        )
+    };
+    let logs = TempDir::new("writers-logs");
+    let (a, doc, c) = (logs.0.join("a.clef"), logs.0.join("doc.json"), logs.0.join("c.clef"));
+    std::fs::write(&a, lines(&[(14, 1, "A"), (14, 2, "B")])).unwrap();
+    std::fs::write(&doc, document(&[(14, 1, "D"), (14, 2, "D"), (14, 3, "E")])).unwrap();
+    let dir = TempDir::new("writers-store");
+    let profile = Profile::from_toml("[instance]\nkey = [\"MachineName\"]\n").unwrap();
+    let (store, _) = store_with(&dir, profile, std::slice::from_ref(&logs.0)).unwrap();
+    let refresh = |path: &std::path::PathBuf| store.append_tail(std::slice::from_ref(path)).unwrap();
+    // A clock that is set back, and one that is a day ahead.
+    append(&a, &lines(&[(13, 1, "A"), (15, 1, "A"), (14, 3, "B")]));
+    assert_eq!(writers(&refresh(&a)), ["A 2 0", "B 1 0"]);
+    // A file that is read again whole, and dropped its oldest event.
+    std::fs::write(&doc, document(&[(14, 2, "D"), (14, 3, "E"), (14, 4, "D")])).unwrap();
+    let r = refresh(&doc);
+    assert_eq!((r.reimported.len(), r.appended), (1, 3), "{r:?}");
+    assert_eq!(writers(&r), ["D 1 0"]);
+    // The same event once more.
+    std::fs::write(&doc, document(&[(14, 3, "E"), (14, 3, "E"), (14, 4, "D")])).unwrap();
+    assert_eq!(writers(&refresh(&doc)), ["E 1 0"]);
+    // A new file, and one that begins anew.
+    std::fs::write(&c, lines(&[(14, 5, "C"), (14, 6, "C")])).unwrap();
+    assert_eq!(writers(&refresh(&c)), ["C 0 2"]);
+    std::fs::write(&a, lines(&[(14, 9, "A")])).unwrap();
+    assert_eq!(writers(&refresh(&a)), ["A 0 1"]);
+    assert_eq!(refresh(&a).wrote, WhoWrote::Nobody);
 }
 
 #[test]

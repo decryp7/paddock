@@ -33,10 +33,10 @@ pub struct LiveCfg {
     /// Detectors raising live alerts: error_spike, silence, crash,
     /// slow_outlier, rate_change, memory_growth.
     pub alerts: Vec<String>,
-    /// An instance is reported when no line of it arrived for this long ("60s"). It is watched from the first line that arrives after
-    /// live tail began: one that wrote just before and never again isn't told.
+    /// An instance is reported when no line of it arrived for this long ("60s"). It is watched once three of its lines arrived
+    /// within `window` after live tail began: one that writes more seldom, or wrote just before and never again, isn't told.
     pub silence_after: String,
-    /// The same kind of alert for the same instance is raised at most once per cooldown.
+    /// The same kind of alert for the same instance is raised at most once per cooldown; a second silence in it only counts.
     pub cooldown: String,
     /// Recent window the detectors evaluate after each batch.
     pub window: String,
@@ -366,6 +366,7 @@ impl AlertState {
                     out.push(LiveAlert {
                         id: String::new(),
                         count: 1,
+                        quiet: false,
                         kind: "rule".into(),
                         rule: Some(rule.name.clone()),
                         instance: None,
@@ -402,6 +403,7 @@ impl AlertState {
                 out.push(LiveAlert {
                     id: String::new(),
                     count: 1,
+                    quiet: false,
                     kind: "silence".into(),
                     rule: None,
                     instance: Some(key.clone()),
@@ -446,6 +448,7 @@ impl AlertState {
             out.push(LiveAlert {
                 id: String::new(),
                 count: 1,
+                quiet: false,
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),
