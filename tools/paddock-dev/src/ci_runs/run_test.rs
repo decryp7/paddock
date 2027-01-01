@@ -136,7 +136,7 @@ pub struct RunTestArgs {
     /// Required, except with `--new`, which runs each test once without it.
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
-    /// Take the path of a release tag without a tag: `./dev` is built from source, no shared cache is read, and the run fails when that did not
+    /// Take the path of a release tag without a tag: `./dev` is built from source, the build folder is new and empty, and the run fails when that did not
     /// happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
     #[arg(long, conflicts_with = "new")]
     pub rehearsal: bool,

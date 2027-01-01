@@ -3,7 +3,8 @@
 - Status: Proposed (roadmap 2064, which records the user's words of 1 January 2027: speed first, and why a release doesn't compile from the cache).
 - Amends: ADR [0085](../0085-release-builds-never-consume-caches-branch-runs-can-write.md) §4 item 2, §5 item 3, D9 and D10; ADR
   [0022](../0022-rust-developer-and-ci-tool.md), what it says of a release's compile cache ("Release and tag jobs bypass every cache", "releases build from source without shared
-  caches", and the amendment of 2026-12-24, "no S3, no lane of the kept mount, no cargo downloads linked from it"); rule 78.
+  caches", and the amendment of 2026-12-24, "no S3, no lane of the kept mount, no cargo downloads linked from it"); the two amendments of 2026-11-22 about the store,
+  [0014](0014-rustfs-s3-default-sccache-2026-11-22.md) item 3 and [0111](0111-rustfs-s3-default-sccache-2026-11-22.md) ("Release, rule 54 and tag builds stay on the local disk"); rule 78.
 - Enforcing checks: `tools/paddock-dev/tests/it/setup_rust.rs` (`a_release_uses_the_shared_compile_cache_as_every_run_does`) and conformance C141 (each job that sets up Rust, and each
   workflow that calls `ci.yml`, hands the key of the store on).
 - Evidence head (ADR 0091), read 2027-01-01: `feat/small-savings` = `2979dbb0aa`, not on main. No claim here is about released code.
@@ -18,12 +19,22 @@ the store's key reaches only the step that starts the cache. The shared test-res
 
 ## What is accepted
 
-Any branch's job has the store's key and could write a wrong entry under the key of a right one. sccache doesn't check what it gets back, so such an entry would go into a package that we
+Two writers could put a wrong entry under the key of a right one:
+
+- **any branch's job in CI**, which has the store's key;
+- **any build on a developer's machine.** `./dev sccache` uses the same store under the same names, with the same flags, so that CI and the machine reuse each other's work. Branches `measure/*`, with
+  guards taken out on purpose, are compiled there too: their changed sources have names of their own.
+
+sccache doesn't check what it gets back, so such an entry would go into a package that we
 then sign; §2.6 of ADR 0085 shows it with an invented crate. sccache names an entry by the compiler, the flags and the sources, so nobody gets a wrong one by accident. Accepted because the repository, the
 server and the apps are one person's. If others may push branches one day, this is decided anew.
+
+It departs from two rules of the engineering playbook. ER-8 says that a tag runs every check fresh: the checks still run fresh, what they run is compiled from the cache. ER-51 says that a shared
+cache never replaces a trusted entry with an untrusted one: here nobody checks who wrote an entry.
 
 ## What it saves, and what it doesn't yet
 
 The release's job on Linux took 52 minutes on 1 January 2027, its tests 4 of them (roadmap 2064); the rest is mostly compiling. Not measured yet with the cache: the first rehearsal
-`as_tag` after the landing shows it. On macOS and Windows a release finds only what an earlier release or such a rehearsal stored, because jobs with a kept build folder compile with
+`as_tag` after the landing shows it. On macOS and Windows a release finds little: what an earlier release, such a rehearsal or a
+build on a developer's machine with the same flags stored. CI's other jobs add nothing there, because jobs with a kept build folder compile with
 another value of `CARGO_INCREMENTAL`, which is part of sccache's key.

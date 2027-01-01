@@ -68,7 +68,7 @@ pub const MULTILEVEL_LOCATION: &str = "Multi-level (2 levels)";
 
 /// The key prefix of this machine's S3 level: CI's own for the same OS and arch (`paddock-ci/<OS>-<arch>`,
 /// [`ci_prefix`], the one definition), so a local build can reuse what CI stored and CI what a local build
-/// stored. (CI's release and tag builds never read the store, so a local write can never reach a release.)
+/// stored. A release reads the store too, so an entry of a local build can go into one (accepted in the amendment of 2027-01-01 to ADR 0085).
 pub fn default_prefix() -> String {
     ci_prefix(crate::ci_setup_rust::host_runner_os(), std::env::consts::ARCH)
 }

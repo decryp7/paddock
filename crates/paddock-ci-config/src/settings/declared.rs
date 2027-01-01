@@ -214,7 +214,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_SOCKET_ROOT", Path, Machine, None, "The root of socket folders (default /tmp)."),
     d("PADDOCK_STABLE_WORKSPACE_TIMEOUT", Number, Machine, None, "Seconds in which nothing of a stable-workspace phase moves, until it is given up."),
     d("PADDOCK_STAND_IN_BIN", Path, TestOnly, None, "A stand-in binary the orphan guardian test starts."),
-    d("PADDOCK_TAG_REHEARSAL", Exact("1"), Handoff, None, "The run is a tag rehearsal: it never reads the shared S3 cache."),
+    d("PADDOCK_TAG_REHEARSAL", Exact("1"), Handoff, None, "The run is a tag rehearsal: it builds in a new, empty folder, as a tag does."),
     d("PADDOCK_TEST_CACHE_KEY_ID", Sec, Sc, None, "The test-result cache's S3 access key id (its own key)."),
     d("PADDOCK_TEST_CACHE_SECRET", Sec, Sc, None, "The test-result cache's S3 secret key."),
     d("PADDOCK_TEST_CONCURRENCY", Number, Handoff, None, "Conformance test concurrency: a caller's own cap, read by conformance/test/run-tests.mjs; nothing sets it."),

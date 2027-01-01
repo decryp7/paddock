@@ -16,9 +16,8 @@
 //! - those reusable workflows declare both under `on.workflow_call.secrets`;
 //! - no other line of a workflow, and no action other than setup-rust, names either secret (a job `env:`, a `run:`);
 //! - the jobs and workflows in [`NO_SECRET`] hold no secret at all: a gates job that must run without any (conformance test
-//!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and a release path, whose kit steps
-//!   run in the shell, where the `s3` backend is the local disk (a key passed there is exposure for nothing). None exists until the apps'
-//!   GPUI versions release (roadmap 1706);
+//!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and any other path that sets
+//!   up no Rust. None exists today: a release compiles from the store too and gets the key (roadmap 2064);
 //! - the test-result cache's own key (user decision 2026-11-26, ADR 0116 §4: a separate RustFS key for CI's test cache), the two secrets
 //!   [`TEST_CACHE_SECRETS`], appears only in a step that runs `./dev ci test-cache`, and nowhere else (not a workflow- or job-level
 //!   `env:`, not another step, not an action file): [`test_cache_strays`];

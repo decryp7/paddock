@@ -399,7 +399,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   and writing (roadmap 2064, [amendment to ADR 0085](adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md); test:
   `a_release_uses_the_shared_compile_cache_as_every_run_does`). Its build folder is a new, empty one of the job (`./dev ci build-folder`, rule 78; test:
   `a_release_does_not_build_in_a_folder_that_holds_something`), so cargo asks the cache for every crate. On Linux it finds what any run stored. On macOS and Windows it
-  finds only what an earlier release or a rehearsal with `as_tag` stored: jobs with a kept build folder compile with `CARGO_INCREMENTAL=1`, a new folder has 0, and sccache
+  finds only what an earlier release, a rehearsal with `as_tag` or a local build with the same flags stored: CI's jobs with a kept build folder compile with `CARGO_INCREMENTAL=1`, a new folder has 0, and sccache
   makes that variable part of the key. What counts as a release is asked in one place, `release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`: a tag ref, a tag
   rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag. A rule-54 run is a branch run (decision 383), and so is a job without a read token. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
