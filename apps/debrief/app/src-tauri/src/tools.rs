@@ -496,8 +496,9 @@ pub(crate) mod tests {
             json!({ "tool": "process-monitor", "op": "start", "args": { "config": { "targets": [{ "pid": std::process::id() }] }, "dir": dir.0 } }),
         )
         .unwrap();
-        // The tool answers with the canonical folder (on macOS the temp folder is behind the /var symlink).
-        assert_eq!(started, json!(std::fs::canonicalize(&dir.0).unwrap().to_string_lossy()));
+        // The tool answers with the canonical folder (on macOS the temp folder is behind the /var symlink), as a person writes it.
+        let folder = crate::paths::plain(std::fs::canonicalize(&dir.0).unwrap());
+        assert_eq!(started, json!(folder.to_string_lossy()));
         let tasks = app.state::<BackgroundTasks>();
         let listed = tasks.list();
         assert_eq!(
@@ -598,7 +599,7 @@ pub(crate) mod tests {
             again["message"],
             json!(format!(
                 "{}{}",
-                std::fs::canonicalize(&path).unwrap().to_string_lossy(),
+                crate::paths::plain(std::fs::canonicalize(&path).unwrap()).display(),
                 debrief_core::overwrite::FILE_EXISTS_SUFFIX
             ))
         );

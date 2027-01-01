@@ -707,9 +707,11 @@ mod tests {
         assert!(!d.servers.enabled);
         assert!(d.servers.urls[0].starts_with("https://"));
         assert!(d.cache_folder.is_none());
-        let on = values(serde_json::json!({ "serversEnabled": true, "concurrent": 4, "cacheFolder": "/tmp/syms" })).unwrap();
+        // Only an absolute folder is taken, and on Windows one without a drive isn't.
+        let folder = if cfg!(windows) { "C:/syms" } else { "/syms" };
+        let on = values(serde_json::json!({ "serversEnabled": true, "concurrent": 4, "cacheFolder": folder })).unwrap();
         assert!(on.servers.enabled);
-        assert_eq!((on.servers.concurrent, on.cache_folder), (4, Some(PathBuf::from("/tmp/syms"))));
+        assert_eq!((on.servers.concurrent, on.cache_folder), (4, Some(PathBuf::from(folder))));
         assert!(values(serde_json::json!({ "serverUrls": ["http://insecure.example/s"] })).is_err());
         assert!(values(serde_json::json!({ "concurrent": 99 })).is_err());
     }
