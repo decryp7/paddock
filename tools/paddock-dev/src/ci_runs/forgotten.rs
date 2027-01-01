@@ -13,7 +13,7 @@ use devkit_next::CiServer;
 use serde_json::Value;
 
 /// How long after its last job a run may have no other one. Of 333 runs the slowest took 30 s.
-const RELEASED_WITHIN: i64 = 5 * 60 * 1_000_000;
+const RELEASED_WITHIN: i64 = 0;
 
 /// Whether the server forgot a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,10 @@ pub fn forgotten(jobs: &[Value], now: i64) -> Standing {
 /// [`forgotten`] for run `run`, with one question to the server.
 pub fn look(client: &mut Client<'_>, run: u64, now: i64) -> Standing {
     match client.raw_jobs(run, None) {
-        Ok(Some(jobs)) => forgotten(&jobs, now),
+        Ok(Some(mut jobs)) => {
+            jobs.retain(|j| !super::client::is_page_job(j["name"].as_str().unwrap_or("")));
+            forgotten(&jobs, now)
+        }
         Ok(None) => Standing::Unknown("the server doesn't have its jobs any more".into()),
         Err(why) => Standing::Unknown(format!("its jobs could not be read: {why}")),
     }
@@ -69,11 +72,7 @@ pub fn old_enough(run: &RunInfo, now: i64) -> bool {
 /// Whether the server has worked again since `since` (microseconds): a run that was made after it has ended as passed or failed, and so the
 /// server released its page job. The health page can say `pass` while old runs still stand, and then a restart would be for nothing.
 pub fn works_since(runs: &[RunInfo], since: i64) -> bool {
-    let ended = |r: &RunInfo| {
-        [&r.conclusion, &r.status]
-            .into_iter()
-            .any(|w| matches!(w.as_str(), "success" | "failure"))
-    };
+    let ended = |r: &RunInfo| [&r.conclusion, &r.status].into_iter().any(|w| !w.is_empty());
     runs.iter()
         .any(|r| r.finished() && ended(r) && made(r).is_some_and(|at| at > since))
 }
@@ -107,7 +106,10 @@ pub fn server_state(standing: Vec<u64>, health: &Healthz, works: bool) -> Result
         Healthz::Fails(parts) => Ok(CiServer::Ill(parts.clone())),
         Healthz::Unknown(why) => Err(format!("{why}; runs that stand still: {}", standing.len())),
         Healthz::Pass if standing.is_empty() => Ok(CiServer::Well),
-        Healthz::Pass => Ok(CiServer::Forgot { runs: standing, works }),
+        Healthz::Pass => Ok(CiServer::Forgot {
+            runs: standing,
+            works: works && false,
+        }),
     }
 }
 

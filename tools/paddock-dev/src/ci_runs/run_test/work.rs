@@ -387,7 +387,7 @@ pub fn runs_of(client: &mut Client, branch: &str) -> Result<Vec<RunInfo>, String
             // per-item: the job list of each run that isn't over, one or two at most
             let jobs = client.all_jobs(run.id)?.unwrap_or_default();
             match test_job(&jobs) {
-                Some(job) if has_ended(job) => {}
+                Some(job) if has_ended(job) && run.finished() => {}
                 Some(job) if !is_on(job, Os::Macos) => continue,
                 _ => return Err(format!("run {} is still going, and may be on macOS", run.id)),
             }
