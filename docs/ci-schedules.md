@@ -13,12 +13,15 @@ writes no green marker; it runs again on the next schedule after the landing. Su
 nor when its last measured scheduled run is older than 36 h, so a long landing costs at
 most one skipped night. When the Actions API cannot be read the run proceeds (fail open) and says so in its summary. A run still listed as running after 24 h is named but not counted, so a lost runner cannot stop every schedule.
 
-**A landing run tests the apps the branch reaches (user decision 382, 2026-12-11).** The planner switches on, for a landing run (its role, `ci_runs/role.rs`) with
-`PLAN_LANDING_BASE`, each inactive app the diff reaches, so the counting `ci.yml` run tests it; rule 54 then needs only the installers
-(`gates=false`) for it, and `landing-held` holds that record because the run's declared scope names the app's legs (rule 54 (a4)).
-**While the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch), it switches on only the
-phase's apps (none since 23 December 2026); a product the branch reaches is named `landing run: <app> is not switched on` and its legs run in the weekly
-run while it is inactive, in the nightly while it is active (user decision 508, 2026-12-17; decision 892 of 2026-12-22). Removing the phase brings back the switch for every reached app.
+**During development only the app in work is built (decision 2060 of 2027-01-01).** A push, a trial and a landing build and test the foundation and the apps of
+[ci-active-apps.toml](ci-active-apps.toml); the night does the same, whole. A waiting app runs once a week, whole, and in full before the first change at its turn;
+in between not even its code is compiled. So a break that a shared change brings into a waiting app shows up to a week later, as a fix item of that app. This replaces
+decision 306 (a trial switched on the apps it reached), 218 and 229 (the push check's Clippys of inactive apps), and 382 for waiting apps.
+
+**What decision 382 (2026-12-11) built is off while the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch). Without the phase the planner
+switches on, for a landing run (its role, `ci_runs/role.rs`) with `PLAN_LANDING_BASE`, each inactive app the diff reaches, and rule 54 then needs only the installers (`gates=false`)
+for it (rule 54 (a4)). With the phase it switches on only the phase's apps (none since 23 December 2026), and a product the branch reaches is named
+`landing run: <app> is not switched on` (user decision 508, 2026-12-17; decision 892 of 2026-12-22). The switch goes before the phase ends.
 
 **A push to main reuses a green landing run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
 to main: when `./dev ci verdict`'s reader finds a complete green run of the same workflow on that exact commit (the landing's

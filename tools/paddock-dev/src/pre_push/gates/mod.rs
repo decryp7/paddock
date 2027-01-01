@@ -30,7 +30,7 @@ use audits::member_audits;
 pub use audits::{AUDIT_BLIND, AUDIT_PROFILE, audit_dev_filter, split_audit_filter};
 pub use clippy::WINDOWS_LINTED_TOOLS;
 pub(super) use clippy::windows_skip_reason;
-use clippy::{default_clippy_row, host_clippy_row, inactive_windows_unreached, windows_clippy_row};
+use clippy::{default_clippy_row, host_clippy_row, windows_clippy_row};
 use commit_lint::commit_lint;
 use conformance::{approval_stage_env, conformance, conformance_tests};
 use dropped_errors::dropped_errors;
@@ -49,7 +49,7 @@ use unresolved_imports::unresolved_imports;
 pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
 
 use super::build_folders::BuildsIn;
-use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
+use super::skip::{self, NotHere, ReachProof, SkipReason, Untouched};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -403,10 +403,9 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             dependents.push(ws);
             continue;
         }
-        // An inactive app's own build checks the row table marks `Skipped` (format) are left out and named; its lockfile row
-        // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds. The Windows Clippy is `Runs` for an
-        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors;
-        // so is the host Clippy (decision 229, 2026-12-03), for the same reason on the host target.
+        // An inactive app's own build checks (format and both Clippys) are left out and named: nothing of a waiting app is built before its
+        // turn, its weekly run finds the break (roadmap 2060). Its lockfile row above still runs: Cargo.lock is a generated file and stays
+        // current (ER-40), in seconds.
         if let Some(app) = inactive_app(facts, &ws) {
             for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
@@ -414,9 +413,6 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                     reason: SkipReason::InactiveApp(app.to_string()),
                 });
             }
-            out.push(host_clippy_row(&ws, all_features, facts));
-            out.extend(default_clippy_row(&ws, facts));
-            out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
         out.push(Planned::Run(gate(
@@ -433,11 +429,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.extend(dropped_errors(plan, &own, facts));
     if workspaces(plan).is_empty() {
-        out.push(skip::not_reached(
-            &proof,
-            "fmt, clippy, lockfiles".into(),
-            &NotReachedWhat::NoCargoWorkspace,
-        ));
+        out.push(skip::not_reached(&proof, "fmt, clippy, lockfiles".into()));
     } else {
         out.push(Planned::Skip {
             id: "doctests".into(),
@@ -450,7 +442,6 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             reason: SkipReason::NotHere(NotHere::CiCoversDependents(dependents.clone())),
         });
     }
-    out.extend(inactive_windows_unreached(plan, facts));
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));

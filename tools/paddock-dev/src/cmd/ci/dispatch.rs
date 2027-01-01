@@ -36,7 +36,7 @@ pub(crate) struct Args {
     #[arg(long, value_name = "REVERT", requires = "trial")]
     reland: Vec<String>,
     /// With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, beside those that are active already,
-    /// so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs).
+    /// so their app legs run in this one `ci.yml` trial on every OS: for an app whose turn comes. A waiting app that the branch only reaches stays off; its weekly run tests it.
     /// The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed.
     #[arg(long, value_name = "APPS", value_delimiter = ',', requires = "trial")]
     activate: Vec<String>,

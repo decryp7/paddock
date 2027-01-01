@@ -37,13 +37,7 @@ impl ReachProof {
 
 /// A workspace's reach that is empty, as the plan names it. Private payload: made only by [`not_reached`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unreached(Unreach);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Unreach {
-    NoCargoWorkspace,
-    InactiveWindowsClippy(String),
-}
+pub struct Unreached(());
 
 /// What a change did not touch (read from the changed files or a project flag, not from the per-workspace reach).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +126,7 @@ impl SkipReason {
             SkipReason::DocsOnly => "nothing but documentation, or no Cargo workspace of its own, changed".into(),
             SkipReason::ProseOnly => "every changed file is prose no audit reads (docs/adr, research, plans, planned, wiki)".into(),
             SkipReason::InactiveApp(app) => gates::inactive_reason(app),
-            SkipReason::NotReached(Unreached(u)) => match u {
-                Unreach::NoCargoWorkspace => "the change reaches no Cargo workspace".into(),
-                Unreach::InactiveWindowsClippy(ws) => format!("the change does not reach {ws}, so its Windows Clippy has nothing to check (inactive apps are linted for Windows when reached)"),
-            },
+            SkipReason::NotReached(_) => "the change reaches no Cargo workspace".into(),
             SkipReason::Untouched(u) => match u {
                 Untouched::Pitwall => "the change does not reach Pitwall".into(),
                 Untouched::Conformance => "the change does not reach the conformance project (CI runs them in every run)".into(),
@@ -151,7 +142,7 @@ impl SkipReason {
             SkipReason::NotHere(n) => match n {
                 NotHere::DoctestsOff => gates::DOCTESTS_OFF.into(),
                 NotHere::CiCoversDependents(names) => format!(
-                    "{} workspace(s) reached through dependencies, none with a changed file of its own ({}): CI covers their Clippy (ER-9 overlap)",
+                    "{} workspace(s) reached through dependencies, none with a changed file of its own ({}): CI covers their Clippy (ER-9 overlap); an inactive app's waits for its scheduled run",
                     names.len(),
                     names.join(", ")
                 ),
@@ -193,14 +184,11 @@ impl SkipReason {
 
 /// The row `id` for a workspace reach that is empty: a skip when `proof` shows the plan names its reach, otherwise **not measured**
 /// with the cause the proof lacks (ER-33). The one place that makes [`SkipReason::NotReached`].
-pub fn not_reached(proof: &Result<ReachProof, String>, id: String, what: &NotReachedWhat) -> Planned {
+pub fn not_reached(proof: &Result<ReachProof, String>, id: String) -> Planned {
     match proof {
         Ok(_) => Planned::Skip {
             id,
-            reason: SkipReason::NotReached(Unreached(match what {
-                NotReachedWhat::NoCargoWorkspace => Unreach::NoCargoWorkspace,
-                NotReachedWhat::InactiveWindowsClippy(ws) => Unreach::InactiveWindowsClippy(ws.clone()),
-            })),
+            reason: SkipReason::NotReached(Unreached(())),
         },
         Err(cause) => Planned::NotMeasured {
             id,
@@ -208,15 +196,6 @@ pub fn not_reached(proof: &Result<ReachProof, String>, id: String, what: &NotRea
             next: "run `./dev plan origin/main --explain` to see the plan's error, or run the checks of the touched workspaces yourself; this is not a finding in your change".into(),
         },
     }
-}
-
-/// Which empty reach [`not_reached`] states.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotReachedWhat {
-    /// The plan reaches no Cargo workspace at all.
-    NoCargoWorkspace,
-    /// An inactive app's workspace the plan does not reach.
-    InactiveWindowsClippy(String),
 }
 
 #[cfg(test)]
@@ -230,7 +209,7 @@ mod tests {
         let none = ReachProof::of(&json!({"conformance": true, "apps": []}));
         assert!(none.is_err());
         assert!(ReachProof::of(&json!(null)).is_err(), "a missing plan has none either");
-        let row = not_reached(&none, "x".into(), &NotReachedWhat::NoCargoWorkspace);
+        let row = not_reached(&none, "x".into());
         assert!(matches!(row, Planned::NotMeasured { .. }), "{row:?}");
     }
 
@@ -239,7 +218,7 @@ mod tests {
     fn a_plan_that_names_its_reach_gives_the_proof_and_the_row_is_a_skip() {
         let some = ReachProof::of(&json!({"apps": [], "packages": {}}));
         assert!(some.is_ok());
-        let row = not_reached(&some, "x".into(), &NotReachedWhat::NoCargoWorkspace);
+        let row = not_reached(&some, "x".into());
         assert!(
             matches!(
                 row,
@@ -252,7 +231,7 @@ mod tests {
         );
     }
 
-    /// Covers `gates::plan_rows` and `gates::inactive_windows_unreached`, which both ask [`ReachProof::of`]: a plan that reaches a project
+    /// Covers `gates::plan_rows`, which asks [`ReachProof::of`]: a plan that reaches a project
     /// in full and names none of its workspaces (`dev` once planned `packages: {}` beside `crates: true`) names no reach, so it gives no
     /// proof, the cause names the projects, and the row is not measured, never a skip (ER-33). Positive control: a narrowed project
     /// (a graph record) and a plan that reaches no project are still sound plans.
@@ -261,7 +240,7 @@ mod tests {
         let broken = json!({"crates": true, "paddockDev": true, "apps": ["x"], "packages": {}});
         let cause = ReachProof::of(&broken).unwrap_err();
         assert!(cause.contains("crates, paddock-dev, app:x"), "{cause}");
-        let row = not_reached(&ReachProof::of(&broken), "x".into(), &NotReachedWhat::NoCargoWorkspace);
+        let row = not_reached(&ReachProof::of(&broken), "x".into());
         assert!(matches!(row, Planned::NotMeasured { .. }), "{row:?}");
         let narrowed = json!({"crates": true, "apps": [], "packages": {}, "graph": {"crates": {"targets": []}}});
         assert!(ReachProof::of(&narrowed).is_ok());
@@ -277,8 +256,7 @@ mod tests {
             SkipReason::InactiveApp("dyno".into()),
             SkipReason::Untouched(Untouched::Goldens),
             SkipReason::Untouched(Untouched::NoMergeToRead),
-            SkipReason::NotReached(Unreached(Unreach::NoCargoWorkspace)),
-            SkipReason::NotReached(Unreached(Unreach::InactiveWindowsClippy("dyno".into()))),
+            SkipReason::NotReached(Unreached(())),
             SkipReason::NotHere(NotHere::NoWindowsLint("crates".into())),
             SkipReason::NotHere(NotHere::DoctestsOff),
             SkipReason::NotHere(NotHere::CiCoversDependents(vec!["crates".into()])),

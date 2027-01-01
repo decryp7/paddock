@@ -171,7 +171,7 @@ The app reads untrusted, possibly huge files and renders their content:
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 <!-- /paddock:block working-practices -->
 
-<!-- paddock:block rules rev=3ea31cef -->
+<!-- paddock:block rules rev=ab57fbbd -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -538,7 +538,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
     (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
     and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. *Why:* each release gate repeated the tests of the same commit's counting run.
-    (a4) (user decision 382, 2026-12-11) The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
+    (a4) (user decision 382, 2026-12-11; **replaced for waiting apps by decision 2060 of 2027-01-01:** during development only the
+    foundation and the active apps are built and tested, a waiting app once a week, and in full before the first change at its turn.
+    What follows is off while the foundation phase of (a5) is set; its code goes before the phase ends.)
+    The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
     included: the planner switches on, for a landing run (its dispatch token says so, and `PLAN_LANDING_BASE` is set), every inactive app the diff
     reaches, as a trial with `--activate` does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
     is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
@@ -554,8 +557,11 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     [docs/ci-rule54.toml](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a landing's rule 54 asks
     no app; the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
     failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
-    applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
-    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
+    applies to none today and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    switched on`). No trial switches a waiting app on because
+    the branch reaches it, and no push check builds one (decision 2060 of 2027-01-01, in place of 306, 218 and 229;
+    [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-only-the-app-in-work-2027-01-01.md)).
+    **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
     security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
     text-audit mechanism), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
     [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.

@@ -42,7 +42,7 @@ pub struct RowKind {
     pub main_push: bool,
     /// What its reuse key reads (fixed repository-wide rows only).
     pub reads: Reads,
-    /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-default`, `clippy-windows`), where an inactive app's rows are named.
+    /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-windows`), where an inactive app's rows are named.
     pub lint: bool,
     /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
     pub inactive: Inactive,
@@ -111,22 +111,15 @@ pub const ROWS: &[RowKind] = &[
         // Not `reads_only`: to count a check's findings it may start the tree's own checks, and C37 starts the tree's `./dev`.
         ..fixed("gates-register")
     },
-    // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
+    // An app that waits for its turn is not built here: its weekly run is (roadmap 2060, in place of decisions 218 and 229).
     RowKind {
         lint: true,
-        inactive: Inactive::Runs,
         ..per_workspace("clippy")
     },
+    // Not `lint`: only the kit has this row, and it is no app, so no waiting app's row is named for it.
+    per_workspace("clippy-default"),
     RowKind {
         lint: true,
-        inactive: Inactive::Runs,
-        ..per_workspace("clippy-default")
-    },
-    // Decision 218 (2026-12-02): the Windows Clippy runs for an inactive app too, as CI's rule-54 throwaway run is otherwise the only
-    // place that sees an app's Windows-only errors.
-    RowKind {
-        lint: true,
-        inactive: Inactive::Runs,
         ..per_workspace("clippy-windows")
     },
     // A landing stopped on it on 28 December 2026: only CI asked (roadmap 1835). Not `reads_only`: it compiles the tree.
@@ -367,7 +360,7 @@ pub fn reads_of(first: &str) -> Reads {
     kind_named(first).filter(|k| !k.per_workspace).map_or(Reads::Nothing, |k| k.reads)
 }
 
-/// The per-workspace lint rows (`fmt`, `clippy`, `clippy-default`, `clippy-windows`) an inactive app's workspace has left out, in table order.
+/// The per-workspace lint rows (`fmt`, `clippy`, `clippy-windows`) an inactive app's workspace has left out, in table order.
 pub fn inactive_skipped_lint_kinds() -> Vec<&'static str> {
     ROWS.iter()
         .filter(|k| k.lint && k.inactive == Inactive::Skipped)
@@ -456,13 +449,11 @@ mod tests {
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }
-        assert_eq!(inactive_skipped_lint_kinds(), ["fmt"]);
         assert_eq!(
-            kind_named("clippy-windows").map(|k| k.inactive),
-            Some(Inactive::Runs),
-            "decision 218"
+            inactive_skipped_lint_kinds(),
+            ["fmt", "clippy", "clippy-windows"],
+            "a waiting app is not built (roadmap 2060)"
         );
-        assert_eq!(kind_named("clippy").map(|k| k.inactive), Some(Inactive::Runs), "decision 229");
         assert_eq!(
             kind_named("lockfile").map(|k| k.inactive),
             Some(Inactive::Runs),

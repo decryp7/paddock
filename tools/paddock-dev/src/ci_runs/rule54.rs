@@ -1277,8 +1277,7 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
 #[derive(Args)]
 pub struct Rule54Args {
     /// The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
-    /// is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it
-    /// reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`.
+    /// is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead: `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --max 2h`.
     #[arg(long, value_name = "REF")]
     train: String,
     /// Only these apps (comma separated), instead of the apps the planner says the branch reaches.
