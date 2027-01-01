@@ -710,7 +710,12 @@ impl Render for Page {
                     make_it(cx);
                 }
             }));
-            return page.child(Instead::failed("ai-failed", "AI access could not start", why).button(again));
+            let title = if is_made {
+                "AI access could not be read"
+            } else {
+                "AI access could not start"
+            };
+            return page.child(Instead::failed("ai-failed", title, why).button(again));
         };
         let on = view.settings.enabled;
         let (says, bad) = connection(&view.listener);

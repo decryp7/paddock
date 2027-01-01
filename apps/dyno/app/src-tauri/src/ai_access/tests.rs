@@ -104,7 +104,7 @@ impl Stage {
         news::rests(&cx);
         for _ in 0..failures {
             assert!(
-                page.shows("ai-failed") && !page.shows("ai-waits"),
+                page.shows("AI access could not start") && !page.shows("ai-waits"),
                 "it says that it could not start"
             );
             assert!(told.try_recv().is_err());
@@ -165,6 +165,25 @@ fn a_start_without_an_answer_is_told_and_can_be_tried_again(cx: &mut TestAppCont
     assert!(stage.page.shows("AI access is off") && !stage.page.shows("ai-failed"));
     stage.click("ai-switch");
     assert!(stage.control.get().settings.enabled);
+}
+
+/// It has started then, so the page doesn't say that it hasn't.
+#[gpui::test]
+fn what_cannot_be_read_is_not_called_a_failed_start(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let window = stage.cx.add_window(Page::new);
+    news::rests(&stage.cx);
+    let unread = |page: &mut Page, _: &mut Window, cx: &mut Context<Page>| {
+        (page.seen, page.wrong) = (None, Some("The computer has no room for one more task.".into()));
+        cx.notify();
+    };
+    window.update(&mut stage.cx, unread).unwrap();
+    let page = Window_::new("page", window.into(), &stage.cx);
+    page.resize(1000.0, 1600.0);
+    assert!(page.shows("AI access could not be read") && !page.shows("AI access could not start"));
+    page.click("ai-again");
+    news::rests(&stage.cx);
+    assert!(page.shows("AI access is off"));
 }
 
 /// "Not known" is no "there is none".
