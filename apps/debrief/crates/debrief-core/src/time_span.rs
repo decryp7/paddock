@@ -64,6 +64,15 @@ impl TimeSpan {
         }
     }
 
+    /// The piece number `n` of all time cut into pieces of `long` milliseconds (at least one), where piece 0 begins with 1970. At
+    /// the edge of what an `i64` holds it is as much of the piece as there is.
+    pub(crate) fn piece(n: i64, long: i64) -> TimeSpan {
+        TimeSpan {
+            from: n.saturating_mul(long),
+            until: n.checked_add(1).and_then(|next| next.checked_mul(long)),
+        }
+    }
+
     /// The first time of the range.
     pub fn from(self) -> i64 {
         self.from
@@ -134,6 +143,16 @@ mod tests {
         assert!(all.contains(i64::MIN) && all.contains(0) && all.contains(i64::MAX));
         let but_one = TimeSpan::new(0, i64::MAX).unwrap();
         assert!(but_one.contains(i64::MAX - 1) && !but_one.contains(i64::MAX));
+    }
+
+    #[test]
+    fn pieces_side_by_side_share_no_time_and_the_outermost_hold_the_outermost_times() {
+        for n in [-2_i64, -1, 0, 1] {
+            assert_eq!(TimeSpan::piece(n, 1_000).until(), Some(TimeSpan::piece(n + 1, 1_000).from()));
+        }
+        for ts in [i64::MIN, i64::MAX] {
+            assert!(TimeSpan::piece(ts.div_euclid(1_000), 1_000).contains(ts), "{ts}");
+        }
     }
 
     #[test]

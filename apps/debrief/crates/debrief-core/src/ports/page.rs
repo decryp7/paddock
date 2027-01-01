@@ -12,6 +12,7 @@
 use super::{EventView, StoreError, StoreResult, MAX_PAGE_ROWS};
 use crate::batch::{EventId, SourceId};
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use paddock_limits::Total;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Ordering;
@@ -170,12 +171,16 @@ pub struct Stopped {
 pub enum ScrollModel {
     /// Every place is known.
     Position { total: u64 },
-    /// The bar goes by time. `from` and `to` are 0 when no event has a time; then the bar has only one place.
-    Time { from: i64, to: i64, total: Total },
+    /// The bar goes by time. `None`: no event has a time, and the bar has only one place.
+    Time {
+        #[serde(deserialize_with = "required")]
+        span: Option<TimeSpan>,
+        total: Total,
+    },
     /// The bar goes by time, as in `Time`, while the store still counts: `found` events fit so far, and `looked` of `of` were looked at.
     Counting {
-        from: i64,
-        to: i64,
+        #[serde(deserialize_with = "required")]
+        span: Option<TimeSpan>,
         found: u64,
         looked: u64,
         of: u64,
@@ -296,7 +301,7 @@ mod tests {
             "first": null,
             "anchor": null,
             "stopped": {"above": null, "below": k},
-            "scroll": {"counting": {"from": 1, "to": 2, "found": 12, "looked": 34, "of": 100}},
+            "scroll": {"counting": {"span": {"from": 1, "until": 2}, "found": 12, "looked": 34, "of": 100}},
             "version": 3,
         })
     }
