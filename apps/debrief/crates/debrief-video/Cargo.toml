@@ -35,6 +35,8 @@ tar = { version = "0.4", default-features = false }
 lzma-rs = "0.3"
 
 [dev-dependencies]
+# `not_measured!`: a test that can't look says so (rule 109).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 debrief-image = { path = "../debrief-image", features = ["test-support"] }
 debrief-ai = { path = "../debrief-ai", features = ["test-support"] }
 tempfile.workspace = true
