@@ -88,7 +88,9 @@ impl ActiveApps {
         // Which apps run is the user's decision, and the one judge of an approval is `paddock_approvals` (user decision 125).
         match Claim::from_word(t.get("by").and_then(toml::Value::as_str)).verdict("by", Approver::User, "by = \"user\"") {
             Verdict::Approved => {}
-            Verdict::Missing { line_to_add } => return Err(format!("{FILE}: `by` is missing: the user records {line_to_add}")),
+            Verdict::Missing { line_to_add } => {
+                return Err(format!("{FILE}: `by` is missing: write {line_to_add} once the user has answered, and quote it in `reason`"));
+            }
             Verdict::Mismatch { why } | Verdict::Stale { why } => return Err(format!("{FILE}: {why}")),
         }
         if !is_day(&decided) {
