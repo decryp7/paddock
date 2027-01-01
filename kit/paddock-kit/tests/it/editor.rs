@@ -479,11 +479,41 @@ fn nothing_old_is_shown_or_written(cx: &mut TestAppContext) {
             },
             "host = web",
         ),
-        ("undo", |stage| drop(stage.page.press("secondary-z")), ""),
-        ("typing", |stage| drop(stage.page.type_text("x")), "lex"),
-        ("the cursor", |stage| drop(stage.page.press("home")), "le"),
-        ("deleting", |stage| drop(stage.page.press("backspace")), "l"),
-        ("another field", |stage| drop(stage.page.press("shift-tab")), "le"),
+        (
+            "undo",
+            |stage| {
+                stage.page.press("secondary-z");
+            },
+            "",
+        ),
+        (
+            "typing",
+            |stage| {
+                stage.page.type_text("x");
+            },
+            "lex",
+        ),
+        (
+            "the cursor",
+            |stage| {
+                stage.page.press("home");
+            },
+            "le",
+        ),
+        (
+            "deleting",
+            |stage| {
+                stage.page.press("backspace");
+            },
+            "l",
+        ),
+        (
+            "another field",
+            |stage| {
+                stage.page.press("shift-tab");
+            },
+            "le",
+        ),
     ];
     for list_is_open in [true, false] {
         for (what, act, left) in &changes {

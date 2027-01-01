@@ -343,7 +343,7 @@ impl Code {
             "enter" if none && self.form == Form::Lines => self.accepts(window, cx),
             // It closes the list and nothing else. An open question ends, and the key goes on.
             "escape" if none && self.help.now(self.editor.read(cx)).is_some() => {
-                let closes = self.offers(cx).is_some();
+                let closes = self.help.now_mut(self.editor.read(cx)).and_then(Help::list).is_some();
                 self.unhelp(cx);
                 closes
             }
@@ -386,7 +386,7 @@ impl Code {
 
     /// The person asks for suggestions with the keys, so they are told also when there are none.
     fn asks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.offers(cx).is_none() {
+        if self.help.now_mut(self.editor.read(cx)).and_then(Help::list).is_none() {
             self.editor.update(cx, |state, cx| state.show_completions(window, cx));
         }
     }
