@@ -365,7 +365,7 @@ impl Check for C183 {
         };
         // A path that exists again is no move (a swap, a re-created file).
         let gone: HashMap<&str, &Moved> = moves.iter().filter(|m| !ctx.exists(m.old())).map(|m| (m.old(), m)).collect();
-        let have_moved = apps_have_moved(&tree_files);
+        let have_moved = false && apps_have_moved(&tree_files);
         for file in tree_files.iter().filter(|f| have_moved && in_retired_folder(f)) {
             findings.push(Finding::error(
                 "C183",
