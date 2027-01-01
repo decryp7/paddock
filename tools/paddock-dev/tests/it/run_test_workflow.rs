@@ -975,7 +975,7 @@ fn run_step(step: &str, tool: &str, env: &[(&str, &str)]) -> (bool, String) {
 /// As [`run_step`], in the folder `dir`, where `./dev` is the shell script `dev`.
 #[cfg(unix)]
 fn run_step_in(dir: &std::path::Path, step: &str, dev: &str, env: &[(&str, &str)]) -> (bool, String) {
-    paddock_testkit::exe::write_program(&dir.join("dev"), format!("#!/bin/sh\n{dev}\n")).unwrap();
+    paddock_testkit::exe::write_program(dir.join("dev"), format!("#!/bin/sh\n{dev}\n")).unwrap();
     let mut c = paddock_testkit::TestCommand::new("bash");
     c.args(["-e", "-c", &step_script(&workflow(), Some("run-test"), step).unwrap()])
         .env_clear()
