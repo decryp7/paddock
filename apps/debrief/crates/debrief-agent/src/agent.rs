@@ -29,9 +29,18 @@ pub struct Deps {
 impl Deps {
     /// The real dependencies for `cfg`, logging to `log`.
     pub fn system(log: Arc<crate::log::AgentLog>, cfg: &AgentConfig) -> Deps {
+        let told = log.clone();
+        let notes = paddock_env::PartNotes::watch(cfg.state_dir.join("unfinished"), move |left| match left {
+            Ok(left) => {
+                for away in left.out_of_reach {
+                    told.warn("A bundle was never finished", &[("Advice", Value::from(away.advice()))]);
+                }
+            }
+            Err(e) => told.warn("Unfinished bundles can't be looked up", &[("Error", Value::from(e.to_string()))]),
+        });
         Deps {
             job: JobDeps {
-                executor: Arc::new(crate::action::SystemExecutor::with_logman_timeout(cfg.logman_timeout)),
+                executor: Arc::new(crate::action::SystemExecutor::new(cfg.logman_timeout, notes)),
                 disk: Arc::new(crate::disk::SystemDisks),
                 clock: Arc::new(crate::clock::SystemClock),
                 log,

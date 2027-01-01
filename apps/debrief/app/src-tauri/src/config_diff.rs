@@ -8,6 +8,7 @@
 //! modification times and the compare options), so paging, filtering and
 //! folding do not re-read the files.
 
+use crate::app::App;
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
@@ -161,6 +162,7 @@ pub struct DiffExported {
 /// Writes the diff (filtered by the view's kinds and search) as CSV or HTML.
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
 pub async fn export_config_diff(
+    app: App,
     state: CurrentWindow,
     grants: WindowGrants,
     op: crate::activity::OpId,
@@ -178,14 +180,16 @@ pub async fn export_config_diff(
     let overwrite = overwrite.unwrap_or(false);
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite)?;
     let parsers = parsers(&state).await?;
+    let notes = app.state::<paddock_env::PartNotes>().clone();
     blocking(move || {
         let c = computed(&parsers, &l, &r, &options.compare)?;
         let sides = Sides {
             left: &c.left.path,
             right: &c.right.path,
         };
-        let rows =
-            debrief_core::overwrite::write_asking(&target, overwrite, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
+        let rows = debrief_core::overwrite::write_asking(&notes, &target, overwrite, |out| {
+            write_diff(&c.diff, &options.view, format, &sides, out)
+        })?;
         let (safe, n) = (crate::activity::privacy::safe_path(&target), rows.to_string());
         crate::activity::domain_event(
             "export.written",
@@ -326,6 +330,7 @@ mod tests {
         chose(&app, &tmp.0, Access::Read);
         // Writing needs the save dialog's grant for that very file.
         let refused = block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),
@@ -342,6 +347,7 @@ mod tests {
         chose(&app, &tmp.0.join("out.html"), Access::Write);
         let _log = crate::activity::test_capture();
         let done = block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId(Some("op-diff".into())),
@@ -359,6 +365,7 @@ mod tests {
         assert!(std::fs::read_to_string(&csv).unwrap().contains("changed,S/K,string,<1>,string,<2>"));
         let html = tmp.0.join("out.html").to_string_lossy().into_owned();
         block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),
@@ -373,6 +380,7 @@ mod tests {
         assert!(std::fs::read_to_string(&html).unwrap().contains("&lt;2&gt;"));
         let export = |overwrite| {
             block(export_config_diff(
+                app.clone(),
                 main_window(&app),
                 granted(&app),
                 crate::activity::OpId::default(),
@@ -392,6 +400,7 @@ mod tests {
         assert_eq!(export(Some(true)).unwrap().rows, 2);
         older.assert_whole();
         assert!(block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),
@@ -405,6 +414,7 @@ mod tests {
         .is_err());
         let into_dir = tmp.0.to_string_lossy().into_owned();
         assert!(block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),
@@ -418,6 +428,7 @@ mod tests {
         .unwrap_err()
         .contains("is a folder"));
         assert!(block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),
@@ -430,6 +441,7 @@ mod tests {
         ))
         .is_err());
         assert!(block(export_config_diff(
+            app.clone(),
             main_window(&app),
             granted(&app),
             crate::activity::OpId::default(),

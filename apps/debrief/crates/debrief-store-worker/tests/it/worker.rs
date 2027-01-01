@@ -465,6 +465,42 @@ fn a_project_exported_through_the_worker_opens_without_its_logs() {
     w.shutdown();
 }
 
+#[test]
+fn a_worker_that_starts_again_removes_the_unfinished_export_of_the_killed_one() {
+    let (home, store_dir, out) = (TempDir::new("part-home"), TempDir::new("part-store"), TempDir::new("part-out"));
+    let line = "2026-10-14 10:00:00 INFO a request was handled\n";
+    std::fs::write(home.0.join("app.log"), line.repeat(400_000)).unwrap();
+    let mut cfg = confined(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.part_notes = Some(home.0.join("notes"));
+    let w = StoreWorker::new(cfg).unwrap();
+    let store = w.open_store(&store_dir.0, Profile::default_profile(), true, None).unwrap();
+    store.open(&[home.0.join("app.log")]).unwrap().wait().unwrap();
+    let request = debrief_core::api::ExportRequest {
+        query: Default::default(),
+        format: "csv".into(),
+        path: out.0.join("events.csv").to_string_lossy().into_owned(),
+        descending: false,
+        redact: false,
+        overwrite: false,
+    };
+    let unfinished = || -> Vec<PathBuf> {
+        let all = std::fs::read_dir(&out.0).unwrap().map(|e| e.unwrap().path());
+        all.filter(|p| p.extension().is_some_and(|e| e == "part")).collect()
+    };
+    std::thread::scope(|s| {
+        let export = s.spawn(|| store.export(&request).is_ok());
+        paddock_testkit::wait_until("the export to begin", || !unfinished().is_empty() || export.is_finished());
+        kill_and_wait(&w);
+        export.join().unwrap()
+    });
+    if unfinished().is_empty() {
+        paddock_testkit::not_measured!("the export was over before the worker was killed", "give it more events");
+    }
+    assert_eq!(store.summary().unwrap().total, 400_000, "a new worker answers");
+    paddock_testkit::wait_until("the unfinished export to go", || unfinished().is_empty());
+    w.shutdown();
+}
+
 /// Ends the worker `pid` as a crash would: by identity (pid plus start time), verified to be a child of this test process, so
 /// a pid handed on to another process is never signalled (rule 53, ER-14).
 fn end_by_identity(pid: u32) {
@@ -700,6 +736,6 @@ fn warm_up_starts_the_worker_before_the_first_call() {
 /// A worker that cannot start says why, without panicking.
 #[test]
 fn warm_up_reports_a_worker_that_cannot_start() {
-    let w = StoreWorker::new(WorkerConfig::new("/nonexistent/debrief-store-worker")).unwrap();
+    let w = StoreWorker::new(WorkerConfig::new("/nonexistent/debrief-store-worker", None)).unwrap();
     assert!(w.warm_up().is_err());
 }

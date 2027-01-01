@@ -2024,6 +2024,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "log",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",

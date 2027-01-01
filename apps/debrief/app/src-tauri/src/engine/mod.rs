@@ -63,17 +63,18 @@ impl WorkerHost {
     /// resource folder `lib_dir` (installers), next to the worker, or from Debrief's own library path (development
     /// builds, `fetch-libduckdb.sh`). The worker starts the built-in plugins and the installed `third_party` ones
     /// for imports itself (ADR 0027), with `launch` (its cap and tuning from Settings ▸ Performance, ADR 0031) and
-    /// `memory_listener` hearing its memory watcher.
+    /// `memory_listener` hearing its memory watcher. Its unfinished exports are noted in `part_notes`.
     pub(crate) fn new(
         disabled_plugins: Vec<String>,
         safe_mode: bool,
         lib_dir: Option<PathBuf>,
+        part_notes: PathBuf,
         third_party: Vec<debrief_store_client::protocol::ThirdPartyPlugin>,
         launch: debrief_store_client::WorkerLaunch,
         memory_listener: Option<debrief_ipc::memory_watch::MemoryListener>,
     ) -> StoreResult<WorkerHost> {
         let exe = worker_binary();
-        let mut cfg = debrief_store_client::WorkerConfig::new(&exe);
+        let mut cfg = debrief_store_client::WorkerConfig::new(&exe, Some(part_notes));
         cfg.memory_mode = launch.memory_mode;
         cfg.memory_cap = launch.memory_cap;
         cfg.tuning = launch.tuning;
@@ -891,7 +892,7 @@ mod tests {
     #[test]
     fn a_missing_worker_is_unavailable_with_a_hint_and_nothing_else_breaks() {
         let t = crate::test_support::TempDir::new("missing-worker");
-        let mut cfg = debrief_store_client::WorkerConfig::new(t.0.join("no-such-worker.exe"));
+        let mut cfg = debrief_store_client::WorkerConfig::new(t.0.join("no-such-worker.exe"), None);
         cfg.supervisor.max_crashes = 1;
         let host = WorkerHost {
             worker: debrief_store_client::StoreWorker::new(cfg).unwrap(),

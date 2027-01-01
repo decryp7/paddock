@@ -70,6 +70,8 @@ pub struct Collector<'a> {
     pub plan: CollectPlan,
     pub runner: &'a dyn CommandRunner,
     pub progress: &'a dyn Progress,
+    /// Where the unfinished bundle is noted, so that it is removed after a kill.
+    pub notes: &'a paddock_env::PartNotes,
     pub platform: Platform,
     pub now: Zoned,
     pub host: String,
@@ -81,11 +83,17 @@ pub struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    pub fn new(plan: CollectPlan, runner: &'a dyn CommandRunner, progress: &'a dyn Progress) -> Collector<'a> {
+    pub fn new(
+        plan: CollectPlan,
+        runner: &'a dyn CommandRunner,
+        progress: &'a dyn Progress,
+        notes: &'a paddock_env::PartNotes,
+    ) -> Collector<'a> {
         Collector {
             plan,
             runner,
             progress,
+            notes,
             platform: Platform::current(),
             now: Zoned::now(),
             host: env::host_name().unwrap_or_else(|| "unknown-host".into()),
@@ -128,7 +136,7 @@ impl<'a> Collector<'a> {
         std::fs::create_dir_all(out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
         let budget = self.plan.max_bundle_mb.saturating_mul(1 << 20);
         let scratch = tempfile::tempdir().context("cannot create a scratch folder")?;
-        let manifest = write_asking(&final_path, self.overwrite, |new| {
+        let manifest = write_asking(self.notes, &final_path, self.overwrite, |new| {
             let mut run = Run {
                 c: self,
                 bundle: Bundle::new(new, budget),

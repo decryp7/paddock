@@ -104,6 +104,8 @@ pub struct StoreOptions {
     pub allocator_flush: String,
     /// DuckDB's allocator background threads (`allocator_background_threads`).
     pub allocator_background_threads: bool,
+    /// Where an export notes its unfinished file, so that it is removed after a kill; `None`: this program exports nothing.
+    pub part_notes: Option<paddock_env::PartNotes>,
 }
 
 impl Default for StoreOptions {
@@ -118,6 +120,7 @@ impl Default for StoreOptions {
             max_spill: None,
             allocator_flush: ALLOCATOR_FLUSH.to_string(),
             allocator_background_threads: true,
+            part_notes: None,
         }
     }
 }

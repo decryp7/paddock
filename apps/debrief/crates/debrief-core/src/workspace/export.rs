@@ -51,10 +51,13 @@ impl Workspace {
                 group,
             }
         });
-        let events = crate::overwrite::write_asking(std::path::Path::new(&req.path), req.overwrite, |out| {
-            exporter.export(&mut rows, out)
-        })?;
+        // In memory first, as this store is as a whole: so there is no unfinished file that somebody has to clean up.
+        let mut out = Vec::new();
+        let events = exporter.export(&mut rows, &mut out)?;
         drop(rows);
+        let path = std::path::Path::new(&req.path);
+        crate::overwrite::check_overwrite(path, req.overwrite)?;
+        paddock_env::write_atomic(path, &out, false)?;
         Ok(ExportResult {
             format: exporter.id().into(),
             path: req.path.clone(),

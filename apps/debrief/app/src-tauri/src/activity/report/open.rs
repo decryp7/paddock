@@ -572,7 +572,7 @@ mod tests {
         // The tests open the snapshot's image, which a report holds only when asked for.
         inputs.include_screenshots = true;
         let out = d.join("debrief-diagnostics-test.zip");
-        crate::activity::report::write(&inputs, "It froze", &out, true).unwrap();
+        crate::activity::report::write(&crate::test_support::part_notes(), &inputs, "It froze", &out, true).unwrap();
         out
     }
 
@@ -637,7 +637,7 @@ mod tests {
         let inputs = inputs_in(&d);
         assert!(!inputs.include_screenshots, "off by default");
         let zip = d.join("debrief-diagnostics-no-image.zip");
-        crate::activity::report::write(&inputs, "", &zip, true).unwrap();
+        crate::activity::report::write(&crate::test_support::part_notes(), &inputs, "", &zip, true).unwrap();
         let Detected::Report(m) = detect(&zip) else {
             panic!("not detected")
         };

@@ -106,7 +106,7 @@ pub use folder::{
 };
 pub use new_folder::{new_folder, new_private_folder};
 pub use nobody_waits::nobody_waits;
-pub use parts::watch_parts;
+pub use parts::{LeftParts, OutOfReach, PartNotes, log_left_parts};
 pub use private::{
     PrivateDir, PrivateError, PrivateFile, check_temp_parent, private_fallback_dir,
     private_fallback_dir_as,

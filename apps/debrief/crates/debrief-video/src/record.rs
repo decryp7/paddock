@@ -341,13 +341,13 @@ impl VideoFolder {
         Ok(p.is_file().then_some(p))
     }
 
-    /// Copies the video into the project (`media/`), replacing an earlier copy.
-    pub fn include(&self, r: &VideoRecord, from: &Path) -> Result<PathBuf> {
+    /// Copies the video into the project (`media/`), replacing an earlier copy. `notes` are for the unfinished copy.
+    pub fn include(&self, notes: &paddock_env::PartNotes, r: &VideoRecord, from: &Path) -> Result<PathBuf> {
         let dir = self.dir(&r.key)?.join(MEDIA_DIR);
         std::fs::create_dir_all(&dir)?;
         let dest = dir.join(safe_file_name(&r.name));
         let mut video = std::fs::File::open(from)?;
-        paddock_env::write_atomic_with(&dest, |new| std::io::copy(&mut video, new))?;
+        paddock_env::write_atomic_with(notes, &dest, |new| std::io::copy(&mut video, new))?;
         Ok(dest)
     }
 
@@ -508,16 +508,17 @@ pub(crate) mod tests {
         assert_eq!(folder.media_path(&r).unwrap(), None);
         let src = dir.path().join("in.mp4");
         std::fs::write(&src, b"video bytes").unwrap();
-        let copy = folder.include(&r, &src).unwrap();
+        let notes = paddock_env::PartNotes::watch(dir.path().join("notes"), |_| ());
+        let copy = folder.include(&notes, &r, &src).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"video bytes");
         assert_eq!(folder.media_path(&r).unwrap(), Some(copy.clone()));
         // A folder is no video: the copy that is there stays, with nothing beside it.
-        assert!(folder.include(&r, dir.path()).is_err());
+        assert!(folder.include(&notes, &r, dir.path()).is_err());
         assert_eq!(std::fs::read(&copy).unwrap(), b"video bytes");
         assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
         folder.exclude(&r).unwrap();
         assert_eq!(folder.media_path(&r).unwrap(), None);
-        assert!(folder.include(&r, &dir.path().join("missing.mp4")).is_err());
+        assert!(folder.include(&notes, &r, &dir.path().join("missing.mp4")).is_err());
         folder.remove(&r.key).unwrap();
         assert!(folder.list().videos.is_empty());
         folder.remove(&r.key).unwrap();

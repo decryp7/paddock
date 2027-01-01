@@ -70,6 +70,7 @@ services! {
     state: crate::AppState,
     windows: Arc<crate::windows::Windows>,
     lifecycle: Arc<crate::lifecycle::Lifecycle>,
+    part_notes: paddock_env::PartNotes,
     timings: crate::startup_timings::StartupTimings,
     after_paint: crate::after_first_paint::AfterFirstPaint,
     background: crate::background::BackgroundTasks,

@@ -315,7 +315,11 @@ mod tests {
             Some("remove") => before_removing(Path::new(env!("CARGO_MANIFEST_DIR"))),
             Some("file") => remove_file(at().join("file")).unwrap(),
             Some("tree") => remove_tree(at()).unwrap(),
-            Some("parts") => drop(crate::parts::watch_parts(&at()).unwrap()),
+            Some("parts") => {
+                let (say, heard) = std::sync::mpsc::channel();
+                crate::PartNotes::watch(at(), move |left| say.send(left).unwrap());
+                heard.recv().unwrap().unwrap();
+            }
             Some("end") => before_ending(&"a program", long_ago),
             Some("installed") => before_installed("ffmpeg"),
             _ => {}

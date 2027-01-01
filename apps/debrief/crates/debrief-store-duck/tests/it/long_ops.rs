@@ -111,7 +111,12 @@ fn a_cancelled_export_leaves_the_older_file_as_it_is() {
     let dir = TempDir::new("export-cancel-store");
     let mut registry = debrief_core::PluginRegistry::new();
     registry.add_exporter(std::sync::Arc::new(CancelledHalfway)).unwrap();
-    let store = debrief_store_duck::DuckStore::create(&dir.0, Profile::default_profile(), registry).unwrap();
+    let notes = TempDir::new("export-cancel-notes");
+    let options = debrief_store_duck::StoreOptions {
+        part_notes: Some(paddock_env::PartNotes::watch(&notes.0, |_| ())),
+        ..Default::default()
+    };
+    let store = debrief_store_duck::DuckStore::create_with(&dir.0, Profile::default_profile(), registry, options).unwrap();
     store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
     let out_dir = TempDir::new("export-cancel-out");
     let out = out_dir.0.join("events.txt");

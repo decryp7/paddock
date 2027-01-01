@@ -311,6 +311,7 @@ pub fn build(work: &Path) -> PathBuf {
     };
     let out = work.join("debrief-diagnostics-sample.zip");
     write(
+        &crate::test_support::part_notes(),
         &inputs,
         "The order-audit plugin keeps crashing after I open the incident samples, and the AI assistant restarted once.",
         &out,
