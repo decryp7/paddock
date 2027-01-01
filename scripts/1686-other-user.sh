@@ -83,19 +83,14 @@ other() {
 }
 as_other() { other "$@"; "${ARGV[@]}"; }
 
-# Connects and says what happened, in one word or two: "connected", "answered <status>", "refused <code>" or "silent". A plain connect sends
-# nothing; "ping" asks a container service for /_ping and nothing else.
+# Connects, sends nothing, and says what happened, in one word or two: "connected", "refused <code>" or "silent".
 # shellcheck disable=SC2016 # JavaScript, not the shell's
 CONTACT='
 const [kind, to] = process.argv.slice(1);
 const end = (word) => { console.log(word); process.exit(0); };
 setTimeout(() => end("silent"), 60000);
-if (kind === "ping") {
-  require("http").get({ socketPath: to, path: "/_ping" }, (r) => end("answered " + r.statusCode)).on("error", (e) => end("refused " + e.code));
-} else {
-  const at = kind === "port" ? { host: "127.0.0.1", port: Number(to) } : { path: to };
-  require("net").connect(at, () => end("connected")).on("error", (e) => end("refused " + e.code));
-}'
+const at = kind === "port" ? { host: "127.0.0.1", port: Number(to) } : { path: to };
+require("net").connect(at, () => end("connected")).on("error", (e) => end("refused " + e.code));'
 contact() { "$NODE" -e "$CONTACT" -- "$@"; }
 contact_as_other() { as_other "$NODE" -e "$CONTACT" -- "$@"; }
 
@@ -264,11 +259,11 @@ try_contact() {
     at=$(realpath -- "$mount") || not_measured "$mount can't be followed"
     case "$seen" in *" $at "*) continue ;; esac
     seen="$seen$at "
-    said=$(contact ping "$at")
-    [ "$said" = "answered 200" ] || not_measured "$at says to the administrator: $said, so a refusal proves nothing"
-    said=$(contact_as_other ping "$at")
-    case "$said" in "refused EACCES") ;; answered*) worked "the other user reaches the container service at $at" ;; *) not_measured "$at says to the other user: $said" ;; esac
-    say "try 4, the container service at $at: $said, and it answers the administrator"
+    said=$(contact socket "$at")
+    [ "$said" = connected ] || not_measured "$at says to the administrator: $said, so a refusal proves nothing"
+    said=$(contact_as_other socket "$at")
+    case "$said" in "refused EACCES") ;; connected) worked "the other user reaches the container service at $at" ;; *) not_measured "$at says to the other user: $said" ;; esac
+    say "try 4, the container service at $at: $said, and the administrator is let in"
   done
   [ "$seen" != " " ] || say "try 4, a container service: there is no socket of one here"
 }
