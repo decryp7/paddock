@@ -228,13 +228,16 @@ pub(super) mod tests {
         of.iter().enumerate().map(source).collect()
     }
 
+    /// A question: from when to when, and about which logs.
+    type Span = (i64, i64, Vec<u32>);
+
     /// The clocks of a.log and b.log after each round, and what the last round asked for.
-    fn rounds(start: &[(&str, i64, i64)], later: &[&[(&str, i64, i64)]]) -> (Vec<[Option<i64>; 2]>, Vec<(i64, i64, Vec<u32>)>) {
+    fn rounds(start: &[(&str, i64, i64)], later: &[&[(&str, i64, i64)]]) -> (Vec<[Option<i64>; 2]>, Vec<Span>) {
         let mut clocks = Clocks::begin(&sources(start));
-        let mut asked = Asked::new();
         let mut times = Vec::new();
         let mut questions = Vec::new();
         for round in later {
+            let asked;
             (clocks, asked) = clocks.go_on(&sources(round), REACH);
             times.push([clocks.now("a.log"), clocks.now("b.log")]);
             questions = clocks.questions(&asked, &sources(round), REACH);

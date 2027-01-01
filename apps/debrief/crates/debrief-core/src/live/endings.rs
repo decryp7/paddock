@@ -25,7 +25,7 @@ const MAX_REMEMBERED: usize = 10_000;
 pub(super) struct End {
     at: i64,
     /// The logical log: rolled files of one log share it.
-    log: Box<str>,
+    pub(super) log: Box<str>,
     level: Level,
     message: Box<str>,
 }

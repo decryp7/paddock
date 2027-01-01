@@ -296,7 +296,7 @@ fn every_analysis_says_how_many_events_it_did_not_look_at() {
     assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
     assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
     assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
-    assert_eq!(said(&store.traces(&req(json!({}))).unwrap().result), ten, "traces");
+    assert_eq!(said(&store.traces(&req(json!({}))).unwrap().result.traces), ten, "traces");
     assert_eq!(said(&store.requests(&req(json!({}))).unwrap().result), ten, "requests");
     let sides = debrief_core::api::CompareRequest { a: of(0), b: of(5_000) };
     let compared = said(&store.compare(&sides).unwrap());

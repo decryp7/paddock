@@ -394,7 +394,7 @@ mod tests {
             query: Query::default(),
             trace_id: String::new(),
         };
-        assert_eq!(said(&store.traces(&traces).unwrap().result), ten, "traces");
+        assert_eq!(said(&store.traces(&traces).unwrap().result.traces), ten, "traces");
         let requests = RequestsRequest {
             query: Query::default(),
             id_field: "RequestId".into(),
