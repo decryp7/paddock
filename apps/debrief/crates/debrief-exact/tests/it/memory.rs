@@ -93,10 +93,22 @@ fn pictures(cell: &Cell, what: &str, n: u64, broken: &[(&str, &str)], count: usi
     if r.pictures.len() == count && refused == 0 {
         Ok(r)
     } else {
-        let unnamed: u64 = r.pictures.iter().map(|p| p.summary.of_unknown_type).sum();
-        let all = r.pictures.len();
+        let summaries = r.pictures.iter().map(|p| &p.summary);
+        let first = summaries.clone().find(|s| !s.whole() || s.types.len() as u64 != s.types_in_all);
+        let why = first.map_or(String::new(), |s| {
+            format!(
+                "; the first of them: .NET answered {:#x}, {} objects are missing, {} are of an unknown type, {} of {} types",
+                s.answer,
+                s.missing,
+                s.of_unknown_type,
+                s.types.len(),
+                s.types_in_all
+            )
+        });
         Err(format!(
-            "{all} of {count} pictures, {refused} of them not whole; {unnamed} objects whose type has no whole name"
+            "{} of {count} pictures, {refused} of them not whole{why}; {:?}",
+            r.pictures.len(),
+            r.lost.sentences()
         ))
     }
 }
@@ -261,6 +273,8 @@ fn fields(cell: &Cell) {
         let r = cell.run("fields", 0, &all).whole().unwrap();
         let unnamed = r.pictures[0].summary.of_unknown_type;
         assert_eq!(r.holder("InField"), "not known");
+        let refused = pictures(cell, "fields", 0, &[(FAULT, "no-names")], 1).err().unwrap();
+        assert!(refused.contains(&format!("{unnamed} are of an unknown type")), "{refused}");
         assert_eq!((r.pictures[0].summary.alive(None), unnamed), (None, r.pictures[0].summary.objects));
         assert!(
             r.lost.names > 0 && r.lost.names == r.classes.len() as u64,
