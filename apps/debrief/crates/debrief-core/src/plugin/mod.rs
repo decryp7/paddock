@@ -99,6 +99,7 @@ pub struct TransformCtx<'a> {
     pub source_name: &'a str,
     marks: Option<&'a markers::MarkIndex>,
     scope: Option<&'a markers::MarkScope<'a>>,
+    progress: Option<&'a crate::workspace::ImportProgress>,
 }
 
 impl<'a> TransformCtx<'a> {
@@ -107,6 +108,7 @@ impl<'a> TransformCtx<'a> {
             source_name,
             marks: None,
             scope: None,
+            progress: None,
         }
     }
 
@@ -117,7 +119,19 @@ impl<'a> TransformCtx<'a> {
             source_name,
             marks: Some(marks),
             scope: None,
+            progress: None,
         }
+    }
+
+    /// The same context, in a running import.
+    pub(crate) fn during(mut self, progress: Option<&'a crate::workspace::ImportProgress>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// The import that runs the step, if one does: its Cancel stops a plugin at once, and it is told which plugin it waits for.
+    pub fn progress(&self) -> Option<&'a crate::workspace::ImportProgress> {
+        self.progress
     }
 
     /// The same context, recording marks for `scope`'s plugin.
@@ -126,6 +140,7 @@ impl<'a> TransformCtx<'a> {
             source_name: self.source_name,
             marks: self.marks,
             scope: Some(scope),
+            progress: self.progress,
         }
     }
 

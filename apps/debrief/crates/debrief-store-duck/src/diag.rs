@@ -239,6 +239,7 @@ impl Inner {
                 profile: compiled,
                 path: file,
                 file_date: None,
+                progress: None,
             };
             let head: String = raws.iter().take(50).map(String::as_str).collect::<Vec<_>>().join("\n");
             let Some(importer) = self.registry().importers().select(&ctx, &head) else {

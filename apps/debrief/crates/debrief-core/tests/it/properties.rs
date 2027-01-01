@@ -182,6 +182,7 @@ fn ctx(p: &CompiledProfile) -> ImportCtx<'_> {
         profile: p,
         path: Path::new("fuzz.log"),
         file_date: debrief_plugin_api::time::ymd(2026, 10, 14),
+        progress: None,
     }
 }
 

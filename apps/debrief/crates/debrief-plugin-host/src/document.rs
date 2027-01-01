@@ -57,7 +57,7 @@ impl DumpImporter for RemoteDocumentImporter {
             file_name: file_name.into(),
             head: head.to_vec(),
         };
-        self.process.ask(req).unwrap_or(0)
+        self.process.ask(req, None).unwrap_or(0)
     }
 
     fn import(&self, file_name: &str, file: Arc<dyn ReadAt>, options: &ImportOptions) -> debrief_dump::Result<Document> {

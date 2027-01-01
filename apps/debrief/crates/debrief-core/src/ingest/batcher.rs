@@ -9,10 +9,10 @@ use crate::model::{value_text, Record};
 use crate::pipeline::StepStats;
 use crate::profile::CompiledProfile;
 use crate::profile::FieldType;
+use crate::workspace::ImportProgress;
 use anyhow::Result;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// The column type of an extractor field type (`[extract.fields]`); `auto` and unknown types are
@@ -97,7 +97,7 @@ pub struct RecordBatcher<'a> {
     source: SourceId,
     source_name: &'a str,
     sink: &'a mut dyn BatchSink,
-    cancel: &'a AtomicBool,
+    progress: &'a ImportProgress,
     records: Vec<Record>,
     metas: Vec<Meta>,
     builder: EventBatchBuilder,
@@ -112,14 +112,14 @@ impl<'a> RecordBatcher<'a> {
         source: SourceId,
         source_name: &'a str,
         sink: &'a mut dyn BatchSink,
-        cancel: &'a AtomicBool,
+        progress: &'a ImportProgress,
     ) -> RecordBatcher<'a> {
         RecordBatcher {
             profile,
             source,
             source_name,
             sink,
-            cancel,
+            progress,
             records: Vec::with_capacity(BATCH_ROWS),
             metas: Vec::with_capacity(BATCH_ROWS),
             builder: EventBatchBuilder::new(schema),
@@ -136,7 +136,7 @@ impl<'a> RecordBatcher<'a> {
 
     /// Runs the pipeline on the collected events and writes them.
     fn flush(&mut self) -> Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.progress.is_cancelled() {
             return Err(ImportCancelled.into());
         }
         if self.records.is_empty() {
@@ -148,7 +148,11 @@ impl<'a> RecordBatcher<'a> {
             r.id = i as u32 + 1;
             r.source = self.source.0;
         }
-        let (records, stats) = self.profile.ingest(records, self.source_name);
+        let (records, stats) = self.profile.ingest_during(records, self.source_name, Some(self.progress));
+        // A plugin's step that was stopped leaves its records as they were: they are not written as if it had run.
+        if self.progress.is_cancelled() {
+            return Err(ImportCancelled.into());
+        }
         merge_stats(&mut self.out.step_stats, &stats);
         let schema = self.builder.schema().clone();
         for r in &records {
@@ -310,8 +314,8 @@ when = [{ field = "Ms", op = "gt", value = "100" }]
         let schema = Arc::new(schema_for(&p));
         assert_eq!(schema.declared()[0].ty, ColumnType::Int64);
         let mut sink = Collect::default();
-        let cancel = AtomicBool::new(false);
-        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &cancel);
+        let progress = crate::workspace::ImportProgress::default();
+        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &progress);
         let total = BATCH_ROWS + 10;
         for i in 1..=total as u32 {
             let msg = match i % 3 {
@@ -343,14 +347,39 @@ when = [{ field = "Ms", op = "gt", value = "100" }]
         assert_eq!(untimed.ts(), None);
     }
 
+    /// A plugin's step that is stopped leaves its records as they were.
+    #[test]
+    fn records_of_a_stopped_step_are_not_written() {
+        struct Stopped;
+        impl crate::plugin::RecordTransform for Stopped {
+            fn id(&self) -> &str {
+                "stopped"
+            }
+            fn apply(&self, _: &mut Record, ctx: &crate::plugin::TransformCtx) -> crate::plugin::Verdict {
+                ctx.progress().expect("an import runs it").cancel();
+                crate::plugin::Verdict::Keep
+            }
+        }
+        let mut transforms = crate::profile::Transforms::default();
+        transforms.insert("stopped".into(), Arc::new(Stopped));
+        let source = crate::Profile::from_toml("[[pipeline]]\nstep = 'plugin'\nid = 'stopped'").unwrap();
+        let p = CompiledProfile::compile_with(source, &transforms).unwrap();
+        let mut sink = Collect::default();
+        let progress = crate::workspace::ImportProgress::default();
+        let mut b = RecordBatcher::new(&p, Arc::new(schema_for(&p)), SourceId(0), "s", &mut sink, &progress);
+        b.event(event(1, "secret", Some(1))).unwrap();
+        assert!(b.finish().unwrap_err().is::<ImportCancelled>());
+        assert!(sink.batches.is_empty());
+    }
+
     #[test]
     fn events_outside_the_import_window_or_without_a_time_are_counted_and_left_out() {
         let p = profile("");
         let schema = Arc::new(schema_for(&p));
         let mut sink = Collect::default();
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let window = crate::ingest::ImportWindow::new(Some(10), Some(20)).unwrap();
-        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &cancel).with_window(window);
+        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &progress).with_window(window);
         for (line, ts) in [(1, Some(9)), (2, Some(10)), (3, Some(20)), (4, Some(21)), (5, None)] {
             b.event(event(line, "plain", ts)).unwrap();
         }
@@ -364,8 +393,8 @@ when = [{ field = "Ms", op = "gt", value = "100" }]
         let p = profile("");
         let schema = Arc::new(schema_for(&p));
         let mut sink = Collect::default();
-        let cancel = AtomicBool::new(false);
-        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &cancel);
+        let progress = crate::workspace::ImportProgress::default();
+        let mut b = RecordBatcher::new(&p, schema, SourceId(4), "app.log", &mut sink, &progress);
         let total = 2 * BATCH_ROWS + 3;
         for i in 1..=total as u32 {
             b.event(event(i, "plain", Some(i as i64))).unwrap();
@@ -411,8 +440,9 @@ when = [{ field = "Ms", op = "gt", value = "100" }]
     fn cancelling_stops_at_the_next_batch() {
         let p = profile("");
         let mut sink = Collect::default();
-        let cancel = AtomicBool::new(true);
-        let mut b = RecordBatcher::new(&p, Arc::new(EventSchema::plain()), SourceId(0), "s", &mut sink, &cancel);
+        let progress = crate::workspace::ImportProgress::default();
+        progress.cancel();
+        let mut b = RecordBatcher::new(&p, Arc::new(EventSchema::plain()), SourceId(0), "s", &mut sink, &progress);
         b.event(event(1, "x", Some(1))).unwrap();
         let err = b.finish().unwrap_err();
         assert!(err.is::<ImportCancelled>());

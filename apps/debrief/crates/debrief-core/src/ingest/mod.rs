@@ -103,15 +103,10 @@ pub fn find_files(
         .collect()
 }
 
-/// Reads `files` one after another into `sink`, reporting progress; after a cancel the remaining files
+/// Reads `files` one after another into `sink`, reporting to the progress of `env`; after a cancel the remaining files
 /// are listed as not imported.
-pub fn import_files(
-    env: &ImportEnv,
-    files: &[(PathBuf, String)],
-    removed: &HashSet<PathBuf>,
-    progress: &ImportProgress,
-    sink: &mut dyn BatchSink,
-) -> Vec<Outcome> {
+pub fn import_files(env: &ImportEnv, files: &[(PathBuf, String)], removed: &HashSet<PathBuf>, sink: &mut dyn BatchSink) -> Vec<Outcome> {
+    let progress = env.progress;
     let sizes: Vec<u64> = files.iter().map(|(p, _)| std::fs::metadata(p).map_or(0, |m| m.len())).collect();
     progress.start(files.len(), sizes.iter().sum());
     let mut out = Vec::new();
