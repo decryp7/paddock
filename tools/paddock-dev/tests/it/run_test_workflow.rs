@@ -328,6 +328,29 @@ fn not_measured_problems(text: &str) -> Vec<String> {
     p
 }
 
+/// The tests of an installer and a package look only when the tools that make them are there, and the key that fetches them stays in that step.
+#[test]
+fn the_shared_crates_get_the_packing_tools_before_the_first_build() {
+    let step = "./dev bundle tools \"$RUNNER_TEMP/packing-tools\"";
+    let w = workflow();
+    let doc = &YamlLoader::load_from_str(&w).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let at = |text: &str| steps.iter().position(|s| s["run"].as_str().is_some_and(|run| run.contains(text)));
+    let fetch = at(step).expect("no step fetches them");
+    let when = steps[fetch]["if"].as_str().unwrap();
+    assert!(
+        when.contains("inputs.workspace == 'crates'") && when.contains("runner.os != 'macOS'"),
+        "{when}"
+    );
+    assert!(fetch < at("cargo nextest list").unwrap());
+    assert!(
+        std::fs::read_to_string(repo_root().join(".gitea/workflows/ci.yml"))
+            .unwrap()
+            .contains(step),
+        "ci.yml fetches them another way"
+    );
+}
+
 #[test]
 fn a_test_that_could_not_look_is_asked_for_and_read() {
     let w = workflow();

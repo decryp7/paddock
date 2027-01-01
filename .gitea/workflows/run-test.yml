@@ -282,6 +282,15 @@ jobs:
           case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and the compile cache is ${PADDOCK_SCCACHE_STATE:-on}"
 
+      # The tools that make packages, as in ci.yml's job `kit`: without makensis no test of an installer can look (roadmap 2023). Before the first
+      # build, so the key and foreign build scripts never meet. Not on macOS: that runner is a computer that somebody works on.
+      - name: Fetch the packing tools
+        if: ${{ success() && inputs.workspace == 'crates' && runner.os != 'macOS' && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
       # Debrief links the DuckDB that its fetch-libduckdb.sh pins; no image and no host has one.
       - name: libduckdb
         if: ${{ success() && inputs.workspace == 'apps/debrief' }}
