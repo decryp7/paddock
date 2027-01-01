@@ -330,7 +330,7 @@ fn each_state_has_its_words_and_its_ways(cx: &mut TestAppContext) {
                 r.came("42", at);
                 r.asks_more();
             }),
-            &["value"],
+            &["value", "page-cancel"],
             None,
         ),
         (

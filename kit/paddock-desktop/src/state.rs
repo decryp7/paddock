@@ -70,14 +70,15 @@ impl Said {
     /// Nothing went wrong, and there is no newer value. `why` may be empty, when the title says it all.
     pub fn new(title: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
         Self {
-            title: title.into(),
+            title: ended(title.into()),
             why: why.into(),
             again: None,
             is_fault: false,
         }
     }
 
-    /// Something went wrong, and asking again brings the same. Where it can help, [`Trouble::Failed`] is the one to take.
+    /// Something went wrong, and asking again brings the same. Where it can help, add [`Said::again`]: "Couldn't finish this analysis." with
+    /// "Try again". Without words of your own, [`Trouble::Failed`] is the one to take.
     pub fn fault(title: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
         Self {
             is_fault: true,
@@ -89,6 +90,14 @@ impl Said {
     pub fn again(mut self, text: impl Into<SharedString>) -> Self {
         self.again = Some(text.into());
         self
+    }
+}
+
+/// A title without its full stop: what follows it brings one.
+fn ended(title: SharedString) -> SharedString {
+    match title.strip_suffix('.') {
+        Some(short) if !short.ends_with('.') => short.to_owned().into(),
+        _ => title,
     }
 }
 
@@ -117,8 +126,8 @@ impl Ways {
         }
     }
 
-    /// "Cancel" while an answer is on its way. Give it once that takes more than about a second: before, it would only flash up. Whoever is
-    /// clicked tells the reading what became of it, such as [`Said`] with "You stopped it".
+    /// "Cancel" while an answer is on its way, also while the next piece is ([`Reading::asks_more`]). Give it once that takes more than about
+    /// a second: before, it would only flash up. Whoever is clicked tells the reading what became of it, such as [`Said`] with "You stopped it".
     pub fn cancel(mut self, cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.cancel = Some(Box::new(cancel));
         self
@@ -252,10 +261,14 @@ impl<V> Reading<V> {
                 };
                 (None, None, instead.into_any_element())
             }
-            Shows::Value(value) => (None, None, draw(value).into_any_element()),
+            Shows::Value(value) => {
+                // The next piece is on its way, and the person can stop it. The value is no old one by that, so no words stand there.
+                let row = cancel.map(|button| div().flex().child(button).into_any_element());
+                (None, row, draw(value).into_any_element())
+            }
             Shows::Again(value, at) => {
                 let line = age(id, at, None, cancel.into_iter().collect(), cx);
-                (None, Some(line), draw(value).into_any_element())
+                (None, Some(line.into_any_element()), draw(value).into_any_element())
             }
             Shows::Old(value, at, why) => {
                 let line = age(id, at, Some(why), buttons(why, cancel), cx);
@@ -444,6 +457,7 @@ impl RenderOnce for Instead {
                 } else {
                     format!("{title}. {more}").into()
                 };
+                let named = title.to_string();
                 let icon = icon.map(|(icon, tone)| {
                     let color = match tone {
                         Tone::Danger => c.danger,
@@ -470,7 +484,8 @@ impl RenderOnce for Instead {
                     .gap(theme.space.s2)
                     .text_center()
                     .children(icon)
-                    .child(div().w_full().child(title).children(more))
+                    // A test finds it by its title.
+                    .child(div().debug_selector(move || named).w_full().child(title).children(more))
                     .children(buttons.map(Styled::justify_center));
                 (said, words)
             }
@@ -541,5 +556,20 @@ mod tests {
         let gone = Trouble::from(Said::new("The logs have changed since then", ""));
         reading.troubled(gone.clone());
         assert_eq!((reading.shows(), reading.is_asking()), (Shows::Old(&2, at, &gone), false));
+    }
+
+    /// The line beside an old value and the words of a question to the person put one behind it.
+    #[test]
+    fn a_title_has_no_full_stop_of_its_own() {
+        for (title, kept) in [
+            ("The logs have changed since then.", "The logs have changed since then"),
+            ("The store is damaged", "The store is damaged"),
+            ("It goes on...", "It goes on..."),
+            ("Is it there?", "Is it there?"),
+            ("", ""),
+        ] {
+            assert_eq!(Said::new(title, "").title, kept);
+            assert_eq!(Said::fault(title, "").title, kept);
+        }
     }
 }
