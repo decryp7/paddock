@@ -41,8 +41,12 @@ pub fn active_text(original: &str, switch: Switch<'_>) -> Result<String, String>
             .collect(),
     };
     let list = |names: &[String]| format!("[{}]", names.iter().map(|n| json!(n).to_string()).collect::<Vec<_>>().join(", "));
+    let why = match switch {
+        Switch::Only(_) => "`./dev ci rule54` for a throwaway ref (rule 54): the apps whose installers are built are active",
+        Switch::Also(_) => "`./dev ci dispatch --trial` for a trial: the apps of `--activate` are active beside the ones that were",
+    };
     let text = format!(
-        "# Written by `./dev ci rule54` for a throwaway ref (rule 54): the apps whose installers are built are active.\n\
+        "# Written by {why}.\n\
          decided = {}\nby = {}\nreason = {}\nactive = {}\nnext = {}\n",
         json!(set.decided),
         json!(set.by),
