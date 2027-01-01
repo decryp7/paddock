@@ -4,8 +4,8 @@
 //! kinds come from the type: a new one doesn't compile until it has its facts here.
 
 use devkit_next::{
-    Active, CheckIn, Clearance, Fact, Facts, Kind, Landing, Nightly, Record, RedRun, Silence,
-    Stage, Work, judge,
+    Active, CheckIn, CiServer, Clearance, Fact, Facts, Kind, Landing, Nightly, Record, RedRun,
+    Silence, Stage, Work, judge,
 };
 
 use crate::due::due;
@@ -43,7 +43,15 @@ fn next(kind: Option<&Kind>) -> Option<Kind> {
             held: vec![],
             by: None,
         },
-        Some(Kind::Free { .. }) => return None,
+        Some(Kind::Free { .. }) => Kind::Ill {
+            parts: vec!["the database".into()],
+        },
+        Some(Kind::Ill { .. }) => Kind::Forgotten {
+            run: 60,
+            runs: 2,
+            works: false,
+        },
+        Some(Kind::Forgotten { .. }) => return None,
     })
 }
 
@@ -108,6 +116,15 @@ fn stands(kind: &Kind, facts: &mut Facts) {
             facts.nightly = Fact::Is(Nightly::Holds { run: 90, jobs: 1 });
             return;
         }
+        Kind::Ill { .. } => {
+            facts.server = Fact::Is(CiServer::Ill(vec!["the database"]));
+            return;
+        }
+        Kind::Forgotten { .. } => {
+            let (runs, works) = (vec![60, 59], false);
+            facts.server = Fact::Is(CiServer::Forgot { runs, works });
+            return;
+        }
         Kind::Free { .. } => {
             work(facts).free = true;
             // Without another cleared entry it would not depend on whether one can land.
@@ -138,10 +155,11 @@ fn clearances(facts: &mut Facts, change: fn(&mut Clearance)) {
     }
 }
 
-const LOST: [(&str, Lose); 8] = [
+const LOST: [(&str, Lose); 9] = [
     ("the roadmap", |f| f.work = Fact::NotKnown(WHY)),
     ("the landing", |f| f.landing = Fact::NotKnown(WHY)),
     ("the nightly", |f| f.nightly = Fact::NotKnown(WHY)),
+    ("the server", |f| f.server = Fact::NotKnown(WHY)),
     ("the helpers", |f| f.helpers = Fact::NotKnown(WHY)),
     ("the runs", |f| each(f, |e| e.red = Fact::NotKnown(WHY))),
     ("the signs", |f| {
@@ -260,7 +278,7 @@ fn every_kind_is_said_within_a_set_time_whatever_the_trouble() {
         }
         last = Some(kind);
     }
-    assert_eq!((kinds, days), (7, 7 * 41));
+    assert_eq!((kinds, days), (9, 9 * 44));
     assert!(shut.is_empty(), "{} days:\n{}", shut.len(), shut.join("\n"));
     // One in 15 minutes is the most that the pause lets through.
     println!("the most in a day: {} wakings, {}", most.0, most.1);
