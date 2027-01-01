@@ -147,5 +147,5 @@ first and nothing comes along.
 
 | # | Steps | Expected |
 | --- | --- | --- |
-| 44 | macOS, Windows and Debian or Ubuntu, each: remove Dyno 1.1.0 as the [user guide](user-guide.md#coming-from-dyno-110) says, with its files; install and open Dyno | Nothing of Dyno 1.1.0 is left after the removal; Dyno starts empty, says nothing about a damaged file, and nothing sleeps, wakes or starts at login until it is switched on |
-| 45 | The same, but leave the files of Dyno 1.1.0 where they are | Dyno starts empty and says at most once that a settings file is damaged; the old file lies beside it under another name |
+| 44 | macOS, Windows and Debian or Ubuntu, each: remove Dyno 1.1.0 as the [user guide](user-guide.md#coming-from-dyno-110) says, with its files; install and open Dyno | Nothing of Dyno 1.1.0 is left after the removal; Dyno starts empty, says nothing about old settings, and nothing sleeps, wakes or starts at login until it is switched on |
+| 45 | The same, but leave the files of Dyno 1.1.0 where they are | Dyno starts empty and says at most once that these settings have a form that this version doesn't use; the old file is kept beside it as `settings.json.old-form` |
