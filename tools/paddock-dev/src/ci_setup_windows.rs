@@ -472,6 +472,7 @@ pub fn prepare(
     write_env: &mut dyn FnMut(&str) -> Result<(), String>,
     out: &mut dyn Write,
 ) -> Report {
+    drop(machine.new_folder(temp));
     if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }

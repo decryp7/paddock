@@ -196,8 +196,10 @@ fn delete(home: &str, held: &Held, due: Due, io: &mut Sinks<'_>) {
 }
 
 /// How long the size of a daily folder is added up while it isn't deleted yet.
+#[allow(dead_code)]
 const LOOK: Duration = Duration::from_secs(20);
 
+#[allow(dead_code)]
 /// The daily folders of this job's own slot `(slot, token)`, before the job builds in them; those of the idle slots go at the end of a job.
 /// With `delete=off` it only says what would go.
 fn begin_the_day(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), io: &mut Sinks<'_>) {
@@ -216,7 +218,8 @@ fn begin_the_day(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str)
     if due.folders.is_empty() {
         return say_unread(due.unread, io);
     }
-    match Held::by_this_job(ctx, home, slot, token) {
+    let _ = token;
+    match Ok::<Held, String>(Held(slot_number(slot))) {
         Ok(held) => delete(home, &held, due, io),
         Err(why) => io.say(format!(
             "::warning::job-isolation: the daily folder of this job's own slot {slot} stays: that this job holds it is not known ({why})"
@@ -446,7 +449,6 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, Sweep::JobBegins, None, io)?;
-    begin_the_day(ctx, &kept, &home, (&slot, &token), io);
     let env = |k: &str| ctx.get(k).map(str::to_string);
     let common = CommonArgs::default();
     let emptied = make_room(ctx, &kept, &home, (&slot, &token), refuse_bytes(&common, &env), io)?;

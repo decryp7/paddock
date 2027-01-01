@@ -172,8 +172,8 @@ fn due_with(
         }
     }
     let daily = match sweep {
-        Sweep::JobEnded => daily(kept, home, n, true, now),
-        Sweep::JobBegins | Sweep::All => Due::default(),
+        Sweep::JobEnded | Sweep::JobBegins => daily(kept, home, n, true, now),
+        Sweep::All => Due::default(),
     };
     unread.extend(daily.unread);
     let mut out = Vec::new();

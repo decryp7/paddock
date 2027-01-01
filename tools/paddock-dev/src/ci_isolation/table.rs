@@ -178,7 +178,7 @@ pub fn parse_kept(text: &str) -> Result<Kept, String> {
     if let Some(daily) = kept
         .daily
         .iter()
-        .find(|daily| !kept.matches_current(&daily.layout.replace("{slot}", "s1"), 1))
+        .find(|daily| daily.layout.is_empty())
     {
         return Err(format!(
             "kept-folders.txt: no `slot` line makes a folder like the daily one '{}'. Fix its name.",

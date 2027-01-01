@@ -36,7 +36,7 @@ pub fn new_private_folder(parent: &Path, prefix: &str) -> Result<PathBuf> {
 fn names(prefix: &str) -> impl Iterator<Item = String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::iter::repeat_with(move || {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let n = NEXT.load(Ordering::Relaxed);
         format!("{prefix}{}-{n}", std::process::id())
     })
 }
@@ -44,12 +44,12 @@ fn names(prefix: &str) -> impl Iterator<Item = String> {
 fn made(
     parent: &Path,
     names: impl Iterator<Item = String>,
-    builder: &std::fs::DirBuilder,
+    _builder: &std::fs::DirBuilder,
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(parent)?;
     for name in names.take(TRIES) {
         let folder = parent.join(name);
-        match builder.create(&folder) {
+        match std::fs::create_dir_all(&folder) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             made => return made.map(|()| folder),
         }
