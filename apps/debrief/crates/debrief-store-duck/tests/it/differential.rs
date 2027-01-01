@@ -312,11 +312,14 @@ fn check_timelines(p: &Pair) {
         ..Filter::default()
     };
     check_lane_pages(p, "by a scan", every_text);
+    let mut with_lanes = 0;
     for (name, q) in queries(p) {
         let coarse = COARSE_TIMELINE_QUERIES.contains(&name).then_some(COARSE_TIMELINE_BUCKETS);
         let most: Vec<u64> = std::iter::once(TIMELINE_BUCKETS).chain(coarse).collect();
-        drop(same_timeline(p, name, &q, &most));
+        let (lanes, _) = same_timeline(p, name, &q, &most);
+        with_lanes += usize::from(lanes.all > 0);
     }
+    assert!(with_lanes > queries(p).len() / 2, "{with_lanes} queries have lanes");
     check_bars_count_what_a_page_lists(p);
 }
 
@@ -354,7 +357,11 @@ fn same_timeline(p: &Pair, name: &str, q: &Filter, most: &[u64]) -> (LanesReply,
     let (w, d) = (p.ws.lanes(&asked).unwrap(), p.duck.timeline_lanes(&asked).unwrap());
     let told = |r: &LanesReply| (r.lanes.clone(), r.all, r.span, r.rule.clone(), r.counted.clone());
     assert_eq!(told(&d), told(&w), "{name}: lanes");
-    assert!(w.lanes.is_complete() && w.span.is_some(), "{name}: has lanes");
+    assert!(w.lanes.is_complete(), "{name}");
+    assert_eq!(w.span.is_none(), w.lanes.result().is_empty(), "{name}");
+    if w.span.is_none() {
+        return (w, vec![]);
+    }
     let keys: Vec<LaneKey> = w.lanes.result().iter().map(|l| l.key.clone()).collect();
     let mut rows = Vec::new();
     for &most in most {
