@@ -97,7 +97,43 @@ impl CompletionProvider for Provider {
     }
 }
 
-/// What is known for one text and one place of the cursor. It goes with either of them, and a question that is open ends with it.
+/// The one question at a time. It is only given out while the text and the cursor are those it was asked for, so nothing old is shown or
+/// written, whoever changed the text.
+#[derive(Default)]
+pub(super) struct Held(Option<Help>);
+
+impl Held {
+    /// The question, its answer or its list.
+    pub(super) fn now(&self, editor: &EditorState) -> Option<&Help> {
+        self.0.as_ref().filter(|help| help.fits(editor))
+    }
+
+    /// As [`Held::now`], to change it.
+    pub(super) fn now_mut(&mut self, editor: &EditorState) -> Option<&mut Help> {
+        self.0.as_mut().filter(|help| help.fits(editor))
+    }
+
+    /// Puts it in place of the one before, which ends. So does a question that is still open.
+    pub(super) fn put(&mut self, help: Help) {
+        self.0 = Some(help);
+    }
+
+    /// Takes it out, if it still fits.
+    pub(super) fn take(&mut self, editor: &EditorState) -> Option<Help> {
+        self.0.take().filter(|help| help.fits(editor))
+    }
+
+    /// Whether one is there that doesn't fit any more.
+    pub(super) fn is_old(&self, editor: &EditorState) -> bool {
+        self.0.is_some() && self.now(editor).is_none()
+    }
+
+    pub(super) fn end(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// What is known for one text and one place of the cursor.
 pub(super) struct Help {
     pub(super) asked: Asked,
     pub(super) knows: Knows,
@@ -113,6 +149,12 @@ pub(super) enum Knows {
 }
 
 impl Help {
+    /// GPUI Kit has a number for the changes of a text, but shows it to nobody. The text itself says it as well, and it is only compared
+    /// while there is a question.
+    fn fits(&self, editor: &EditorState) -> bool {
+        self.asked.at == editor.cursor() && *editor.text() == *self.asked.text
+    }
+
     /// The open list.
     pub(super) fn list(&mut self) -> Option<&mut List> {
         match &mut self.knows {
@@ -166,7 +208,7 @@ impl List {
 
 /// The open list under the cursor.
 pub(super) fn draw(code: &mut Code, cx: &mut Context<Code>) -> Option<AnyElement> {
-    code.help.as_mut()?.list()?;
+    code.help.now_mut(code.editor.read(cx))?.list()?;
     let (this, editor) = (cx.weak_entity(), code.editor.clone());
     // Where the cursor is stands fixed only when the editor has its place in this frame.
     let under = canvas(
@@ -209,7 +251,7 @@ fn caret(editor: &EditorState) -> Option<Bounds<Pixels>> {
 fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElement> {
     let look = *Theme::get(cx);
     let (c, id) = (look.colors, code.id.clone());
-    let list = code.help.as_mut()?.list()?;
+    let list = code.help.now_mut(code.editor.read(cx))?.list()?;
     let words = list.rows.words(cx);
     let row = |(i, one): (usize, &Suggestion)| {
         let label = one.label.clone();
@@ -234,11 +276,12 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
                     code.accepts(window, cx);
                 }),
             )
-            .child(div().min_w(px(0.0)).truncate().child(one.label.clone()))
+            // The name stays, and the words about it get what is left.
+            .child(sentence(one.label.clone()).flex_none().max_w_full().truncate())
             .children(
                 one.about
                     .clone()
-                    .map(|about| div().flex_none().text_color(c.text_muted).child(about)),
+                    .map(|about| sentence(about).min_w(px(0.0)).truncate().text_color(c.text_muted)),
             )
     };
     let all = div()
@@ -285,7 +328,7 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
 impl Code {
     /// The pointer moved over a row. One that lies where the list opens chooses nothing.
     fn points(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(list) = self.help.as_mut().and_then(Help::list)
+        if let Some(list) = self.help.now_mut(self.editor.read(cx)).and_then(Help::list)
             && list.now != row
         {
             list.now = row;
