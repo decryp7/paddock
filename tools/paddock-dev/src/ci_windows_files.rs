@@ -138,7 +138,6 @@ impl Store<'_> {
         if self.take(&version)? {
             return Ok(version);
         }
-        let _maker = self.lock(&format!(".lock-{name}"))?;
         // Another job may have made it while this one waited.
         if self.take(&version)? {
             return Ok(version);

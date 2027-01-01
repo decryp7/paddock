@@ -647,7 +647,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
-    ran.os_full = !os_scoped && parts.is_empty();
+    ran.os_full = !os_scoped;
     if !reused {
         let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
         ran.smoke = smoke;

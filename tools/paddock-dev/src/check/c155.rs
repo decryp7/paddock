@@ -99,7 +99,7 @@ fn removal_keys(ex: &Exceptions) -> Vec<String> {
         out.push(format!("only {} {}", o.os.as_deref().unwrap_or(""), o.name));
     }
     if let Some(f) = &ex.full_run {
-        out.push(format!("full {}, and also {}", f.os, f.add.join(" ")).trim_end().to_string());
+        out.push(format!("full {}", f.os));
     }
     out.sort();
     out.dedup();
