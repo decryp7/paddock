@@ -19,6 +19,7 @@ use crate::endpoint::{Access, Listener, Stream};
 use crate::error::{IpcError, RemoteError, codes};
 use crate::frame::{self, Frame, FrameError, FrameLimit, ProtocolVersion};
 use crate::token::Token;
+use paddock_env::hang_guard::at_most;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline, SystemClock};
 use std::cell::Cell;
@@ -450,7 +451,7 @@ impl Host {
                 protocol,
                 name: "app".into(),
                 clock: Arc::new(SystemClock),
-                timeout: HANDSHAKE_TIMEOUT,
+                timeout: at_most(HANDSHAKE_TIMEOUT),
                 same_account: false,
                 #[cfg(any(test, feature = "test-support"))]
                 act_gate: None,
@@ -612,7 +613,14 @@ impl Client {
         protocol: ProtocolVersion,
     ) -> Result<Connection, IpcError> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        Client::connect_on(endpoint, token, limit, protocol, &clock, HANDSHAKE_TIMEOUT)
+        Client::connect_on(
+            endpoint,
+            token,
+            limit,
+            protocol,
+            &clock,
+            at_most(HANDSHAKE_TIMEOUT),
+        )
     }
 
     /// [`Client::connect`] with the handshake limited to `timeout` on `clock`. A host that refuses with a code other

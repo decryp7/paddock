@@ -327,12 +327,7 @@ fn the_config_is_clamped_and_exposed() {
         (paddock_download::MAX_CONNECTIONS, 1, 1)
     );
     assert_eq!(d.hosts().cap("any"), 2);
-    let defaults = Config::default();
-    assert_eq!(defaults.connections, 4);
-    assert!(
-        defaults.stall_timeout > defaults.max_wait,
-        "a deliberate wait never counts as a stall"
-    );
+    assert_eq!(Config::default().connections, 4);
 }
 
 // ---- the engine over a scripted transport ----

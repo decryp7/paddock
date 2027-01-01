@@ -21,6 +21,7 @@ use crate::frame::{FrameLimit, ProtocolVersion};
 use crate::handshake::{HANDSHAKE_TIMEOUT, Host};
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::token::Token;
+use paddock_env::hang_guard::at_most;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -89,7 +90,7 @@ impl ServerConfig {
             limit: FrameLimit::default(),
             max_connections: 64,
             max_handshakes: 16,
-            handshake_timeout: HANDSHAKE_TIMEOUT,
+            handshake_timeout: at_most(HANDSHAKE_TIMEOUT),
             clock: Arc::new(SystemClock),
             peer: PeerOptions::new("the app"),
             #[cfg(any(test, feature = "test-support"))]

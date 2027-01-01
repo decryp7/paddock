@@ -30,9 +30,8 @@ fn keyed() -> FakeState {
     }
 }
 
-/// A client whose matter is the answer, not the time.
 fn keyless(port: u16) -> Client {
-    Client::new(port, app()).with_timeouts(PATIENT, PATIENT)
+    Client::new(port, app())
 }
 
 fn client(fake: &FakePitwall) -> Client {
@@ -679,7 +678,6 @@ fn rig_with(state: FakeState, stepped: bool, pid: u32, api: u32) -> Rig {
     );
     cfg.clock = Arc::new(clock.clone());
     cfg.sleeper = sleeper;
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     let link = Link::new(cfg);
     let (etx, events) = channel();
     link.set_listener(Arc::new(move |e| {
@@ -869,7 +867,6 @@ fn a_pitwall_that_nobody_can_tell_about_is_not_called_not_running() {
             Locator::in_dir(dir, port, Arc::new(|p| p == 42)),
             Arc::new(MemorySecrets::new("Debrief")),
         );
-        (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
         Link::new(cfg)
     };
     let failing = || {
@@ -1237,7 +1234,6 @@ fn discovery_finds_the_fake_through_its_file_and_ignores_a_damaged_one() {
     let guess = Locator::in_dir(r.dir.path(), Some(r.fake.port), Arc::new(|_| false));
     store_key(&r);
     let mut cfg = LinkConfig::new(app(), guess, r.secrets.clone());
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     assert!(Link::new(cfg).probe().usable);
 }
 
@@ -1579,7 +1575,6 @@ fn a_link_that_has_not_seen_pitwall_says_what_is_missing() {
         secrets,
     );
     cfg.tuning.retry = Some(Policy::NONE);
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     cfg.sleeper = Arc::new(Recorder::default());
     assert!(Link::new(cfg).probe().usable);
 }

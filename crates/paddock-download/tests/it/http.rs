@@ -869,13 +869,13 @@ fn an_invalid_proxy_is_refused_when_the_mode_is_built() {
 
 #[test]
 fn cancel_while_connecting_returns_at_once() {
-    let server = Server::start(|r, _| partial(r, b"data").delay(Duration::from_secs(5)));
+    let server = Server::start(|r, _| partial(r, b"data").hold());
     let dir = tempfile::tempdir().unwrap();
     let (ctx, _) = job();
     let token = ctx.cancel_token().clone();
     let req = request(&server, &dir, b"data");
     let run = std::thread::spawn(move || downloader(fast()).download(&ctx, &req).map(|_| ()));
-    // The host holds the answer for five seconds; the cancel comes once it has the request.
+    // The host never answers; the cancel comes once it has the request.
     eventually(|| !server.log().is_empty());
     token.cancel();
     let e = run.join().unwrap().unwrap_err();
@@ -1030,7 +1030,7 @@ fn transport_failures_are_classified() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, _) = job();
     // No answer in time: retried, then a network error.
-    let slow = Server::start(|r, _| partial(r, b"x").delay(Duration::from_secs(3)));
+    let slow = Server::start(|r, _| partial(r, b"x").hold());
     let d = Downloader::http(HttpConfig {
         response_timeout: Duration::from_millis(100),
         ..direct()

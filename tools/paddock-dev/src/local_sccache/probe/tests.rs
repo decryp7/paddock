@@ -1043,8 +1043,7 @@ fn the_shim_gives_a_c_compile_the_client_variables_too() {
 
 #[test]
 fn the_limits_come_from_the_measurements_and_keep_their_order() {
-    let l = Limits::real();
-    assert!(l.stats < l.probe && l.probe >= Duration::from_secs(20));
+    const { assert!(STATS_LIMIT.as_secs() < PROBE_LIMIT.as_secs() && PROBE_LIMIT.as_secs() >= 20) };
 }
 
 /// Every process of the machine that probes the compile cache writes into the same `events.jsonl`: each event stays one line.

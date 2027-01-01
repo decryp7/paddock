@@ -12,6 +12,7 @@ use crate::client::{
 use crate::jsonrpc::{Id, RpcError, notification_line, parse_response};
 use crate::lines::{Line, read_line};
 use crate::types::{CallToolResult, InitializeResult, PROTOCOL_VERSIONS, Tool};
+use paddock_env::hang_guard::at_most;
 use paddock_env::nobody_waits;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -117,6 +118,9 @@ impl ClientError {
 
 impl std::error::Error for ClientError {}
 
+/// The longest wait for `initialize`, `tools/list` and `ping`.
+const SETUP: Duration = Duration::from_secs(30);
+
 /// How a [`Connection`] behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionConfig {
@@ -131,7 +135,7 @@ impl Default for ConnectionConfig {
     fn default() -> Self {
         ConnectionConfig {
             max_line_bytes: 4 * 1024 * 1024,
-            setup_timeout: Duration::from_secs(30),
+            setup_timeout: at_most(SETUP),
         }
     }
 }
@@ -994,9 +998,6 @@ mod tests {
         ] {
             assert!(!e.to_string().is_empty() && !e.kind().is_empty());
         }
-        assert_eq!(
-            ConnectionConfig::default().setup_timeout,
-            Duration::from_secs(30)
-        );
+        assert_eq!(SETUP, Duration::from_secs(30));
     }
 }

@@ -11,6 +11,7 @@ use crate::types::{
     ListToolsResult, ReadResourceResult, Resource, ResourceContents, ServerCapabilities, Tool,
     ToolAnnotations, negotiate,
 };
+use paddock_env::hang_guard::at_most;
 use paddock_env::{known, nobody_waits};
 use paddock_jobs::{CancelReason, CancelToken, Clock};
 use paddock_log::Redact;
@@ -48,7 +49,7 @@ impl Default for Limits {
             page_size: 50,
             default_result_bytes: 64 << 10,
             hard_result_bytes: 1 << 20,
-            default_timeout: Duration::from_secs(30),
+            default_timeout: at_most(Duration::from_secs(30)),
             max_abandoned: 8,
             max_concurrent_calls: 4,
         }

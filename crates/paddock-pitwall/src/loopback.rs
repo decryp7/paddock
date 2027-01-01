@@ -8,6 +8,7 @@
 //! Extracted from Debrief's `engine/pitwall/http.rs`; Debrief's llama-server client (`debrief-ai-worker/src/http.rs`)
 //! moves onto the same module (plan X16 note).
 
+use paddock_env::hang_guard::at_most;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -73,6 +74,15 @@ impl Timeouts {
         first_byte: Duration::from_secs(120),
         idle: Duration::from_secs(60),
     };
+
+    /// These limits in a program; in a build for tests each waits for a late answer ([`at_most`]).
+    pub(crate) const fn in_this_build(self) -> Timeouts {
+        Timeouts {
+            connect: at_most(self.connect),
+            first_byte: at_most(self.first_byte),
+            idle: at_most(self.idle),
+        }
+    }
 }
 
 /// Why a request failed below HTTP.

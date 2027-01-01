@@ -41,6 +41,7 @@ use paddock_ci_config::settings::sccache::{
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -108,7 +109,7 @@ pub fn listening(env: &HashMap<String, String>) -> Listening {
     };
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], number));
     // clock: matter — a wait that runs out is "not known"
-    heard(std::net::TcpStream::connect_timeout(&address, CONNECT_LIMIT))
+    heard(std::net::TcpStream::connect_timeout(&address, at_most(CONNECT_LIMIT)))
 }
 
 /// What the end of a try to connect says.
