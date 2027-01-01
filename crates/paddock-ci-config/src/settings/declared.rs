@@ -192,7 +192,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_SCCACHE_S3_REGION", Text, Repository, Some("auto"), "The S3 region the test cache signs requests for."),
     d("PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY", Sec, Sc, None, "The compile cache's S3 secret access key."),
     d("PADDOCK_SCCACHE_S3_SSL", Exact("true"), Repository, None, "`true` makes the test cache talk TLS to a bare host:port endpoint."),
-    d("PADDOCK_SCCACHE_STATE", Text, Handoff, None, "Says why the job has no compile cache (`off:<cause>`: its server did not start, or `off:release`), written to the job environment by setup-rust."),
+    d("PADDOCK_SCCACHE_STATE", Text, Handoff, None, "Says why the job has no compile cache (`off:<cause>`: its server did not start), written to the job environment by setup-rust."),
     d("PADDOCK_SECRETS_REAL", Switch, TestOnly, None, "Lets the real credential store be reached: `./dev probe run secrets-real-store` sets it for the one probe that does (rule 7)."),
     d("PADDOCK_SESSION_PID", Text, Machine, None, "The agent session's process id recorded in a new worktree's owner note, or `none` to record no session."),
     d("PADDOCK_SETUP_E2E_INSTALLER", Path, Handoff, None, "The signed installer of the newer version that the elevated setup tests offer as an update."),

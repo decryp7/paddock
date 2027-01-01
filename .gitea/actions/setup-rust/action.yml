@@ -1,5 +1,5 @@
 name: setup-rust
-description: "The Rust toolchain with components and targets (here, before ./dev), the job's host load logged (`./dev ci build-jobs`; no job or thread number is set), then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared store behind it. A release or tag run has no compile cache at all (rule 78; docs/plans/ci-in-rust.md)."
+description: "The Rust toolchain with components and targets (here, before ./dev), the job's host load logged (`./dev ci build-jobs`; no job or thread number is set), then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared store behind it. A release compiles through it too (docs/plans/ci-in-rust.md)."
 inputs:
   toolchain:
     description: "Toolchain channel or version. Empty (the default) means the `channel` of the root rust-toolchain.toml, the family's one Rust version (stable when the checkout has no such file)."
@@ -112,8 +112,7 @@ runs:
       run: |
         bash "${{ github.action_path }}/../../../dev" ci build-jobs
     # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs): ./dev needs rustc to hash and
-    # build itself, and the job's later ./dev calls must see the same compiler, so the steps above stay here. Whether this is a release
-    # run (no S3 compile cache) is the tool's own answer (paddock_ci_config::settings::sccache::release_run).
+    # build itself, and the job's later ./dev calls must see the same compiler, so the steps above stay here.
     # ./dev builds itself from source when no pinned copy exists (cargo, build scripts): that runs here, in a step that holds no S3 key.
     # The step below then only runs the built tool, which hands the key to the sccache server and to nothing else.
     - name: Build ./dev

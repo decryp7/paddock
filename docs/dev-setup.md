@@ -379,7 +379,7 @@ since Rust 1.90), where mold saves a little more per link. macOS keeps the defau
 CI Rust jobs use sccache's **local disk first, the shared RustFS store behind it** on every OS (user decision 2026-11-21): the
 job slot's kept folder on a host runner, `/sccache` in a container, then the store. The `setup-rust` input `sccache-backend` and
 `./dev ci setup-rust` (`ci_setup_rust.rs`) default to `s3`; no repository variable switches it, and ci.yml's dispatch input
-`sccache_backend` (`local` or `s3`) overrides one run for a measurement. A release or tag run has no compile cache at all
+`sccache_backend` (`local` or `s3`) overrides one run for a measurement. A release uses it like every other run
 (below). The shared Dragonfly (Redis-compatible) server at `172.16.1.188:6379` was CI's backend until 2026-10-25: it
 filled up, the Mac job's sccache server failed to start and every rustc call failed (commit 1383e9898); the user decided against a
 shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot caches). The Redis path is kept for a deliberate trial:
@@ -394,11 +394,14 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   variables `PADDOCK_SCCACHE_S3_ENDPOINT` (`http://172.16.1.220:15000`) and `PADDOCK_SCCACHE_S3_BUCKET` (`sccache-paddock`), the
   secrets `PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` (one key for every runner class, scoped to
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
-  checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
-  later step only the local disk. **A release or tag run uses no compile cache** (any branch could have written to
-  it: cache poisoning): `./dev ci setup-rust` sets no wrapper, starts no server and reads neither the store nor the disk cache of the slot (`release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`, the one definition: a tag ref, a tag rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag; a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383; a job without a read token is no release run) and says why, and
-  `./dev ci build-folder` builds it in an empty folder of the job (rule 78, ADR 0085); tests: `a_release_has_no_compile_cache_on_any_system`,
-  `a_release_does_not_build_in_a_folder_that_holds_something`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
+  checks that); the sccache server gets the chain and the key, every
+  later step only the local disk. **A release compiles from it too**, reading
+  and writing (roadmap 2064, [amendment to ADR 0085](adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md); test:
+  `a_release_uses_the_shared_compile_cache_as_every_run_does`). Its build folder is a new, empty one of the job (`./dev ci build-folder`, rule 78; test:
+  `a_release_does_not_build_in_a_folder_that_holds_something`), so cargo asks the cache for every crate. On Linux it finds what any run stored. On macOS and Windows it
+  finds only what an earlier release or a rehearsal with `as_tag` stored: jobs with a kept build folder compile with `CARGO_INCREMENTAL=1`, a new folder has 0, and sccache
+  makes that variable part of the key. What counts as a release is asked in one place, `release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`: a tag ref, a tag
+  rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag. A rule-54 run is a branch run (decision 383), and so is a job without a read token. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
   is cut by the **timeout guard** (`paddock_net::stall_guard`, a localhost proxy `setup-rust` starts in front of the store: a request with no
   byte for 10 s fails, then new connections are refused for 60 s, so sccache uses its local disk; the job log shows what it cut).

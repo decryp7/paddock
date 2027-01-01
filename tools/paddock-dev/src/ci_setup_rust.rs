@@ -16,7 +16,7 @@
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //!
-//! A release does neither (rule 78): what it is made of comes from no cache that another job can write to, so there is no wrapper and no server.
+//! A release does both like every other run (roadmap 2064).
 //!
 //! Messages and `::warning::`/`::notice::` lines go to standard output, as the shell's `echo` did; a failure is one
 //! `::error::` line with the next step, and exit 1. The Redis endpoint is read from `PADDOCK_SCCACHE_REDIS_ENDPOINT` (never
@@ -35,7 +35,7 @@ use crate::look::done_with;
 use crate::sccache_answer::{self, Answer};
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
-use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, release_run, survival_vars};
+use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, survival_vars};
 use paddock_ci_config::settings::{
     PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
     PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
@@ -133,17 +133,6 @@ pub fn server_conf_text() -> String {
 /// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
-/// What [`STATE_VAR`] says in a release: `dev ci sccache-stats` then has no numbers to ask for, and nothing is wrong.
-pub const OFF_RELEASE: &str = "off:release";
-
-/// The lines for `$GITHUB_ENV` of a release, which builds without a compile cache. An empty wrapper also resets one that a `.cargo/config.toml`
-/// outside the checkout names (Cargo's book, "Environment variables Cargo reads").
-fn release_env() -> Vec<String> {
-    let none = ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"].map(|name| format!("{name}="));
-    let same = paddock_ci_config::settings::sccache::CI_KEY_ENV.map(|(k, v)| format!("{k}={v}"));
-    none.into_iter().chain(same).chain([format!("{STATE_VAR}={OFF_RELEASE}")]).collect()
-}
-
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
 /// cargo's and rustup's, and the runner's mark. By that one the runner ends at the end of a job what the job left (on the Mac it has no
 /// other way, ADR 0112). None of our own marks: the server has to outlive its step.
@@ -162,9 +151,9 @@ fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
-    /// A release uses no compile cache, whatever this says. s3 (the default: the local disk first and the shared S3 store behind it, falling
-    /// back to the local disk alone, with a notice naming the cause, when S3 cannot be used), local (sccache's disk cache), auto (Redis when
-    /// PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis.
+    /// s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming
+    /// the cause, when S3 cannot be used), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else
+    /// local) or redis.
     #[arg(long, default_value = "s3")]
     pub sccache_backend: String,
     /// The Redis database number for sccache (empty: 5, the shared server's database for sccache).
@@ -941,8 +930,8 @@ impl Step<'_> {
             Backend::S3 => {
                 let (plain_dir, size, tier) = self.local_cache()?;
                 // The S3 level's local disk is a sibling folder of the job's own: entries backfilled from S3 never reach the
-                // plain folder that release builds and jobs without S3 read (review of 534918839, P2: cache poisoning), and no
-                // other lane can reach it (ADR 0111).
+                // plain folder that jobs without S3 read (review of 534918839, P2: cache poisoning), and no other lane can reach it
+                // (ADR 0111).
                 let dir = tier;
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     return Err(self.fail(error_line(
@@ -1452,12 +1441,6 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
         ctx,
         io: Sinks { out, err },
     };
-    if let Some(why) = release_run(&CtxVars(&step.ctx)) {
-        step.say(format!(
-            "setup-rust: no compile cache: a release is made only from what its own job builds (rule 78), and this is {why}"
-        ));
-        return step.append("GITHUB_ENV", &release_env()).err().unwrap_or(0);
-    }
     let result = step
         .phase("install sccache", Step::install)
         .and_then(|()| step.phase("configure sccache", |s| s.configure(args)));
@@ -1856,37 +1839,6 @@ mod tests {
         ] {
             assert!(lines.contains(want), "`{want}` missing in {lines}");
         }
-    }
-
-    #[test]
-    fn a_release_or_tag_run_never_reads_the_shared_cache_even_with_a_key() {
-        let with = |extra: &[(&'static str, &'static str)]| {
-            let mut v = S3_VARS.to_vec();
-            v.extend_from_slice(extra);
-            S3Ci::from_vars(&vars(&v), "macOS", "aarch64")
-        };
-        assert!(with(&[]).is_ok(), "the control: the same inputs on a branch run are accepted");
-        // The log names the real trigger (ER-27).
-        for (extra, named) in [
-            (("GITHUB_REF", "refs/tags/dyno-v1.2.0"), "GITHUB_REF is refs/tags/dyno-v1.2.0"),
-            (("PADDOCK_TAG_REHEARSAL", "1"), "PADDOCK_TAG_REHEARSAL=1"),
-            (("PADDOCK_DEV_DOWNLOAD", "0"), "PADDOCK_DEV_DOWNLOAD=0"),
-            (("PADDOCK_DEV_DOWNLOAD", "x"), "unknown value counts as 0"),
-        ] {
-            let off = with(&[extra]).unwrap_err();
-            assert!(
-                !off.warn && off.why.contains("release or tag") && off.why.contains(named),
-                "{extra:?}: {off:?}"
-            );
-        }
-        // `local` and `1` are no release (ADR 0022 amendment "local"); a job with no read token sets nothing: ./dev decides that for itself.
-        for v in ["local", "1", ""] {
-            assert!(
-                with(&[("PADDOCK_DEV_DOWNLOAD", v)]).is_ok(),
-                "PADDOCK_DEV_DOWNLOAD={v:?} is a branch run"
-            );
-        }
-        assert!(with(&[("GITHUB_REF", "refs/heads/main")]).is_ok(), "main is not a tag");
     }
 
     /// The shipped limits, and that a test waits for a late answer.

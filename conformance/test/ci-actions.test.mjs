@@ -215,7 +215,7 @@ test('setup-rust declares the sccache backend inputs: s3 by default, Redis only 
   for (const i of ['sccache-backend', 'sccache-redis-endpoint', 'sccache-redis-db', 'sccache-s3-access-key-id', 'sccache-s3-secret-access-key', 'sccache-s3-endpoint', 'sccache-s3-bucket']) assert.ok(declared.includes(i), `${i} is declared`);
   // s3 is the default (user decision 2026-11-21); the dispatch input of ci.yml is the only one-run override, no Gitea variable.
   assert.match(text, /sccache-backend:\n(?:.*\n)*?\s+default: \$\{\{ github\.event\.inputs\.sccache_backend \|\| 's3' \}\}/);
-  // Whether this is a release run (no S3 compile cache) is the tool's own answer (settings::sccache::release_run), never a step output of the action.
+  // A release run has the same compile cache as every other one: no variable and no step output of the action turns it off (roadmap 2064).
   assert.doesNotMatch(text, /PADDOCK_CI_RELEASE(?!_FILE)|steps\.kit\./);
   // The S3 key reaches the one step that runs ./dev ci setup-rust, never $GITHUB_ENV or another step (conformance C141 checks the callers).
   assert.equal(text.split('PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ inputs.sccache-s3-secret-access-key }}').length - 1, 1, 'one step receives the secret');

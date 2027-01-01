@@ -433,40 +433,49 @@ fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_p
     assert!(!rs.env.contains("SCCACHE_BASEDIRS"), "{}", rs.env);
 }
 
-/// Rule 78: a release is made of nothing that a branch job can write. So it has no compile cache at all, on no system and whatever the inputs
-/// say: no server, no folder of the slot or of the Linux host's mount, no store, and no cargo downloads from there. The empty wrapper
-/// resets one that a configuration outside the checkout names.
+/// A release compiles from the shared cache, reading and writing, as every other run does (roadmap 2064): the same server with the same
+/// store and the same folder of the slot or lane, and the same wrapper for the later steps.
 #[test]
-fn a_release_has_no_compile_cache_on_any_system() {
-    let none =
-        "RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\nCARGO_INCREMENTAL=0\nCARGO_TERM_COLOR=always\nPADDOCK_SCCACHE_STATE=off:release\n";
+fn a_release_uses_the_shared_compile_cache_as_every_run_does() {
     for os in ["macOS", "Linux"] {
+        let set_up = |release: Option<(&'static str, &'static str)>| {
+            let r = Runner::new(Some(Fail::Never));
+            health_curl(&r, 0);
+            let mount = r.root.join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+            let mount = mount.display().to_string();
+            let mut env = S3_ENV.to_vec();
+            env.extend([
+                ("RUNNER_OS", os),
+                ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+                ("PADDOCK_CI_SLOT", "s1"),
+            ]);
+            env.extend(release);
+            let rs = r.rust(&S3_INPUT, &env);
+            assert_eq!(rs.code, 0, "{os} {release:?}: {}", rs.out);
+            let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap_or_default();
+            // Each runner has a folder of its own, and the guard in front of the store a port of its own.
+            let plain = |text: &str| {
+                let text = text.replace(&r.root.display().to_string(), "<root>");
+                regex::Regex::new(r"(127\.0\.0\.1:|GUARD_PORT=)\d+")
+                    .unwrap()
+                    .replace_all(&text, "$1<port>")
+                    .into_owned()
+            };
+            (plain(&rs.env), plain(start))
+        };
+        let (env, start) = set_up(None);
+        assert!(env.contains("RUSTC_WRAPPER=sccache\n"), "{os}: {env}");
+        assert!(
+            start.contains("chain=disk,s3") && start.contains("bucket=sccache-paddock"),
+            "{os}: {start}"
+        );
         for release in [
             ("GITHUB_REF", "refs/tags/dyno-v1.3.0"),
             ("PADDOCK_TAG_REHEARSAL", "1"),
             ("PADDOCK_DEV_DOWNLOAD", "0"),
         ] {
-            for input in [LOCAL, S3_INPUT, Input { backend: "", ..S3_INPUT }] {
-                let r = Runner::new(Some(Fail::Never));
-                health_curl(&r, 0);
-                let mount = r.root.join("mount");
-                std::fs::create_dir_all(&mount).unwrap();
-                let mount = mount.display().to_string();
-                let mut env = S3_ENV.to_vec();
-                env.extend([("RUNNER_OS", os), ("PADDOCK_SCCACHE_MOUNT", mount.as_str()), release]);
-                let rs = r.rust(&input, &env);
-                let case = format!("{os} {release:?} {}: {}", input.backend, rs.out);
-                assert_eq!(rs.code, 0, "{case}");
-                assert_eq!(rs.env, none, "{case}");
-                assert_eq!((rs.calls.as_str(), rs.path.as_str()), ("", ""), "sccache is not even asked: {case}");
-                assert!(
-                    rs.out
-                        .contains("no compile cache: a release is made only from what its own job builds"),
-                    "{case}"
-                );
-                assert!(std::fs::read_dir(&mount).unwrap().next().is_none(), "{case}");
-                assert!(!r.root.join("home/.paddock-ci").try_exists().unwrap(), "{case}");
-            }
+            assert_eq!(set_up(Some(release)), (env.clone(), start.clone()), "{os} {release:?}");
         }
     }
 }

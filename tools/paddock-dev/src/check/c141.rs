@@ -13,7 +13,7 @@
 //!   `sccache-backend: local` never reads the store and passes none of them (a key there is a finding);
 //! - every job that calls a reusable workflow of [`REUSABLE`] passes both secrets in its `secrets:`
 //!   (`secrets: inherit` counts);
-//! - those two reusable workflows declare both under `on.workflow_call.secrets`;
+//! - those reusable workflows declare both under `on.workflow_call.secrets`;
 //! - no other line of a workflow, and no action other than setup-rust, names either secret (a job `env:`, a `run:`);
 //! - the jobs and workflows in [`NO_SECRET`] hold no secret at all: a gates job that must run without any (conformance test
 //!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and a release path, whose kit steps
@@ -76,7 +76,7 @@ const ACTION: &str = ".gitea/actions/setup-rust/action.yml";
 /// How a workflow names the action: from this repository, or from the kit checked out at `.paddock` (the reusable workflows).
 const SETUP_USES: [&str; 2] = ["./.gitea/actions/setup-rust", "./.paddock/.gitea/actions/setup-rust"];
 /// The reusable workflows whose setup-rust steps read the secrets their callers pass.
-const REUSABLE: [&str; 3] = ["app-fuzz.yml", "app-release.yml", "setup-windows-tests.yml"];
+const REUSABLE: [&str; 4] = ["app-fuzz.yml", "app-release.yml", "ci.yml", "setup-windows-tests.yml"];
 const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn a_step_without_with_is_told_the_with_block_to_paste_after_its_uses_line() {
-        let (edits, _) = plan("ci.yml", STEP_WITHOUT_WITH).unwrap();
+        let (edits, _) = plan("x.yml", STEP_WITHOUT_WITH).unwrap();
         assert_eq!(
             edits,
             vec![Edit::Insert(
@@ -696,7 +696,7 @@ mod tests {
                 ]
             )]
         );
-        let f = spot(".gitea/workflows/ci.yml", &edits[0]);
+        let f = spot(".gitea/workflows/x.yml", &edits[0]);
         assert_eq!(f.line, 5);
         assert!(
             f.message.contains("paste after line 5") && f.message.contains(PAIR),
@@ -709,7 +709,7 @@ mod tests {
     /// composite action never gets, and the runner refused the file. The caller passes them, beside the key.
     #[test]
     fn a_setup_rust_step_passes_the_s3_endpoint_and_bucket_from_the_repository_variables() {
-        let (edits, _) = plan("ci.yml", STEP_WITH_WITH).unwrap();
+        let (edits, _) = plan("x.yml", STEP_WITH_WITH).unwrap();
         let Edit::Insert(_, new) = &edits[0] else { panic!("{edits:?}") };
         assert!(
             new.contains(&"          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}".to_string()),
@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_step_with_with_is_told_the_four_lines_after_its_last_entry() {
-        let (edits, _) = plan("ci.yml", STEP_WITH_WITH).unwrap();
+        let (edits, _) = plan("x.yml", STEP_WITH_WITH).unwrap();
         assert_eq!(edits.len(), 1);
         let Edit::Insert(at, new) = &edits[0] else { panic!("{edits:?}") };
         assert_eq!((*at, new.len()), (7, 4));
@@ -755,12 +755,12 @@ mod tests {
                 "targets: wasm32-unknown-unknown\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
             ),
         );
-        let (edits, owned) = plan("ci.yml", &wired).unwrap();
+        let (edits, owned) = plan("x.yml", &wired).unwrap();
         assert!(edits.is_empty(), "{edits:?}");
         assert_eq!(owned, [7, 8, 9, 10].into_iter().collect());
         assert!(stray_lines(&wired, &owned).is_empty());
         let wrong = wired.replace("secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID", "secrets.SOMETHING_ELSE");
-        let (edits, _) = plan("ci.yml", &wrong).unwrap();
+        let (edits, _) = plan("x.yml", &wrong).unwrap();
         assert_eq!(edits, vec![Edit::Replace(7, format!("          {PAIR}"))]);
     }
 
@@ -824,7 +824,7 @@ mod tests {
             "  a:\n",
             "  a:\n    env:\n      K: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n",
         );
-        let (_, owned) = plan("ci.yml", &leaked).unwrap();
+        let (_, owned) = plan("x.yml", &leaked).unwrap();
         assert_eq!(stray_lines(&leaked, &owned), vec![3]);
     }
 
@@ -875,7 +875,7 @@ mod tests {
             edits.is_empty(),
             "no job of a no-secret workflow is told to pass the key: {edits:?}"
         );
-        let (edits, _) = plan_without(&list, "ci.yml", two).unwrap();
+        let (edits, _) = plan_without(&list, "x.yml", two).unwrap();
         assert_eq!(
             edits.len(),
             2,

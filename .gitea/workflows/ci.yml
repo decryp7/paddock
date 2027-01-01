@@ -73,6 +73,11 @@ on:
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
+      # The compile cache's key: each caller passes it (C141).
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
+        required: false
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
+        required: false
 
 # Read-only: no job of this workflow writes to the repository or the Actions state (a landing's run holds no token that could).
 permissions:

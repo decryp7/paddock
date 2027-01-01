@@ -8,7 +8,7 @@
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
 #
 # With `rehearsal` (`./dev ci run-test --rehearsal`) the same steps take the path of a release tag:
-# ./dev is built from source, no shared cache is read, the kept clone is made anew. It is how a change of the shared actions is
+# ./dev is built from source, the build folder is new and empty, the kept clone is made anew. It is how a change of the shared actions is
 # tried on a branch, on each system, before a tag needs it. The
 # job names no signing or publishing secret and publishes nothing. The step `The release path was taken` fails a run that took another path.
 name: run-test
@@ -36,7 +36,7 @@ on:
         required: true
         default: "3"
       rehearsal:
-        description: "Take the path of a release tag, without a tag: ./dev from source, no shared cache. Signs and publishes nothing."
+        description: "Take the path of a release tag, without a tag: ./dev from source, a new build folder. Signs and publishes nothing."
         required: false
         type: boolean
         default: false
@@ -257,7 +257,7 @@ jobs:
           only-fetch: true
 
       # The proof of a rehearsal (ER-33): a path that quietly was a branch's goes red here. It reads what the steps above left for the later
-      # ones: which ./dev runs, that there is no compile cache, and which folder the build takes.
+      # ones: which tool runs and which folder the build takes.
       - name: The release path was taken
         if: ${{ success() && inputs.rehearsal == true }}
         env:
@@ -269,10 +269,8 @@ jobs:
           tool=${tool//\\//}
           case "$tool" in */bin-source/*) ;; *) bad "./dev is $tool, not one built from source (bin-source)";; esac
           [ "$RUNNER_OS" = Linux ] || case "$tool" in */tools/release-*) ;; *) bad "./dev is $tool, from the folder that other jobs write to as well";; esac
-          [ "${PADDOCK_SCCACHE_STATE:-}" = off:release ] || bad "it has a compile cache, or whether it has one is not known (PADDOCK_SCCACHE_STATE '${PADDOCK_SCCACHE_STATE:-}')"
-          for name in RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do [ -z "${!name:-}" ] || bad "the compiler runs through ${!name}"; done
           case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
-          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and there is no compile cache"
+          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and the compile cache is ${PADDOCK_SCCACHE_STATE:-on}"
 
       # Debrief links the DuckDB that its fetch-libduckdb.sh pins; the image holds an older one, and a host none.
       - name: libduckdb

@@ -2,7 +2,7 @@
 # only in the app's name (tools/paddock-dev/tests/it/app_release.rs).
 #
 # Secrets: PADDOCK_TAURI_SIGNING_PRIVATE_KEY and PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the key for updates), PADDOCK_TAURI_UPDATER_PUBKEY
-# (its public half), BUILD_INPUTS_TOKEN (reads our package store), PADDOCK_SCCACHE_S3_* (the shared compile cache, for a rehearsal).
+# (its public half), BUILD_INPUTS_TOKEN (reads our package store), PADDOCK_SCCACHE_S3_* (the shared compile cache, also on a tag).
 
 name: dyno-release
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       as_tag:
-        description: "Build as a run for a tag does: in new, empty folders, without a compile cache, with a ./dev made in the same job. It takes longer. Once before the first tag after a change to that way. Only the jobs bundle and check do it; for the jobs that test, use './dev ci run-test --rehearsal'"
+        description: "Build as a run for a tag does: in new, empty folders, with a ./dev made in the same job. Once before the first tag after a change to that way. Only the jobs bundle and check do it; for the jobs that test, use './dev ci run-test --rehearsal'"
         type: boolean
         default: false
 

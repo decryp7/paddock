@@ -132,18 +132,6 @@ impl S3Ci {
     pub fn from_vars(vars: &dyn Vars, os: &str, arch: &str) -> Result<S3Ci, S3Off> {
         let s = Settings::new(vars);
         let warn = |why: String| S3Off { warn: true, why };
-        // A release or tag build never reads the shared store: one key serves every branch, so a branch could write the entries a
-        // release build then trusts (review of 534918839, P2: cache poisoning). Release workflows hold no key either (C141's
-        // NO_SECRET list); this is the second wall, for a key that reaches such a job by another way. The trigger is [`release_run`].
-        let trigger = release_run(vars);
-        if let Some(trigger) = trigger {
-            return Err(S3Off {
-                warn: false,
-                why: format!(
-                    "a release or tag build never reads the shared S3 cache (any branch could have written to it); this is {trigger}"
-                ),
-            });
-        }
         let secret = |d| s.secret(d).map_err(|e| warn(e.0));
         let (id, key) = match (
             secret(PADDOCK_SCCACHE_S3_ACCESS_KEY_ID)?,

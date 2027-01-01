@@ -8,6 +8,8 @@
 //! - [`verify`]: the ledger is complete, every folder is the one recorded, every `.crate` matches the tagged lock files,
 //!   no cargo, git or npm configuration comes from outside the tag, and no compile cache ran. One `::error::` per finding.
 //!
+//! No workflow starts it. It still refuses a compile cache, which a release uses since roadmap 2064: change that first if it is ever to be started.
+//!
 //! Freshness is by identity, never by modification time ([`identity`]): device and inode are the equality check, and the
 //! change time is only a floor (a directory's ctime moves when entries are added; see `verify::identity_probe`, ADR 0085 §5 item 2). Windows, Linux and
 //! macOS share one implementation; the only OS-specific code is [`identity::identity_of`]. [`fixture`] builds a synthetic

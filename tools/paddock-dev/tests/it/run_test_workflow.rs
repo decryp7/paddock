@@ -1060,14 +1060,15 @@ fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
 fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let step = "The release path was taken";
     let source = "/h/bin-source/ab/paddock-dev";
-    let linux = [
-        ("RUNNER_OS", "Linux"),
-        ("PADDOCK_SCCACHE_STATE", "off:release"),
-        ("PADDOCK_BUILD_FOLDER", "/t/build-run-test"),
-    ];
+    let linux = [("RUNNER_OS", "Linux"), ("PADDOCK_BUILD_FOLDER", "/t/build-run-test")];
     let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
     let (ok, said) = run_step(step, source, &linux);
-    assert!(ok && said.contains("release path taken on Linux"), "{said}");
+    assert!(
+        ok && said.contains("release path taken on Linux") && said.contains("cache is on"),
+        "{said}"
+    );
+    let (ok, said) = run_step(step, source, &with(&[("PADDOCK_SCCACHE_STATE", "off:start-failed-twice")]));
+    assert!(ok && said.contains("cache is off:start-failed-twice"), "{said}");
     let host = |tool| with(&[("RUNNER_OS", "Windows"), ("PADDOCK_DEV", tool)]);
     let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-source\\ab\\paddock-dev.exe");
     assert!(run_step(step, "unused", &own).0);
@@ -1080,9 +1081,6 @@ fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
             "not one built from source",
         ),
         ("unused", shared, "that other jobs write to"),
-        (source, with(&[("PADDOCK_SCCACHE_STATE", "s3")]), "it has a compile cache"),
-        (source, with(&[("PADDOCK_SCCACHE_STATE", "")]), "is not known"),
-        (source, with(&[("RUSTC_WRAPPER", "sccache")]), "runs through sccache"),
         (
             source,
             with(&[("PADDOCK_BUILD_FOLDER", "/ci/target-run-test-s1")]),

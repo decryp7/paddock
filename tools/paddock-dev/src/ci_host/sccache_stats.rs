@@ -208,13 +208,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
         None => None,
     };
     if let Some(cause) = cause {
-        step.say(
-            if step.var(crate::ci_setup_rust::STATE_VAR) == Some(crate::ci_setup_rust::OFF_RELEASE) {
-                "sccache-stats: no compile cache was used: a release is built without one (rule 78)".to_string()
-            } else {
-                format!("not measured: the job's server did not start ({cause})")
-            },
-        );
+        step.say(format!("not measured: the job's server did not start ({cause})"));
         job_end(env, &mut step, false);
         return 0;
     }
@@ -856,19 +850,6 @@ Multi-level cache levels              2
             !out.contains("Compile requests"),
             "empty stats are never printed as a result: {out}"
         );
-    }
-
-    /// A release has no cache on purpose: the line doesn't read like a fault.
-    #[test]
-    fn a_release_says_that_it_was_built_without_a_cache() {
-        let d = crate::ci_host::canonical_tempdir();
-        StandIn::new(d.path(), "sccache").install().unwrap();
-        let (code, out, _) = go(d.path(), &[("PADDOCK_SCCACHE_STATE", crate::ci_setup_rust::OFF_RELEASE)]);
-        assert!(
-            code == 0 && out.contains("no compile cache was used: a release is built without one"),
-            "{out}"
-        );
-        assert!(!out.contains("did not start"), "{out}");
     }
 
     #[test]

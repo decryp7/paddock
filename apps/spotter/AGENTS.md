@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=33b94e1a -->
+<!-- paddock:block rules rev=7c4f3e5e -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -475,7 +475,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     check for no-click paths.
 
 ### Release builds (user, 2026-11-10 and 2026-11-12; ADR 0085)
-78. **A tag run reads no state that a non-tag run can write.** It builds from folders it creates, without a compile cache,
+78. **A tag run reads no state that a non-tag run can write, except the compile cache.** It builds in folders it creates,
+    compiles from the shared compile cache as every run does ([amendment to ADR 0085](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md)),
     with signing keys only after the install step, and with bundler tools fetched from pinned URLs and SHA-256 values; a
     check fails it otherwise. The real updater key reaches a step only on the app's release tag (`refs/tags/<app>-v`), and
     inside it the command that packs and signs the app and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, an install
@@ -485,8 +486,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the one step of `app-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
-    (d) `./dev ci setup-rust`: a release has no compile cache, neither the shared one nor the one of its computer.
-    (e) `dev` (`release_folders`): on a host runner a release builds `./dev` in new folders of its own job and takes no finished one.
+    (d) `dev` (`release_folders`): on a host runner a release builds `./dev` in new folders of its own job and takes no finished one.
     A rehearsal of an app goes this way only with `as_tag`: once before the first tag after a change to it.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag

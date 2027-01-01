@@ -3,8 +3,8 @@
 #
 #   a tag <app>-v*    the gates (ci.yml, the app's legs) beside the packages, then the signatures, the last look and the release page. A whole
 #                     version also becomes what installed copies update to; a version like 1.2.0-rc.1 gets its page and nothing more.
-#   by hand           a rehearsal with a throw-away key: nothing is published. `gates` runs the app's legs of ci.yml too. It builds with the
-#                     folders and the compile cache that other jobs use as well; with `as_tag` in new, empty ones and without a cache, as a tag does.
+#   by hand           a rehearsal with a throw-away key: nothing is published. `gates` runs the app's legs of ci.yml too. It builds in
+#                     the folders that other jobs use as well; with `as_tag` in new, empty ones, as a tag does.
 #
 # Each job has one thing the others lack, and no job has two of them (docs/adr/0085):
 #   bundle    builds, so foreign code runs there; on the Mac it seals with our identity. It never sees the key for updates.
@@ -14,7 +14,7 @@
 # What a job hands on is named by its SHA-256 in the job's output, so a file that was changed on the way is refused.
 #
 # Secrets: PADDOCK_TAURI_SIGNING_PRIVATE_KEY and PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the key for updates), PADDOCK_TAURI_UPDATER_PUBKEY
-# (its public half), BUILD_INPUTS_TOKEN (reads our package store), PADDOCK_SCCACHE_S3_* (the shared compile cache, for a rehearsal).
+# (its public half), BUILD_INPUTS_TOKEN (reads our package store), PADDOCK_SCCACHE_S3_* (the shared compile cache, also on a tag).
 
 name: app-release
 
@@ -181,6 +181,8 @@ jobs:
       release: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   # The installer for Windows brings paddock-setup, which works as an administrator: its refusals are tested on Windows before a release.
   setup-windows-tests:
@@ -221,7 +223,7 @@ jobs:
       windows: ${{ matrix.os == 'windows-latest' && steps.sums.outputs.sums || '' }}
       macos: ${{ matrix.os == 'macos-latest' && steps.sums.outputs.sums || '' }}
     env:
-      # A run for a tag, and a rehearsal `as_tag`, builds the tool from source (ADR 0022: release and tag jobs bypass every cache).
+      # A run for a tag, and a rehearsal `as_tag`, builds the tool from source (rule 78).
       APP: ${{ inputs.app }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_TAG_REHEARSAL: ${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}
@@ -274,8 +276,7 @@ jobs:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/${{ inputs.app }}
           name: ${{ inputs.app }}-bundle
 
-      # In such a run `./dev` sets up no compile cache, neither the shared one nor the one of this computer: what a release is made of
-      # comes from no other job (rule 78, ADR 0085).
+      # The shared compile cache, in every run (roadmap 2064): the new, empty folder is filled from there.
       - uses: ./.gitea/actions/setup-rust
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -551,6 +552,15 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
+      # The conformance tests ask for it before a build folder. On Linux it does nothing.
+      - uses: ./.gitea/actions/stable-workspace
+
+      # `./dev bundle finish` builds the bundler there. Before setup-rust, whose compile cache leaves this folder's name out of its keys.
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+          name: ${{ inputs.app }}-check
+
       - uses: ./.gitea/actions/setup-rust
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -559,15 +569,6 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # The conformance tests ask for it before a build folder. On Linux it does nothing.
-      - uses: ./.gitea/actions/stable-workspace
-
-      # `./dev bundle finish` builds the bundler there.
-      - uses: ./.gitea/actions/build-folder
-        with:
-          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-          name: ${{ inputs.app }}-check
 
       - name: Receive the signed packages
         env:

@@ -10,13 +10,18 @@ Conventional Commits; one semver tag for the whole repo.
   older version, and the file is kept as `settings.json.old-form`. Before, it was called damaged and kept as `settings.json.corrupt`. Dyno meets this with a file of 1.1.0.
 - `paddock-settings`: a file of a newer version that has more fields than we know is called newer. Before, it was called damaged.
 
-### A release takes no build folder, compile cache or `./dev` of another job (roadmap 2055)
+### A release compiles from the shared compile cache (roadmap 2064)
+
+- `./dev ci setup-rust`: a run for a tag, and a rehearsal `as_tag`, reads and writes the same compile cache as every other run. Its build folder is still new and empty.
+- `ci.yml` gets the cache's key from every workflow that calls it: the tests of a release, the nightly and the weekly runs. Before, they had only the cache of their own computer.
+  Conformance C141 checks it.
+
+### A release takes no build folder or `./dev` of another job (roadmap 2055)
 
 - `./dev ci build-folder`: in a run for a tag the folder is a new one in the job's temp folder, on every system. The job stops when something is in it and says what. Before,
   Windows and the Mac built the packages in the kept folder that other jobs write to.
-- `./dev ci setup-rust`: such a run has no compile cache at all. Before, only the shared one was left out, and the cache on the computer's own disk was used.
 - `./dev` itself is built in new folders of the job on Windows and the Mac as well. Before, it was built in a kept folder, and a finished one of the same inputs was taken from there.
-- `dyno-release.yml` has the choice `as_tag`: a rehearsal that builds the way a tag does. Without it a rehearsal uses the kept folder, the compile cache and a downloaded `./dev`, as
+- `dyno-release.yml` has the choice `as_tag`: a rehearsal that builds the way a tag does. Without it a rehearsal uses the kept folder and a downloaded `./dev`, as
   before. `./dev ci run-test --rehearsal` always goes the tag's way.
 
 ### One release workflow for every app (roadmap 2013)

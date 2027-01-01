@@ -250,7 +250,7 @@ Options:
       --json
           Write exactly one JSON object to standard output (errors included)
       --sccache-backend <SCCACHE_BACKEND>
-          s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis [default: s3]
+          s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming the cause, when S3 cannot be used), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis [default: s3]
       --sccache-redis-db <SCCACHE_REDIS_DB>
           The Redis database number for sccache (empty: 5, the shared server's database for sccache) [default: ""]
   -h, --help
@@ -659,7 +659,7 @@ Usage: dev ci build-folder [OPTIONS] <WORKSPACE> <NAME>
 
 Arguments:
   <WORKSPACE>  The Cargo workspace folder
-  <NAME>       The kept folder's name on a host runner, one per app and job (`<app>-<job>`); the job's slot is appended
+  <NAME>       The folder's name on a host runner, one per app and job (`<app>-<job>`). To a kept folder the job's slot is appended
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
