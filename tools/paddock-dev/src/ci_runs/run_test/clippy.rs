@@ -24,9 +24,6 @@ pub const MEMBERS: &str = "clippy-members.json";
 
 /// Why the code for macOS is never looked at here, and who does.
 const NOT_MACOS: &str = "only a Mac can build it. The push check on the Mac and CI look at it";
-/// Why there is no look for Windows at a workspace.
-const NOT_WINDOWS: &str = "the push check has no look for it at this workspace either";
-
 /// What Clippy or the compiler said, once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
@@ -167,7 +164,12 @@ fn asked_for(said: &Result<Said, String>, req: &Request) -> Vec<Asked> {
                 out.push(part(LINUX, None, &every, Answer::NotReached("the run names no look".into())));
             }
             if !has(WINDOWS) {
-                out.push(part(WINDOWS, None, &every, Answer::NotLookedAt(NOT_WINDOWS.into())));
+                out.push(part(
+                    WINDOWS,
+                    None,
+                    &every,
+                    Answer::NotLookedAt(crate::clippy_forms::windows_skip_reason(&req.workspace)),
+                ));
             }
         }
     }
@@ -217,6 +219,25 @@ fn joined(names: &[&String]) -> String {
     names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
 }
 
+/// Findings, each once, with where it was found when that isn't every look that gave an answer: "only for Windows" tells why a look on the
+/// Mac finds nothing there.
+pub type Found = BTreeMap<Finding, Option<String>>;
+
+/// The findings that `of` takes from each look.
+fn found(looks: &[OneLook], of: fn(&Look) -> &BTreeSet<Finding>) -> Found {
+    let answered: Vec<(&OneLook, &Look)> = looks.iter().flat_map(|l| l.answer.iter().map(move |a| (l, a))).collect();
+    let every: BTreeSet<&Finding> = answered.iter().flat_map(|(_, a)| of(a)).collect();
+    let place = |f: &Finding| {
+        let those: Vec<String> = answered
+            .iter()
+            .filter(|(_, a)| of(a).contains(f))
+            .map(|(l, _)| format!("{}, {}", l.system, l.name))
+            .collect();
+        (those.len() < answered.len()).then(|| those.join("; "))
+    };
+    every.into_iter().map(|f| (f.clone(), place(f))).collect()
+}
+
 /// What a run of Clippy says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClippyReport {
@@ -233,9 +254,9 @@ pub struct ClippyReport {
     /// What was asked for, each part with its answer.
     pub asked: Vec<Asked>,
     /// The findings that end a look red. The library and its tests are built apart, and a second look reads the same code: each finding is here once.
-    pub errors: BTreeSet<Finding>,
+    pub errors: Found,
     /// The other findings.
-    pub warnings: BTreeSet<Finding>,
+    pub warnings: Found,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -285,7 +306,7 @@ fn answer(look: &Result<Look, String>) -> Result<&Look, String> {
 }
 
 /// The verdict of a job. A finding is red, whatever became of the rest; without one every part that was to be looked at must have its answer.
-fn judge(asked: &[Asked], errors: &BTreeSet<Finding>, job: &JobOutcome) -> Verdict {
+fn judge(asked: &[Asked], errors: &Found, job: &JobOutcome) -> Verdict {
     if !errors.is_empty() {
         return Verdict::Red;
     }
@@ -313,8 +334,8 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, req: &Request) -> Res
         head: info.head_sha.clone(),
         tool: None,
         asked: Vec::new(),
-        errors: BTreeSet::new(),
-        warnings: BTreeSet::new(),
+        errors: Found::new(),
+        warnings: Found::new(),
         verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
     });
     let jobs = client
@@ -342,9 +363,9 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, req: &Request) -> Res
     }
     let said = results.and_then(|zip| said_in(&zip, &req.workspace));
     report.asked = asked_for(&said, req);
-    for look in said.iter().flat_map(|s| &s.looks).flat_map(|l| &l.answer) {
-        report.errors.extend(look.errors.iter().cloned());
-        report.warnings.extend(look.warnings.iter().cloned());
+    if let Ok(said) = &said {
+        report.errors = found(&said.looks, |l| &l.errors);
+        report.warnings = found(&said.looks, |l| &l.warnings);
     }
     report.verdict = judge(&report.asked, &report.errors, &job.outcome);
     report.job_url = Some(job.html_url.clone()).filter(|u| !u.is_empty());
@@ -378,8 +399,9 @@ impl ClippyReport {
         let mut out = vec![format!("run {}: log {}", self.run, self.job_url.as_deref().unwrap_or("not there"))];
         out.push(format!("tool: {}", self.tool.as_deref().unwrap_or("not named in the log")));
         out.extend(self.asked.iter().map(Asked::line));
-        for f in self.errors.iter().chain(&self.warnings) {
-            out.push(format!("\n{}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
+        for (f, only) in self.errors.iter().chain(&self.warnings) {
+            let only = only.as_ref().map_or(String::new(), |o| format!("  (only in: {o})"));
+            out.push(format!("\n{}{only}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
         }
         out.push(String::new());
         out.extend(self.job_error.as_ref().map(|e| format!("job failed: {e}")));
@@ -402,7 +424,10 @@ impl ClippyReport {
 
     /// The JSON data.
     pub fn data(&self, req: &Request, tool: &Tool) -> Value {
-        let found = |all: &BTreeSet<Finding>| all.iter().map(|f| json!({"at": f.at, "text": f.text})).collect::<Vec<_>>();
+        let list = |all: &Found| {
+            let one = |(f, only): (&Finding, &Option<String>)| json!({"at": f.at, "text": f.text, "only_in": only});
+            all.iter().map(one).collect::<Vec<_>>()
+        };
         let asked = self.asked.iter().map(|a| {
             let (answer, why) = match &a.answer {
                 Answer::LookedAt => ("looked at", None),
@@ -419,8 +444,8 @@ impl ClippyReport {
             "head": self.head,
             "tool": self.tool,
             "asked": asked.collect::<Vec<_>>(),
-            "errors": found(&self.errors),
-            "warnings": found(&self.warnings),
+            "errors": list(&self.errors),
+            "warnings": list(&self.warnings),
             "results": ARTIFACT,
             "verdict": match &self.verdict {
                 Verdict::Green => json!("green"),

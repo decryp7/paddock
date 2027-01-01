@@ -69,13 +69,3 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
     g.build_dir = Some(build_dir(facts, ws, Some(WINDOWS_LINT)));
     Planned::Run(g)
 }
-
-/// Why a workspace gets no Windows lint here. An app opts in with `windowsClippy` in its `paddock.ci.json`; a workspace with no
-/// such contract (a tool other than [`clippy_forms::WINDOWS_LINTED_TOOLS`]) is linted by CI's own job on every OS leg, so on Windows natively.
-pub(in crate::pre_push) fn windows_skip_reason(ws: &str) -> String {
-    if ws.starts_with("apps/") {
-        "CI lints this workspace on the host OSes only (no windowsClippy in its paddock.ci.json)".into()
-    } else {
-        format!("{ws} has no paddock.ci.json contract: CI's own job runs cargo clippy on its Windows leg natively, so no xwin lint here")
-    }
-}

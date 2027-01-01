@@ -48,6 +48,16 @@ pub fn for_windows(ws: &str, opted_in: bool) -> bool {
     takes_every_feature(ws) || WINDOWS_LINTED_TOOLS.contains(&ws) || opted_in
 }
 
+/// Why a workspace gets no Windows lint here. An app opts in with `windowsClippy` in its `paddock.ci.json`; a workspace with no
+/// such contract (a tool other than [`WINDOWS_LINTED_TOOLS`]) is linted by CI's own job on every OS leg, so on Windows natively.
+pub fn windows_skip_reason(ws: &str) -> String {
+    if ws.starts_with("apps/") {
+        "CI lints this workspace on the host OSes only (no windowsClippy in its paddock.ci.json)".into()
+    } else {
+        format!("{ws} has no paddock.ci.json contract: CI's own job runs cargo clippy on its Windows leg natively, so no xwin lint here")
+    }
+}
+
 /// What is looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Packages {

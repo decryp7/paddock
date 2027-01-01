@@ -97,7 +97,7 @@ fn the_report_names_what_it_looked_at_and_what_it_left_out() {
         ]
     );
     assert!(
-        lines[3].starts_with("not looked at  Windows: every package of kit (the push check has no look"),
+        lines[3].starts_with("not looked at  Windows: every package of kit (kit has no paddock.ci.json contract: CI's own job"),
         "{lines:?}"
     );
     assert!(
@@ -155,6 +155,21 @@ fn the_look_for_windows_has_an_answer_of_its_own() {
         windows(&r)
     );
     assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);
+    // A finding that only the code for Windows has says so, or nobody could repeat it on the Mac. What both have names no system.
+    let r = report(&mut ran(
+        &[OF_FOUR, both, ("clippy.json", GREEN), ("clippy-windows.json", RED)],
+        "failure",
+    ));
+    assert!(
+        r.text().contains("\nkit/a/src/lib.rs:1:13  (only in: Windows, clippy-windows)\n"),
+        "{}",
+        r.text()
+    );
+    let r = report(&mut ran(
+        &[OF_FOUR, both, ("clippy.json", RED), ("clippy-windows.json", RED)],
+        "failure",
+    ));
+    assert!(!r.text().contains("only in"), "{}", r.text());
     // The reason speaks for Windows only: a look at the Linux code without an answer stays without one.
     let r = report(&mut ran(&[OF_FOUR, both, ("clippy-windows.json", GREEN), why], "success"));
     assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);

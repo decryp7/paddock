@@ -309,8 +309,6 @@ jobs:
           declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; exit 1; }
           if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
 
-      # Every look goes to its end, so that one run has all findings. Cargo's messages go to a file, `ci run-test` reads them there; the log has them too.
-      # Clippy runs build scripts, the branch's own code: it sees no credential of the job, as the tests below.
       # The same files as in ci.yml's job `kit`. An image without cargo-xwin has no look for Windows: it waits for version 5 of the image (roadmap 1967).
       - name: Microsoft's files for the look at the code for Windows
         id: windows-files
@@ -328,6 +326,8 @@ jobs:
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
 
+      # Every look goes to its end, so that one run has all findings. Cargo's messages go to a file, `ci run-test` reads them there; the log has them too.
+      # Clippy runs build scripts, the branch's own code: it sees no credential of the job, as the tests below.
       - name: Clippy
         if: ${{ success() && inputs.clippy != '' && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
