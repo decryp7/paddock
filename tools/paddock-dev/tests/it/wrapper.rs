@@ -3325,7 +3325,7 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool, stats: &s
                 BUILD_FOLDER,
                 Actions::new().appends_with(
                     &log,
-                    "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
+                    "key={env:PADDOCK_DEV_TOKEN|unset} runner={env:ACTIONS_RUNTIME_TOKEN|unset} wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
                 ),
                 &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
             ),
@@ -3359,6 +3359,29 @@ fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
         said.contains("compile cache") && said.contains("312 hits") && said.contains("1 misses"),
         "{said}"
     );
+}
+
+/// Cargo starts the build scripts of 356 foreign packages, and none of them needs a key: all packages are public. So neither the key of the package
+/// store nor the runner's own reaches it, whichever way the tool builds itself.
+#[cfg(unix)]
+#[test]
+fn a_self_build_shows_no_key_to_cargo() {
+    let keys = || {
+        vec![
+            ("PADDOCK_DEV_TOKEN", "the-stores".to_string()),
+            ("ACTIONS_RUNTIME_TOKEN", "the-runners".to_string()),
+        ]
+    };
+    for (way, more, seen) in [
+        ("with the compile cache", None, "wrapper=sccache"),
+        ("without it", Some(("PADDOCK_SCCACHE_MOUNT", String::new())), "wrapper=unset"),
+        ("a fresh build", Some(("PADDOCK_DEV_FRESH", "1".to_string())), "wrapper=unset"),
+    ] {
+        let env: Vec<(&str, String)> = keys().into_iter().chain(more).collect();
+        let (_, said, cargo, _) = self_build(&env, false, SELF_BUILD_STATS);
+        assert!(cargo.contains(seen), "{way}: {cargo}{said}");
+        assert!(cargo.contains("key=unset runner=unset "), "{way}: {cargo}");
+    }
 }
 
 /// The server is gone at the end of the build: the build is as good as before, and nobody reads "0 hits".

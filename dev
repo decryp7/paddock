@@ -1402,9 +1402,10 @@ run_cargo_build() {
   shift 2
   # The build folder as cargo configuration, never CARGO_TARGET_DIR: sccache hashes every CARGO_* variable (lessons.md; src/cargo_target.rs).
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
+  # Without the keys of the package store and of the runner: cargo starts foreign build scripts, and every package is public.
   (
     cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && mkdir -p "$_rt" || exit 1
-    set -- env RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
+    set -- env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
     if command -v perl >/dev/null 2>&1; then under_lock "$_rt/.paddock-dev.lock" 3600 "building paddock-dev in $_rt" "$@"; else "$@"; fi
   )
 }
@@ -1680,7 +1681,7 @@ if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT
-  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
+  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
   built_check "$fresh"
   "$fresh/release/paddock-dev$exe" "$@"
   exit $?
