@@ -352,12 +352,16 @@ impl HelperInstaller for NoInstaller {
 
 /// The helper centre of an agent without a helper: it never reaches this computer's helper (no call, no prompt, no
 /// owner lookup), and its status is "not included" with [`why_no_helper`] as the reason.
+pub fn off_centre() -> HelperCentre<Box<dyn HelperTransport>> {
+    centre_without_helper(why_no_helper())
+}
+
+/// A centre with no helper behind it, and why.
 #[allow(
     clippy::disallowed_methods,
     reason = "the helper OS glue acts on this machine's own helper, so the build OS is the host"
 )]
-pub fn off_centre() -> HelperCentre<Box<dyn HelperTransport>> {
-    let why = why_no_helper();
+fn centre_without_helper(why: String) -> HelperCentre<Box<dyn HelperTransport>> {
     HelperCentre::new(
         HelperLink::new(Box::new(NoHelper) as Box<dyn HelperTransport>, Arc::new(SystemClock)),
         host(),
@@ -367,12 +371,20 @@ pub fn off_centre() -> HelperCentre<Box<dyn HelperTransport>> {
     )
 }
 
-/// The helper centre for this machine.
+/// The helper centre of an agent on the user's own folder. A development build leaves this computer's helper alone.
+pub fn centre() -> HelperCentre<Box<dyn HelperTransport>> {
+    match dyno_core::places::installed_only() {
+        Ok(()) => centre_of_this_computer(),
+        Err(why) => centre_without_helper(why),
+    }
+}
+
+/// The helper centre for this machine, whatever build asks: for [`centre`], and for the tests in a virtual machine.
 #[allow(
     clippy::disallowed_methods,
     reason = "the helper OS glue acts on this machine's own helper, so the build OS is the host"
 )]
-pub fn centre() -> HelperCentre<Box<dyn HelperTransport>> {
+pub fn centre_of_this_computer() -> HelperCentre<Box<dyn HelperTransport>> {
     let host = host();
     let paths = HelperPaths::for_host(host, &windows_roots());
     let agent_exe = std::env::current_exe().unwrap_or_default();
@@ -410,6 +422,13 @@ mod tests {
     use dyno_platform::runner::{Tool, ToolOutput};
     use paddock_service::privileged::ElevationError;
 
+    /// Also an agent on the user's own folder, when it is a development build, as this test is.
+    #[test]
+    fn a_development_build_never_asks_this_computers_helper() {
+        let status = centre().status();
+        assert!(status.message.contains("development build"), "{}", status.message);
+    }
+
     /// An agent on a folder that somebody named changes nothing about this computer's helper, and says why.
     #[test]
     fn an_agent_on_a_named_folder_can_neither_install_nor_remove_a_helper() {
@@ -427,7 +446,7 @@ mod tests {
     fn a_helper_step_still_running_says_where_to_look_next() {
         let shown = helper_error_text(
             Os::Windows,
-            ElevationError::StillRunning("C:\\x\\paddock-dyno-helper.exe was still running after 10 minutes".into()).into(),
+            ElevationError::StillRunning("C:\\x\\dyno-helper.exe was still running after 10 minutes".into()).into(),
         );
         assert!(
             shown.starts_with("The elevated step is still running and was not stopped; it may still finish.")
@@ -445,7 +464,7 @@ mod tests {
             code,
             reason: "the elevated program reported an error".into(),
         };
-        let place = "Event Viewer > Windows Logs > Application, source PaddockDynoHelper";
+        let place = "Event Viewer > Windows Logs > Application, source DynoHelper";
         for code in 1..=3 {
             assert!(helper_error_text(Os::Windows, failed(Some(code)).into()).contains(place));
         }
@@ -502,7 +521,7 @@ mod tests {
         use paddock_service::testing::FakeSystem;
         use paddock_service::Output;
         let dir = paddock_testkit::private_tempdir().unwrap();
-        let program = dir.path().join("paddock-dyno-helper");
+        let program = dir.path().join("dyno-helper");
         std::fs::write(&program, b"x").unwrap();
         let roots = Roots {
             program_files: PathBuf::from("C:\\Program Files"),
@@ -510,8 +529,8 @@ mod tests {
         let turned_on = |host, program: &Path, says: &[(&str, Output)]| {
             let sys = FakeSystem::new();
             sys.put_file(
-                "/usr/lib/systemd/system/paddock-dyno-helper.service",
-                "[Service]\nExecStart=\"/usr/lib/paddock-dyno/paddock-dyno-helper\" \"serve\"\n",
+                "/usr/lib/systemd/system/dyno-helper.service",
+                "[Service]\nExecStart=\"/usr/lib/dyno/dyno-helper\" \"serve\"\n",
             );
             for (question, answer) in says {
                 sys.answer(question, answer.clone());
@@ -520,7 +539,7 @@ mod tests {
         };
         let start = |number| {
             Output::ok(&format!(
-                "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\PaddockDynoHelper\r\n    Start    REG_DWORD    {number}\r\n"
+                "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\DynoHelper\r\n    Start    REG_DWORD    {number}\r\n"
             ))
         };
         let stopped = Output::ok("        STATE              : 1  STOPPED\r\n");
@@ -567,9 +586,7 @@ mod tests {
             sys.answer("sc query", Output::code(code));
             sys.answer(
                 "reg query",
-                Output::ok(
-                    "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\PaddockDynoHelper\r\n    Start    REG_DWORD    0x4\r\n",
-                ),
+                Output::ok("\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\DynoHelper\r\n    Start    REG_DWORD    0x4\r\n"),
             );
             assert_eq!(registered(Os::Windows, &roots, Box::new(sys)), there, "{code}");
         }
@@ -579,7 +596,7 @@ mod tests {
     #[test]
     fn windows_removes_the_installed_helper_with_the_bundled_one() {
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let (b, i) = (Path::new("/app/paddock-dyno-helper"), Path::new("/lib/paddock-dyno-helper"));
+        let (b, i) = (Path::new("/app/dyno-helper"), Path::new("/lib/dyno-helper"));
         // The one in the app keeps its number, so it is compared before it is started.
         let b = HelperProgram::InTheApp {
             path: b,
@@ -594,15 +611,15 @@ mod tests {
     #[test]
     fn unsupported_systems_say_why() {
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let p = Path::new("/x/paddock-dyno-helper");
+        let p = Path::new("/x/dyno-helper");
         assert!(unsupported(HelperHost::Linux, p, true, true).unwrap_err().contains("AppImage"));
         assert!(unsupported(HelperHost::Macos, p, false, false).unwrap_err().contains("Reinstall"));
         assert!(unsupported(HelperHost::Windows, p, true, false).is_ok());
         assert_eq!(
-            bundled_helper(HelperHost::Windows, Path::new(r"C:\a\paddock-dyno-agent.exe"))
+            bundled_helper(HelperHost::Windows, Path::new(r"C:\a\dyno-agent.exe"))
                 .file_name()
                 .unwrap(),
-            "paddock-dyno-helper.exe"
+            "dyno-helper.exe"
         );
     }
 }

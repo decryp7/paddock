@@ -145,12 +145,12 @@ fn what_only_the_member_gate_ran_has_a_job_and_step_in_ci() {
     );
 }
 
-/// The whole condition of the `conformance` job: the plan's flag (always true, `conformance always runs`) and the failed-only round list.
+/// The whole condition of the `conformance` job: the plan's flag (always true, `conformance always runs`) and the list of a run with `since_run`.
 const CONFORMANCE_JOB_IF: &str = "${{ needs.plan.outputs.conformance == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"conformance\"]'), 'conformance') }}";
 
 /// What `./dev land`'s push check may leave to the landing CI run (ER-8, ER-33): the job exists, its step runs the row's own command, and the
-/// job runs in every plan (its condition is the plan's `conformance` flag, which `conformance always runs` keeps true, and the failed-only
-/// round list), so a landing run narrowed to its diff still has it and `landing-held` waits for it.
+/// job runs in every plan (its condition is the plan's `conformance` flag, which `conformance always runs` keeps true, and the list of a run
+/// with `since_run`), so a landing run narrowed to its diff still has it and `landing-held` waits for it.
 fn landing_home_problems(workflow: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
     let mut out: Vec<String> = LANDING_CI_HOMES.iter().flat_map(|h| home_problems(doc, h, true)).collect();

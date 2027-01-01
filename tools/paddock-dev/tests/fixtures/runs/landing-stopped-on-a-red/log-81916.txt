@@ -1,0 +1,71 @@
+2026-12-20T19:16:20.4498190Z ::group::Runner Information
+2026-12-20T19:16:20.4498240Z Job: paddock-dev
+2026-12-20T19:16:20.4498280Z ::group::Inputs
+2026-12-20T19:16:20.4498360Z ::group::Operating System
+2026-12-20T19:16:20.5857290Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:16:20.8374230Z ::group::Getting Git version info
+2026-12-20T19:16:20.8674590Z ::group::Initializing the repository
+2026-12-20T19:16:20.8996110Z ::group::Disabling automatic garbage collection
+2026-12-20T19:16:20.9143220Z ::group::Setting up auth
+2026-12-20T19:16:21.8440170Z ::group::Fetching the repository
+2026-12-20T19:16:22.1561430Z ::group::Determining the checkout info
+2026-12-20T19:16:22.1565970Z ::group::Setting up sparse checkout
+2026-12-20T19:16:22.1761330Z ::group::Checking out the ref
+2026-12-20T19:16:27.1673010Z ::group::Removing auth
+2026-12-20T19:16:27.8593840Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-20T19:16:27.8596320Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-20T19:16:27.8606940Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-20T19:16:28.0969780Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T19:16:28.2182590Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-20T19:17:25.5261720Z dev: built paddock-dev 3a6682050146d54019eb4e3a4663d9849e8670b1 in 54 s (not downloaded).
+2026-12-20T19:17:26.3087110Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T19:17:26.3089810Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T19:17:27.8060560Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-20T19:17:27.8063550Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-20T19:17:35.6615710Z ::group::Run ./.gitea/actions/build-folder
+2026-12-20T19:17:35.6620150Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-20T19:17:35.9099490Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-20T19:17:39.5706020Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-20T19:17:39.5746050Z ::group::Run set -euo pipefail
+2026-12-20T19:17:45.9807540Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T19:17:45.9832280Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-20T19:17:49.3541680Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-20T19:17:49.7980570Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-20T19:17:49.8047990Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-20T19:17:51.9361730Z ::group::Run ./.gitea/actions/host-tools
+2026-12-20T19:17:51.9367050Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-20T19:17:52.4219850Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-20T19:17:53.3527370Z ::group::Run cargo fmt --check
+2026-12-20T19:17:55.6448870Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-12-20T19:17:57.4310380Z [1m[92m   Compiling[0m paddock-dev v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/tools/paddock-dev)
+2026-12-20T19:18:38.1898520Z ::group::Run for t in throttle; do
+2026-12-20T19:18:38.8514900Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-20T19:18:42.2533320Z nextest-args: tools/paddock-dev: no build flags
+2026-12-20T19:18:45.1242200Z [1m[92m   Compiling[0m paddock-dev v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/tools/paddock-dev)
+2026-12-20T19:20:07.2002430Z [32;1m    Starting[0m [1m2857[0m tests across [1m3[0m binaries ([1m2011[0m tests [33;1mskipped[0m, including [1m115[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-20T19:22:01.0601650Z [35;1m  TRY 1 FAIL[0m [   1.012s] (─────────) [35;1mpaddock-dev::it[0m [36mwait_worktree[0m[36m::[0m[34;1ma_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock[0m
+2026-12-20T19:22:01.0601970Z     [0m[31;1mthread 'wait_worktree::a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock' (127795255) panicked at tests/it/wait_worktree.rs:62:5:[0m
+2026-12-20T19:22:01.0602000Z     [31;1mwait: waiting for this worktree's running wait to end first: pid 27459 (started 2026-12-20T19:22:00Z) waits for file:/Users/user/gitea-runner/tmp/564360352be56c14/.tmpVQfACo/never.log line:^go$ include-past (--max 1m, 1m left) (ER-32: one wait at a time)[0m
+2026-12-20T19:22:01.9816030Z [31;1m  TRY 2 FAIL[0m [   0.920s] (2635/2857) [35;1mpaddock-dev::it[0m [36mwait_worktree[0m[36m::[0m[34;1ma_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock[0m
+2026-12-20T19:22:01.9816350Z     [0m[31;1mthread 'wait_worktree::a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock' (127797791) panicked at tests/it/wait_worktree.rs:62:5:[0m
+2026-12-20T19:22:01.9816380Z     [31;1mwait: waiting for this worktree's running wait to end first: pid 28857 (started 2026-12-20T19:22:01Z) waits for file:/Users/user/gitea-runner/tmp/564360352be56c14/.tmpEbZNH8/never.log line:^go$ include-past (--max 1m, 1m left) (ER-32: one wait at a time)[0m
+2026-12-20T19:23:25.0499030Z [31;1m     Summary[0m [ 197.858s] [1m2857[0m tests run: [1m2856[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m2011[0m [33;1mskipped[0m
+2026-12-20T19:23:25.0499110Z [31;1m  TRY 2 FAIL[0m [   0.920s] (2635/2857) [35;1mpaddock-dev::it[0m [36mwait_worktree[0m[36m::[0m[34;1ma_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock[0m
+2026-12-20T19:23:25.0499480Z     [0m[31;1mthread 'wait_worktree::a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock' (127797791) panicked at tests/it/wait_worktree.rs:62:5:[0m
+2026-12-20T19:23:25.0499530Z     [31;1mwait: waiting for this worktree's running wait to end first: pid 28857 (started 2026-12-20T19:22:01Z) waits for file:/Users/user/gitea-runner/tmp/564360352be56c14/.tmpEbZNH8/never.log line:^go$ include-past (--max 1m, 1m left) (ER-32: one wait at a time)[0m
+2026-12-20T19:23:25.0954940Z [31;1merror[0m: test run failed
+2026-12-20T19:23:25.0978120Z ##[error]Process completed with exit code 100.
+2026-12-20T19:23:25.0989180Z ::group::Run [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-20T19:23:29.4792290Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-11278-1.jsonl"
+2026-12-20T19:23:31.1343320Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-20T19:23:31.1348770Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-20T19:23:31.3845580Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T19:23:31.3849470Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/564360352be56c14/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T19:23:32.5134950Z ::group::Run ./.gitea/actions/job-record
+2026-12-20T19:23:32.5139340Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-20T19:23:33.4269970Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-20T19:23:34.0458490Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-20T19:23:35.3314440Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-20T19:23:37.5681730Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:23:37.5683250Z Cleaning up container for job paddock-dev (macos-latest)
+2026-12-20T19:23:37.5978040Z Job failed

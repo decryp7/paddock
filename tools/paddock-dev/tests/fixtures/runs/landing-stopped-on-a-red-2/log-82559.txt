@@ -1,0 +1,43 @@
+2026-12-21T02:43:47.1281686Z ::group::Runner Information
+2026-12-21T02:43:47.1281742Z Job: bundle
+2026-12-21T02:43:47.1281782Z ::group::Inputs
+2026-12-21T02:43:47.1281835Z ::group::Operating System
+2026-12-21T02:43:47.1419896Z ::group::Starting job container
+2026-12-21T02:43:48.1010936Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T02:43:48.2724078Z ::group::Getting Git version info
+2026-12-21T02:43:48.2881045Z ::group::Initializing the repository
+2026-12-21T02:43:48.2986286Z ::group::Disabling automatic garbage collection
+2026-12-21T02:43:48.3010732Z ::group::Setting up auth
+2026-12-21T02:43:48.3723623Z ::group::Fetching the repository
+2026-12-21T02:44:31.6106067Z ::group::Determining the checkout info
+2026-12-21T02:44:31.6245389Z ::group::Checking out the ref
+2026-12-21T02:44:34.0535969Z ::group::Removing auth
+2026-12-21T02:44:34.3539342Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-21T02:44:34.3766707Z ::group::Run echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+2026-12-21T02:44:34.5087457Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T02:44:34.5646521Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T02:44:34.5804717Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-21T02:44:34.6856670Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-21T02:44:34.9173570Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T02:44:35.0812143Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T02:44:35.0905680Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T02:44:35.4131038Z ::group::Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-21T02:44:42.3494701Z ::group::Environment details
+2026-12-21T02:44:42.5887798Z ::group::Run ./.gitea/actions/build-env
+2026-12-21T02:44:42.6386810Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-21T02:44:43.1043579Z ::group::Run rustc --version && cargo --version && node --version
+2026-12-21T02:44:43.3609903Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-21T02:44:43.4924908Z ::group::npm ci (ui and apps/workbench-demo)
+2026-12-21T02:45:10.0311290Z [1m[92m   Compiling[0m quote v1.0.47
+2026-12-21T02:49:42.6345883Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T02:49:42.6430110Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T02:49:42.8010238Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T02:49:42.8127857Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T02:51:47.9754489Z dev: built paddock-dev 6ec6257fd2adcf6ba0ab513a3cad33454738db1b in 125 s (not downloaded).
+2026-12-21T02:51:48.0690993Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T02:51:48.7089690Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T02:51:48.9946295Z Success - Post actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-21T02:51:49.0212186Z Success - Post ./.gitea/actions/bundle-app
+2026-12-21T02:51:49.1992390Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T02:51:49.2551214Z Cleaning up container for job bundle workbench-demo (ubuntu-latest)
+2026-12-21T02:51:50.3486473Z Job succeeded

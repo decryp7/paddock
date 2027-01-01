@@ -5,9 +5,9 @@ use super::*;
 use crate::ci_runs::infra::{CHECKOUT_LOST_WHAT, DISK_ACCESS_WHAT};
 use crate::ci_runs::logfind;
 use crate::ci_runs::step_log::first_error;
+use crate::nextest_log;
 use crate::runs::model::Micros;
 use crate::runs::seen::{self, Failure as Failed};
-use std::collections::BTreeMap;
 
 const S: Micros = 1_000_000;
 
@@ -25,7 +25,7 @@ fn red(id: u64) -> RedJob {
         failed: Vec::new(),
         flaky: Vec::new(),
         red_at: Vec::new(),
-        said: BTreeMap::new(),
+        said: nextest_log::Panics::default(),
         tests_cut: None,
         nothing_found: false,
         round: None,
@@ -70,7 +70,7 @@ fn with_tests(names: &[String]) -> RedJob {
     RedJob {
         failed: names.to_vec(),
         red_at: names.iter().enumerate().map(red_at).collect(),
-        said: names.iter().map(said).collect(),
+        said: nextest_log::Panics(names.iter().map(said).collect()),
         ..red(1)
     }
 }
@@ -289,7 +289,7 @@ fn no_red_job_is_left_out_and_the_box_stays_small() {
     for (jobs, shorter) in [(3, false), (30, true), (100, true)] {
         let mut wordy = with_tests(&names(300));
         wordy.error = Ok(FirstError::Cause(format!("error: {}", "é".repeat(3900))));
-        for said in wordy.said.values_mut() {
+        for said in wordy.said.0.values_mut() {
             *said = vec!["y".repeat(if shorter { 3900 } else { 100 }); 4];
         }
         let all: Vec<RedJob> = (0..jobs).map(|id| RedJob { id, ..wordy.clone() }).collect();
@@ -380,7 +380,7 @@ fn a_test_that_passed_at_its_second_try_says_what_it_said_at_the_first() {
         failed: Vec::new(),
         ..j
     };
-    let said = j.said.values().next().unwrap()[0].clone();
+    let said = j.said.0.values().next().unwrap()[0].clone();
     let text = read(&section(&failures(j, &not_asked())));
     assert!(text.contains("(passed at a second try; at the first it said this)"), "{text}");
     assert!(text.contains(&said), "{text}");

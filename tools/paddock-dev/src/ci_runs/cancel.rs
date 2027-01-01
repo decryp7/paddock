@@ -3,8 +3,8 @@
 //!
 //! The run is read (`GET .../actions/runs/<id>`), its own `cancel_url` is checked (same server, `.../actions/runs/<id>/cancel`, the id
 //! asked for: foreign text is data, ER-54) and only that URL is posted to. A run that already finished gets no post. A cancelled
-//! run is not a pass and not a failure: every reader of runs ([`super::verdict`]) says "not measured" for it (ER-33), and this command
-//! says it too. The read-only triage never cancels ([`super::triage`] asserts it); cancelling is this command alone, so a landing's flow
+//! run is never a pass. It is a red when one of its jobs had shown a real red before ([`super::first_red::shown`]), else "not measured"
+//! (ER-33), and this command says so. The read-only triage never cancels ([`super::triage`] asserts it); cancelling is this command alone, so a landing's flow
 //! uses it when a slow local row fails while CI runs beside it (ER-53).
 
 use crate::http::Http;
@@ -28,11 +28,11 @@ pub enum Cancelled {
 }
 
 impl Cancelled {
-    /// The one line the command prints. A cancelled run proves nothing.
+    /// The one line the command prints.
     pub fn line(&self) -> String {
         match self {
             Cancelled::Sent { run } => {
-                format!("run {run}: cancel sent; the run reads as \"cancelled: not measured\" (it proves nothing, ER-33)")
+                format!("run {run}: cancel sent; the run is never a pass, and it stays red if one of its jobs had shown a real red")
             }
             Cancelled::AlreadyFinished { run, conclusion } => {
                 let ended = match conclusion.as_str() {
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(got, Cancelled::Sent { run: 9071 });
         assert_eq!(http.gets, [format!("{API}/runs/9071")], "one read, of that run");
         assert_eq!(http.posts, [format!("{API}/runs/9071/cancel")], "one post, to its own cancel_url");
-        assert!(got.line().contains("cancelled: not measured"), "{}", got.line());
+        assert!(got.line().contains("never a pass"), "{}", got.line());
     }
 
     /// Foreign text is data (ER-54): a cancel_url for another run, or another host, is refused and nothing is posted.

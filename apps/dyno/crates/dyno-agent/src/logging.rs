@@ -1,11 +1,10 @@
-//! The agent's own log: one dated paddock-log file per process (`paddock-dyno-agent.<day>.log` in the agent's log folder, which the
+//! The agent's own log: one dated paddock-log file per process (`dyno-agent.<day>.log` in the agent's log folder, which the
 //! Report-a-problem bundle reads beside the window's), with the panic hook and a crash marker the diagnostics section reads.
 //! A process started by launchd has no stderr anyone reads; this file is what a person has. Names, codes and millisecond counts
 //! only (the logging rules): no paths of the user's files, no content.
 
 use crate::paths::{app_id, Dirs};
 use dyno_core::names::AGENT_FOLDER;
-use paddock_env::AppDirs;
 use paddock_log::{CrashMarker, LogConfig, LogHandle, Logging};
 
 /// The process name of the agent in log file names and crash markers.
@@ -76,7 +75,7 @@ pub fn take_level(log: &LogHandle, dirs: &Dirs) {
 /// inside the refused folder's tree or the other way round (a variable that names the default folder or its parent): the text
 /// then stays on standard error ([`log_refusal_in`] is the part that writes).
 pub fn log_refusal(dirs: &Dirs) {
-    match AppDirs::for_app(&app_id()) {
+    match dyno_core::places::window() {
         Ok(app_dirs) if app_dirs.source() == paddock_env::Source::Os => {
             log_refusal_in(dirs, app_dirs.below(AGENT_FOLDER).logs(), crate::paths::refusal_class(dirs));
         }

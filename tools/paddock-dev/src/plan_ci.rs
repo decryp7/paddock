@@ -69,7 +69,7 @@ fn kinds_of(plan: &Value, app: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether a run is a member's or a fix round's (not the final head's): a manual dispatch with a `base` (a branch run: the
+/// Whether a run is a branch's (not the final head's): a manual dispatch with a `base` (a branch run: the
 /// diff from the base is what it tests) and no `since_run`. A push to main, a tag, the nightly, a manual run with no base and an
 /// app's own gates (`PLAN_APP`) are full runs and are never narrowed (ER-8: the full run on the final head catches what the
 /// narrowed ones missed). `since_run` reruns narrow themselves by failed tests ([`crate::plan_since`]).
@@ -500,7 +500,7 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "the plan cannot start a job without legs: {}. Such a job starts with an empty matrix and fails unstarted (or, for a failed-only round, runs nothing and can end green); write its legs in this plan path (the same function the normal plan uses)",
+            "the plan cannot start a job without legs: {}. Such a job starts with an empty matrix and fails unstarted (or, for a run with `since_run`, runs nothing and can end green); write its legs in this plan path (the same function the normal plan uses)",
             gaps.join("; ")
         ))
     }
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn only_a_dispatch_with_a_base_and_no_rerun_is_a_member_run() {
-        // The member run (and a fix round that is not a failed-test rerun) narrows; every full run does not.
+        // A branch's run narrows, unless it only repeats failed tests; every full run does not.
         assert!(member_run("workflow_dispatch", "origin/main", "", None));
         // The final head's runs and the gates of a tag stay whole: a push to main, a tag, the nightly, a manual run with no base,
         // an app's own gates, and a since_run rerun (which narrows by failed tests itself).
@@ -1445,7 +1445,7 @@ mod partition_tests {
         // A rerun that names other jobs does not switch this one on.
         let other = on(&[("crates", "true"), ("rerun_jobs", r#"["ui"]"#)]);
         assert_eq!(matrix_gaps(&other), Ok(()));
-        // A rerun that names a job with no legs is red whatever the switch says (a failed-only round after a failed `app` leg that planned none).
+        // A rerun that names a job with no legs is red whatever the switch says (a run with `since_run` after a failed `app` leg that planned none).
         let named = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app"]"#)]);
         assert!(matrix_gaps(&named).unwrap_err().contains("job app runs"));
         // Lists that nobody can read say neither which jobs rerun nor that there are legs.

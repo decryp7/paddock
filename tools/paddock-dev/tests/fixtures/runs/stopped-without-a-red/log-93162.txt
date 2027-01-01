@@ -1,0 +1,59 @@
+2026-12-28T11:21:31.3166330Z ::group::Runner Information
+2026-12-28T11:21:31.3166330Z Job: crate
+2026-12-28T11:21:31.3166330Z ::group::Inputs
+2026-12-28T11:21:31.3166958Z ::group::Operating System
+2026-12-28T11:21:31.4487773Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:21:31.7172712Z ::group::Getting Git version info
+2026-12-28T11:21:31.8666845Z ::group::Initializing the repository
+2026-12-28T11:21:32.0010665Z ::group::Disabling automatic garbage collection
+2026-12-28T11:21:32.0529696Z ::group::Setting up auth
+2026-12-28T11:21:35.0253481Z ::group::Fetching the repository
+2026-12-28T11:21:35.3341362Z ::group::Determining the checkout info
+2026-12-28T11:21:35.3341362Z ::group::Setting up sparse checkout
+2026-12-28T11:21:35.3907609Z ::group::Checking out the ref
+2026-12-28T11:21:44.6547668Z ::group::Removing auth
+2026-12-28T11:21:47.8569456Z ::group::Run ./.gitea/actions/git-private
+2026-12-28T11:21:47.8586169Z ::group::Run powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
+2026-12-28T11:21:48.6709317Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-28T11:21:48.6746059Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-28T11:21:48.6765224Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-28T11:21:49.0677503Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-28T11:21:49.2391731Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-28T11:21:53.6994606Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-28T11:21:53.7026084Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-28T11:21:56.4200839Z ::group::Run dir="$(bash dev ci isolation path browser paddock)"
+2026-12-28T11:21:56.6544910Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-28T11:21:56.6565985Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-28T11:22:09.2825471Z ::group::Run ./.gitea/actions/build-folder
+2026-12-28T11:22:09.2845408Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-28T11:22:09.4605941Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-28T11:22:10.0090267Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-28T11:22:10.0122572Z ::group::Run set -euo pipefail
+2026-12-28T11:22:13.0624278Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-28T11:22:13.0720689Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-28T11:22:13.2642664Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-28T11:22:13.3261873Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-28T11:22:17.1175839Z ::group::Run rustc --version && cargo --version
+2026-12-28T11:22:17.4645782Z ::group::Run ./.gitea/actions/host-tools
+2026-12-28T11:22:17.4670983Z ::group::Run bash "C:\gitea-runner\work\f67280640d908c73\hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-28T11:22:17.6614845Z ::group::Run ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-28T11:22:20.5571955Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-28T11:23:24.0656420Z ::group::Run ../dev check dropped-errors
+2026-12-28T11:24:02.0861203Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-28T11:24:02.0877137Z ::group::Run set -euo pipefail
+2026-12-28T11:24:02.7648264Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-28T11:24:05.2301968Z nextest-args: crates: --all-features
+2026-12-28T11:24:08.3407055Z [1m[92m   Compiling[0m smallvec v1.16.4
+2026-12-28T11:26:01.6000211Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-28T11:26:01.6022049Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-28T11:26:04.0391655Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-28T11:26:04.0413552Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-28T11:26:07.5711014Z ::group::Run ./.gitea/actions/job-record
+2026-12-28T11:26:07.5728861Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-28T11:26:09.8525227Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-28T11:26:10.1057062Z ::error::Failed to CreateArtifact: Unexpected token 'E', "Error runn"... is not valid JSON
+2026-12-28T11:26:10.1242495Z ##[error]Process completed with exit code 1.
+2026-12-28T11:26:10.1266954Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-28T11:26:12.7046539Z ::group::Run # A cancelled job's first step here has printed its steps already.
+2026-12-28T11:26:15.9083026Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:26:15.9089136Z Cleaning up container for job crate (windows-latest)

@@ -29,16 +29,16 @@ test('the shipped set is what the packages hold and includes the helper', () => 
 });
 
 test('every program of the workspace stands in exactly one list, and a name that nothing builds fails', () => {
-  const app = { name: 'dyno-app', targets: [{ name: 'paddock-dyno', kind: ['bin'] }] };
+  const app = { name: 'dyno-app', targets: [{ name: 'dyno-app', kind: ['bin'] }] };
   const metadata = { packages: [app, { name: 'a-pkg', targets: [{ name: 'a-bin', kind: ['bin'] }, { name: 'a_lib', kind: ['lib'] }] }] };
   const packages = (installed, notShipped) => [...shippedPrograms(metadata, installed, notShipped).values()];
-  assert.deepEqual(packages(['paddock-dyno', 'a-bin'], {}), ['dyno-app', 'a-pkg']);
-  assert.deepEqual(packages(['paddock-dyno'], { 'a-bin': 'only for tests' }), ['dyno-app']);
-  assert.throws(() => packages(['paddock-dyno'], {}), /a-bin must be in exactly one list/);
-  assert.throws(() => packages(['paddock-dyno', 'a-bin'], { 'a-bin': 'only for tests' }), /a-bin must be in exactly one list/);
-  assert.throws(() => packages(['a-bin'], {}), /paddock-dyno must be in exactly one list/);
-  assert.throws(() => packages(['paddock-dyno', 'a-bin', 'ghost'], {}), /builds ghost/);
-  assert.throws(() => packages(['paddock-dyno', 'a-bin'], { a_lib: 'a library' }), /builds a_lib/);
+  assert.deepEqual(packages(['dyno-app', 'a-bin'], {}), ['dyno-app', 'a-pkg']);
+  assert.deepEqual(packages(['dyno-app'], { 'a-bin': 'only for tests' }), ['dyno-app']);
+  assert.throws(() => packages(['dyno-app'], {}), /a-bin must be in exactly one list/);
+  assert.throws(() => packages(['dyno-app', 'a-bin'], { 'a-bin': 'only for tests' }), /a-bin must be in exactly one list/);
+  assert.throws(() => packages(['a-bin'], {}), /dyno-app must be in exactly one list/);
+  assert.throws(() => packages(['dyno-app', 'a-bin', 'ghost'], {}), /builds ghost/);
+  assert.throws(() => packages(['dyno-app', 'a-bin'], { a_lib: 'a library' }), /builds a_lib/);
 });
 
 test('the programs of a bundle.toml are read whole or not at all', () => {

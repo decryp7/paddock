@@ -37,7 +37,6 @@ mod wol;
 pub use alarms::EVENT_KEEP_DAYS;
 pub use hardware::kind as hardware_kind;
 pub use hardware::FIRST_SEEN_KEY;
-pub(crate) use issues::SINCE_KEY as UNUSUAL_SINCE_KEY;
 
 /// The schema version.
 pub const SCHEMA: i64 = 1;
@@ -262,11 +261,6 @@ impl Store {
                 Ok((s, Some(format!("The history database was damaged ({e}); Dyno started a new one."))))
             }
         }
-    }
-
-    /// The connection, for the one copy of an earlier Dyno's history ([`crate::old_history`]).
-    pub(crate) fn connection(&self) -> &Connection {
-        &self.conn
     }
 
     /// An in-memory database (tests, and the fallback when the data folder is not writable).

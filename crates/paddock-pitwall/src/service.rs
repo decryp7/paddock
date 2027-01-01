@@ -708,7 +708,7 @@ impl Drop for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakePitwall, FakeState, PairMode};
+    use crate::testing::{FakePitwall, FakeState, PATIENT, PairMode};
     use paddock_secrets::MemorySecrets;
 
     #[test]
@@ -737,6 +737,7 @@ mod tests {
             }
         }
         cfg.sleeper = Arc::new(Never);
+        (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
         let link = Link::new(cfg);
         let events = Arc::new(Mutex::new(Vec::new()));
         let e = events.clone();

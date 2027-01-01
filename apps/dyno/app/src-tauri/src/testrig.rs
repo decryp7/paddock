@@ -654,7 +654,7 @@ impl AgentService for Item {
         let state = self.login.state.lock().unwrap().clone()?;
         let runs = state.supervises && self.login.service.lock().unwrap().is_some();
         Ok(runs.then(|| paddock_service::stop::StopMechanism::SystemdUser {
-            unit: "paddock-dyno-agent.service".into(),
+            unit: "dyno-agent.service".into(),
         }))
     }
     fn resume(&mut self) -> Result<bool, String> {

@@ -125,3 +125,8 @@ It takes the place of two points above: "macOS verifies a minisign signature" in
 Checks: `dyno-helper-service` `a_helper_changed_after_the_build_is_not_installed`, `a_build_without_the_number_installs_no_helper` and
 `an_older_installed_helper_is_replaced`; `paddock-service` `only_the_expected_program_is_copied_and_for_another_one_nothing_is_written`; `paddock-bundle`
 `a_release_without_a_checkable_helper_is_red`.
+
+## Proposed: the helper has its earlier name again (2027-01-01, roadmap 1694)
+
+After decision 1694 of 1 January 2027 the program is `dyno-helper` and its service on Windows `DynoHelper`, as in Dyno 1.1.0. Where a text above says
+`paddock-dyno-helper`, read `dyno-helper`. Nothing else of the helper's design changes.

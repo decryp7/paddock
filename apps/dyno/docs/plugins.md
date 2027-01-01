@@ -44,9 +44,9 @@ cargo build --release
 
 Copy `plugin.toml` and the executable into `<Dyno data dir>/plugins/<id>/`:
 
-- Windows: `%LOCALAPPDATA%\Paddock Dyno\agent\plugins\<id>\`
-- macOS: `~/Library/Application Support/Paddock Dyno/agent/plugins/<id>/`
-- Linux: `~/.local/share/paddock-dyno/agent/plugins/<id>/`
+- Windows: `%LOCALAPPDATA%\Dyno\agent\plugins\<id>\`
+- macOS: `~/Library/Application Support/Dyno/agent/plugins/<id>/`
+- Linux: `~/.local/share/dyno/agent/plugins/<id>/`
 
 Then choose **Quit and stop measuring** in the menu of Dyno's icon and open Dyno again: the agent looks for plugins when it starts. The
 plugin stands in the settings under **Plugins**.

@@ -1,0 +1,26 @@
+2026-12-20T19:14:24.1801271Z ::group::Runner Information
+2026-12-20T19:14:24.1801271Z Job: dev-tool-prebuild
+2026-12-20T19:14:24.1801271Z ::group::Inputs
+2026-12-20T19:14:24.1801271Z ::group::Operating System
+2026-12-20T19:14:24.2979476Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:14:24.5914997Z ::group::Getting Git version info
+2026-12-20T19:14:24.7762166Z ::group::Initializing the repository
+2026-12-20T19:14:24.9202541Z ::group::Disabling automatic garbage collection
+2026-12-20T19:14:24.9729808Z ::group::Setting up auth
+2026-12-20T19:14:27.8588650Z ::group::Fetching the repository
+2026-12-20T19:14:28.2295826Z ::group::Determining the checkout info
+2026-12-20T19:14:28.2295826Z ::group::Setting up sparse checkout
+2026-12-20T19:14:28.2815296Z ::group::Checking out the ref
+2026-12-20T19:14:36.4012062Z ::group::Removing auth
+2026-12-20T19:14:39.0495694Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-20T19:14:39.1058786Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-20T19:14:39.1081778Z ::group::Run bash "C:\gitea-runner\work\9c4632a786926662\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-20T19:14:39.3774022Z ::group::Run # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`kit.sh build-jobs`:
+2026-12-20T19:16:41.5344423Z dev: built paddock-dev 3a6682050146d54019eb4e3a4663d9849e8670b1 in 108 s (not downloaded).
+2026-12-20T19:16:41.9023731Z ::group::Run ./dev ci role
+2026-12-20T19:16:43.8447251Z ::group::Run bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+2026-12-20T19:16:56.3676914Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-20T19:16:56.3701197Z ::group::Run bash "C:\gitea-runner\work\9c4632a786926662\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-20T19:17:00.4860919Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:17:00.4866701Z Cleaning up container for job dev-tool-prebuild (windows-latest)
+2026-12-20T19:17:04.2159748Z Job succeeded

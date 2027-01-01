@@ -396,8 +396,7 @@ fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
         "{text}"
     );
 
-    // Had 11692 been a full run, today's failed-only round would still come before it: it is rebuilt, and the stop does not count as free.
-    // Here the crates on Windows were green, so only a stop makes the round do them.
+    // Had 11692 been a whole run, as every one is now, it would have done the cut jobs anyway: the stop saves all the time after the red.
     let full = |jobs: &mut Vec<Value>| {
         early(jobs);
         let of = |j: &&mut Value| j["run_id"] == 11672 && j["name"] == "crate (windows-latest)";
@@ -412,9 +411,8 @@ fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
         }));
     };
     let r2 = of_two(&mut server_with(&[], full), 11672, &[]);
-    assert!(r2.round_rebuilt && !r.round_rebuilt);
-    assert!(known(r2.stop_at_red.clone()) < went_on - 60 * S, "{r2:?}");
-    assert!(last_text(&ask_last(&mut server_with(&[], full), 2, &[])).contains(", round rebuilt)"));
+    let off = known(r2.stop_at_red.clone()) - went_on;
+    assert!(off.abs() <= r2.replay_off.abs() + S, "{} from {}: {r2:?}", secs(off), secs(went_on));
 
     // Without that round nobody knows the cost.
     let lost = of_two(&mut server_with(&[11692], early), 11672, &[]);

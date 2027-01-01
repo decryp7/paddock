@@ -1,0 +1,37 @@
+2026-12-28T11:14:54.8745569Z ::group::Runner Information
+2026-12-28T11:14:54.8745614Z Job: tools
+2026-12-28T11:14:54.8745652Z ::group::Inputs
+2026-12-28T11:14:54.8745718Z ::group::Operating System
+2026-12-28T11:14:54.8827990Z ::group::Starting job container
+2026-12-28T11:14:55.7196147Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:14:55.8472045Z ::group::Getting Git version info
+2026-12-28T11:14:55.8645697Z ::group::Initializing the repository
+2026-12-28T11:14:55.8915209Z ::group::Disabling automatic garbage collection
+2026-12-28T11:14:55.8945689Z ::group::Setting up auth
+2026-12-28T11:14:55.9736137Z ::group::Fetching the repository
+2026-12-28T11:14:57.1091227Z ::group::Determining the checkout info
+2026-12-28T11:14:57.1136946Z ::group::Checking out the ref
+2026-12-28T11:15:20.8731413Z ::group::Removing auth
+2026-12-28T11:15:20.9847921Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-28T11:15:20.9957074Z ::group::Run set -euo pipefail
+2026-12-28T11:15:21.1431113Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-28T11:15:21.1518745Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-28T11:15:21.2421127Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-28T11:15:21.9470515Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "639528fae944c0dc34a1590c0f602d67f91e56f2"
+2026-12-28T11:15:22.0679146Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-639528fae944c0dc34a1590c0f602d67f91e56f2"
+2026-12-28T11:15:22.4832792Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-639528fae944c0dc34a1590c0f602d67f91e56f2"
+2026-12-28T11:15:22.6125816Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-28T11:15:22.7883240Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-28T11:15:22.9648424Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-28T11:15:23.1308612Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-28T11:15:24.8449520Z ::group::Run ./.gitea/actions/old-versions
+2026-12-28T11:15:24.8573745Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-28T11:15:25.7654641Z ::group::Run ./dev ci run tools tests --kind test
+2026-12-28T11:15:25.9401157Z ::group::node --test tools/test/*.test.mjs
+2026-12-28T11:15:26.7830979Z ::group::Run ./dev ci run tools scripts --kind test
+2026-12-28T11:15:26.8901828Z ::group::node --test scripts/new-app.test.mjs scripts/shell-demo/*.test.mjs
+2026-12-28T11:15:27.3679709Z ::group::Run ./dev ci run tools hooks --kind test
+2026-12-28T11:15:27.4867715Z ::group::bash .claude/hooks/run-tests.sh
+2026-12-28T11:16:38.4072274Z ::group::Run # The image from v3 on has it (system packages belong to the image, not to a job). Until then: the same pinned package, checked
+2026-12-28T11:16:38.5382974Z ::group::Run ./dev ci run tools svg-drift --kind check
+2026-12-28T11:16:38.7493157Z ::group::./dev svg-drift

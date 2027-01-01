@@ -1,0 +1,63 @@
+2026-12-30T00:35:11.7504810Z ::group::Runner Information
+2026-12-30T00:35:11.7504880Z Job: app
+2026-12-30T00:35:11.7504900Z ::group::Inputs
+2026-12-30T00:35:11.7504970Z ::group::Operating System
+2026-12-30T00:35:11.8280710Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:35:11.9481790Z ::group::Getting Git version info
+2026-12-30T00:35:11.9879180Z ::group::Initializing the repository
+2026-12-30T00:35:12.0508550Z ::group::Disabling automatic garbage collection
+2026-12-30T00:35:12.0878920Z ::group::Setting up auth
+2026-12-30T00:35:13.7785370Z ::group::Fetching the repository
+2026-12-30T00:35:14.1948040Z ::group::Determining the checkout info
+2026-12-30T00:35:14.1950080Z ::group::Setting up sparse checkout
+2026-12-30T00:35:14.2486010Z ::group::Checking out the ref
+2026-12-30T00:35:18.7035240Z ::group::Removing auth
+2026-12-30T00:35:19.6942640Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:35:19.6949620Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:35:19.6951610Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-30T00:35:19.6954290Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-30T00:35:20.0774750Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:35:20.1427870Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-30T00:35:21.1997690Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:35:21.2010900Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:35:22.6707340Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-30T00:35:22.6714910Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-30T00:35:26.1172980Z ::group::Run ./.gitea/actions/build-folder
+2026-12-30T00:35:26.1183880Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-30T00:35:26.2126190Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-30T00:35:29.5598560Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-30T00:35:29.5611150Z ::group::Run set -euo pipefail
+2026-12-30T00:35:32.9317810Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:35:32.9354970Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-30T00:35:33.0156340Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-30T00:35:33.0422780Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-30T00:35:35.8043370Z ::group::Run ./.gitea/actions/host-tools
+2026-12-30T00:35:35.8045830Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/3f8aca42c38e076a/hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-30T00:35:35.9154020Z ::group::Run dir="$(bash dev ci isolation path browser "$APP")"
+2026-12-30T00:35:36.0718650Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-30T00:35:36.0731760Z ::group::Run set -euo pipefail
+2026-12-30T00:35:37.1887360Z ::group::Run if [ -z "${CHROMIUM_TEST_PATH:-}" ]; then echo "::error::no Chrome for Testing (CHROMIUM_TEST_PATH is empty)"; exit 1; fi
+2026-12-30T00:35:37.1991260Z ::group::Run ./.gitea/actions/app-gates
+2026-12-30T00:35:37.2651840Z ::group::Run set -uo pipefail
+2026-12-30T00:35:37.8349890Z nextest-args: apps/spotter: no build flags
+2026-12-30T00:35:37.8398780Z ::group::cargo clippy -p spotter-app -p spotter-engine -p spotter-render -p spotter-sources --all-targets -- -D warnings
+2026-12-30T00:35:37.9831190Z run: Clippy waits for room: another step looks for room or has just started; it starts after 599 s at the latest. Running now: no step of this folder
+2026-12-30T00:35:49.0683600Z run: Clippy waited 11 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-30T00:36:00.1708120Z ::group::cargo nextest run -p spotter-app -p spotter-engine -p spotter-render -p spotter-sources --profile ci
+2026-12-30T00:36:02.3381330Z [1m[92m   Compiling[0m paddock-proc v0.2.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s1/crates/paddock-proc)
+2026-12-30T00:36:18.1857470Z [32;1m    Starting[0m [1m368[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-30T00:38:06.6185780Z [32;1m     Summary[0m [ 108.439s] [1m368[0m tests run: [1m368[0m [32;1mpassed[0m, [1m1[0m [33;1mskipped[0m
+2026-12-30T00:38:06.6696150Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-30T00:38:06.6698850Z ::group::Run args=(--id "$APP_ID")
+2026-12-30T00:38:07.0652360Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:38:07.0655460Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:38:08.3350580Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:38:08.3353600Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:38:09.5561610Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:38:09.5566200Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:38:10.8310800Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:38:11.5870670Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:38:12.2650000Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:38:13.7153000Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:38:13.7154830Z Cleaning up container for job app spotter (macos-latest)
+2026-12-30T00:38:13.7430230Z Job succeeded

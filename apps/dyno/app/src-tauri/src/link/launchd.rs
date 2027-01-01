@@ -621,7 +621,7 @@ mod tests {
 
     fn agent() -> PathBuf {
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        PathBuf::from("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent")
+        PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-agent")
     }
 
     /// The bug (Dyno 1.0.0 on macOS 27.2, ADR 0026 amendment): the app's own agent was its child and saw only its own sockets.
@@ -651,12 +651,12 @@ mod tests {
         let text = job_plist(
             LABEL,
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            Path::new("/A & B/<Dyno>.app/Contents/MacOS/paddock-dyno-agent"),
+            Path::new("/A & B/<Dyno>.app/Contents/MacOS/dyno-agent"),
             GRACE,
             &[],
         );
         assert!(
-            text.contains("<string>/A &amp; B/&lt;Dyno&gt;.app/Contents/MacOS/paddock-dyno-agent</string>\n\t\t<string>run</string>"),
+            text.contains("<string>/A &amp; B/&lt;Dyno&gt;.app/Contents/MacOS/dyno-agent</string>\n\t\t<string>run</string>"),
             "{text}"
         );
         assert!(

@@ -292,7 +292,7 @@ impl Drop for Ticket {
 pub struct View {
     /// Unfinished runs that go first, as text.
     pub first_runs: Vec<String>,
-    /// Unfinished builder trials on the server: `(id, text)`.
+    /// Unfinished builder trials on the server, but not the ones that this trial replaces: `(id, text)`.
     pub trial_runs: Vec<(u64, String)>,
     /// Live tickets other than this one's.
     pub others: Vec<Seen>,
@@ -348,6 +348,9 @@ struct TurnProbe<'a, 'b> {
     client: &'a mut Client<'b>,
     queue: &'a Queue,
     ticket: &'a mut Ticket,
+    /// The workflow and the ref of the trial that waits. The server cancels an older run of both as soon as this one is dispatched (the
+    /// workflow's `concurrency`), so that run holds no place against it: a repaired trial would else wait behind its own red run.
+    replaces: (&'a str, &'a str),
     notes: Vec<String>,
     said: String,
 }
@@ -360,6 +363,13 @@ fn run_text(r: &RunInfo) -> String {
         r.status,
         r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
     )
+}
+
+impl TurnProbe<'_, '_> {
+    fn is_replaced(&self, r: &RunInfo) -> bool {
+        let branch = |git_ref: &str| git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).to_string();
+        r.event == "workflow_dispatch" && r.workflow() == self.replaces.0 && branch(r.git_ref()) == branch(self.replaces.1)
+    }
 }
 
 impl Probe for TurnProbe<'_, '_> {
@@ -379,7 +389,11 @@ impl Probe for TurnProbe<'_, '_> {
         }
         let view = View {
             first_runs: runs.iter().filter(|r| goes_first(r)).map(run_text).collect(),
-            trial_runs: runs.iter().filter(|r| is_trial(r.git_ref())).map(|r| (r.id, run_text(r))).collect(),
+            trial_runs: runs
+                .iter()
+                .filter(|r| is_trial(r.git_ref()) && !self.is_replaced(r))
+                .map(|r| (r.id, run_text(r)))
+                .collect(),
             others: scan.live,
         };
         Ok(match decide(&view, self.ticket.seen.seq) {
@@ -407,19 +421,20 @@ impl Probe for TurnProbe<'_, '_> {
     }
 
     fn next_step(&self) -> String {
-        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again".into()
+        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again".into()
     }
 }
 
 /// Waits for the turn of `ticket`: `Ok(Ok(waited))` once it is admitted; `Ok(Err(ended))` when the wait ended without a turn (the
 /// backstop `limit`, or Gitea down for all of it), the `::error::` already logged; `Err` when the run list or the folder could not be read.
-/// `limit` is a backstop (ER-32), never `--max`: the caller's `--max` counts from the admission.
+/// `limit` is a backstop (ER-32), never `--max`: the caller's `--max` counts from the admission. `trial` is its workflow and its ref.
 #[allow(clippy::too_many_arguments)]
 pub fn wait_turn(
     http: &mut dyn Http,
     target: &Target<'_>,
     queue: &Queue,
     ticket: &mut Ticket,
+    trial: (&str, &str),
     clock: &mut dyn Clock,
     limit: Duration,
     interval: Duration,
@@ -432,6 +447,7 @@ pub fn wait_turn(
         client: &mut client,
         queue,
         ticket,
+        replaces: trial,
         notes: Vec::new(),
         said: String::new(),
     };
@@ -449,7 +465,7 @@ pub fn wait_turn(
             Ok(Err(Dispatched::StillBusy { last }))
         }
         Outcome::Broken { error, .. } => Err(format!("the run list or the queue folder could not be read: {error}")),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
     }
 }
 

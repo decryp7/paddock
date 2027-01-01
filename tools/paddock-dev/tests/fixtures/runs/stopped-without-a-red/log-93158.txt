@@ -1,0 +1,81 @@
+2026-12-28T11:15:09.9557976Z ::group::Runner Information
+2026-12-28T11:15:09.9557976Z Job: paddock-dev
+2026-12-28T11:15:09.9557976Z ::group::Inputs
+2026-12-28T11:15:09.9557976Z ::group::Operating System
+2026-12-28T11:15:10.1241765Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:15:10.4266322Z ::group::Getting Git version info
+2026-12-28T11:15:10.6230880Z ::group::Initializing the repository
+2026-12-28T11:15:10.7967699Z ::group::Disabling automatic garbage collection
+2026-12-28T11:15:10.8555626Z ::group::Setting up auth
+2026-12-28T11:15:13.8812325Z ::group::Fetching the repository
+2026-12-28T11:15:14.2960613Z ::group::Determining the checkout info
+2026-12-28T11:15:14.2962616Z ::group::Setting up sparse checkout
+2026-12-28T11:15:14.3570130Z ::group::Checking out the ref
+2026-12-28T11:15:26.5585045Z ::group::Removing auth
+2026-12-28T11:15:31.6037606Z ::group::Run ./.gitea/actions/git-private
+2026-12-28T11:15:31.6072317Z ::group::Run powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
+2026-12-28T11:15:32.8283422Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-28T11:15:32.8328137Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-28T11:15:32.8359463Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-28T11:15:33.4175955Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-28T11:15:33.6118751Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-28T11:15:38.4653623Z dev: another run is building paddock-dev 639528fae944c0dc34a1590c0f602d67f91e56f2 on this host; waiting for it (lock /c/Users/***/.paddock-ci/tools/paddock-dev/locks/build-bin-639528fae944c0dc34a1590c0f602d67f91e56f2.lock, at most 3600 s).
+2026-12-28T11:18:38.4605516Z dev: waited 180 s for the other run.
+2026-12-28T11:18:45.7897967Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-28T11:18:45.7927398Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-28T11:18:50.2627079Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-28T11:18:50.2659157Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-28T11:19:18.0675399Z fatal: could not fetch e1fbfcb6dbee80451b77ed810862b5806206a55e from promisor remote
+2026-12-28T11:19:18.1077263Z ::group::Run ./.gitea/actions/build-folder
+2026-12-28T11:19:18.1112250Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-28T11:19:18.5255940Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-28T11:19:19.2140738Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-28T11:19:19.2183681Z ::group::Run set -euo pipefail
+2026-12-28T11:19:22.8563463Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-28T11:19:22.8662029Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-28T11:19:23.2702353Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-28T11:19:23.3740485Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-28T11:19:28.0018848Z ::group::Run ./.gitea/actions/host-tools
+2026-12-28T11:19:28.0053606Z ::group::Run bash "C:\gitea-runner\work\3c26fed6ad064852\hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-28T11:19:28.3603478Z ::group::Run ./.gitea/actions/gitleaks
+2026-12-28T11:19:28.3649520Z ::group::Run set -euo pipefail
+2026-12-28T11:19:30.8688283Z ::group::Run ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-28T11:19:33.3578253Z ::group::Run ../../dev ci step --name "Format" --kind check -- cargo fmt --check
+2026-12-28T11:19:40.6180141Z ::group::Run ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
+2026-12-28T11:19:42.4116901Z [1m[92m   Compiling[0m paddock-workspace-hack v0.1.0 (C:\gitea-runner\work\3c26fed6ad064852\hostexecutor\crates\paddock-workspace-hack)
+2026-12-28T11:20:42.3660432Z ::group::Run ../../dev check dropped-errors --tool
+2026-12-28T11:21:18.8564990Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-28T11:21:20.4182492Z nextest-args: tools/paddock-dev: no build flags
+2026-12-28T11:21:22.0196924Z [1m[92m   Compiling[0m paddock-workspace-hack v0.1.0 (C:\gitea-runner\work\3c26fed6ad064852\hostexecutor\crates\paddock-workspace-hack)
+2026-12-28T11:24:34.1717430Z [32;1m    Starting[0m [1m1840[0m tests across [1m3[0m binaries ([1m3042[0m tests [33;1mskipped[0m, including [1m115[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-28T11:24:45.0094917Z [35;1m  TRY 1 FAIL[0m [   0.074s] (─────────) [35;1mpaddock-dev[0m [36mci_setup_rust::tests[0m[36m::[0m[34;1mthe_pins_are_the_ci_images[0m
+2026-12-28T11:24:45.0101046Z     [0m[31;1mthread 'ci_setup_rust::tests::the_pins_are_the_ci_images' (19920) panicked at src\ci_setup_rust.rs:1951:123:[0m
+2026-12-28T11:24:45.0101046Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:24:45.1773379Z [31;1m  TRY 2 FAIL[0m [   0.147s] ( 295/1840) [35;1mpaddock-dev[0m [36mci_setup_rust::tests[0m[36m::[0m[34;1mthe_pins_are_the_ci_images[0m
+2026-12-28T11:24:45.1773379Z     [0m[31;1mthread 'ci_setup_rust::tests::the_pins_are_the_ci_images' (23504) panicked at src\ci_setup_rust.rs:1951:123:[0m
+2026-12-28T11:24:45.1773379Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:24:49.2637436Z [35;1m  TRY 1 FAIL[0m [   0.133s] (─────────) [35;1mpaddock-dev[0m [36mdebrief_test_setup::tests[0m[36m::[0m[34;1mthe_pin_is_read_from_the_script_ci_runs[0m
+2026-12-28T11:24:49.2637436Z     [0m[31;1mthread 'debrief_test_setup::tests::the_pin_is_read_from_the_script_ci_runs' (22608) panicked at src\debrief_test_setup\tests.rs:336:67:[0m
+2026-12-28T11:24:49.2637436Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:24:49.3371413Z [31;1m  TRY 2 FAIL[0m [   0.083s] ( 375/1840) [35;1mpaddock-dev[0m [36mdebrief_test_setup::tests[0m[36m::[0m[34;1mthe_pin_is_read_from_the_script_ci_runs[0m
+2026-12-28T11:24:49.3371413Z     [0m[31;1mthread 'debrief_test_setup::tests::the_pin_is_read_from_the_script_ci_runs' (10836) panicked at src\debrief_test_setup\tests.rs:336:67:[0m
+2026-12-28T11:24:49.3371413Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:25:37.3184537Z [35;1m  TRY 1 FAIL[0m [   0.475s] (─────────) [35;1mpaddock-dev[0m [36mlocal_sccache::tests[0m[36m::[0m[34;1mevery_lockfile_of_the_repository_has_a_cc_inside_the_documented_range[0m
+2026-12-28T11:25:37.3304153Z     [0m[31;1mthread 'local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range' (22484) panicked at src\local_sccache.rs:3592:62:[0m
+2026-12-28T11:25:37.3304153Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:25:37.6996620Z [31;1m  TRY 2 FAIL[0m [   0.402s] ( 834/1840) [35;1mpaddock-dev[0m [36mlocal_sccache::tests[0m[36m::[0m[34;1mevery_lockfile_of_the_repository_has_a_cc_inside_the_documented_range[0m
+2026-12-28T11:25:37.6996620Z     [0m[31;1mthread 'local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range' (13136) panicked at src\local_sccache.rs:3592:62:[0m
+2026-12-28T11:25:37.6996620Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-28T11:25:54.9752109Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-28T11:25:54.9781064Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-28T11:25:57.8562669Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-28T11:25:57.8593943Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-28T11:26:02.0202970Z ::group::Run ./.gitea/actions/job-record
+2026-12-28T11:26:02.0224705Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-28T11:26:04.2170717Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-28T11:26:04.4674887Z ::error::Failed to CreateArtifact: Unexpected token 'E', "Error runn"... is not valid JSON
+2026-12-28T11:26:04.4863830Z ##[error]Process completed with exit code 1.
+2026-12-28T11:26:04.4873384Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-28T11:26:06.2379780Z ::group::Run # A cancelled job's first step here has printed its steps already.
+2026-12-28T11:26:09.7100194Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:26:09.7106618Z Cleaning up container for job paddock-dev (windows-latest)

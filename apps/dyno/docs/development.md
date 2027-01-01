@@ -30,10 +30,10 @@ cargo run -p dyno-cli -- status    # what that agent measures
 cargo run -p dyno-agent -- once    # one measurement
 
 # The app with its window, on a data folder of its own. It starts the agent that lies beside it.
-cargo build -p dyno-agent && PADDOCK_DYNO_DATA_DIR=/tmp/dyno-dev cargo run -p dyno-app
+cargo build -p dyno-agent && DYNO_HOME=/tmp/dyno-dev cargo run -p dyno-app
 ```
 
-Use a private `CARGO_TARGET_DIR` for heavy builds and `PADDOCK_DYNO_DATA_DIR=/tmp/dyno-dev` to keep a development agent out of your
+Use a private `CARGO_TARGET_DIR` for heavy builds and `DYNO_HOME=/tmp/dyno-dev` to keep a development agent out of your
 real data folder. An agent on such a folder never uses this computer's administrator helper (its status says "not included"),
 so it reads only what your account can. Do not run `cargo fmt --all` or `cargo clippy --fix` across the workspace while others are editing; format
 your own files with `rustfmt --edition 2021 <files>`.

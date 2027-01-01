@@ -56,7 +56,7 @@ impl RunInfo {
         self.status == "completed" || matches!(self.status.as_str(), "success" | "failure" | "cancelled" | "skipped")
     }
 
-    pub(super) fn from_json(v: &Value) -> RunInfo {
+    pub(crate) fn from_json(v: &Value) -> RunInfo {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         RunInfo {
             id: v["id"].as_u64().unwrap_or(0),

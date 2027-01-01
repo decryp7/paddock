@@ -12,6 +12,7 @@ use std::path::Path;
 const JOB_COMMANDS: &[&str] = &[
     "run",
     "step",
+    "failed-first",
     "run-test",
     "test-cache",
     "setup-rust",

@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_a_usage_error_that_says_how_to_call_it() {
-        assert!(parse(&args(&[])).unwrap_err().contains("usage: paddock-dyno-helper"));
+        assert!(parse(&args(&[])).unwrap_err().contains("usage: dyno-helper"));
         for bad in [
             vec![],
             vec!["serve", "now"],

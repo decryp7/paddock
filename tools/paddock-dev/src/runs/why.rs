@@ -472,8 +472,6 @@ pub struct RunView {
     /// What a stop at the first red job would have saved, less what the jobs it cuts cost in the round after it, with the slots given out
     /// again; 0 for a run without one.
     pub stop_at_red: Measured<Micros>,
-    /// The landing's next run was a full one: the cost is that of a failed-only round rebuilt from this run.
-    pub round_rebuilt: bool,
     /// Red jobs a stop would have cut: the next round would have found them later, so the saving is at most the one above.
     pub hidden_reds: Vec<String>,
 }
@@ -588,34 +586,25 @@ fn tested(w: &World, s: &Settings, runs: &BTreeSet<u64>, without: &[String]) -> 
     jobs.filter(|i| !w.about[*i].unrecorded).collect()
 }
 
-/// What the jobs `cut` of a run cost in the round after it, which has to do them, and whether that round had to be rebuilt. `from` is the
-/// schedule of the run and `reds` its red jobs. A next run that did every cut job anyway was a full one; today a failed-only round comes
-/// before it, so that round is built from the run itself: its red jobs, with and without the cut ones. No such round waited for a slot
-/// yet, so the slots are always given out again.
-fn cost_of(w: &World, from: &[Job], reds: &[usize], cut: &[usize], next: u64, without: &[String]) -> (Micros, bool) {
-    let (mut jobs, kept) = w.around(next);
-    let mut gone = Change {
+/// What the jobs `cut` of a run cost in the run after it, which has to do them; `from` is the schedule of the run. A next run that did them
+/// anyway pays nothing: a whole run, as every one is since roadmap 1994. The slots are always given out again.
+fn cost_of(w: &World, from: &[Job], cut: &[usize], next: u64, without: &[String]) -> Micros {
+    let (jobs, kept) = w.around(next);
+    let gone = Change {
         gone: gone(w, &kept, without),
         ..Change::default()
     };
-    let did: BTreeSet<&str> = schedule::of_run(&jobs, next).map(|i| jobs[i].name.as_str()).collect();
-    let rebuilt = cut.iter().all(|i| did.contains(from[*i].name.as_str()));
-    if rebuilt {
-        jobs = schedule::carried(from, reds, &[], next);
-        gone = Change::default();
-    }
-    // A failed-only round may use one slot of a machine that showed three in the run before it.
+    // A run of only what failed, as they were before, may use one slot of a machine that showed three in the run before it.
     let mut slots = schedule::seen_at_once(from);
     for (pool, n) in schedule::seen_at_once(&jobs) {
         let most = slots.entry(pool).or_default();
         *most = (*most).max(n);
     }
     let end = |jobs: &[Job]| what_if(jobs, &slots, &gone, Waits::Replayed).run_end(jobs, next);
-    let cost = match (end(&schedule::carried(from, cut, &jobs, next)), end(&jobs)) {
+    match (end(&schedule::carried(from, cut, &jobs, next)), end(&jobs)) {
         (Some(with), Some(real)) => with - real,
         _ => 0,
-    };
-    (cost, rebuilt)
+    }
 }
 
 /// The places of the jobs left out, in a list whose jobs stand at `kept` in the world.
@@ -706,16 +695,14 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, next: Option<u64>, w
     };
     // The jobs a stop cuts are not saved: the round after this run has to do them.
     let cut = what_if(&jobs, &slots, &stop, Waits::Replayed).cut;
-    let reds: Vec<usize> = schedule::of_run(&jobs, run).filter(|i| jobs[*i].red && !gone.contains(i)).collect();
     let cost = match next {
-        _ if cut.is_empty() => Measured::Value((0, false)),
+        _ if cut.is_empty() => Measured::Value(0),
         None => Measured::not(format!("run {run}: the run after it, which does the cut jobs, is not known")),
         Some(n) => match w.unknown.get(&n) {
             Some(why) => Measured::not(format!("run {n}, which does the cut jobs: {why}")),
-            None => Measured::Value(cost_of(w, &jobs, &reds, &cut, n, without)),
+            None => Measured::Value(cost_of(w, &jobs, &cut, n, without)),
         },
     };
-    let round_rebuilt = matches!(cost, Measured::Value((_, true)));
     let hidden = cut.iter().filter(|i| jobs[**i].red).map(|i| jobs[*i].name.clone());
     Ok(RunView {
         run,
@@ -724,8 +711,7 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, next: Option<u64>, w
         replay_off: real(Waits::Replayed) - to,
         left_out,
         groups,
-        stop_at_red: cost.map(|(cost, _)| save(stop).freed - cost),
-        round_rebuilt,
+        stop_at_red: cost.map(|cost| save(stop).freed - cost),
         hidden_reds: hidden.collect(),
     })
 }

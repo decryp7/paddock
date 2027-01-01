@@ -1,0 +1,77 @@
+2026-12-31T00:10:13.1651650Z ::group::Runner Information
+2026-12-31T00:10:13.1651700Z Job: paddock-dev
+2026-12-31T00:10:13.1651740Z ::group::Inputs
+2026-12-31T00:10:13.1651800Z ::group::Operating System
+2026-12-31T00:10:13.2996020Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:10:13.5978320Z ::group::Getting Git version info
+2026-12-31T00:10:13.6291340Z ::group::Initializing the repository
+2026-12-31T00:10:13.6665690Z ::group::Disabling automatic garbage collection
+2026-12-31T00:10:13.6798950Z ::group::Setting up auth
+2026-12-31T00:10:14.3669860Z ::group::Fetching the repository
+2026-12-31T00:10:14.6218300Z ::group::Determining the checkout info
+2026-12-31T00:10:14.6220240Z ::group::Setting up sparse checkout
+2026-12-31T00:10:14.6417260Z ::group::Checking out the ref
+2026-12-31T00:10:25.9901730Z ::group::Removing auth
+2026-12-31T00:10:26.5931330Z ::group::Run ./.gitea/actions/git-private
+2026-12-31T00:10:26.5937000Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-31T00:10:26.5938940Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-31T00:10:26.5942330Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-31T00:10:26.8544390Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:10:26.9570550Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-31T00:11:46.6880560Z dev: built paddock-dev 8f097eef6f44b2f752e847f6fa1d57734646ca86 in 78 s (not downloaded).
+2026-12-31T00:11:47.4797910Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-31T00:11:47.4801730Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-31T00:11:50.3714200Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-31T00:11:50.3716780Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2026-12-31T00:12:06.1284870Z ::group::Run ./.gitea/actions/build-folder
+2026-12-31T00:12:06.1291630Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-31T00:12:06.1867930Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-31T00:12:10.2807200Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-31T00:12:10.2810800Z ::group::Run set -euo pipefail
+2026-12-31T00:12:11.4774250Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:12:11.4788140Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-31T00:12:11.6458840Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-31T00:12:11.6517260Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-31T00:12:13.2096770Z ::group::Run ./.gitea/actions/host-tools
+2026-12-31T00:12:13.2099620Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b172ca2ce164324d/hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-31T00:12:13.4518910Z ::group::Run ./.gitea/actions/gitleaks
+2026-12-31T00:12:13.4522790Z ::group::Run set -euo pipefail
+2026-12-31T00:12:14.1636470Z ::group::Run ../../dev ci step --name "Lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-31T00:12:15.5039590Z ::group::Run ../../dev ci step --name "Format" --kind check -- cargo fmt --check
+2026-12-31T00:12:22.3689810Z ::group::Run ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
+2026-12-31T00:12:25.7465230Z run: Clippy waits for room: every processor is in use (0 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-31T00:13:26.2543020Z run: Clippy waits for room: every processor is in use (0 % idle); it starts after 536 s at the latest. Running now: no step of this folder
+2026-12-31T00:13:41.4109050Z run: Clippy waited 78 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-31T00:13:44.0890200Z [1m[92m   Compiling[0m paddock-workspace-hack v0.1.0 (/Volumes/disk/ci/home/src/paddock-checkout-macOS-s2/crates/paddock-workspace-hack)
+2026-12-31T00:15:13.6002440Z ::group::Run ../../dev check dropped-errors --tool
+2026-12-31T00:16:26.1243900Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-31T00:16:27.6716020Z nextest-args: tools/paddock-dev: no build flags
+2026-12-31T00:16:28.7829430Z [1m[92m   Compiling[0m simd-adler32 v0.3.10
+2026-12-31T00:18:56.0723240Z [32;1m    Starting[0m [1m3795[0m tests across [1m3[0m binaries ([1m2367[0m tests [33;1mskipped[0m)
+2026-12-31T00:19:22.7803070Z [35;1m  TRY 1 FAIL[0m [   0.140s] (─────────) [35;1mpaddock-dev[0m [36mlocal_sccache::tests[0m[36m::[0m[34;1mevery_lockfile_of_the_repository_has_a_cc_inside_the_documented_range[0m
+2026-12-31T00:19:22.7806730Z     [0m[31;1mthread 'local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range' (176120548) panicked at src/local_sccache.rs:3844:13:[0m
+2026-12-31T00:19:22.7806790Z     [31;1mkit/Cargo.lock locks cc ["1.14.0"], outside ((1, 8), (1, 11)): re-read local_sccache::shim_text against that cc-rs, then widen CC_RANGE[0m
+2026-12-31T00:19:22.9094310Z [31;1m  TRY 2 FAIL[0m [   0.127s] (1498/3795) [35;1mpaddock-dev[0m [36mlocal_sccache::tests[0m[36m::[0m[34;1mevery_lockfile_of_the_repository_has_a_cc_inside_the_documented_range[0m
+2026-12-31T00:19:22.9095660Z     [0m[31;1mthread 'local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range' (176120988) panicked at src/local_sccache.rs:3844:13:[0m
+2026-12-31T00:19:22.9095690Z     [31;1mkit/Cargo.lock locks cc ["1.14.0"], outside ((1, 8), (1, 11)): re-read local_sccache::shim_text against that cc-rs, then widen CC_RANGE[0m
+2026-12-31T00:22:27.3598430Z [31;1m     Summary[0m [ 211.295s] [1m3795[0m tests run: [1m3794[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m2367[0m [33;1mskipped[0m
+2026-12-31T00:22:27.3598460Z [31;1m  TRY 2 FAIL[0m [   0.127s] (1498/3795) [35;1mpaddock-dev[0m [36mlocal_sccache::tests[0m[36m::[0m[34;1mevery_lockfile_of_the_repository_has_a_cc_inside_the_documented_range[0m
+2026-12-31T00:22:27.3598640Z     [0m[31;1mthread 'local_sccache::tests::every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range' (176120988) panicked at src/local_sccache.rs:3844:13:[0m
+2026-12-31T00:22:27.3598660Z     [31;1mkit/Cargo.lock locks cc ["1.14.0"], outside ((1, 8), (1, 11)): re-read local_sccache::shim_text against that cc-rs, then widen CC_RANGE[0m
+2026-12-31T00:22:27.4276870Z could not look: paddock-dev coverage_profiles::build_a_cut_and_an_empty_profile_are_found_beside_a_good_one: this toolchain has no llvm-profdata. Next: give the test what it needs, then run it again
+2026-12-31T00:22:27.4277080Z ::warning::not measured: 1 tests (paddock-dev coverage_profiles::build_a_cut_and_an_empty_profile_are_found_beside_a_good_one); such a test counts as passed here
+2026-12-31T00:22:27.4328040Z ##[error]Process completed with exit code 100.
+2026-12-31T00:22:27.4331740Z ::group::Run [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-31T00:22:29.3784510Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-14602-1.jsonl"
+2026-12-31T00:22:30.7749210Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-31T00:22:30.7751960Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-31T00:22:31.9049290Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-31T00:22:31.9052140Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-31T00:22:33.2515330Z ::group::Run ./.gitea/actions/job-record
+2026-12-31T00:22:33.2519570Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-31T00:22:33.8356350Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-31T00:22:35.1669620Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-31T00:22:35.7304920Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-31T00:22:36.9199880Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:22:36.9201530Z Cleaning up container for job paddock-dev (macos-latest)
+2026-12-31T00:22:36.9576300Z Job failed

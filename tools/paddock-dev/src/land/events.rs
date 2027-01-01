@@ -149,7 +149,7 @@ impl Events {
         self.lock().tally.entry(branch.to_string()).or_default().0 += 1;
     }
 
-    /// Counts a CI run dispatched for `branch` (a full run or a failed-only round; a rerun of failed jobs is no new run).
+    /// Counts a CI run dispatched for `branch` (a rerun of failed jobs is no new run).
     pub fn ci_run(&self, branch: &str) {
         self.lock().tally.entry(branch.to_string()).or_default().1 += 1;
     }

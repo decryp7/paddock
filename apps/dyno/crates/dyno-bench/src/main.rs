@@ -35,7 +35,7 @@ const MAX_PAUSE_MILLIS: u64 = 10_000;
 /// The smallest free-space margin a caller may state for the disk test, MiB; a smaller one is raised to it.
 const MIN_FREE_MARGIN_MIB: u32 = 64;
 const USAGE: &str =
-    "usage: paddock-dyno-bench <cpu|memory|disk|gpu> [--dir <folder>] [--disk-mib <n>] [--rotational] [--free-margin-mib <n>] [--sustained-secs <n>] [--sustained-write-mib <n>] [--avail-mib <n>] [--millis <n>] [--reps <n>] [--warmup-ms <n>] [--gap-ms <n>] [--wait-go]";
+    "usage: dyno-bench <cpu|memory|disk|gpu> [--dir <folder>] [--disk-mib <n>] [--rotational] [--free-margin-mib <n>] [--sustained-secs <n>] [--sustained-write-mib <n>] [--avail-mib <n>] [--millis <n>] [--reps <n>] [--warmup-ms <n>] [--gap-ms <n>] [--wait-go]";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq)]
@@ -102,18 +102,18 @@ fn parse(args: &[String]) -> Result<Args, String> {
 
 fn main() -> ExitCode {
     paddock_proc::guardian::run_if_requested();
-    if let Some(code) = paddock_proc::self_test::handle("paddock-dyno-bench", env!("CARGO_PKG_VERSION"), &[]) {
+    if let Some(code) = paddock_proc::self_test::handle("dyno-bench", env!("CARGO_PKG_VERSION"), &[]) {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
-        println!("paddock-dyno-bench {}", env!("CARGO_PKG_VERSION"));
+        println!("dyno-bench {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let parsed = match parse(&args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("paddock-dyno-bench: {e}");
+            eprintln!("dyno-bench: {e}");
             return ExitCode::from(2);
         }
     };
@@ -156,7 +156,7 @@ fn finish(emitter: &Emitter<std::io::Stdout>, heartbeat: Heartbeat, status: Benc
     match emitter.emit(&Line::Result { status }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("paddock-dyno-bench: could not write the result: {e}");
+            eprintln!("dyno-bench: could not write the result: {e}");
             ExitCode::FAILURE
         }
     }

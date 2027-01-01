@@ -1,0 +1,189 @@
+2026-12-13T10:37:10.3099674Z ::group::Runner Information
+2026-12-13T10:37:10.3099772Z Job: app
+2026-12-13T10:37:10.3099818Z ::group::Inputs
+2026-12-13T10:37:10.3099915Z ::group::Operating System
+2026-12-13T10:37:10.3214161Z ::group::Starting job container
+2026-12-13T10:37:12.5236538Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:37:12.6796190Z ::group::Getting Git version info
+2026-12-13T10:37:12.6903780Z ::group::Initializing the repository
+2026-12-13T10:37:12.6991572Z ::group::Disabling automatic garbage collection
+2026-12-13T10:37:12.7025177Z ::group::Setting up auth
+2026-12-13T10:37:12.7760701Z ::group::Fetching the repository
+2026-12-13T10:37:21.9816795Z ::group::Determining the checkout info
+2026-12-13T10:37:21.9873994Z ::group::Checking out the ref
+2026-12-13T10:37:23.8783743Z ::group::Removing auth
+2026-12-13T10:37:24.0098817Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-13T10:37:24.0209387Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:37:24.0303738Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-13T10:37:24.0983929Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-13T10:37:24.7784125Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:37:24.8659795Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:37:25.1573919Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-227c2b3c2b847b3a60e5034604cb370bd206cf82"
+2026-12-13T10:37:25.2437353Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-13T10:37:25.5232097Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:37:25.5358346Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:37:25.7105881Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-13T10:37:25.7216823Z ::group::Run set -euo pipefail
+2026-12-13T10:37:25.8509495Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:37:25.8834698Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-13T10:37:25.9472336Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-13T10:37:26.0803418Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-13T10:37:26.2323412Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-13T10:37:27.3750716Z ::group::Run ./.gitea/actions/node-caches
+2026-12-13T10:37:27.3882771Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-13T10:37:27.4172871Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-13T10:37:27.5927676Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-12-13T10:37:27.7196277Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-13T10:37:29.6513525Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-13T10:37:29.9580931Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-13T10:37:30.0764826Z ::group::Run npm ci
+2026-12-13T10:38:12.1072740Z ::group::Run ./.gitea/actions/app-gates
+2026-12-13T10:38:12.1176931Z ::group::Run ./dev ci run "$APP" checks
+2026-12-13T10:38:12.2114932Z ::group::git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
+2026-12-13T10:38:13.5306090Z ::group::./dev conformance --app pitwall --root apps/pitwall --only C13 --paddock .
+2026-12-13T10:38:13.6396464Z ::group::node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C85 --paddock .
+2026-12-13T10:38:13.8048011Z ::group::node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
+2026-12-13T10:38:18.9039908Z ::group::node scripts/ci/check-icons.mjs
+2026-12-13T10:38:18.9501276Z ::group::bash scripts/ci/privacy-check.sh
+2026-12-13T10:38:18.9962821Z ::group::Run taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+2026-12-13T10:38:19.0353504Z ::group::Run bail() {
+2026-12-13T10:38:19.9615863Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/app-gates/../../../scripts/notices.sh" "$APP" --check
+2026-12-13T10:38:41.7484284Z ::group::Run ./dev ci run "$APP" rustChecks
+2026-12-13T10:38:41.8615256Z ::group::cargo llvm-cov nextest -p pitwall-core --profile ci --summary-only --fail-under-lines 99
+2026-12-13T10:38:42.6277514Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-13T10:39:04.0017643Z [32;1m    Starting[0m [1m327[0m tests across [1m1[0m binary
+2026-12-13T10:39:04.3441798Z [32;1m     Summary[0m [   0.343s] [1m327[0m tests run: [1m327[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T10:39:04.5008009Z ::group::TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
+2026-12-13T10:39:04.9545711Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-13T10:39:27.5673955Z [32;1m    Starting[0m [1m605[0m tests across [1m5[0m binaries
+2026-12-13T10:39:41.2244185Z [32;1m     Summary[0m [  13.657s] [1m605[0m tests run: [1m605[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T10:39:41.2781313Z ::group::Run set -uo pipefail
+2026-12-13T10:39:41.3090048Z ::group::cargo fmt --all --check
+2026-12-13T10:39:44.7618313Z ::group::cargo clippy --workspace --all-targets -- -D warnings
+2026-12-13T10:39:45.3352357Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-13T10:40:24.7556136Z ::group::cargo nextest run --workspace --exclude pitwall-app --profile ci
+2026-12-13T10:40:25.3462859Z [1m[92m   Compiling[0m tokio v1.54.1
+2026-12-13T10:40:32.6166460Z [32;1m    Starting[0m [1m670[0m tests across [1m10[0m binaries
+2026-12-13T10:40:38.0474628Z [32;1m     Summary[0m [   5.431s] [1m670[0m tests run: [1m670[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T10:40:38.0631887Z ::group::cargo nextest run -p pitwall-app --profile ci --no-tests=pass
+2026-12-13T10:40:38.7457686Z [1m[92m   Compiling[0m hashbrown v0.17.1
+2026-12-13T10:41:22.5151656Z [32;1m    Starting[0m [1m242[0m tests across [1m4[0m binaries
+2026-12-13T10:41:26.8953036Z [32;1m     Summary[0m [   4.380s] [1m242[0m tests run: [1m242[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T10:41:26.9945040Z ::group::cargo deny --all-features --workspace check --warn yanked
+2026-12-13T10:41:28.7790492Z ::group::Run ./dev ci run "$APP" ui
+2026-12-13T10:41:28.9641708Z ::group::npm run build -w ui
+2026-12-13T10:41:54.1507353Z ::group::node ../../../scripts/npm-audit.mjs
+2026-12-13T10:41:57.4019774Z ::group::npm run lint
+2026-12-13T10:42:04.7812707Z ::group::npm run lint:report
+2026-12-13T10:42:08.3990266Z ::group::npx ng build
+2026-12-13T10:42:18.0167642Z ::group::npm run check:index
+2026-12-13T10:42:18.1385070Z ::group::npx ng test --watch=false --coverage
+2026-12-13T10:42:26.0319174Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/apps/pitwall/app[39m
+2026-12-13T10:42:33.2565010Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/requests/requests-page.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 3511[2mms[22m[39m
+2026-12-13T10:42:33.5254165Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/dashboard.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[33m 3779[2mms[22m[39m
+2026-12-13T10:42:33.6898298Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models-page.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 3948[2mms[22m[39m
+2026-12-13T10:42:35.2739164Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-popover.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 1281[2mms[22m[39m
+2026-12-13T10:42:35.4687074Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/presets-tab.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 5892[2mms[22m[39m
+2026-12-13T10:42:36.5367652Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/engines/engine-pins.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 988[2mms[22m[39m
+2026-12-13T10:42:36.6504022Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/engines/engines.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1205[2mms[22m[39m
+2026-12-13T10:42:36.7156251Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/apps-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 2794[2mms[22m[39m
+2026-12-13T10:42:36.8138838Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/playground-page.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 2993[2mms[22m[39m
+2026-12-13T10:42:36.8719972Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 7270[2mms[22m[39m
+2026-12-13T10:42:37.2635888Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/stat-tiles.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 354[2mms[22m[39m
+2026-12-13T10:42:37.3547658Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models-packs.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 661[2mms[22m[39m
+2026-12-13T10:42:37.4085092Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/usage/app-usage.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 555[2mms[22m[39m
+2026-12-13T10:42:37.4926936Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/benchmarks/benchmarks-page.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 692[2mms[22m[39m
+2026-12-13T10:42:37.6283391Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models-pins.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 910[2mms[22m[39m
+2026-12-13T10:42:37.7651227Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/usage/usage-card.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 361[2mms[22m[39m
+2026-12-13T10:42:37.8051223Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/hot-models.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 356[2mms[22m[39m
+2026-12-13T10:42:37.8772422Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/dialogs.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 543[2mms[22m[39m
+2026-12-13T10:42:37.9003841Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m124 tests[22m[2m)[22m[33m 354[2mms[22m[39m
+2026-12-13T10:42:38.0285939Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/playground-chat.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 337[2mms[22m[39m
+2026-12-13T10:42:38.1863239Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/slots-panel.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 379[2mms[22m[39m
+2026-12-13T10:42:38.2282861Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/playground.store.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 385[2mms[22m[39m
+2026-12-13T10:42:38.2366055Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings.store.spec.ts [2m([22m[2m39 tests[22m[2m)[22m[32m 161[2mms[22m[39m
+2026-12-13T10:42:38.2815411Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/permissions-editor.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 346[2mms[22m[39m
+2026-12-13T10:42:38.3136565Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-widgets.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 380[2mms[22m[39m
+2026-12-13T10:42:38.4454232Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/apps-card.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 214[2mms[22m[39m
+2026-12-13T10:42:38.4995593Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/updates/update-banner.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 233[2mms[22m[39m
+2026-12-13T10:42:38.5437809Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/app-dialogs.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 188[2mms[22m[39m
+2026-12-13T10:42:38.5774309Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/jobs/jobs-panel.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 249[2mms[22m[39m
+2026-12-13T10:42:38.5915840Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/tray-widgets-page.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 261[2mms[22m[39m
+2026-12-13T10:42:38.6977642Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/service/service-consent.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 140[2mms[22m[39m
+2026-12-13T10:42:38.7093363Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/mock-backend.spec.ts [2m([22m[2m41 tests[22m[2m)[22m[32m 107[2mms[22m[39m
+2026-12-13T10:42:38.7129546Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/queue-card.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 227[2mms[22m[39m
+2026-12-13T10:42:38.7295758Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/menu.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 94[2mms[22m[39m
+2026-12-13T10:42:38.7576513Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/detail-kit.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 134[2mms[22m[39m
+2026-12-13T10:42:38.8368399Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/engines-card.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 80[2mms[22m[39m
+2026-12-13T10:42:38.8841432Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/events-feed.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-13T10:42:38.8951084Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/quit/quit-flow.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 126[2mms[22m[39m
+2026-12-13T10:42:38.8976615Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/quit/quit-dialog.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 151[2mms[22m[39m
+2026-12-13T10:42:38.9276036Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/tray-window.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 136[2mms[22m[39m
+2026-12-13T10:42:38.9939484Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models.store.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 70[2mms[22m[39m
+2026-12-13T10:42:39.0255251Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/pairing-card.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 91[2mms[22m[39m
+2026-12-13T10:42:39.0590350Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/service/service-notices.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 94[2mms[22m[39m
+2026-12-13T10:42:39.0748391Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/page.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 78[2mms[22m[39m
+2026-12-13T10:42:39.0751166Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/echart.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 47[2mms[22m[39m
+2026-12-13T10:42:39.1075813Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/main-window.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 128[2mms[22m[39m
+2026-12-13T10:42:39.1089618Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/service/service.store.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 49[2mms[22m[39m
+2026-12-13T10:42:39.1736194Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/engines/engine-setup-banner.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 81[2mms[22m[39m
+2026-12-13T10:42:39.1849493Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/status-items.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 68[2mms[22m[39m
+2026-12-13T10:42:39.1874456Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/presets.store.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 74[2mms[22m[39m
+2026-12-13T10:42:39.1966809Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/updates/updates.store.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+2026-12-13T10:42:39.2060054Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/window-control.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 62[2mms[22m[39m
+2026-12-13T10:42:39.2579550Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/jobs.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-12-13T10:42:39.2583813Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/usage/cache-tiles.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 49[2mms[22m[39m
+2026-12-13T10:42:39.2589692Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/requests/requests.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+2026-12-13T10:42:39.2703925Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/contributions.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+2026-12-13T10:42:39.2764909Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/engine-issues.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+2026-12-13T10:42:39.3159005Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/live.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-13T10:42:39.3381749Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/chat-attachments.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+2026-12-13T10:42:39.3382752Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/apps.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 29[2mms[22m[39m
+2026-12-13T10:42:39.3383545Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/usage/usage.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-12-13T10:42:39.3384668Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/status-pill.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+2026-12-13T10:42:39.3799327Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/toasts.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+2026-12-13T10:42:39.3849322Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/cache-mock.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-12-13T10:42:39.3884248Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/slots.store.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-13T10:42:39.4013381Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/benchmarks/benchmarks.store.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+2026-12-13T10:42:39.4059242Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/dashboard.store.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+2026-12-13T10:42:39.4190967Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/format.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-13T10:42:39.4192878Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/timeout-backend.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-13T10:42:39.4277623Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/theme.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-13T10:42:39.4486976Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/chat-backend.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+2026-12-13T10:42:39.4502106Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/chart-options.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-13T10:42:39.4566050Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/labels.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-13T10:42:39.4668192Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/live-reducer.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-13T10:42:39.4731585Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/app-avatar.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-13T10:42:39.4853336Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/backend-factory.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-13T10:42:39.4923943Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/theme-tokens.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-13T10:42:39.4991863Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/engines.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-13T10:42:39.4994706Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/accent.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 14[2mms[22m[39m
+2026-12-13T10:42:39.5013053Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/preset-form.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-13T10:42:39.5253160Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/mock/mock-popover.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-13T10:42:39.5271746Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/settings-window.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-13T10:42:39.5284725Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/chunk-ids.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5312465Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/observe-height.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-13T10:42:39.5313437Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/benchmark-chart.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-13T10:42:39.5567826Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/command-error.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5646920Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/updates/update-text.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5679292Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/cache-text.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5713336Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/usage/usage-format.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5738841Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/navigation.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5883932Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/icons.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:39.5912847Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/build-download.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-13T10:42:40.4962239Z [2m Test Files [22m [1m[32m92 passed[39m[22m[90m (92)[39m
+2026-12-13T10:42:40.6851681Z ::group::node ../scripts/ci/ui-coverage-guard.mjs --min 80 --dir coverage
+2026-12-13T10:42:44.0695730Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-13T10:42:44.0827175Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-13T10:42:44.3615613Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-13T10:42:44.5872654Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-13T10:42:44.5986747Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-13T10:42:44.7488154Z ::group::Run ./.gitea/actions/job-record
+2026-12-13T10:42:44.7597904Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-13T10:42:44.8936243Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-13T10:42:46.0314600Z Success - Post Angular build cache
+2026-12-13T10:42:46.2325657Z Success - Post npm download cache
+2026-12-13T10:42:46.2544577Z Success - Post ./.gitea/actions/node-caches
+2026-12-13T10:42:46.4255909Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T10:42:46.4256916Z Cleaning up container for job app pitwall (ubuntu-latest)
+2026-12-13T10:42:50.4487021Z Job succeeded

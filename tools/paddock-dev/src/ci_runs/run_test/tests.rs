@@ -895,8 +895,8 @@ fn stress_is_optional_with_new_and_required_without_it() {
     // `--new` alone: no count given
     let new = with(&["--new"]).unwrap();
     assert_eq!((new.a.new, new.a.stress), (true, None));
-    // what the command repeats each test is `new_stress` (the one function `run_test::new` reads): 20, an override, the range
-    assert_eq!(super::new_stress(&new.a), Ok(20));
+    // what the command repeats each test is `new_stress` (the one function `run_test::new` reads): once, an override, the range
+    assert_eq!(super::new_stress(&new.a), Ok(1));
     let n = |extra: &[&str]| super::new_stress(&with(extra).unwrap().a);
     assert_eq!(n(&["--new", "--stress", "5"]), Ok(5));
     assert_eq!(n(&["--new", "--repeat", "7"]), Ok(7));
@@ -918,7 +918,7 @@ fn stress_is_optional_with_new_and_required_without_it() {
         };
         super::new::sub_args(&a, Os::Linux, &run, std::time::Duration::from_secs(60)).stress
     };
-    assert_eq!(sub(&["--new"]), Some(20));
+    assert_eq!(sub(&["--new"]), Some(1));
     assert_eq!(sub(&["--new", "--stress", "5"]), Some(5));
     // without `--new` the count stays required
     assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());

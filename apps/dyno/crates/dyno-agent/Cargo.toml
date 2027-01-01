@@ -12,7 +12,7 @@ publish = false
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [[bin]]
-name = "paddock-dyno-agent"
+name = "dyno-agent"
 path = "src/main.rs"
 
 [dependencies]

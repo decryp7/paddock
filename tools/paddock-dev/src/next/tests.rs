@@ -154,9 +154,35 @@ fn a_red_run_is_the_last_word_of_its_workflow_on_the_newest_commit() {
             let place = w.place(&YES, runs(&list));
             place.runs_of("feat/tide").unwrap()
         };
-        let red = red_at(&list, HEAD).map(|r| r.map(|r| r.run)).map_err(|_| ());
+        let red = red_at(&list, HEAD, &mut |_| Ok(false)).map(|r| r.map(|r| r.run)).map_err(|_| ());
         assert_eq!(red, expected, "{name}");
     }
+}
+
+/// A landing stops its run at the first real red, so that run ends "cancelled"; it is named as red. One that nobody can look into is no answer.
+#[test]
+fn a_run_that_was_stopped_at_a_real_red_is_red() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs");
+    let look = |shape: &str, id: u64| {
+        let w = world();
+        let at = git(&w.root, &["rev-parse", "HEAD"]);
+        let mut server = Fake::from_dir(&dir.join(shape), "o/r");
+        let list = json!([run(id, "ci.yml", &at, "cancelled")]);
+        server.json(
+            "https://gitea.invalid/api/v1/repos/o/r/actions/runs?branch=feat/tide&limit=50&page=1",
+            json!({"total_count": 1, "workflow_runs": list}),
+        );
+        w.place(&YES, server).red("feat/tide")
+    };
+    assert!(matches!(
+        look("landing-stopped-on-a-red", 11278),
+        Fact::Is(Some(RedRun { run: 11278, .. }))
+    ));
+    assert_eq!(look("stopped-without-a-red", 12992), Fact::Is(None));
+    assert!(
+        look("stopped-without-a-red", 9).not_known().is_some(),
+        "a run whose jobs the server does not list"
+    );
 }
 
 #[test]

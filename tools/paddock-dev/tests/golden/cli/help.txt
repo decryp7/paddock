@@ -120,7 +120,7 @@ Commands:
   trace                Fetches the Playwright trace and error context of a test's failed tries from a run's results artifacts (`<app>-<leg>-results-<n>`, the ui job's `e2e-webkit-results`) into `--out`, with the `npx playwright show-trace` line for each (user decision 389). Read-only; the token is never printed. Exit 0 files written, 6 not measured (no trace artifact, none holds the test, the server unreadable)
   record-fixture       Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
-  cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured
+  cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured
   landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
   trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
@@ -137,7 +137,8 @@ Commands:
   run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
   dispatch             Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
-  rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
+  rerun-check          In the test step of a run with `since_run`: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
+  failed-first         Runs the tests of a CI leg that failed in the branch's last red run, before everything else of the leg. When one fails again it ends the job (exit 5); else the leg goes on and runs everything, these tests included. A test that is gone is a warning
   nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
 
@@ -856,7 +857,7 @@ Options:
   -h, --help               Print help
 
 === ci cancel
-Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured
+Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured
 
 Usage: dev ci cancel [OPTIONS] <RUN>
 
@@ -1142,7 +1143,7 @@ Options:
           The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac, it runs without the tests of modules that themselves delete or end something, and the report names them
 
       --stress <STRESS>
-          How many times the selection runs, 1 to 1000 (nextest's `--stress-count`). Required, except with `--new`: default 20 with --new (decision 848)
+          How many times the selection runs, 1 to 1000 (nextest's `--stress-count`). Required, except with `--new`, which runs each test once without it
           
           [alias: --repeat]
 
@@ -1153,7 +1154,7 @@ Options:
           Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch
 
       --new
-          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on macOS with `--mac`) from the pushed branch head, each once or `--stress` times, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
 
       --mac
           With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the joined head that the review has cleared, never on a side branch. Tests of a module that itself deletes or ends something never run there, nor do a few groups that are named in the tool; a test that gets there through another module's call can. A second time it starts there only the tests that were red there or were changed since. What ran there is read from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see each other
@@ -1192,23 +1193,22 @@ Arguments:
   <WORKFLOW>  The workflow file in `.gitea/workflows` (`debrief.yml`)
 
 Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --ref <REF>             The branch or tag to run it on
-      --trial <BRANCH>        The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
-      --onto <REF>            With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main
-      --trial-dir <DIR>       With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
-      --reland <REVERT>       With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
-      --activate <APPS>       With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
-      --input <KEY=VALUE>     A workflow input, `key=value` (repeat for more)
-      --max <DURATION>        The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
-      --interval <DURATION>   How often to look (default 15s)
-      --repo <REPO>           The repository [default: decryp7/paddock]
-      --server <SERVER>       The Gitea server [default: https://dev.decryptology.net]
-      --root <ROOT>           The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
-      --landing               Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
-      --main <COMMIT>         With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
-      --full-anyway <REASON>  Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
-  -h, --help                  Print help
+      --json                 Write exactly one JSON object to standard output (errors included)
+      --ref <REF>            The branch or tag to run it on
+      --trial <BRANCH>       The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha. The tests that failed in the last trial run first in each job, and then everything. The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --onto <REF>           With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main
+      --trial-dir <DIR>      With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
+      --reland <REVERT>      With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
+      --activate <APPS>      With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
+      --input <KEY=VALUE>    A workflow input, `key=value` (repeat for more)
+      --max <DURATION>       The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
+      --interval <DURATION>  How often to look (default 15s)
+      --repo <REPO>          The repository [default: decryp7/paddock]
+      --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
+      --root <ROOT>          The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
+      --landing              Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
+      --main <COMMIT>        With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
+  -h, --help                 Print help
 
 === ci trial-prune
 Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
@@ -1224,7 +1224,7 @@ Options:
   -h, --help             Print help
 
 === ci rerun-check
-In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
+In the test step of a run with `since_run`: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
 
 Usage: dev ci rerun-check [OPTIONS] --filter <FILTER> --listed <FILE>
 
@@ -1233,6 +1233,25 @@ Options:
       --json             Write exactly one JSON object to standard output (errors included)
       --listed <FILE>    The output of `cargo nextest list --message-format json -E <filter>` (same selection as the run), a file
   -h, --help             Print help
+
+=== ci failed-first
+Runs the tests of a CI leg that failed in the branch's last red run, before everything else of the leg. When one fails again it ends the job (exit 5); else the leg goes on and runs everything, these tests included. A test that is gone is a warning
+
+Usage: dev ci failed-first [OPTIONS] --workspace <WORKSPACE> --first <FIRST> [-- <MORE>...]
+
+Arguments:
+  [MORE]...  More arguments of nextest (`--locked`)
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root: its contract names the build flags of its tests
+      --first <FIRST>          The tests, as the plan wrote them into the leg's field `first`
+      --packages <PACKAGES>    The packages that the leg tests, separated by spaces; empty: all of the workspace [default: ""]
+      --filter <FILTER>        The filterset of the leg: a test that it leaves out does not go first. Empty: none [default: ""]
+      --must-look              As `./dev ci step --must-look`
+      --obey-file-rights       As `./dev ci step --obey-file-rights`
+      --display                On Linux the tests run under a virtual display and a session bus, as an app's do
+  -h, --help                   Print help
 
 === ci nightly-ack
 Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
@@ -1389,6 +1408,7 @@ Options:
       --line <REGEX>         The regular expression a line of --file must match
       --run <LOG>            Until the throttled command with this run log has ended (`run`'s final record of the log: exit code, seconds, ran or hung)
       --ci-run <ID>          Until this Gitea Actions run completes (the token is read from GITEA_TOKEN)
+      --to-end               With --ci-run: until the run has ended, whatever fails before. Without it the wait ends with 5 at the first job that is really red (a trial, a landing or a run by hand); the run goes on. A fault of the server or a runner ends nothing
       --until <TIME>         Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): a time given in advance
       --max <DURATION>       The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends
       --interval <DURATION>  How often to look (default 2s; 15s for --ci-run)

@@ -332,8 +332,8 @@ mod tests {
     }
     fn roots() -> InstallRoots {
         InstallRoots {
-            staging: r"C:\PF\Paddock Dyno Helper\tools\.staging".into(),
-            tools: r"C:\PF\Paddock Dyno Helper\tools".into(),
+            staging: r"C:\PF\Dyno Helper\tools\.staging".into(),
+            tools: r"C:\PF\Dyno Helper\tools".into(),
         }
     }
     fn clock() -> Arc<dyn Clock> {

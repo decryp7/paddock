@@ -160,44 +160,41 @@ mod tests {
         assert_eq!(
             mac.binary,
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            PathBuf::from("/Library/PrivilegedHelperTools/net.decryptology.paddock.dyno.helper")
+            PathBuf::from("/Library/PrivilegedHelperTools/net.decryptology.dyno.helper")
         );
         assert_eq!(
             mac.registration,
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            Some(PathBuf::from("/Library/LaunchDaemons/net.decryptology.paddock.dyno.helper.plist"))
+            Some(PathBuf::from("/Library/LaunchDaemons/net.decryptology.dyno.helper.plist"))
         );
-        assert_eq!(mac.endpoint, "/var/run/paddock-dyno-helper/helper.sock");
+        assert_eq!(mac.endpoint, "/var/run/dyno-helper/helper.sock");
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        assert_eq!(mac.endpoint_dir, Some(PathBuf::from("/var/run/paddock-dyno-helper")));
+        assert_eq!(mac.endpoint_dir, Some(PathBuf::from("/var/run/dyno-helper")));
         let lin = HelperPaths::for_host(HelperHost::Linux, &roots());
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        assert_eq!(lin.binary, PathBuf::from("/usr/lib/paddock-dyno/paddock-dyno-helper"));
+        assert_eq!(lin.binary, PathBuf::from("/usr/lib/dyno/dyno-helper"));
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        assert_eq!(lin.endpoint_dir, Some(PathBuf::from("/run/paddock-dyno-helper")));
-        assert!(lin.registration.unwrap().ends_with("paddock-dyno-helper.service"));
+        assert_eq!(lin.endpoint_dir, Some(PathBuf::from("/run/dyno-helper")));
+        assert!(lin.registration.unwrap().ends_with("dyno-helper.service"));
         let win = HelperPaths::for_host(HelperHost::Windows, &roots());
-        assert_eq!(
-            win.binary,
-            PathBuf::from(r"C:\Program Files\Paddock Dyno Helper\paddock-dyno-helper.exe")
-        );
-        assert_eq!(win.config, PathBuf::from(r"C:\ProgramData\Paddock Dyno\Helper\config.json"));
-        assert_eq!(win.endpoint, r"\\.\pipe\net.decryptology.paddock.dyno.helper");
+        assert_eq!(win.binary, PathBuf::from(r"C:\Program Files\Dyno Helper\dyno-helper.exe"));
+        assert_eq!(win.config, PathBuf::from(r"C:\ProgramData\Dyno\Helper\config.json"));
+        assert_eq!(win.endpoint, r"\\.\pipe\net.decryptology.dyno.helper");
         assert!(win.registration.is_none());
-        assert_eq!(win.audit, PathBuf::from(r"C:\ProgramData\Paddock Dyno\Helper\audit.jsonl"));
+        assert_eq!(win.audit, PathBuf::from(r"C:\ProgramData\Dyno\Helper\audit.jsonl"));
     }
 
     #[test]
     fn absolute_means_what_the_target_system_says() {
         assert!(is_absolute_on(
             HelperHost::Windows,
-            Path::new(r"C:\Program Files\Paddock Dyno\paddock-dyno-agent.exe")
+            Path::new(r"C:\Program Files\Dyno\dyno-agent.exe")
         ));
         assert!(is_absolute_on(HelperHost::Windows, Path::new(r"\\server\share\x")));
         assert!(!is_absolute_on(HelperHost::Windows, Path::new("/usr/bin/x")));
-        assert!(!is_absolute_on(HelperHost::Windows, Path::new(r"paddock-dyno-agent.exe")));
+        assert!(!is_absolute_on(HelperHost::Windows, Path::new(r"dyno-agent.exe")));
         assert!(is_absolute_on(HelperHost::Macos, Path::new("/Applications/Dyno.app")));
-        assert!(!is_absolute_on(HelperHost::Linux, Path::new("paddock-dyno-agent")));
+        assert!(!is_absolute_on(HelperHost::Linux, Path::new("dyno-agent")));
         assert_eq!(
             join_windows(Path::new(r"C:\Windows\"), "System32"),
             PathBuf::from(r"C:\Windows\System32")

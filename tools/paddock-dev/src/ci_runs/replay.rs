@@ -1078,6 +1078,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(AUDIT_SHAPE.to_string()))
+        .chain(FIRST_RED_SHAPES.map(str::to_string))
         .collect();
     named.sort();
     named.dedup();
@@ -1086,6 +1087,17 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
 }
+
+/// Two trials that `ci_runs/first_red/tests.rs` plays back as they went (roadmap 1994): six real reds, and a server that was restarted. Then four
+/// runs that were stopped: two had shown a real red before, one a flaky test, one nothing.
+pub(super) const FIRST_RED_SHAPES: [&str; 6] = [
+    "red-first-of-six",
+    "red-server-restart",
+    "landing-stopped-on-a-red",
+    "landing-stopped-on-a-red-2",
+    "trial-stopped-after-a-flaky-test",
+    "stopped-without-a-red",
+];
 
 /// Train bu's `ci.yml` run (10475) and the two release runs of its rule 54 throwaway (10478, 10479), recorded after they finished. They
 /// ran one after the other: the last Windows job of 10475 ended at 01:11:20Z and the first rule 54 run was created at 01:11:32Z.
@@ -1333,7 +1345,7 @@ fn a_recorded_run_whose_log_masks_the_names_of_its_tests_is_green() {
     assert!(r.stress.tests.keys().all(|(_, test)| !test.contains("***")), "{}", r.text());
 }
 
-/// The live shape of `ci run-test --new` at its default of 20 (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
+/// The live shape of `ci run-test --new --stress 20` (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
 /// are green, the results file names the one test once per iteration, in the form without a stress suffix, and the log counts 20 passes of it.
 const RUN_TEST_NEW_STRESS20_SHAPE: &str = "run-test-new-stress20";
 
@@ -2125,6 +2137,7 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2194,6 +2207,7 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2271,6 +2285,7 @@ fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()
@@ -2351,6 +2366,7 @@ fn recorded_failed_job(shape: &str, run: u64) -> (super::green::FailedJob, crate
         id,
         results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
+        skipped_steps: Vec::new(),
         failed_steps: job["steps"]
             .as_array()
             .unwrap()

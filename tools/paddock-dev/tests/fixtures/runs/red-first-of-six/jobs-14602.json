@@ -1,0 +1,4135 @@
+{
+  "total_count": 24,
+  "jobs": [
+    {
+      "id": 98598,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98598",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98598",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "run page",
+      "labels": [],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:46:08Z",
+      "completed_at": "2026-12-31T00:46:36Z"
+    },
+    {
+      "id": 98599,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98599",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98599",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "plan (affected projects)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:06:33Z",
+          "completed_at": "2026-12-31T00:06:33Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:06:33Z",
+          "completed_at": "2026-12-31T00:06:53Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/dev-tool-cache",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:06:53Z",
+          "completed_at": "2026-12-31T00:09:35Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:35Z",
+          "completed_at": "2026-12-31T00:09:35Z"
+        },
+        {
+          "name": "Start check",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:35Z",
+          "completed_at": "2026-12-31T00:09:35Z"
+        },
+        {
+          "name": "C100 stays wired",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:35Z",
+          "completed_at": "2026-12-31T00:09:35Z"
+        },
+        {
+          "name": "Reuse a full green run of this commit",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:09:35Z",
+          "completed_at": "2026-12-31T00:09:35Z"
+        },
+        {
+          "name": "Test cache plan",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:35Z",
+          "completed_at": "2026-12-31T00:09:38Z"
+        },
+        {
+          "name": "Test cache not held (plan)",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:09:38Z",
+          "completed_at": "2026-12-31T00:09:38Z"
+        },
+        {
+          "name": "Affected projects",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:38Z",
+          "completed_at": "2026-12-31T00:09:57Z"
+        },
+        {
+          "name": "Save the plan record",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:57Z",
+          "completed_at": "2026-12-31T00:09:57Z"
+        },
+        {
+          "name": "Say that the plan record was not uploaded",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:09:57Z",
+          "completed_at": "2026-12-31T00:09:57Z"
+        },
+        {
+          "name": "Job model check",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:57Z",
+          "completed_at": "2026-12-31T00:09:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:57Z",
+          "completed_at": "2026-12-31T00:09:58Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:58Z",
+          "completed_at": "2026-12-31T00:09:58Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:58Z",
+          "completed_at": "2026-12-31T00:10:03Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:06:29Z",
+      "completed_at": "2026-12-31T00:10:05Z"
+    },
+    {
+      "id": 98600,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98600",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98600",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "paddock-dev (macos-latest)",
+      "labels": [
+        "macos-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 34,
+      "runner_name": "runner-2",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:14Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:14Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:27Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:27Z",
+          "completed_at": "2026-12-31T00:10:27Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:27Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Format",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:22Z"
+        },
+        {
+          "name": "Clippy",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:22Z",
+          "completed_at": "2026-12-31T00:15:21Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:21Z",
+          "completed_at": "2026-12-31T00:16:27Z"
+        },
+        {
+          "name": "Tests",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:16:27Z",
+          "completed_at": "2026-12-31T00:22:28Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:28Z",
+          "completed_at": "2026-12-31T00:22:31Z"
+        },
+        {
+          "name": "Test cache not held (record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:22:31Z",
+          "completed_at": "2026-12-31T00:22:31Z"
+        },
+        {
+          "name": "Test cost report",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:31Z",
+          "completed_at": "2026-12-31T00:22:31Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:22:31Z",
+          "completed_at": "2026-12-31T00:22:31Z"
+        },
+        {
+          "name": "No GTK in the Linux build",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:22:31Z",
+          "completed_at": "2026-12-31T00:22:31Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:31Z",
+          "completed_at": "2026-12-31T00:22:32Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:32Z",
+          "completed_at": "2026-12-31T00:22:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:34Z",
+          "completed_at": "2026-12-31T00:22:37Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:37Z",
+          "completed_at": "2026-12-31T00:22:37Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:22:37Z",
+          "completed_at": "2026-12-31T00:22:37Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:12Z",
+      "completed_at": "2026-12-31T00:22:38Z"
+    },
+    {
+      "id": 98601,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98601",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98601",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "kit (macos-latest)",
+      "labels": [
+        "macos-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 34,
+      "runner_name": "runner-2",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:17Z",
+          "completed_at": "2026-12-31T00:10:17Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:17Z",
+          "completed_at": "2026-12-31T00:10:17Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:17Z",
+          "completed_at": "2026-12-31T00:10:36Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:36Z",
+          "completed_at": "2026-12-31T00:10:36Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:36Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Format",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Clippy, every feature",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:14:18Z"
+        },
+        {
+          "name": "Clippy, the default features",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:18Z",
+          "completed_at": "2026-12-31T00:15:22Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:22Z",
+          "completed_at": "2026-12-31T00:16:31Z"
+        },
+        {
+          "name": "Tests",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:31Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Coverage (each library >= 90 % lines)",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Fetch the packing tools",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Tests of the bundler",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Packages of the sample",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:08Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:08Z",
+          "completed_at": "2026-12-31T00:19:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:11Z",
+          "completed_at": "2026-12-31T00:19:14Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:14Z",
+          "completed_at": "2026-12-31T00:19:20Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:20Z",
+          "completed_at": "2026-12-31T00:19:25Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:25Z",
+          "completed_at": "2026-12-31T00:19:25Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:13Z",
+      "completed_at": "2026-12-31T00:19:25Z"
+    },
+    {
+      "id": 98602,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98602",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98602",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "test cache (shadow report)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:12Z",
+          "completed_at": "2026-12-31T00:10:12Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:12Z",
+          "completed_at": "2026-12-31T00:10:45Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/dev-tool-cache",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:45Z",
+          "completed_at": "2026-12-31T00:10:49Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:49Z",
+          "completed_at": "2026-12-31T00:10:49Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:49Z",
+          "completed_at": "2026-12-31T00:11:04Z"
+        },
+        {
+          "name": "Test cache lookup (the plan job's own)",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:04Z",
+          "completed_at": "2026-12-31T00:11:07Z"
+        },
+        {
+          "name": "Test cache not held (lookup)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:07Z",
+          "completed_at": "2026-12-31T00:11:07Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:07Z",
+          "completed_at": "2026-12-31T00:11:07Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:07Z",
+          "completed_at": "2026-12-31T00:11:08Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:08Z",
+          "completed_at": "2026-12-31T00:11:10Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:09Z",
+      "completed_at": "2026-12-31T00:11:10Z"
+    },
+    {
+      "id": 98603,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98603",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98603",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "conformance (checks, release scripts)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:13Z",
+          "completed_at": "2026-12-31T00:10:13Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:13Z",
+          "completed_at": "2026-12-31T00:10:47Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:47Z",
+          "completed_at": "2026-12-31T00:10:48Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:48Z",
+          "completed_at": "2026-12-31T00:11:07Z"
+        },
+        {
+          "name": "Install (yaml for C111, from the root package-lock.json)",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:07Z",
+          "completed_at": "2026-12-31T00:11:09Z"
+        },
+        {
+          "name": "Tests",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:09Z",
+          "completed_at": "2026-12-31T00:13:28Z"
+        },
+        {
+          "name": "Paddock itself (applicable checks)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:28Z",
+          "completed_at": "2026-12-31T00:16:05Z"
+        },
+        {
+          "name": "C100 (every check runs somewhere)",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:05Z",
+          "completed_at": "2026-12-31T00:16:16Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:16Z",
+          "completed_at": "2026-12-31T00:16:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:17Z",
+          "completed_at": "2026-12-31T00:16:24Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:24Z",
+          "completed_at": "2026-12-31T00:16:25Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:16:25Z",
+          "completed_at": "2026-12-31T00:16:54Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:10Z",
+      "completed_at": "2026-12-31T00:16:54Z"
+    },
+    {
+      "id": 98604,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98604",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98604",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "tools and shared scripts",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:17Z",
+          "completed_at": "2026-12-31T00:10:17Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:17Z",
+          "completed_at": "2026-12-31T00:10:50Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:50Z",
+          "completed_at": "2026-12-31T00:10:52Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:52Z",
+          "completed_at": "2026-12-31T00:11:09Z"
+        },
+        {
+          "name": "Tools",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:09Z",
+          "completed_at": "2026-12-31T00:11:09Z"
+        },
+        {
+          "name": "Hooks tests",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:09Z",
+          "completed_at": "2026-12-31T00:11:20Z"
+        },
+        {
+          "name": "draw.io for the SVG drift check",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:20Z",
+          "completed_at": "2026-12-31T00:11:20Z"
+        },
+        {
+          "name": "SVG drift (ER-40)",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:20Z",
+          "completed_at": "2026-12-31T00:12:40Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:40Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:43Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:12Z",
+      "completed_at": "2026-12-31T00:12:45Z"
+    },
+    {
+      "id": 98605,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98605",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98605",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crates (fmt, workspace hack, unused deps, coverage, deny)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:19Z",
+          "completed_at": "2026-12-31T00:10:19Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:19Z",
+          "completed_at": "2026-12-31T00:10:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:44Z",
+          "completed_at": "2026-12-31T00:10:48Z"
+        },
+        {
+          "name": "Run ./dev ci run crates fmt --kind check",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:48Z",
+          "completed_at": "2026-12-31T00:10:52Z"
+        },
+        {
+          "name": "Workspace hack up to date",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:52Z",
+          "completed_at": "2026-12-31T00:10:53Z"
+        },
+        {
+          "name": "Shared-crate dependency guard",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:53Z",
+          "completed_at": "2026-12-31T00:11:00Z"
+        },
+        {
+          "name": "Unused dependencies",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:00Z",
+          "completed_at": "2026-12-31T00:11:02Z"
+        },
+        {
+          "name": "Build every crate from its package",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:02Z",
+          "completed_at": "2026-12-31T00:11:02Z"
+        },
+        {
+          "name": "Coverage (>= 90 % lines; 99 % security target report-only)",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:02Z",
+          "completed_at": "2026-12-31T00:11:02Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:02Z",
+          "completed_at": "2026-12-31T00:11:02Z"
+        },
+        {
+          "name": "Run echo \"::warning::crates-lcov record not uploaded (the artifact service failed or timed out); the coverage file is lost for this run.\"",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:02Z",
+          "completed_at": "2026-12-31T00:11:02Z"
+        },
+        {
+          "name": "Orphan guardian as a user (Linux)",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:02Z",
+          "completed_at": "2026-12-31T00:11:21Z"
+        },
+        {
+          "name": "Dependency policy (cargo deny)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:21Z",
+          "completed_at": "2026-12-31T00:11:21Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:21Z",
+          "completed_at": "2026-12-31T00:11:22Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:22Z",
+          "completed_at": "2026-12-31T00:11:26Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:26Z",
+          "completed_at": "2026-12-31T00:11:26Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:26Z",
+          "completed_at": "2026-12-31T00:11:28Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:13Z",
+      "completed_at": "2026-12-31T00:11:28Z"
+    },
+    {
+      "id": 98606,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98606",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98606",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crate (macos-latest)",
+      "labels": [
+        "macos-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 34,
+      "runner_name": "runner-2",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:20Z",
+          "completed_at": "2026-12-31T00:10:20Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:20Z",
+          "completed_at": "2026-12-31T00:10:20Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:20Z",
+          "completed_at": "2026-12-31T00:10:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:34Z",
+          "completed_at": "2026-12-31T00:10:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:34Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Test browser folder (macOS, Windows)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:27Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:27Z",
+          "completed_at": "2026-12-31T00:12:31Z"
+        },
+        {
+          "name": "Toolchain present",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:31Z",
+          "completed_at": "2026-12-31T00:12:31Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:31Z",
+          "completed_at": "2026-12-31T00:12:31Z"
+        },
+        {
+          "name": "Clippy (workspace, every feature)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:31Z",
+          "completed_at": "2026-12-31T00:14:03Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:03Z",
+          "completed_at": "2026-12-31T00:14:15Z"
+        },
+        {
+          "name": "Chrome for Testing (macOS, Windows)",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:15Z",
+          "completed_at": "2026-12-31T00:14:16Z"
+        },
+        {
+          "name": "Tests (workspace, every feature)",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:16Z",
+          "completed_at": "2026-12-31T00:17:39Z"
+        },
+        {
+          "name": "Test cache store check",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:39Z",
+          "completed_at": "2026-12-31T00:17:45Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:45Z",
+          "completed_at": "2026-12-31T00:17:48Z"
+        },
+        {
+          "name": "Test cache not held (store check or record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:48Z",
+          "completed_at": "2026-12-31T00:17:48Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:48Z",
+          "completed_at": "2026-12-31T00:17:48Z"
+        },
+        {
+          "name": "Run echo \"::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run.\"",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:48Z",
+          "completed_at": "2026-12-31T00:17:48Z"
+        },
+        {
+          "name": "Tests with the optional features off",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:48Z",
+          "completed_at": "2026-12-31T00:18:08Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:08Z",
+          "completed_at": "2026-12-31T00:18:15Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:15Z",
+          "completed_at": "2026-12-31T00:18:20Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:20Z",
+          "completed_at": "2026-12-31T00:18:29Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:29Z",
+          "completed_at": "2026-12-31T00:18:35Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:35Z",
+          "completed_at": "2026-12-31T00:18:35Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:15Z",
+      "completed_at": "2026-12-31T00:18:35Z"
+    },
+    {
+      "id": 98607,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98607",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98607",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "app ${{ matrix.app }} (${{ matrix.os }})",
+      "labels": [
+        "${{ matrix.os }}"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 98608,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98608",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98608",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "gitleaks (secret scan)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:19Z",
+          "completed_at": "2026-12-31T00:10:19Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:19Z",
+          "completed_at": "2026-12-31T00:11:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:03Z",
+          "completed_at": "2026-12-31T00:11:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:03Z",
+          "completed_at": "2026-12-31T00:11:13Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:13Z",
+          "completed_at": "2026-12-31T00:11:13Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:13Z",
+          "completed_at": "2026-12-31T00:11:13Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:13Z",
+          "completed_at": "2026-12-31T00:11:14Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:10:16Z",
+      "completed_at": "2026-12-31T00:11:17Z"
+    },
+    {
+      "id": 98609,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98609",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98609",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "dev-tool-prebuild (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 33,
+      "runner_name": "runner-3",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:02:57Z",
+          "completed_at": "2026-12-31T00:02:57Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:02:57Z",
+          "completed_at": "2026-12-31T00:03:23Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:03:23Z",
+          "completed_at": "2026-12-31T00:04:20Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-tmpdir",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:04:20Z",
+          "completed_at": "2026-12-31T00:04:20Z"
+        },
+        {
+          "name": "Build ./dev for this tree's hash (never fails the job)",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:04:20Z",
+          "completed_at": "2026-12-31T00:09:15Z"
+        },
+        {
+          "name": "Run role",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:15Z",
+          "completed_at": "2026-12-31T00:09:17Z"
+        },
+        {
+          "name": "Publish the tool to the CI tier (landing runs only; never fails the job)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:09:17Z",
+          "completed_at": "2026-12-31T00:09:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-tmpdir",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:17Z",
+          "completed_at": "2026-12-31T00:09:17Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:17Z",
+          "completed_at": "2026-12-31T00:09:21Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:09:21Z",
+          "completed_at": "2026-12-31T00:09:27Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:02:48Z",
+      "completed_at": "2026-12-31T00:09:27Z"
+    },
+    {
+      "id": 98610,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98610",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98610",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "quick checks (C99, audit)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:15Z",
+          "completed_at": "2026-12-31T00:11:15Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:15Z",
+          "completed_at": "2026-12-31T00:11:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:25Z",
+          "completed_at": "2026-12-31T00:11:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:25Z",
+          "completed_at": "2026-12-31T00:11:30Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:30Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/keychain",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Audit against the merge base",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:18Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:18Z",
+          "completed_at": "2026-12-31T00:12:18Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:18Z",
+          "completed_at": "2026-12-31T00:12:18Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:18Z",
+          "completed_at": "2026-12-31T00:12:18Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:18Z",
+          "completed_at": "2026-12-31T00:12:18Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:02:42Z",
+      "started_at": "2026-12-31T00:11:11Z",
+      "completed_at": "2026-12-31T00:12:18Z"
+    },
+    {
+      "id": 98620,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98620",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98620",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "paddock-dev (ubuntu-latest, 1/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:24Z",
+          "completed_at": "2026-12-31T00:11:24Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:24Z",
+          "completed_at": "2026-12-31T00:11:39Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:39Z",
+          "completed_at": "2026-12-31T00:11:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:39Z",
+          "completed_at": "2026-12-31T00:11:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:39Z",
+          "completed_at": "2026-12-31T00:11:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:39Z",
+          "completed_at": "2026-12-31T00:11:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:39Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Format",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:12:17Z"
+        },
+        {
+          "name": "Clippy",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:17Z",
+          "completed_at": "2026-12-31T00:13:33Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:33Z",
+          "completed_at": "2026-12-31T00:14:33Z"
+        },
+        {
+          "name": "Tests",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:14:33Z",
+          "completed_at": "2026-12-31T00:19:14Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:14Z",
+          "completed_at": "2026-12-31T00:19:14Z"
+        },
+        {
+          "name": "Test cache not held (record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:14Z",
+          "completed_at": "2026-12-31T00:19:14Z"
+        },
+        {
+          "name": "Test cost report",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:14Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:17Z"
+        },
+        {
+          "name": "No GTK in the Linux build",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:17Z",
+          "completed_at": "2026-12-31T00:19:19Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:19Z",
+          "completed_at": "2026-12-31T00:19:19Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:19Z",
+          "completed_at": "2026-12-31T00:19:19Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:19Z",
+          "completed_at": "2026-12-31T00:19:23Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:23Z",
+          "completed_at": "2026-12-31T00:19:23Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:23Z",
+          "completed_at": "2026-12-31T00:19:32Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:11:18Z",
+      "completed_at": "2026-12-31T00:19:32Z"
+    },
+    {
+      "id": 98621,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98621",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98621",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "paddock-dev (ubuntu-latest, 2/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:22Z",
+          "completed_at": "2026-12-31T00:11:22Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:22Z",
+          "completed_at": "2026-12-31T00:11:38Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:11:38Z",
+          "completed_at": "2026-12-31T00:11:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:38Z",
+          "completed_at": "2026-12-31T00:11:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:38Z",
+          "completed_at": "2026-12-31T00:11:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:38Z",
+          "completed_at": "2026-12-31T00:11:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:38Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Format",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Clippy",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:12:12Z"
+        },
+        {
+          "name": "Tests",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:12Z",
+          "completed_at": "2026-12-31T00:17:33Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:33Z",
+          "completed_at": "2026-12-31T00:17:33Z"
+        },
+        {
+          "name": "Test cache not held (record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:33Z",
+          "completed_at": "2026-12-31T00:17:33Z"
+        },
+        {
+          "name": "Test cost report",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:33Z",
+          "completed_at": "2026-12-31T00:17:38Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:38Z",
+          "completed_at": "2026-12-31T00:17:38Z"
+        },
+        {
+          "name": "No GTK in the Linux build",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:17:38Z",
+          "completed_at": "2026-12-31T00:17:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:38Z",
+          "completed_at": "2026-12-31T00:17:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:39Z",
+          "completed_at": "2026-12-31T00:17:39Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:39Z",
+          "completed_at": "2026-12-31T00:17:43Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:43Z",
+          "completed_at": "2026-12-31T00:17:43Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:17:43Z",
+          "completed_at": "2026-12-31T00:17:55Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:11:19Z",
+      "completed_at": "2026-12-31T00:17:55Z"
+    },
+    {
+      "id": 98622,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98622",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98622",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "paddock-dev (ubuntu-latest, 3/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:32Z",
+          "completed_at": "2026-12-31T00:11:32Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:32Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:12:15Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:15Z",
+          "completed_at": "2026-12-31T00:12:15Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:15Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Format",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Clippy",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:12:16Z"
+        },
+        {
+          "name": "Tests",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:16Z",
+          "completed_at": "2026-12-31T00:18:21Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:21Z",
+          "completed_at": "2026-12-31T00:18:21Z"
+        },
+        {
+          "name": "Test cache not held (record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:21Z",
+          "completed_at": "2026-12-31T00:18:21Z"
+        },
+        {
+          "name": "Test cost report",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:21Z",
+          "completed_at": "2026-12-31T00:18:30Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:30Z",
+          "completed_at": "2026-12-31T00:18:30Z"
+        },
+        {
+          "name": "No GTK in the Linux build",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:30Z",
+          "completed_at": "2026-12-31T00:18:30Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:30Z",
+          "completed_at": "2026-12-31T00:18:30Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:30Z",
+          "completed_at": "2026-12-31T00:18:30Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:30Z",
+          "completed_at": "2026-12-31T00:18:31Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:31Z",
+          "completed_at": "2026-12-31T00:18:31Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:31Z",
+          "completed_at": "2026-12-31T00:18:34Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:11:29Z",
+      "completed_at": "2026-12-31T00:18:36Z"
+    },
+    {
+      "id": 98623,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98623",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98623",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "paddock-dev (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 33,
+      "runner_name": "runner-3",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:14Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:14Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:14Z",
+          "completed_at": "2026-12-31T00:10:37Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:37Z",
+          "completed_at": "2026-12-31T00:10:38Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:38Z",
+          "completed_at": "2026-12-31T00:10:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:42Z",
+          "completed_at": "2026-12-31T00:10:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/old-versions",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:42Z",
+          "completed_at": "2026-12-31T00:10:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:42Z",
+          "completed_at": "2026-12-31T00:10:53Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:53Z",
+          "completed_at": "2026-12-31T00:10:55Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:55Z",
+          "completed_at": "2026-12-31T00:11:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:03Z",
+          "completed_at": "2026-12-31T00:11:04Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/gitleaks",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:04Z",
+          "completed_at": "2026-12-31T00:11:07Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:07Z",
+          "completed_at": "2026-12-31T00:11:09Z"
+        },
+        {
+          "name": "Format",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:09Z",
+          "completed_at": "2026-12-31T00:11:13Z"
+        },
+        {
+          "name": "Clippy",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:14Z",
+          "completed_at": "2026-12-31T00:14:49Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:49Z",
+          "completed_at": "2026-12-31T00:17:47Z"
+        },
+        {
+          "name": "Tests",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:17:47Z",
+          "completed_at": "2026-12-31T00:34:40Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:40Z",
+          "completed_at": "2026-12-31T00:34:49Z"
+        },
+        {
+          "name": "Test cache not held (record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:34:49Z",
+          "completed_at": "2026-12-31T00:34:49Z"
+        },
+        {
+          "name": "Test cost report",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:49Z",
+          "completed_at": "2026-12-31T00:35:02Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:35:02Z",
+          "completed_at": "2026-12-31T00:35:02Z"
+        },
+        {
+          "name": "No GTK in the Linux build",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:35:02Z",
+          "completed_at": "2026-12-31T00:35:02Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:35:02Z",
+          "completed_at": "2026-12-31T00:35:05Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:35:05Z",
+          "completed_at": "2026-12-31T00:35:13Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:35:13Z",
+          "completed_at": "2026-12-31T00:35:20Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:35:20Z",
+          "completed_at": "2026-12-31T00:35:23Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:35:23Z",
+          "completed_at": "2026-12-31T00:35:31Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:10:11Z",
+      "completed_at": "2026-12-31T00:35:32Z"
+    },
+    {
+      "id": 98624,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98624",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98624",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "kit (ubuntu-latest)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:26Z",
+          "completed_at": "2026-12-31T00:12:28Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:28Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:42Z",
+          "completed_at": "2026-12-31T00:12:43Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:43Z",
+          "completed_at": "2026-12-31T00:12:48Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:48Z",
+          "completed_at": "2026-12-31T00:12:48Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:48Z",
+          "completed_at": "2026-12-31T00:12:55Z"
+        },
+        {
+          "name": "Format",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:55Z",
+          "completed_at": "2026-12-31T00:13:02Z"
+        },
+        {
+          "name": "Clippy, every feature",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:02Z",
+          "completed_at": "2026-12-31T00:14:19Z"
+        },
+        {
+          "name": "Clippy, the default features",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:19Z",
+          "completed_at": "2026-12-31T00:14:30Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:30Z",
+          "completed_at": "2026-12-31T00:16:17Z"
+        },
+        {
+          "name": "Tests",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:16:17Z",
+          "completed_at": "2026-12-31T00:18:23Z"
+        },
+        {
+          "name": "Coverage (each library >= 90 % lines)",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:23Z",
+          "completed_at": "2026-12-31T00:18:23Z"
+        },
+        {
+          "name": "Fetch the packing tools",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:23Z",
+          "completed_at": "2026-12-31T00:18:33Z"
+        },
+        {
+          "name": "Tests of the bundler",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:18:33Z",
+          "completed_at": "2026-12-31T00:19:23Z"
+        },
+        {
+          "name": "Packages of the sample",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:23Z",
+          "completed_at": "2026-12-31T00:27:08Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:08Z",
+          "completed_at": "2026-12-31T00:27:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:11Z",
+          "completed_at": "2026-12-31T00:27:13Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:13Z",
+          "completed_at": "2026-12-31T00:27:13Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:13Z",
+          "completed_at": "2026-12-31T00:27:21Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:21Z",
+          "completed_at": "2026-12-31T00:27:21Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:27:21Z",
+          "completed_at": "2026-12-31T00:27:31Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:12:21Z",
+      "completed_at": "2026-12-31T00:27:31Z"
+    },
+    {
+      "id": 98625,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98625",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98625",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "kit (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 33,
+      "runner_name": "runner-3",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:16Z",
+          "completed_at": "2026-12-31T00:10:16Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:16Z",
+          "completed_at": "2026-12-31T00:10:16Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:16Z",
+          "completed_at": "2026-12-31T00:10:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:44Z",
+          "completed_at": "2026-12-31T00:10:48Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:48Z",
+          "completed_at": "2026-12-31T00:10:52Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:52Z",
+          "completed_at": "2026-12-31T00:10:53Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:53Z",
+          "completed_at": "2026-12-31T00:11:06Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:06Z",
+          "completed_at": "2026-12-31T00:11:08Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:08Z",
+          "completed_at": "2026-12-31T00:11:17Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:17Z",
+          "completed_at": "2026-12-31T00:11:17Z"
+        },
+        {
+          "name": "Lockfile is current",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:17Z",
+          "completed_at": "2026-12-31T00:11:35Z"
+        },
+        {
+          "name": "Format",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:35Z",
+          "completed_at": "2026-12-31T00:12:11Z"
+        },
+        {
+          "name": "Clippy, every feature",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:11Z",
+          "completed_at": "2026-12-31T00:18:05Z"
+        },
+        {
+          "name": "Clippy, the default features",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:05Z",
+          "completed_at": "2026-12-31T00:20:55Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:20:55Z",
+          "completed_at": "2026-12-31T00:26:56Z"
+        },
+        {
+          "name": "Tests",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:26:56Z",
+          "completed_at": "2026-12-31T00:32:09Z"
+        },
+        {
+          "name": "Coverage (each library >= 90 % lines)",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:32:09Z",
+          "completed_at": "2026-12-31T00:32:09Z"
+        },
+        {
+          "name": "Fetch the packing tools",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:32:09Z",
+          "completed_at": "2026-12-31T00:32:23Z"
+        },
+        {
+          "name": "Tests of the bundler",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:32:23Z",
+          "completed_at": "2026-12-31T00:34:40Z"
+        },
+        {
+          "name": "Packages of the sample",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:40Z",
+          "completed_at": "2026-12-31T00:45:24Z"
+        },
+        {
+          "name": "Deny",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:45:24Z",
+          "completed_at": "2026-12-31T00:45:24Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:45:24Z",
+          "completed_at": "2026-12-31T00:45:29Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:45:29Z",
+          "completed_at": "2026-12-31T00:45:49Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:45:49Z",
+          "completed_at": "2026-12-31T00:45:57Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:45:57Z",
+          "completed_at": "2026-12-31T00:46:00Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:00Z",
+          "completed_at": "2026-12-31T00:46:04Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:10:12Z",
+      "completed_at": "2026-12-31T00:46:04Z"
+    },
+    {
+      "id": 98626,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98626",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98626",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crate (ubuntu-latest, 1/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:49Z",
+          "completed_at": "2026-12-31T00:12:49Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:49Z",
+          "completed_at": "2026-12-31T00:13:00Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:13:00Z",
+          "completed_at": "2026-12-31T00:13:00Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:00Z",
+          "completed_at": "2026-12-31T00:13:00Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:00Z",
+          "completed_at": "2026-12-31T00:13:02Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:02Z",
+          "completed_at": "2026-12-31T00:13:02Z"
+        },
+        {
+          "name": "Test browser folder (macOS, Windows)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:13:02Z",
+          "completed_at": "2026-12-31T00:13:02Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:13:02Z",
+          "completed_at": "2026-12-31T00:13:02Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:02Z",
+          "completed_at": "2026-12-31T00:13:03Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:03Z",
+          "completed_at": "2026-12-31T00:13:07Z"
+        },
+        {
+          "name": "Toolchain present",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:07Z",
+          "completed_at": "2026-12-31T00:13:07Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:07Z",
+          "completed_at": "2026-12-31T00:13:08Z"
+        },
+        {
+          "name": "Clippy (workspace, every feature)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:08Z",
+          "completed_at": "2026-12-31T00:14:24Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:24Z",
+          "completed_at": "2026-12-31T00:14:41Z"
+        },
+        {
+          "name": "Chrome for Testing (macOS, Windows)",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:14:41Z",
+          "completed_at": "2026-12-31T00:14:41Z"
+        },
+        {
+          "name": "Tests (workspace, every feature)",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:14:41Z",
+          "completed_at": "2026-12-31T00:19:11Z"
+        },
+        {
+          "name": "Test cache store check",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:11Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Test cache not held (store check or record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Run echo \"::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run.\"",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:15Z"
+        },
+        {
+          "name": "Tests with the optional features off",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:15Z",
+          "completed_at": "2026-12-31T00:19:40Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:40Z",
+          "completed_at": "2026-12-31T00:19:41Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:41Z",
+          "completed_at": "2026-12-31T00:19:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:42Z",
+          "completed_at": "2026-12-31T00:19:48Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:48Z",
+          "completed_at": "2026-12-31T00:19:48Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:19:48Z",
+          "completed_at": "2026-12-31T00:19:53Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:12:46Z",
+      "completed_at": "2026-12-31T00:19:53Z"
+    },
+    {
+      "id": 98627,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98627",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98627",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crate (ubuntu-latest, 2/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:54Z",
+          "completed_at": "2026-12-31T00:14:59Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:59Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Test browser folder (macOS, Windows)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:25Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:25Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Toolchain present",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Clippy (workspace, every feature)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Chrome for Testing (macOS, Windows)",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Tests (workspace, every feature)",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:18:40Z"
+        },
+        {
+          "name": "Test cache store check",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:40Z",
+          "completed_at": "2026-12-31T00:18:40Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:40Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Test cache not held (store check or record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Run echo \"::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run.\"",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Tests with the optional features off",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:42Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:42Z",
+          "completed_at": "2026-12-31T00:18:46Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:46Z",
+          "completed_at": "2026-12-31T00:18:47Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:47Z",
+          "completed_at": "2026-12-31T00:18:49Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:14:47Z",
+      "completed_at": "2026-12-31T00:18:51Z"
+    },
+    {
+      "id": 98628,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98628",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98628",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crate (ubuntu-latest, 3/3)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:55Z",
+          "completed_at": "2026-12-31T00:14:59Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:14:59Z",
+          "completed_at": "2026-12-31T00:15:21Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:21Z",
+          "completed_at": "2026-12-31T00:15:21Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:21Z",
+          "completed_at": "2026-12-31T00:15:21Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:21Z",
+          "completed_at": "2026-12-31T00:15:28Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:28Z",
+          "completed_at": "2026-12-31T00:15:34Z"
+        },
+        {
+          "name": "Test browser folder (macOS, Windows)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:34Z",
+          "completed_at": "2026-12-31T00:15:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:34Z",
+          "completed_at": "2026-12-31T00:15:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:34Z",
+          "completed_at": "2026-12-31T00:15:34Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:34Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Toolchain present",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:37Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:37Z",
+          "completed_at": "2026-12-31T00:15:42Z"
+        },
+        {
+          "name": "Clippy (workspace, every feature)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:42Z",
+          "completed_at": "2026-12-31T00:15:42Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:42Z",
+          "completed_at": "2026-12-31T00:15:42Z"
+        },
+        {
+          "name": "Chrome for Testing (macOS, Windows)",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:15:42Z",
+          "completed_at": "2026-12-31T00:15:42Z"
+        },
+        {
+          "name": "Tests (workspace, every feature)",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:15:42Z",
+          "completed_at": "2026-12-31T00:18:41Z"
+        },
+        {
+          "name": "Test cache store check",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:41Z",
+          "completed_at": "2026-12-31T00:18:41Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:41Z",
+          "completed_at": "2026-12-31T00:18:45Z"
+        },
+        {
+          "name": "Test cache not held (store check or record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:45Z",
+          "completed_at": "2026-12-31T00:18:45Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:45Z",
+          "completed_at": "2026-12-31T00:18:45Z"
+        },
+        {
+          "name": "Run echo \"::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run.\"",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:45Z",
+          "completed_at": "2026-12-31T00:18:45Z"
+        },
+        {
+          "name": "Tests with the optional features off",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:18:45Z",
+          "completed_at": "2026-12-31T00:18:45Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:45Z",
+          "completed_at": "2026-12-31T00:18:46Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:46Z",
+          "completed_at": "2026-12-31T00:18:46Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:46Z",
+          "completed_at": "2026-12-31T00:18:52Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:52Z",
+          "completed_at": "2026-12-31T00:18:54Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:18:54Z",
+          "completed_at": "2026-12-31T00:18:58Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:14:50Z",
+      "completed_at": "2026-12-31T00:18:58Z"
+    },
+    {
+      "id": 98629,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98629",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98629",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "crate (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 33,
+      "runner_name": "runner-3",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:21Z",
+          "completed_at": "2026-12-31T00:10:21Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:10:21Z",
+          "completed_at": "2026-12-31T00:10:21Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:21Z",
+          "completed_at": "2026-12-31T00:10:43Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/git-private",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:43Z",
+          "completed_at": "2026-12-31T00:10:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:44Z",
+          "completed_at": "2026-12-31T00:10:51Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:51Z",
+          "completed_at": "2026-12-31T00:10:53Z"
+        },
+        {
+          "name": "Test browser folder (macOS, Windows)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:53Z",
+          "completed_at": "2026-12-31T00:10:53Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:10:53Z",
+          "completed_at": "2026-12-31T00:11:09Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:09Z",
+          "completed_at": "2026-12-31T00:11:11Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:11Z",
+          "completed_at": "2026-12-31T00:11:19Z"
+        },
+        {
+          "name": "Toolchain present",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:19Z",
+          "completed_at": "2026-12-31T00:11:19Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:19Z",
+          "completed_at": "2026-12-31T00:11:20Z"
+        },
+        {
+          "name": "Clippy (workspace, every feature)",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:11:20Z",
+          "completed_at": "2026-12-31T00:12:22Z"
+        },
+        {
+          "name": "Dropped errors, by type",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:12:22Z",
+          "completed_at": "2026-12-31T00:13:45Z"
+        },
+        {
+          "name": "Chrome for Testing (macOS, Windows)",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:13:45Z",
+          "completed_at": "2026-12-31T00:13:47Z"
+        },
+        {
+          "name": "Tests (workspace, every feature)",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-31T00:13:47Z",
+          "completed_at": "2026-12-31T00:30:25Z"
+        },
+        {
+          "name": "Test cache store check",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:30:25Z",
+          "completed_at": "2026-12-31T00:30:41Z"
+        },
+        {
+          "name": "Record test results (test cache)",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:30:41Z",
+          "completed_at": "2026-12-31T00:31:49Z"
+        },
+        {
+          "name": "Test cache not held (store check or record)",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:31:49Z",
+          "completed_at": "2026-12-31T00:31:49Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 19,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:31:49Z",
+          "completed_at": "2026-12-31T00:31:51Z"
+        },
+        {
+          "name": "Run echo \"::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run.\"",
+          "number": 20,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-31T00:31:51Z",
+          "completed_at": "2026-12-31T00:31:51Z"
+        },
+        {
+          "name": "Tests with the optional features off",
+          "number": 21,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:31:51Z",
+          "completed_at": "2026-12-31T00:33:23Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:33:23Z",
+          "completed_at": "2026-12-31T00:33:28Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:33:28Z",
+          "completed_at": "2026-12-31T00:34:10Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 24,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:10Z",
+          "completed_at": "2026-12-31T00:34:39Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 25,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:39Z",
+          "completed_at": "2026-12-31T00:34:39Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 26,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:34:39Z",
+          "completed_at": "2026-12-31T00:34:39Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:10:07Z",
+      "started_at": "2026-12-31T00:10:14Z",
+      "completed_at": "2026-12-31T00:34:41Z"
+    },
+    {
+      "id": 98668,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/98668",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/14602/jobs/98668",
+      "run_id": 14602,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/14602",
+      "name": "run page",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "86db5fd061eb137b61d70542d3557daf18d9bec2",
+      "head_branch": "trial/feat/gpui-kit-ci",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:11Z",
+          "completed_at": "2026-12-31T00:46:11Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:11Z",
+          "completed_at": "2026-12-31T00:46:15Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/run-page",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:15Z",
+          "completed_at": "2026-12-31T00:46:35Z"
+        },
+        {
+          "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:35Z",
+          "completed_at": "2026-12-31T00:46:35Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-31T00:46:35Z",
+          "completed_at": "2026-12-31T00:46:35Z"
+        }
+      ],
+      "created_at": "2026-12-31T00:46:04Z",
+      "started_at": "2026-12-31T00:46:08Z",
+      "completed_at": "2026-12-31T00:46:36Z"
+    }
+  ]
+}

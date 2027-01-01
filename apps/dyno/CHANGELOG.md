@@ -1,24 +1,14 @@
 # Changelog
 
-## [1.2.0] - 2026-11-21
+## [1.2.0] - 2027-01-01
 
-Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to it: install it by hand, once. After that it can update itself.
+Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
 
 ### Before you install
 
-- The new Dyno is a program of its own, with its own folders. At its first start it copies what the earlier Dyno measured, and only reads the earlier files. If the copy doesn't work, the page Health says why, and Dyno tries again at its next start.
-- On Debian and Ubuntu, first turn off "Start Dyno at login" in the earlier Dyno and choose "Quit and stop measuring". Otherwise it goes on in the background until you log out. Then remove its package: `sudo apt remove dyno`. The system doesn't allow both. Your data stays in your home folder.
-- On macOS, on Windows and with the AppImage, both can run side by side, but then both measure. When you are happy with the new one, turn off "Administrator readings" and "Start Dyno at login" in the earlier Dyno, choose "Quit and stop measuring", and uninstall it or delete its AppImage.
-
-### After the first start
-
-- These come along: measurements, notes on alarms, results of benchmarks, settings, your alarm rules, the dashboard and your lists of internet addresses. Alarms that you silenced stay silent.
-- These come along switched off, so that two Dynos never act at the same time: Start at login, sleep when idle, sleep or shut down at a time of day, and planned wakes. Switch on what you want. Until "Start at login" is on, nothing is measured before you open Dyno. Planned wakes come without the other computers that they woke; choose those again.
-- These stay behind, and you set them up again: computers for Wake-on-LAN and their passwords, the switches and keys of AI access, plugins, the look of the window and saved disk maps. The administrator helper is off until you turn it on.
-- A list that is fetched from an address which may hold a key is switched off. Add it again with its whole address.
-- The page Health shows a note with what came along, what is switched off and what stayed behind, until you choose "Close" there.
-- On a Mac, check two limits for the disk speed: "Busy means disk above" under Settings > Keep awake, and the one under Power > Sleep and shut down, "When nobody uses the computer". Earlier versions counted the internal drive twice, so the same work now shows about half the speed. A copy that kept the Mac awake may not do so any more. Older values in the history stay as they were measured.
-- Scripts need a look. `dyno-agent status` is now `dyno agent status`, and so are the others. `DYNO_DATA_DIR` is now `PADDOCK_DYNO_DATA_DIR`. `dyno idle --json` answers `{"idle": ..., "timed": ...}`. `dyno status --json` says `null` for `dynoCpuPercent`, `uptimeSecs`, `networkDownBps` and `networkUpBps` when Dyno doesn't know them. `dyno counters list` and `dyno counters search` with `--json` put the answer into `value`, beside the time when it was read. AI programs get that time as `readAtMs`. In `dyno snapshot` some values now say whether they could be read. On macOS and Windows an old link to `dyno` still starts the earlier one.
+- **Uninstall Dyno 1.1.0 first.** Both have the same name and the same folder for the program. Before you uninstall it, turn off "Administrator readings" and "Start Dyno at login" in it and choose "Quit and stop measuring". The user guide has the steps for each system, under "Coming from Dyno 1.1.0".
+- **Dyno begins anew.** It takes over nothing from Dyno 1.1.0: no measurements, settings, alarm rules, lists, planned wakes, passwords or keys.
+- Scripts need a look. `dyno-agent status` is now `dyno agent status`, and so are the others. `dyno idle --json` answers `{"idle": ..., "timed": ...}`. `dyno status --json` says `null` for `dynoCpuPercent`, `uptimeSecs`, `networkDownBps` and `networkUpBps` when Dyno doesn't know them. `dyno counters list` and `dyno counters search` with `--json` put the answer into `value`, beside the time when it was read. AI programs get that time as `readAtMs`. In `dyno snapshot` some values now say whether they could be read.
 
 ### New
 
@@ -28,7 +18,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - Settings > Logging says how much Dyno writes to its log and how many days it keeps.
 - Settings > AI access shows settings for the `dyno` command that you can copy into another program.
 - The app menu has "Restart in safe mode".
-- On macOS, and with the AppImage, the settings have "Remove Paddock Dyno". It takes away what Dyno set up in the system and names what is still there. Your data stays.
+- On macOS, and with the AppImage, the settings have "Remove Dyno". It takes away what Dyno set up in the system and names what is still there. Your data stays.
 
 ### Changed
 
@@ -57,6 +47,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - An alarm that is over is reported once. Before, it could be reported again every 30 seconds.
 - An icon also marks an alarm that began before Dyno's window did, and no longer an alarm that is over.
 - The popup no longer says "All clear" when some alarms could not be read.
+- On a Mac, the speed of the internal drive is right. Before, Dyno counted that drive twice and showed about double.
 - A laptop with two batteries shows the charge of both together, and alarms use it too. Before, Dyno read only the first one.
 - A folder that a disk test left behind is removed later, also when the drive was pulled out during the test. Before, Dyno could forget it, with gigabytes in it.
 - When the system doesn't say how many processors there are, the benchmarks of the processor and the memory are not run and say why. Before, the result of one processor was kept as that of all.
@@ -64,6 +55,7 @@ Dyno has a new window and a new name: **Paddock Dyno**. The pages are the ones y
 - The weekly report counts every alarm of the week and lists the newest 20, also those of your own rules and of the system's logs, such as an unexpected shutdown. Before, it knew only Dyno's own limits, and could say "Nothing needed attention this week." A week that is more than 30 days ago says that Dyno no longer has all of its alarms.
 - "Why slow" says that something has room to spare only when it was measured. It lists what could not be measured, with the reason, and is less sure then. Before, it could say with full confidence that the disk has room to spare when nobody had measured it.
 - When the processor is full and no single app causes it, "Why slow" says so. Before, it said "Found nothing that slows your computer down".
+- "Why slow" says "CPU (last minute)" only when its readings cover about a minute. Before, it said so of a single reading too, and of several minutes.
 - Settings > AI access describes in plain words what each tool gives. Before, it showed the text that is meant for programs.
 - Throttling no longer says "No throttling" on a computer on which Dyno could not notice any.
 - "Remove duplicates" of an IP list keeps your comments. A list that can't be saved says so, and a damaged file with the lists is kept.

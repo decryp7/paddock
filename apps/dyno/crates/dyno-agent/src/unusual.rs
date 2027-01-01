@@ -327,7 +327,7 @@ mod tests {
             p(2, Some(1), "worker", "/a/worker"),
             p(3, Some(1), "worker", "/a/worker"),
             p(4, Some(2), "leaf", "/a/leaf"),
-            p(5, None, "paddock-dyno-agent", "/d/paddock-dyno-agent"),
+            p(5, None, "dyno-agent", "/d/dyno-agent"),
             p(6, None, "", "/x"),
         ];
         let conns = HashMap::from([(2, 3), (3, 4), (9, 1)]);

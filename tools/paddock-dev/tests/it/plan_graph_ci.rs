@@ -72,6 +72,11 @@ fn the_app_job_edit_holds_for_a_crlf_checkout() {
 
 /// What the plan job of a dispatch with the parent as its base logs and writes, after one commit that writes `edit`.
 fn plan_job(edit: &[(&str, &str)]) -> Value {
+    plan_job_with(edit, &[]).0
+}
+
+/// The same with more variables of the plan step, and all that it said.
+fn plan_job_with(edit: &[(&str, &str)], more: &[(&str, &str)]) -> (Value, String) {
     let (_keep, root) = fixture();
     for (path, text) in edit {
         std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
@@ -91,7 +96,7 @@ fn plan_job(edit: &[(&str, &str)]) -> Value {
         .env("GITHUB_OUTPUT", dir.path().join("out"))
         .env("GITHUB_EVENT_NAME", "workflow_dispatch")
         .env("GITHUB_REF", "refs/heads/topic");
-    program.env("PLAN_BASE", "HEAD~1");
+    program.env("PLAN_BASE", "HEAD~1").envs(more.iter().copied());
     let out = program.output().unwrap();
     let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let sha = regex::Regex::new(r"\b[0-9a-f]{40}\b").unwrap();
@@ -108,7 +113,7 @@ fn plan_job(edit: &[(&str, &str)]) -> Value {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.to_string(), json!(mask(v))))
         .collect();
-    json!({"code": out.status.code(), "log": lines, "outputs": outputs})
+    (json!({"code": out.status.code(), "log": lines, "outputs": outputs}), log)
 }
 
 #[test]
@@ -205,6 +210,86 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
         golden().display(),
         serde_json::to_string_pretty(&got).unwrap()
     );
+}
+
+/// The plan job itself reads which tests failed in the run that it is given, and a leg gets them in a field of its own (roadmap 1994). All else
+/// is as without that run, the declared scope too: a run is judged by the whole leg, never by what went first.
+#[test]
+fn the_plan_job_puts_the_tests_that_failed_last_into_their_leg_and_changes_nothing_else() {
+    let edit = [("apps/x/app/src/main.ts", "export const changed = 1;\n")];
+    let plain = plan_job(&edit);
+    // The log of a real app job whose test failed, as the server gave it.
+    let log = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/trial-stopped-after-a-flaky-test/log-70921.txt"),
+    )
+    .unwrap();
+    let run = json!({"id": 41, "path": "ci.yml@refs/heads/topic", "head_branch": "topic", "head_sha": "a".repeat(40), "status": "completed",
+        "conclusion": "failure", "event": "workflow_dispatch"});
+    let job = |id: u64, name: &str, ended: &str| {
+        json!({"id": id, "run_id": 41, "name": name, "status": "completed", "conclusion": ended,
+            "steps": [{"name": "Run ./.gitea/actions/app-gates", "conclusion": ended}]})
+    };
+    let jobs =
+        json!({"total_count": 2, "jobs": [job(1, "plan (affected projects)", "success"), job(2, "app x (ubuntu-latest)", "failure")]});
+    let scope = plain["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|l| l.starts_with("plan scope:"))
+        .unwrap();
+    // The fixture's app job has no name of its own; ci.yml's names the app and the machine.
+    let mut scope: Value = serde_json::from_str(scope.trim_start_matches("plan scope:")).unwrap();
+    scope["expected"]["app x (ubuntu-latest)"] = json!({"job": "app", "leg": {"app": "x", "os": "ubuntu-latest"}, "projects": ["apps"]});
+    let plan = format!("2026-12-31T00:59:00.0000000Z Job: plan\n2026-12-31T00:59:01.0000000Z plan scope: {scope}\n");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        crate::ci_dispatch_landing::serve(listener, |first, _| match first {
+            f if f.contains("/jobs/2/logs") => ("200 OK", log.clone()),
+            f if f.contains("/jobs/1/logs") => ("200 OK", plan.to_string()),
+            f if f.contains("/runs/41/jobs") => ("200 OK", jobs.to_string()),
+            f if f.contains("/runs/41") => ("200 OK", run.to_string()),
+            _ => ("404 Not Found", "{}".to_string()),
+        });
+    });
+    let with = |run: &str| {
+        plan_job_with(
+            &edit,
+            &[
+                ("PLAN_FAILED_FIRST", run),
+                ("PLAN_TOKEN", "none"),
+                ("GITHUB_SERVER_URL", &server),
+                ("GITHUB_REPOSITORY", "t/r"),
+            ],
+        )
+    };
+    let legs = |got: &Value| -> Vec<Value> { serde_json::from_str(got["outputs"]["apps"].as_str().unwrap()).unwrap() };
+    let (mut got, said) = with("41");
+    let mut apps = legs(&got);
+    let first: Vec<Value> = apps
+        .iter_mut()
+        .map(|l| l.as_object_mut().unwrap().remove("first").unwrap_or(Value::Null))
+        .collect();
+    let linux = apps.iter().position(|l| l["os"] == "ubuntu-latest").unwrap();
+    for (i, first) in first.iter().enumerate() {
+        let want = if i == linux {
+            json!("(binary_id(=pitcrew-service) & test(=process::tests::stops_a_tool_that_hangs))")
+        } else {
+            Value::Null
+        };
+        assert_eq!(*first, want, "leg {i}: {said}");
+    }
+    got["outputs"]["apps"] = json!(serde_json::to_string(&apps).unwrap());
+    let mut want = plain.clone();
+    want["outputs"]["apps"] = json!(serde_json::to_string(&legs(&plain)).unwrap());
+    assert_eq!(got, want);
+
+    // A run that can't be read is said, and the plan is what it is without one.
+    let (lost, _) = with("40");
+    assert_eq!((&lost["code"], &lost["outputs"]), (&json!(0), &plain["outputs"]));
+    let said = lost["log"].to_string();
+    assert!(said.contains("which tests failed last is not known"), "{said}");
 }
 
 /// What `./dev plan --files <file>` (the plain plan, not the plan job) answers for one uncommitted new file of the fixture.

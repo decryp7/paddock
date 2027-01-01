@@ -25,8 +25,9 @@ fn fast() -> Config {
         backoff: Duration::from_millis(5),
         max_wait: Duration::from_secs(5),
         max_throttles: 3,
-        stall_timeout: Duration::from_secs(10),
-        range_timeout: Duration::from_secs(10),
+        // A machine that stands still is not a server that stalls. A test of a limit sets its own.
+        stall_timeout: paddock_testkit::HANG_GUARD,
+        range_timeout: paddock_testkit::HANG_GUARD,
         save_every: Duration::from_millis(20),
         ..Config::default()
     }

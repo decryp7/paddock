@@ -1,0 +1,167 @@
+2026-12-30T00:32:33.1834383Z ::group::Runner Information
+2026-12-30T00:32:33.1834383Z Job: crate
+2026-12-30T00:32:33.1834383Z ::group::Inputs
+2026-12-30T00:32:33.1834383Z ::group::Operating System
+2026-12-30T00:32:33.3559003Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:32:33.8794288Z ::group::Getting Git version info
+2026-12-30T00:32:34.1751107Z ::group::Initializing the repository
+2026-12-30T00:32:34.3305986Z ::group::Disabling automatic garbage collection
+2026-12-30T00:32:34.3932032Z ::group::Setting up auth
+2026-12-30T00:32:38.6055934Z ::group::Fetching the repository
+2026-12-30T00:32:39.0268260Z ::group::Determining the checkout info
+2026-12-30T00:32:39.0274079Z ::group::Setting up sparse checkout
+2026-12-30T00:32:39.0894544Z ::group::Checking out the ref
+2026-12-30T00:32:53.2418144Z ::group::Removing auth
+2026-12-30T00:32:57.6822238Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:32:57.6843123Z ::group::Run call "C:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2026-12-30T00:32:59.7019276Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:32:59.7071860Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-30T00:32:59.7109635Z ::group::Run bash "C:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-30T00:33:00.1597832Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:33:09.5720306Z ##[error]git clone --no-checkout -- https://gitea.invalid/actions/cache C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git: exit status 128: Cloning into 'C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git'...%0Afatal: unable to access 'https://gitea.invalid/actions/cache/': Failed to connect to gitea.invalid:443 after 2095 ms: Could not connect to server
+2026-12-30T00:33:09.5731853Z ##[error]git clone --no-checkout -- https://gitea.invalid/actions/cache C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git: exit status 128: Cloning into 'C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git'...%0Afatal: unable to access 'https://gitea.invalid/actions/cache/': Failed to connect to gitea.invalid:443 after 2095 ms: Could not connect to server
+2026-12-30T00:33:09.5731853Z ##[error]git clone --no-checkout -- https://gitea.invalid/actions/cache C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git: exit status 128: Cloning into 'C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git'...%0Afatal: unable to access 'https://gitea.invalid/actions/cache/': Failed to connect to gitea.invalid:443 after 2095 ms: Could not connect to server
+2026-12-30T00:33:09.5811355Z ##[error]git clone --no-checkout -- https://gitea.invalid/actions/cache C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git: exit status 128: Cloning into 'C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git'...%0Afatal: unable to access 'https://gitea.invalid/actions/cache/': Failed to connect to gitea.invalid:443 after 2095 ms: Could not connect to server
+2026-12-30T00:33:09.5848770Z ##[error]git clone --no-checkout -- https://gitea.invalid/actions/cache C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git: exit status 128: Cloning into 'C:\gitea-runner\work\1a57457067ffa226ffadc9c28d7123203bbe91e45ed3135de4451910ed7e76d5\git'...%0Afatal: unable to access 'https://gitea.invalid/actions/cache/': Failed to connect to gitea.invalid:443 after 2095 ms: Could not connect to server
+2026-12-30T00:33:09.6008552Z ::group::Run ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-30T00:33:20.0847997Z [1m[92m   Compiling[0m quote v1.0.47
+2026-12-30T00:36:03.9978866Z [1m[91merror[0m[1m[97m: couldn't read `paddock-dialogs\src\../../../ui/projects/paddock-ui/scss/_tokens.scss`: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:36:03.9979729Z    [1m[96m--> [0mpaddock-dialogs\src\window.rs:621:20
+2026-12-30T00:36:24.9563311Z [1m[93mwarning[0m: `paddock-testplan` (manifest) generated 1 warning
+2026-12-30T00:36:25.2911159Z ##[error]Process completed with exit code 101.
+2026-12-30T00:36:25.2948465Z ::group::Run ../dev check dropped-errors
+2026-12-30T00:40:03.8268714Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-30T00:40:03.8327429Z ::group::Run set -euo pipefail
+2026-12-30T00:40:21.5621750Z install-test-browser: ENOENT: no such file or directory, mkdir ''
+2026-12-30T00:40:22.0184417Z ##[error]Process completed with exit code 1.
+2026-12-30T00:40:22.0253890Z ##[error]Process completed with exit code 1.
+2026-12-30T00:40:22.0387716Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-30T00:40:39.9243425Z nextest-args: crates: --all-features
+2026-12-30T00:41:22.4764005Z [1m[92m   Compiling[0m smallvec v1.16.4
+2026-12-30T00:46:30.0194854Z [1m[91merror[0m[1m[97m: couldn't read `paddock-dialogs\src\../../../ui/projects/paddock-ui/scss/_tokens.scss`: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:46:30.0194854Z    [1m[96m--> [0mpaddock-dialogs\src\window.rs:621:20
+2026-12-30T00:46:47.5448680Z [31;1merror[0m: command `[1m'C:\Users\user\.rustup\toolchains\1.100.0-x86_64-pc-windows-msvc\bin\cargo.exe' '--color=always' test --no-run --message-format json-render-diagnostics --package cargo-paddock-plugin --package devkit-build-sweep --package devkit-roadmap --package paddock-archive --package paddock-assistant --package paddock-bench --package paddock-build --package paddock-channels --package paddock-chromium --package paddock-ci-config --package paddock-commands --package paddock-diag --package paddock-dialogs --package paddock-download --package paddock-env --package paddock-files --package paddock-git --package paddock-health --package paddock-ipc --package paddock-jobs --package paddock-live --package paddock-log --package paddock-mcp --package paddock-menu --package paddock-metrics --package paddock-packs --package paddock-panels --package paddock-pitwall --package paddock-plugin-api --package paddock-plugin-host --package paddock-plugin-package --package paddock-plugin-test --package paddock-power --package paddock-proc --package paddock-repo-files --package paddock-repo-graph --package paddock-run --package paddock-runtime --package paddock-secrets --package paddock-service --package paddock-settings --package paddock-setup --package paddock-shell --package paddock-siblings --package paddock-slots --package paddock-startup --package paddock-storage --package paddock-testkit --package paddock-testkit-start --package paddock-updater --package paddock-watch --package paddock-window --package paddock-workbench --package paddock-workspace-hack --all-features[0m` exited with code [1m101[0m
+2026-12-30T00:46:48.1606503Z ##[error]Process completed with exit code 101.
+2026-12-30T00:46:48.1906012Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-30T00:46:56.6845544Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-30T00:47:01.3818224Z ::group::Run echo "::notice::test cache not held on this job (store check or record); its tests ran, so the run is not blocked (user decision 287)"
+2026-12-30T00:47:01.4961697Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:47:06.0984347Z ::group::Run dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+2026-12-30T00:47:09.5878067Z test-results: no nextest `ci` report to keep in target (the run wrote none)
+2026-12-30T00:47:20.7026073Z [1m[92m   Compiling[0m serde_core v1.0.230
+2026-12-30T00:49:27.6943740Z [32;1m    Starting[0m [1m147[0m tests across [1m4[0m binaries
+2026-12-30T00:49:28.5529938Z [35;1m  TRY 1 FAIL[0m [   0.077s] (───────) [35;1mpaddock-shell[0m [36mnotifications::tests[0m[36m::[0m[34;1mthe_generated_fixture_is_current[0m
+2026-12-30T00:49:28.5529938Z     [0m[31;1mthread 'notifications::tests::the_generated_fixture_is_current' (17380) panicked at paddock-shell\src\notifications.rs:146:80:[0m
+2026-12-30T00:49:28.5529938Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/settings/generated/notifications-fixture.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.5707084Z [35;1m  TRY 1 FAIL[0m [   0.078s] (───────) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:28.5707084Z     [0m[31;1mthread 'setup::generated::generated_dialog_contracts_are_current' (9136) panicked at paddock-shell\src\setup\generated.rs:70:85:[0m
+2026-12-30T00:49:28.5707803Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.5707803Z [35;1m  TRY 1 FAIL[0m [   0.073s] (───────) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:49:28.5707803Z     [0m[31;1mthread 'setup::generated::generated_typescript_is_current' (16552) panicked at paddock-shell\src\setup\generated.rs:58:5:[0m
+2026-12-30T00:49:28.5707803Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\setup.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.6282917Z [31;1m  TRY 2 FAIL[0m [   0.062s] ( 71/147) [35;1mpaddock-shell[0m [36mnotifications::tests[0m[36m::[0m[34;1mthe_generated_fixture_is_current[0m
+2026-12-30T00:49:28.6283926Z     [0m[31;1mthread 'notifications::tests::the_generated_fixture_is_current' (9280) panicked at paddock-shell\src\notifications.rs:146:80:[0m
+2026-12-30T00:49:28.6283926Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/settings/generated/notifications-fixture.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.6354784Z [31;1m  TRY 2 FAIL[0m [   0.053s] ( 73/147) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:49:28.6354784Z     [0m[31;1mthread 'setup::generated::generated_typescript_is_current' (14432) panicked at paddock-shell\src\setup\generated.rs:58:5:[0m
+2026-12-30T00:49:28.6354784Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\setup.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.6369103Z [31;1m  TRY 2 FAIL[0m [   0.054s] ( 74/147) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:28.6369103Z     [0m[31;1mthread 'setup::generated::generated_dialog_contracts_are_current' (11972) panicked at paddock-shell\src\setup\generated.rs:70:85:[0m
+2026-12-30T00:49:28.6369103Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.7704711Z [35;1m  TRY 1 FAIL[0m [   0.035s] (───────) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:28.7704711Z     [0m[31;1mthread 'tests::generated_dialog_contracts_are_current' (17476) panicked at paddock-shell\src\tests.rs:118:76:[0m
+2026-12-30T00:49:28.7704711Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/confirm/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.7799012Z [35;1m  TRY 1 FAIL[0m [   0.039s] (───────) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_files_are_current[0m
+2026-12-30T00:49:28.7799824Z     [0m[31;1mthread 'tests::generated_files_are_current' (5052) panicked at paddock-shell\src\tests.rs:75:5:[0m
+2026-12-30T00:49:28.7799824Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/generated\shell-commands.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.8024380Z [31;1m  TRY 2 FAIL[0m [   0.032s] ( 94/147) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:28.8024380Z     [0m[31;1mthread 'tests::generated_dialog_contracts_are_current' (14268) panicked at paddock-shell\src\tests.rs:118:76:[0m
+2026-12-30T00:49:28.8024380Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/confirm/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:28.8294841Z [31;1m  TRY 2 FAIL[0m [   0.044s] ( 95/147) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_files_are_current[0m
+2026-12-30T00:49:28.8296662Z     [0m[31;1mthread 'tests::generated_files_are_current' (17280) panicked at paddock-shell\src\tests.rs:75:5:[0m
+2026-12-30T00:49:28.8296662Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/generated\shell-commands.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:29.6449292Z [35;1m  TRY 1 FAIL[0m [   0.307s] (───────) [35;1mpaddock-shell::it[0m [36mplugin[0m[36m::[0m[34;1mthe_plugin_and_the_ui_package_carry_one_version[0m
+2026-12-30T00:49:29.6449292Z     [0m[31;1mthread 'plugin::the_plugin_and_the_ui_package_carry_one_version' (13412) panicked at paddock-shell\tests\it\plugin.rs:230:74:[0m
+2026-12-30T00:49:29.6449292Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-30T00:49:29.9432010Z [31;1m  TRY 2 FAIL[0m [   0.296s] (117/147) [35;1mpaddock-shell::it[0m [36mplugin[0m[36m::[0m[34;1mthe_plugin_and_the_ui_package_carry_one_version[0m
+2026-12-30T00:49:29.9432010Z     [0m[31;1mthread 'plugin::the_plugin_and_the_ui_package_carry_one_version' (15496) panicked at paddock-shell\tests\it\plugin.rs:230:74:[0m
+2026-12-30T00:49:29.9432010Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-30T00:49:30.0706704Z [35;1m  TRY 1 FAIL[0m [   0.369s] (───────) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1ma_drifted_demo_is_reported[0m
+2026-12-30T00:49:30.0707660Z     [0m[31;1mthread 'shell_demo::a_drifted_demo_is_reported' (20860) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:30.0707660Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:30.1377917Z [35;1m  TRY 1 FAIL[0m [   0.366s] (───────) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1mthe_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table[0m
+2026-12-30T00:49:30.1377917Z     [0m[31;1mthread 'shell_demo::the_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table' (20264) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:30.1377917Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:30.1888635Z [31;1m  TRY 2 FAIL[0m [   0.117s] (129/147) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1ma_drifted_demo_is_reported[0m
+2026-12-30T00:49:30.1888635Z     [0m[31;1mthread 'shell_demo::a_drifted_demo_is_reported' (18600) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:30.1888635Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:30.2017928Z [31;1m  TRY 2 FAIL[0m [   0.066s] (132/147) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1mthe_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table[0m
+2026-12-30T00:49:30.2017928Z     [0m[31;1mthread 'shell_demo::the_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table' (20924) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:30.2017928Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:36.7290945Z [31;1m     Summary[0m [   9.037s] [1m147[0m tests run: [1m139[0m [32;1mpassed[0m, [1m8[0m [31;1mfailed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:49:36.7290945Z [31;1m  TRY 2 FAIL[0m [   0.062s] ( 71/147) [35;1mpaddock-shell[0m [36mnotifications::tests[0m[36m::[0m[34;1mthe_generated_fixture_is_current[0m
+2026-12-30T00:49:36.7290945Z     [0m[31;1mthread 'notifications::tests::the_generated_fixture_is_current' (9280) panicked at paddock-shell\src\notifications.rs:146:80:[0m
+2026-12-30T00:49:36.7290945Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/settings/generated/notifications-fixture.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:36.7290945Z [31;1m  TRY 2 FAIL[0m [   0.053s] ( 73/147) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:49:36.7306943Z     [0m[31;1mthread 'setup::generated::generated_typescript_is_current' (14432) panicked at paddock-shell\src\setup\generated.rs:58:5:[0m
+2026-12-30T00:49:36.7306943Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\setup.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:36.7306943Z [31;1m  TRY 2 FAIL[0m [   0.054s] ( 74/147) [35;1mpaddock-shell[0m [36msetup::generated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:36.7308783Z     [0m[31;1mthread 'setup::generated::generated_dialog_contracts_are_current' (11972) panicked at paddock-shell\src\setup\generated.rs:70:85:[0m
+2026-12-30T00:49:36.7308783Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/setup/generated\dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:36.7308783Z [31;1m  TRY 2 FAIL[0m [   0.032s] ( 94/147) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:49:36.7308783Z     [0m[31;1mthread 'tests::generated_dialog_contracts_are_current' (14268) panicked at paddock-shell\src\tests.rs:118:76:[0m
+2026-12-30T00:49:36.7308783Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/confirm/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:36.7308783Z [31;1m  TRY 2 FAIL[0m [   0.044s] ( 95/147) [35;1mpaddock-shell[0m [36mtests[0m[36m::[0m[34;1mgenerated_files_are_current[0m
+2026-12-30T00:49:36.7308783Z     [0m[31;1mthread 'tests::generated_files_are_current' (17280) panicked at paddock-shell\src\tests.rs:75:5:[0m
+2026-12-30T00:49:36.7308783Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-shell\../../ui/projects/paddock-ui/shell/generated\shell-commands.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:49:36.7309742Z [31;1m  TRY 2 FAIL[0m [   0.296s] (117/147) [35;1mpaddock-shell::it[0m [36mplugin[0m[36m::[0m[34;1mthe_plugin_and_the_ui_package_carry_one_version[0m
+2026-12-30T00:49:36.7315174Z     [0m[31;1mthread 'plugin::the_plugin_and_the_ui_package_carry_one_version' (15496) panicked at paddock-shell\tests\it\plugin.rs:230:74:[0m
+2026-12-30T00:49:36.7315174Z     [31;1mcalled `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." }[0m
+2026-12-30T00:49:36.7315174Z [31;1m  TRY 2 FAIL[0m [   0.117s] (129/147) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1ma_drifted_demo_is_reported[0m
+2026-12-30T00:49:36.7315174Z     [0m[31;1mthread 'shell_demo::a_drifted_demo_is_reported' (18600) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:36.7315174Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:36.7316992Z [31;1m  TRY 2 FAIL[0m [   0.066s] (132/147) [35;1mpaddock-shell::it[0m [36mshell_demo[0m[36m::[0m[34;1mthe_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table[0m
+2026-12-30T00:49:36.7316992Z     [0m[31;1mthread 'shell_demo::the_demos_contracts_and_manifest_agree_with_the_plugin_and_its_table' (20924) panicked at paddock-shell\tests\it\shell_demo.rs:81:71:[0m
+2026-12-30T00:49:36.7316992Z     [31;1mpaddock-manifest.json: The system cannot find the path specified. (os error 3)[0m
+2026-12-30T00:49:39.4007595Z test-results: kept target\nextest\ci\junit.xml as target\nextest\ci\junit-off-shell.xml
+2026-12-30T00:49:46.8669123Z [1m[92m   Compiling[0m paddock-jobs v0.2.0 (C:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-jobs)
+2026-12-30T00:49:59.0330670Z [32;1m    Starting[0m [1m201[0m tests across [1m7[0m binaries
+2026-12-30T00:50:00.1274165Z [35;1m  TRY 1 FAIL[0m [   0.114s] (───────) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:50:00.1302995Z     [0m[31;1mthread 'generated::generated_typescript_is_current' (13388) panicked at paddock-updater\src\generated.rs:66:5:[0m
+2026-12-30T00:50:00.1302995Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated\about.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:00.1359784Z [35;1m  TRY 1 FAIL[0m [   0.145s] (───────) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:50:00.1359784Z     [0m[31;1mthread 'generated::generated_dialog_contracts_are_current' (18156) panicked at paddock-updater\src\generated.rs:110:85:[0m
+2026-12-30T00:50:00.1359784Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:00.2137285Z [31;1m  TRY 2 FAIL[0m [   0.082s] (118/201) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:50:00.2137285Z     [0m[31;1mthread 'generated::generated_typescript_is_current' (20096) panicked at paddock-updater\src\generated.rs:66:5:[0m
+2026-12-30T00:50:00.2137285Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated\about.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:00.2313528Z [31;1m  TRY 2 FAIL[0m [   0.085s] (122/201) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:50:00.2313528Z     [0m[31;1mthread 'generated::generated_dialog_contracts_are_current' (12696) panicked at paddock-updater\src\generated.rs:110:85:[0m
+2026-12-30T00:50:00.2313528Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:02.5326539Z [31;1m     Summary[0m [   3.498s] [1m201[0m tests run: [1m199[0m [32;1mpassed[0m, [1m2[0m [31;1mfailed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:50:02.5326539Z [31;1m  TRY 2 FAIL[0m [   0.082s] (118/201) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_typescript_is_current[0m
+2026-12-30T00:50:02.5326539Z     [0m[31;1mthread 'generated::generated_typescript_is_current' (20096) panicked at paddock-updater\src\generated.rs:66:5:[0m
+2026-12-30T00:50:02.5326539Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated\about.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:02.5326539Z [31;1m  TRY 2 FAIL[0m [   0.085s] (122/201) [35;1mpaddock-updater[0m [36mgenerated[0m[36m::[0m[34;1mgenerated_dialog_contracts_are_current[0m
+2026-12-30T00:50:02.5326539Z     [0m[31;1mthread 'generated::generated_dialog_contracts_are_current' (12696) panicked at paddock-updater\src\generated.rs:110:85:[0m
+2026-12-30T00:50:02.5326539Z     [31;1mC:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-updater\../../ui/projects/paddock-ui/shell/about/generated/dialog-contracts.ts is stale or missing; run the test again with PADDOCK_WRITE_TS=1 and commit the file[0m
+2026-12-30T00:50:18.0004900Z test-results: kept target\nextest\ci\junit.xml as target\nextest\ci\junit-off-diag.xml
+2026-12-30T00:50:25.3773040Z [1m[92m   Compiling[0m paddock-download v0.2.0 (C:\gitea-runner\work\04ddb69fc3ed6caa\hostexecutor\crates\paddock-download)
+2026-12-30T00:50:33.3013348Z [32;1m    Starting[0m [1m130[0m tests across [1m2[0m binaries
+2026-12-30T00:50:39.3602306Z [32;1m     Summary[0m [   6.058s] [1m130[0m tests run: [1m130[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:50:42.5519068Z test-results: kept target\nextest\ci\junit.xml as target\nextest\ci\junit-off-download.xml
+2026-12-30T00:50:49.0974970Z [1m[92m   Compiling[0m syn v3.0.9
+2026-12-30T00:52:01.5222245Z [32;1m    Starting[0m [1m130[0m tests across [1m2[0m binaries
+2026-12-30T00:52:02.4450493Z [32;1m     Summary[0m [   0.923s] [1m130[0m tests run: [1m130[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-30T00:52:02.5589682Z ##[error]Process completed with exit code 1.
+2026-12-30T00:52:02.5640864Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:52:02.5661726Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:52:02.6971994Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:52:02.6995922Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:52:04.6320246Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:52:04.6330762Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:52:07.1444828Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:52:08.7426866Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:52:13.2322250Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:52:13.2327779Z Cleaning up container for job crate (windows-latest)
+2026-12-30T00:52:30.3438694Z Job failed

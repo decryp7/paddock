@@ -273,7 +273,7 @@ impl Probe for LandingFirstProbe<'_, '_> {
         })
     }
     fn next_step(&self) -> String {
-        "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
+        "wait for that run (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again; a landing always goes first".into()
     }
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()
@@ -630,7 +630,7 @@ pub fn yield_to_landings(
             Ok(Err(Dispatched::StillBusy { last }))
         }
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
     }
 }
 
@@ -738,12 +738,12 @@ pub fn goes_first(r: &RunInfo) -> bool {
 pub const DISPATCH_ID: &str = "dispatch_id";
 
 /// What a dispatch asks a workflow to run, carried in its token (after the last `.`) so a reader of the run list tells a full run from
-/// a failed-only round without reading logs (guard 2).
+/// one that only repeats what failed, without reading logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunKind {
     /// No `base`, `since_run`, `os` or `app`: the whole plan of the ref (a landing run).
     Full,
-    /// A failed-only round (`since_run=<run>`, ER-10).
+    /// Only what failed in that run (`since_run=<run>`).
     Since(u64),
     /// A member run (`base`): narrowed, never complete.
     Member,
@@ -1043,7 +1043,7 @@ pub fn find_runs(
         // What was found is not lost with the end of the search; who still misses one asks again and gets the error.
         Outcome::Broken { .. } if !probe.found.is_empty() => Ok(probe.found),
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
     }
 }
 

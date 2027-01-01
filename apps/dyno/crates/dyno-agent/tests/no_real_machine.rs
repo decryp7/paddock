@@ -3,13 +3,15 @@
 //! ER-14 for the disk map: no test may build the real volume lister or the real access probe, because they read the machine's
 //! mount table, run `diskutil` and probe shares. Only the real agent binaries (`Running::start_os`) do.
 //!
-//! Every Rust file of the agent and of the app is read. A file on the allow-list (exact path from the `dyno` folder)
+//! The same holds for everything else of this computer that an installed Dyno has: its folders, its login entry, its service, its helper.
+//!
+//! Every Rust file of the agent, the app, the core and the command is read. A file on the allow-list (exact path from the `dyno` folder)
 //! may name them in its production code, but its `#[cfg(test)]` part may not; any other file may not name them at all.
 
 use paddock_testkit::HANG_GUARD;
 use std::path::{Path, PathBuf};
 
-const NEEDLES: [&str; 26] = [
+const NEEDLES: [&str; 31] = [
     "OsVolumes",
     "DiskPorts::os",
     "start_os",
@@ -38,15 +40,29 @@ const NEEDLES: [&str; 26] = [
     "tools::wake_scheduler",
     "tools::wol_reader",
     "tools::installer",
+    // The login entry and the agent's service of this computer.
+    "ThisSystem",
+    "platform_autostart",
+    // The helper of this computer.
+    "centre_of_this_computer",
+    "helper_os::transport",
+    // The folders of the installed Dyno: only `dyno_core::places` gives them out.
+    "AppDirs::for_app",
 ];
 
 /// Where the real ones are defined or chosen: the production code of exactly these files.
-const ALLOWED: [&str; 5] = [
+const ALLOWED: [&str; 10] = [
     "crates/dyno-agent/src/disk/volumes.rs",
     "crates/dyno-agent/src/disk/mod.rs",
     "crates/dyno-agent/src/disk/centre.rs",
     "crates/dyno-agent/src/cli.rs",
     "crates/dyno-agent/src/lib.rs",
+    "app/src-tauri/src/login.rs",
+    "app/src-tauri/src/agent_start.rs",
+    "crates/dyno-agent/src/helper_os.rs",
+    // Ignored, and only for the test machines.
+    "crates/dyno-agent/tests/helper_vm.rs",
+    "crates/dyno-core/src/places.rs",
 ];
 
 /// This file names the needles to look for them.
@@ -92,6 +108,8 @@ fn only_the_real_agent_builds_the_real_volume_lister() {
     let mut paths = Vec::new();
     rust_files(&dyno.join("crates/dyno-agent"), &mut paths);
     rust_files(&dyno.join("app/src-tauri/src"), &mut paths);
+    rust_files(&dyno.join("crates/dyno-core/src"), &mut paths);
+    rust_files(&dyno.join("crates/dyno-cli/src"), &mut paths);
     let files: Vec<(String, String)> = paths
         .iter()
         .map(|p| {
@@ -107,8 +125,12 @@ fn only_the_real_agent_builds_the_real_volume_lister() {
         files.iter().any(|(p, _)| p.starts_with("app/src-tauri/src/")),
         "the app is read too"
     );
+    assert!(
+        files.iter().any(|(p, _)| p == "crates/dyno-cli/src/lib.rs"),
+        "the command is read too"
+    );
     let bad = offenders(&files);
-    assert!(bad.is_empty(), "these build the real machine's volume list in test code: {bad:?}");
+    assert!(bad.is_empty(), "these reach the real machine from test code: {bad:?}");
 }
 
 #[test]

@@ -1,0 +1,34 @@
+2026-12-20T19:22:11.6258572Z ::group::Runner Information
+2026-12-20T19:22:11.6258636Z Job: bundle
+2026-12-20T19:22:11.6258679Z ::group::Inputs
+2026-12-20T19:22:11.6258803Z ::group::Operating System
+2026-12-20T19:22:11.6506820Z ::group::Starting job container
+2026-12-20T19:22:18.3055453Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:22:18.5959783Z ::group::Getting Git version info
+2026-12-20T19:22:18.6435185Z ::group::Initializing the repository
+2026-12-20T19:22:18.6805883Z ::group::Disabling automatic garbage collection
+2026-12-20T19:22:18.6855598Z ::group::Setting up auth
+2026-12-20T19:22:18.9485761Z ::group::Fetching the repository
+2026-12-20T19:23:00.1935545Z ::group::Determining the checkout info
+2026-12-20T19:23:00.2037264Z ::group::Checking out the ref
+2026-12-20T19:23:02.5687919Z ::group::Removing auth
+2026-12-20T19:23:02.9227391Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-20T19:23:02.9445623Z ::group::Run echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+2026-12-20T19:23:03.0591234Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-20T19:23:03.0771515Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T19:23:03.0913662Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-20T19:23:03.1929913Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-20T19:23:03.3910198Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-20T19:23:03.6350594Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T19:23:03.6596598Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T19:23:03.9390154Z ::group::Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-20T19:23:12.2270245Z ::group::Environment details
+2026-12-20T19:23:12.4023225Z ::group::Run ./.gitea/actions/build-env
+2026-12-20T19:23:12.4174373Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-20T19:23:12.6553826Z ::group::Run rustc --version && cargo --version && node --version
+2026-12-20T19:23:12.8314564Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-20T19:24:23.2709107Z ##[error]Ended by the server: cancelled
+2026-12-20T19:24:23.3068110Z ::group::Run ./.gitea/actions/job-record
+2026-12-20T19:24:23.3996163Z Success - Post ./.gitea/actions/bundle-app
+2026-12-20T19:24:23.7903493Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:24:25.3139910Z Cleaning up container for job bundle workbench-demo (ubuntu-latest)

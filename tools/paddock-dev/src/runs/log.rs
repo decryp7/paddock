@@ -476,8 +476,8 @@ pub struct RedJob {
     pub flaky: Vec<String>,
     /// When the first failed try of each of these tests ran, as far as its log says it.
     pub red_at: Vec<RedTest>,
-    /// What each test said as it panicked, by the test with its program; by its name alone where the log has no line of nextest above it.
-    pub said: BTreeMap<String, Vec<String>>,
+    /// What each test said as it panicked.
+    pub said: nextest_log::Panics,
     /// Why its tests are not known as a whole.
     pub tests_cut: Option<String>,
     /// Its log was read and names neither a failed test nor an error that says why.
@@ -495,8 +495,7 @@ pub struct RedJob {
 impl RedJob {
     /// What `test`, one of its failed or flaky ones, said as it panicked.
     pub fn said_of(&self, test: &str) -> &[String] {
-        let name = test.rsplit(' ').next().unwrap_or(test);
-        self.said.get(test).or_else(|| self.said.get(name)).map_or(&[], Vec::as_slice)
+        self.said.of_test(test)
     }
 }
 
@@ -667,7 +666,7 @@ pub(super) fn red_of(asked: &Asked) -> RedRun {
             red_at: log.map(|log| red_tests(log, &tests.failed, &tests.flaky)).unwrap_or_default(),
             failed: tests.failed.into_iter().chain(tests.vitest_failed).collect(),
             flaky: tests.flaky.into_iter().collect(),
-            said: log.map(panics).unwrap_or_default(),
+            said: log.map(nextest_log::Panics::of).unwrap_or_default(),
             tests_cut: tests.broken,
             nothing_found: log.is_some_and(|log| seen::Failure::of(log, step) == seen::Failure::default()),
             round: log.and_then(first_red_round),
@@ -1042,48 +1041,6 @@ fn failed_step(j: &JobTimes) -> Option<StepSpan> {
         started: second(s.started),
         completed: second(s.completed),
     })
-}
-
-/// What each test of a log said as it panicked (see [`RedJob::said`]): the place and the first lines of the message, of its first try, and how many
-/// lines of it are left out.
-fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
-    const MESSAGE: usize = 3;
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let over = |l: &String| {
-        let l = l.trim_start();
-        l.is_empty() || ["note: run with", "thread '"].iter().any(|s| l.starts_with(s)) || nextest_log::is_own_line(l)
-    };
-    let mut lines = log.lines().map(plain).peekable();
-    // The test that nextest named last.
-    let mut named: Option<String> = None;
-    while let Some(l) = lines.next() {
-        named = nextest_log::test_of(&l).or(named);
-        // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
-        let Some((test, at)) = l
-            .trim_start()
-            .strip_prefix("thread '")
-            .and_then(|r| r.split_once('\''))
-            .and_then(|(test, r)| Some((test, r.split_once(" panicked at ")?.1)))
-        else {
-            continue;
-        };
-        let mut said = vec![at.to_string()];
-        while said.len() <= MESSAGE
-            && let Some(l) = lines.next_if(|l| !over(l))
-        {
-            said.push(l.trim().to_string());
-        }
-        let mut more = 0;
-        while lines.next_if(|l| !over(l)).is_some() {
-            more += 1;
-        }
-        if more > 0 {
-            said.push(format!("(and {} of its message)", counted(more, "more line", "more lines")));
-        }
-        let whole = named.as_ref().filter(|n| n.rsplit(' ').next() == Some(test));
-        out.entry(whole.map_or(test, |n| n).into()).or_insert(said);
-    }
-    out
 }
 
 /// The line of a recorded step that did not end well, with its last sign of life.

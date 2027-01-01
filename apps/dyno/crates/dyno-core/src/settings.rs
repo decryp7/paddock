@@ -57,8 +57,7 @@ impl Default for Sampling {
 pub struct Settings {
     /// Schema version.
     pub version: u32,
-    /// Start Dyno at login, in the tray. Off until the person turns it on, also after the takeover from the older Dyno: two
-    /// Dynos that start at login would both measure.
+    /// Start Dyno at login, in the tray. Off until the person turns it on.
     pub launch_at_login: bool,
     /// Sampling.
     pub sampling: Sampling,
