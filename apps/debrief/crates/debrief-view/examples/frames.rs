@@ -103,7 +103,10 @@ impl Stage {
 
     /// The time of a frame goes by, and answers that are due come in.
     fn wait(&mut self) {
-        self.studio.update(|cx| cx.background_executor().advance_clock(FRAME));
+        // Outside of the program's own turn: what is due runs at once, and it takes a turn of its own.
+        let executor = self.studio.update(|cx| cx.background_executor().clone());
+        executor.advance_clock(FRAME);
+        self.studio.update(|_| ());
     }
 
     fn settle(&mut self) {
