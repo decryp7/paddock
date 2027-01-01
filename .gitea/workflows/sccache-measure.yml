@@ -1,0 +1,23 @@
+# Measures sccache 0.23.0 beside 0.22.0 (roadmap 1976). Never lands. Private servers on ports of their own, folders of this job only; it names no
+# secret, no store and no lane, so nothing of the real cache is read or written.
+name: sccache-measure
+on:
+  push:
+    branches: [measure/sccache-0.23]
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: measure
+    runs-on: ubuntu-latest
+    container: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Measure
+        run: bash .measure/sccache.sh
