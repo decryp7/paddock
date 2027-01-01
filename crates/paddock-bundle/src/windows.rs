@@ -38,14 +38,14 @@ pub struct Windows {
 /// The installer starts the program as an administrator, with one word, and 0 means that it is done:
 /// - `install`, once, at the first installation: makes the service and starts it. How it starts, and when Windows starts it again after a crash,
 ///   is the program's to say (`paddock-service`); the installer knows no numbers.
-/// - `stop`, before the files are replaced: ends when the service has ended, or doesn't run. Any other code ends the install, and no file
-///   was replaced.
-/// - `start`, after the files of an update, when the service starts with Windows. One that somebody switched off, or starts by hand, stays as
-///   it is, and one that somebody removed isn't made again.
 /// - `uninstall`, before the files go: removes the service and what the program keeps outside the app's folder, also when there is nothing.
 ///
-/// After an `install` or `start` that failed the app is installed and its service doesn't run. The installer says so and sends the person
-/// to the app, so the app has to offer the repair.
+/// An update asks Windows, by the service's name, and never the installed program. Before the files are replaced the service has to have
+/// ended; otherwise the update ends and no file was replaced. Afterwards it is started again when it starts with Windows. One that somebody
+/// switched off, or starts by hand, stays as it is, and one that is missing isn't made again.
+///
+/// When the service doesn't run at the end, the app is installed all the same. The installer says so and sends the person to the app, so the
+/// app has to offer the repair.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {

@@ -535,23 +535,12 @@ fn the_app_stays_where_it_is() {
     let other = pc.place("Program Files").join("Another Name");
     let folder = other.display().to_string();
     assert_eq!(pc.install_into(&folder), 0);
-    for quotes in ["", "\""] {
-        let place = format!("{quotes}{folder}{quotes}");
-        pc.reg(
-            "add",
-            UNINSTALL,
-            &["/v", "InstallLocation", "/d", &place, "/f"],
-        )
-        .unwrap();
-        std::fs::write(other.join("try.exe"), "old").unwrap();
-        assert_eq!(pc.install("/UPDATE"), 0, "{place}");
-        assert_ne!(std::fs::read(other.join("try.exe")).unwrap(), b"old");
-        assert_eq!(pc.files(), None);
-        assert_eq!(
-            pc.value(UNINSTALL, "InstallLocation").as_deref(),
-            Some(folder.as_str())
-        );
-    }
+    std::fs::write(other.join("try.exe"), "old").unwrap();
+    assert_eq!(pc.install("/UPDATE"), 0);
+    assert_ne!(std::fs::read(other.join("try.exe")).unwrap(), b"old");
+    assert_eq!(pc.files(), None);
+    let place = pc.value(UNINSTALL, "InstallLocation");
+    assert_eq!(place.as_deref(), Some(folder.as_str()));
     assert_eq!(pc.install_into(&pc.folder().display().to_string()), 49);
     assert!(
         pc.said(&format!("already installed in {folder}.")),
@@ -563,6 +552,31 @@ fn the_app_stays_where_it_is() {
     // Somebody deleted the first copy by hand: there is nothing to protect any more.
     std::fs::remove_dir_all(&other).unwrap();
     assert_eq!(pc.install_into(&pc.folder().display().to_string()), 0);
+    pc.is_installed();
+}
+
+/// The installers from before this form wrote their folder between quotes. Such an app is uninstalled first: nothing of it is touched.
+#[test]
+fn an_app_from_an_older_form_of_installer_is_uninstalled_first() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    let quoted = format!("\"{}\"", pc.folder().display());
+    let args = ["/v", "InstallLocation", "/d", &quoted, "/f"];
+    pc.reg("add", UNINSTALL, &args).unwrap();
+    std::fs::write(pc.folder().join("try.exe"), "old").unwrap();
+    let files = pc.files();
+    for options in ["", "/UPDATE /R"] {
+        assert_eq!(pc.install(options), 50, "{:?}", pc.log());
+        let says =
+            "Uninstall the older Try App first (Settings > Apps), then run this installer again.";
+        assert!(pc.said(says), "{:?}", pc.log());
+        assert_eq!(pc.calls(), ["note"]);
+        assert_eq!(pc.files(), files);
+        assert_eq!(std::fs::read(pc.folder().join("try.exe")).unwrap(), b"old");
+    }
+    // Its uninstaller is gone, so nobody could follow that advice.
+    std::fs::remove_file(pc.folder().join("uninstall.exe")).unwrap();
+    assert_eq!(pc.install(""), 0);
     pc.is_installed();
 }
 
@@ -946,6 +960,8 @@ fn with_service() -> Option<Pc> {
     pc.app
         .put("bundle.toml", format!("{MANIFEST}{PART}{service}"));
     pc.installer = pc.packed("work with a service");
+    // Windows tells the service to stop, then it is stopping, then it doesn't run.
+    pc.choose("EXIT_STOP", "0,1061,1062");
     Some(pc)
 }
 
@@ -961,7 +977,7 @@ fn registered(pc: &Pc, start: &str) {
     }
 }
 
-/// What the installer asked the service's program, in its order.
+/// What the installer asked the service's program and Windows' own tool, in its order.
 fn asked_service(pc: &Pc) -> Vec<String> {
     let words = ["install", "stop", "start", "uninstall"];
     let calls = pc.calls().into_iter();
@@ -978,14 +994,10 @@ fn the_service_is_made_once_and_runs_again_after_an_update() {
     assert_eq!(pc.install(""), 0);
     assert_eq!(asked_service(&pc), ["install"], "{:?}", pc.log());
     assert!(!pc.said("--images try.exe,"), "{:?}", pc.log());
-    // Nobody registered it, or somebody took it away.
-    assert_eq!(pc.install("/UPDATE"), 0);
-    assert_eq!(asked_service(&pc), [""; 0], "{:?}", pc.log());
-
     for (start, asked) in [
-        ("2", ["stop", "start"].as_slice()),
-        ("3", &["stop"]),
-        ("4", &["stop"]),
+        ("2", ["stop", "stop", "stop", "start"].as_slice()),
+        ("3", &["stop", "stop", "stop"]),
+        ("4", &["stop", "stop", "stop"]),
     ] {
         registered(&pc, start);
         assert_eq!(pc.install("/UPDATE /R"), 0);
@@ -996,7 +1008,9 @@ fn the_service_is_made_once_and_runs_again_after_an_update() {
             at("stop-all") < at("stop") && at("stop") < at("add-files"),
             "{calls:?}"
         );
+        assert!(pc.said("stop TryService"), "{:?}", pc.log());
         if asked.contains(&"start") {
+            assert!(pc.said("start TryService"), "{:?}", pc.log());
             assert!(at("clean-files") < at("start") && at("start") < at("start-as-user"));
         }
         assert!(!pc.said("the service does not run"), "{:?}", pc.log());
@@ -1010,23 +1024,24 @@ fn a_service_that_does_not_stop_ends_the_update_before_the_files() {
     assert_eq!(pc.install(""), 0);
     registered(&pc, "2");
     let files = pc.files();
-    pc.ends("stop", 7);
-    assert_eq!(pc.install("/UPDATE /R"), 43);
-    assert!(
-        pc.said("its service could not be stopped (code 7)"),
-        "{:?}",
-        pc.log()
-    );
-    assert_eq!(asked_service(&pc), ["stop"]);
-    let calls = pc.calls();
-    assert!(!calls.contains(&"add-files".into()), "{calls:?}");
-    assert!(calls.contains(&"start-as-user".into()), "{calls:?}");
-    assert_eq!(pc.files(), files);
+    // Windows refuses, or the service never comes to its end.
+    for (codes, last, asked) in [("5", 5, 1), ("0,1061", 1061, 4)] {
+        pc.choose("EXIT_STOP", codes);
+        assert_eq!(pc.install("/UPDATE /R"), 43);
+        let says = format!("its service could not be stopped (code {last})");
+        assert!(pc.said(&says), "{:?}", pc.log());
+        assert_eq!(asked_service(&pc), vec!["stop"; asked], "{codes}");
+        let calls = pc.calls();
+        assert!(!calls.contains(&"add-files".into()), "{calls:?}");
+        assert!(calls.contains(&"start-as-user".into()), "{calls:?}");
+        assert_eq!(pc.files(), files);
+    }
 
-    // Windows can't start the program, so no service runs from it: the new file repairs it.
+    // The installed program is never asked: here Windows couldn't even start it.
     std::fs::write(pc.folder().join("try-agent.exe"), "damaged").unwrap();
+    pc.choose("EXIT_STOP", "1062");
     assert_eq!(pc.install("/UPDATE"), 0);
-    assert_eq!(asked_service(&pc), ["start"], "{:?}", pc.log());
+    assert_eq!(asked_service(&pc), ["stop", "start"], "{:?}", pc.log());
 }
 
 /// The app is installed and its service doesn't run: the person is told.
@@ -1043,6 +1058,19 @@ fn a_service_that_can_not_be_made_or_started_is_told() {
     assert_eq!(pc.install("/UPDATE"), 0);
     let says = "NOTE the service does not run: start ended with code 6";
     assert!(pc.said(says), "{:?}", pc.log());
+    pc.is_installed();
+
+    // It runs already: nothing to tell.
+    pc.choose("EXIT_START", "1056");
+    assert_eq!(pc.install("/UPDATE"), 0);
+    assert!(!pc.said("the service does not run"), "{:?}", pc.log());
+    // The app is there and its service isn't, for whatever reason.
+    pc.reg("delete", OWN_SERVICE, &["/f"]).unwrap();
+    pc.choose("EXIT_START", "1060");
+    assert_eq!(pc.install("/UPDATE"), 0);
+    let says = "NOTE the service does not run: Windows knows no service of this name";
+    assert!(pc.said(says), "{:?}", pc.log());
+    assert_eq!(asked_service(&pc), ["start"], "{:?}", pc.log());
     pc.is_installed();
 }
 

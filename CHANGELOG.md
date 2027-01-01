@@ -13,9 +13,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### An app's own service in the Windows installer (roadmap 2033)
 
-- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`, an
-  update with `stop` before the files and `start` after them, an uninstall with `uninstall`. A service that was switched off or removed stays so. When it doesn't stop, no file is
-  replaced; when it can't be made or started, the installer says so.
+- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`,
+  an uninstall with `uninstall`. An update has Windows stop the service by its name before the files and start it after them, so it asks nothing of the installed version. A service
+  that was switched off stays so. When it doesn't stop, no file is replaced; when it is missing or can't be started, the installer says so.
+- `paddock-bundle`: the installer for Windows refuses while an app from an older form of installer is there, and says to uninstall that one first. Nothing of it is touched (exit code 50).
 
 ### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
 

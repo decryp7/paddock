@@ -42,6 +42,8 @@ Var DesktopFolder
 Var ProgramFolder
 ; Where the app is installed already, as the registry says.
 Var InstalledIn
+; 1: an installer from before this form put it there.
+Var OlderForm
 ; 1: NSIS took no folder from the /D= of the command line.
 Var FolderNotRead
 ; How often this run waited 100 ms for a file that is in use, for all files together.
@@ -124,9 +126,11 @@ Function .onInit
   !insertmacro BEGIN
   !insertmacro READ_OPTION "/UPDATE" $UpdateMode
   ReadRegStr $InstalledIn ${PADDOCK_HIVE} "${UNINSTKEY}" "InstallLocation"
-  ; Tauri's installers wrote it between quotes.
+  ; The installers from before this one wrote it between quotes.
+  StrCpy $OlderForm 0
   StrCpy $0 $InstalledIn 1
   ${If} $0 == '"'
+    StrCpy $OlderForm 1
     StrCpy $InstalledIn $InstalledIn -1 1
   ${EndIf}
   StrCpy $FolderNotRead 0
@@ -363,45 +367,69 @@ Var FolderIsSafe
   ${EndIf}
 !macroend
 
+; How often Windows is asked, twice a second, whether the service has ended.
+!ifdef PADDOCK_TEST_HARNESS
+  !define SERVICE_ASKED 4
+!else
+  !define SERVICE_ASKED 240
+!endif
+
 ; The last step before the files: until here a refusal has replaced nothing. While the service runs, Windows doesn't let its file be replaced.
+; Windows' own tool stops it by its name, so nothing depends on what the installed version knows. It is asked until nothing runs any more.
+; Compared as text: as a number, NSIS takes "error" and "timeout" for 0.
 !macro SERVICE_STOPPED
   !insertmacro SERVICE_IN $0 "${SERVICE_NAME}"
   ${If} $0 != ""
-  ${AndIf} ${FileExists} "$INSTDIR\${SERVICE_PROGRAM}"
-    !insertmacro PROGRAM_CALL "$INSTDIR\${SERVICE_PROGRAM}" stop
-    ${If} $0 == "error"
-      DetailPrint "NOTE Windows can't start ${SERVICE_PROGRAM}, so it is replaced without being asked"
-    ${ElseIf} $0 != 0
-      ; The abort may start the app again, which writes into $0.
+    StrCpy $2 0
+    ${Do}
+      !insertmacro PROGRAM_CALL "${SC}" "stop ${SERVICE_NAME}"
+      ${If} $0 == 1062 ; it doesn't run
+      ${OrIf} $0 == 1060 ; there is none any more
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 + 1
       StrCpy $1 $0
-      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not installed: its service could not be stopped (code $1). No file was replaced. Restart Windows and run this installer again." ${PADDOCK_LEVEL_TOOL_FAILED} "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${If} $0 == 0 ; it was told to stop
+      ${OrIf} $0 == 1061 ; it is about to stop or to run
+        ${If} $2 < ${SERVICE_ASKED}
+          StrCpy $1 ""
+        ${EndIf}
+      ${EndIf}
+      ${If} $1 != ""
+        !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not installed: its service could not be stopped (code $1). No file was replaced. Restart Windows and run this installer again." ${PADDOCK_LEVEL_TOOL_FAILED} "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
+!macroend
+
+; The person is told when the service doesn't run afterwards.
+!macro SERVICE_STEP _PROGRAM _STEP _WORDS
+  !insertmacro PROGRAM_CALL "${_PROGRAM}" "${_STEP}${_WORDS}"
+  ${If} $0 != 0
+  ${AndIf} $0 != 1056 ; it runs already
+    StrCpy $2 "${_STEP} ended with code $0"
+    ${If} $0 == 1060
+      StrCpy $2 "Windows knows no service of this name"
+    ${EndIf}
+    !insertmacro _PADDOCK_NOTE "the service does not run: $2. Start ${PRODUCTNAME}, which can repair it"
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the service does not run: $2"
+    ${If} $PassiveMode != 1
+      MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is installed, but its service does not run: $2. Start ${PRODUCTNAME}, which can repair it." /SD IDOK
     ${EndIf}
   ${EndIf}
 !macroend
 
-; The first installation makes the service. An update starts it again when it starts with Windows, and makes none: somebody took it away.
+; The first installation makes the service, with its program. An update starts it by its name when it starts with Windows, and makes none: a
+; service that is missing is told.
 !macro SERVICE_RUNS
-  StrCpy $1 ""
   ${If} $InstalledIn == ""
-    StrCpy $1 install
+    !insertmacro SERVICE_STEP "$INSTDIR\${SERVICE_PROGRAM}" "install" ""
   ${Else}
-    !insertmacro SERVICE_IN $0 "${SERVICE_NAME}"
     ReadRegDWORD $2 ${PADDOCK_HIVE} "${SERVICES}\${SERVICE_NAME}" "Start"
-    ${If} $0 != ""
-    ${AndIf} $2 <> 3 ; by hand
+    ${If} $2 <> 3 ; by hand
     ${AndIf} $2 <> 4 ; off
-      StrCpy $1 start
-    ${EndIf}
-  ${EndIf}
-  ${If} $1 != ""
-    !insertmacro PROGRAM_CALL "$INSTDIR\${SERVICE_PROGRAM}" $1
-    ${If} $0 != 0
-      StrCpy $2 $0
-      !insertmacro _PADDOCK_NOTE "the service does not run: $1 ended with code $2. Start ${PRODUCTNAME}, which can repair it"
-      !insertmacro _PADDOCK_TEST_LOG "NOTE the service does not run: $1 ended with code $2"
-      ${If} $PassiveMode != 1
-        MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is installed, but its service does not run (code $2). Start ${PRODUCTNAME}, which can repair it." /SD IDOK
-      ${EndIf}
+      !insertmacro SERVICE_STEP "${SC}" "start" " ${SERVICE_NAME}"
     ${EndIf}
   ${EndIf}
 !macroend
@@ -447,6 +475,11 @@ Section Install
   !insertmacro PADDOCK_INSTALLING
   ${If} $FolderNotRead = 1
     !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder behind /D= can't be used. Write it like $ProgramFolder\${PRODUCTNAME}, without quotes." ${PADDOCK_LEVEL_BAD_DIR} ""
+  ${EndIf}
+  ; Nothing is taken over from it, and only its own uninstaller knows what belongs to it.
+  ${If} $OlderForm = 1
+  ${AndIf} ${FileExists} "$InstalledIn\uninstall.exe"
+    !insertmacro PADDOCK_ABORT "Uninstall the older ${PRODUCTNAME} first (Settings > Apps), then run this installer again." ${PADDOCK_LEVEL_OLDER_FORM} ""
   ${EndIf}
   ; A second copy would take the place of the first one in Settings > Apps, and nobody could remove the first one.
   ${If} $InstalledIn != ""
