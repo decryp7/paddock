@@ -79,7 +79,7 @@ fn the_engine_builds_the_search_for_an_event() {
     let page = ipc(
         &main,
         "query_page",
-        json!({"request": {"query": {"text": "timed out"}, "offset": 0, "limit": 1, "descending": false}}),
+        json!({"request": {"query": {"text": "timed out"}, "anchor": "start", "before": 0, "after": 0, "descending": false}}),
     )
     .unwrap();
     let id = page["rows"][0]["id"].as_u64().unwrap();

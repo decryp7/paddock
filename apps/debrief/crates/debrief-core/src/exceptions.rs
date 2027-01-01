@@ -465,7 +465,8 @@ fn significant_frames(info: &ExceptionInfo, n: usize) -> Vec<(String, &Frame)> {
     chosen.into_iter().take(n).collect()
 }
 
-fn fnv1a(parts: &[&str]) -> u64 {
+/// A number that stays the same for the same parts (FNV-1a, 64 bit).
+pub(crate) fn fnv1a(parts: &[&str]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for p in parts {
         for b in p.bytes().chain(std::iter::once(0)) {

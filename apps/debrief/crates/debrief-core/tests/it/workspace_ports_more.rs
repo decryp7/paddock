@@ -1,15 +1,18 @@
 //! The in-memory workspace behind the store ports, part two: clock skew, live tail, partial search matches,
 //! redaction summaries, cancelled queries and the operations it leaves to a real store. Data is invented per test.
 
-use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::{FacetRequest, QueryRequest};
 use debrief_core::ports::in_logs::{in_logs, InLogs};
+use debrief_core::ports::page::ScreenPages;
+use debrief_core::ports::timeline::{BarsOf, BarsRequest, LaneOrder, LanesRequest, Step};
 use debrief_core::ports::{
-    Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
+    Analysis, Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, ReadQuery, Redaction, Search, Skew,
     StoreError, Tail, TailRead, Total,
 };
 use debrief_core::ql::QueryControl;
 use debrief_core::query::{Query, TextIn, TextMode};
 use debrief_core::skew::{ClockOffsets, OffsetSpec, SetOffsetRequest, SuggestRequest};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
 use std::path::{Path, PathBuf};
@@ -292,18 +295,21 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
             "{question}"
         );
     };
-    let page = PageQuery {
+    let page = ReadQuery::first(filter.clone(), 500);
+    refused("page", store.page(&page.page).map(drop));
+    refused("read", QueryPort::read(&store, &page).map(drop));
+    let lanes = LanesRequest::first(filter.clone(), LaneOrder::Name, 1).unwrap();
+    refused("lanes", store.timeline_lanes(&lanes).map(drop));
+    let bars = BarsRequest {
         query: filter.clone(),
-        ..PageQuery::default()
-    };
-    refused("page", store.page(&page).map(drop));
-    let timeline = TimelineRequest {
-        query: filter.clone(),
-        buckets: 10,
+        of: BarsOf::Together,
+        rule: 0,
+        step: Step::ALL[0],
+        span: TimeSpan::holding(0, 1),
+        since: None,
         always_show_lifecycle: false,
-        lanes: DEFAULT_LANES,
     };
-    refused("timeline", store.timeline(&timeline).map(drop));
+    refused("bars", store.timeline_bars(&bars).map(drop));
     let facet = FacetRequest {
         query: filter.clone(),
         field: "CorrelationId".into(),

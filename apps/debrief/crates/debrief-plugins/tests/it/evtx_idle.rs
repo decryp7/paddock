@@ -93,7 +93,7 @@ fn idle_after_an_event_log_import() {
     eprintln!("NAMES {candidates} catalogue names, {groups} groups");
     // What one look-alike read costs, by the kind of text search (the rebuild reads the first events of each name).
     {
-        use debrief_core::ports::{Filter, PageQuery};
+        use debrief_core::ports::{Filter, ReadQuery};
         use debrief_core::query::TextMode;
         let sample = store
             .catalogue(&CatalogueRequest {
@@ -112,18 +112,16 @@ fn idle_after_an_event_log_import() {
             let mut rows = 0;
             for name in &sample {
                 let text = if quote { format!("\"{name}\"") } else { name.clone() };
-                let page = Query::page(
+                let page = Query::read(
                     &store,
-                    &PageQuery {
-                        query: Filter {
+                    &ReadQuery::first(
+                        Filter {
                             text,
                             text_mode: mode,
                             ..Filter::default()
                         },
-                        offset: 0,
-                        limit: 30,
-                        ..PageQuery::default()
-                    },
+                        30,
+                    ),
                 )
                 .unwrap();
                 rows += page.rows.len();

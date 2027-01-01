@@ -250,19 +250,18 @@ impl SearchSource for Fake {
         }
     }
 
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        assert_eq!(req.query.text_mode, TextMode::Words, "events are found by words, from the index");
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        assert_eq!(
+            req.page.query.text_mode,
+            TextMode::Words,
+            "events are found by words, from the index"
+        );
         if let Some(flag) = self.on_page {
             flag.store(true, Ordering::SeqCst);
         }
         match &self.fail_page {
             Some(e) => Err(e.clone()),
-            None => Ok(PageReply {
-                total: 0,
-                offset: 0,
-                rows: vec![],
-                anchor_index: None,
-            }),
+            None => Ok(ReadReply::whole(vec![])),
         }
     }
 
@@ -592,7 +591,7 @@ impl SearchSource for Bare {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Err(StoreError::Invalid("bare".into()))
     }
-    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, _: &ReadQuery) -> StoreResult<ReadReply> {
         Err(StoreError::Invalid("bare".into()))
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {

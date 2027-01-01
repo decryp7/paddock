@@ -4,9 +4,10 @@
 
 use debrief_core::api::{
     ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExtractPreviewRequest, FacetRequest,
-    FieldStatsRequest, MomentRequest, ParsePreviewRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest,
+    FieldStatsRequest, MomentRequest, ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest,
 };
 use debrief_core::batch::SourceId;
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, ParserDef, Positions, Profiles, Projects, Query as QueryPort, QuickFix, Search, StoreError,
 };
@@ -63,8 +64,11 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         ..Query::default()
     };
 
-    let t: TimelineRequest = req(json!({"query": errors, "buckets": 50}));
-    same(store.timeline(&t).unwrap(), ws.timeline(&t).unwrap());
+    let lanes = LanesRequest::first(errors.clone(), LaneOrder::Events, 50).unwrap();
+    let found = store.timeline_lanes(&lanes).unwrap();
+    same(&found, ws.lanes(&lanes).unwrap());
+    let bars = found.bars(errors.clone(), BarsOf::Together, 50).unwrap();
+    same(store.timeline_bars(&bars).unwrap(), ws.bars(&bars).unwrap());
     let f: FacetRequest = req(json!({"field": "@level"}));
     same(store.facet(&f).unwrap(), ws.facet(&f).unwrap());
     let c: ChartRequest =
@@ -86,10 +90,13 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     same(store.complete_query(&comp).unwrap().into_result(), ws.complete_query(&comp));
 
     let q = QueryRequest { query: errors.clone() };
-    same(store.patterns(&q).unwrap().result, ws.patterns(&q).unwrap());
-    same(store.exception_groups(&q).unwrap().result, ws.exception_groups(&q).unwrap());
-    same(store.anomalies(&q).unwrap().result, ws.anomalies(&q).unwrap());
-    same(store.overview(&q).unwrap(), ws.overview(&q).unwrap());
+    same(store.patterns(&q).unwrap().result.into_result(), ws.patterns(&q).unwrap());
+    same(
+        store.exception_groups(&q).unwrap().result.into_result(),
+        ws.exception_groups(&q).unwrap(),
+    );
+    same(store.anomalies(&q).unwrap().result.into_result(), ws.anomalies(&q).unwrap());
+    same(store.overview(&q).unwrap().into_result(), ws.overview(&q).unwrap());
     assert!(store.patterns(&q).unwrap().result.is_complete());
 
     let summary = QueryPort::summary(&store).unwrap();
@@ -105,10 +112,10 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         },
     };
     let compared = store.compare(&cmp).unwrap();
-    same(&compared, ws.compare(&cmp).unwrap());
+    same(compared.result(), ws.compare(&cmp).unwrap());
     assert!(compared.result().a.count > 0);
     let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
-    same(store.moment(&m).unwrap(), ws.moment(&m).unwrap());
+    same(store.moment(&m).unwrap().into_result(), ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());
     let rq: RequestsRequest = req(json!({}));

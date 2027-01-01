@@ -5,9 +5,9 @@
 use debrief_core::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest, PageRequest,
 };
-use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext, Timeline, TimelineRequest};
+use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext};
 use debrief_core::batch::{EventBatch, EventId, SourceId, TsState};
-use debrief_core::ports::{Bounded, EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventView, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::related::*;
 use debrief_core::{LogStore, Profile, Workspace};
@@ -63,23 +63,19 @@ impl Query for Port {
             profile_name: String::new(),
         })
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
         let p = self
             .0
             .page(&PageRequest {
-                query: req.query.clone(),
-                offset: req.offset,
-                limit: req.rows(),
-                descending: req.descending,
+                query: req.page.query.clone(),
+                offset: 0,
+                limit: req.page.rows_asked()?,
+                descending: req.page.descending,
                 anchor: None,
             })
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
-        Ok(PageReply {
-            total: p.total,
-            offset: p.offset,
-            anchor_index: None,
-            rows: p
-                .rows
+        Ok(ReadReply::whole(
+            p.rows
                 .into_iter()
                 .map(|r| EventView {
                     id: EventId(u64::from(r.id)),
@@ -100,12 +96,15 @@ impl Query for Port {
                     search_match: None,
                 })
                 .collect(),
-        })
+        ))
     }
     fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
-    fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
+    fn timeline_lanes(&self, _: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
+        unsupported()
+    }
+    fn timeline_bars(&self, _: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
         unsupported()
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {

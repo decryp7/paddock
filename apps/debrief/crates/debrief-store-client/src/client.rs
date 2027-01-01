@@ -16,18 +16,18 @@ use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, Request
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::package::ProjectManifest;
 use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
-    Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter, FixEvaluation, ImportSession,
-    IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, OpenedFiles, PageQuery, PageReply, Positions, Profiles,
-    Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIdsRequest,
-    SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    SummaryReply, TracesReply,
+    Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter,
+    FixEvaluation, ImportSession, IndexStatus, Ingest, Inspect, LanesReply, LanesRequest, Maintain, MaintenanceAction, MaintenanceReport,
+    OpenedFiles, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest,
+    SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields,
+    StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, TracesReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::spans::infer::{SpanEvaluation, SpanProposal, SpanRuleCheck, SpanRuleRequest};

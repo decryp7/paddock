@@ -8,9 +8,10 @@
 //! `DEBRIEF_BENCH_PARSE_THREADS=<n>` gives the worker n parse threads (`StoreTuning::parse_threads`) instead of its
 //! default (cores - 1, at most 8) in normal mode, so a machine with fewer cores can measure what the CI runner (8) uses.
 
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::FacetRequest;
 use debrief_core::batch::SourceId;
-use debrief_core::ports::{Analysis, Ingest, PageQuery, Projects, Query, Search, SearchRequest, StoreError};
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
+use debrief_core::ports::{Analysis, Ingest, Projects, Query, ReadQuery, Search, SearchRequest, StoreError};
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
 use std::path::{Path, PathBuf};
@@ -322,22 +323,12 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
     // Queries.
     let summary = store.summary().unwrap();
     assert_eq!(summary.total, report.events);
-    let page = store
-        .page(&PageQuery {
-            limit: 200,
-            ..Default::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 200)).unwrap();
     assert_eq!(page.rows.len(), 200);
-    let t = store
-        .timeline(&TimelineRequest {
-            query: Default::default(),
-            buckets: 400,
-            always_show_lifecycle: true,
-            lanes: DEFAULT_LANES,
-        })
-        .unwrap();
-    assert_eq!(t.histogram.len(), 400);
+    let asked = LanesRequest::first(Default::default(), LaneOrder::Events, 100).unwrap();
+    let lanes = store.timeline_lanes(&asked).unwrap();
+    let asked = lanes.bars(Default::default(), BarsOf::Together, 400).unwrap();
+    assert!(!store.timeline_bars(&asked).unwrap().rows[0].bars.is_empty());
     let f = store
         .facet(&FacetRequest {
             query: Default::default(),
@@ -392,18 +383,18 @@ fn errors_pass_through_and_a_crash_is_recovered() {
     assert_eq!(store.summary().unwrap().total, 2);
     // Typed errors come back as they were.
     assert!(matches!(store.remove_source(SourceId(999)), Err(StoreError::NotFound(_))));
-    let bad_regex = PageQuery {
-        query: debrief_core::ports::Filter {
+    let bad_regex = ReadQuery::first(
+        debrief_core::ports::Filter {
             text: "(".into(),
             regex: true,
             ..Default::default()
         },
-        ..Default::default()
-    };
+        500,
+    );
     assert!(
-        matches!(store.page(&bad_regex), Err(StoreError::Invalid(_))),
+        matches!(store.read(&bad_regex), Err(StoreError::Invalid(_))),
         "{:?}",
-        store.page(&bad_regex)
+        store.read(&bad_regex)
     );
     // The worker dies: the next call fails (retryable) or already runs on a new worker; then all is back.
     let pid = w.status().pid.unwrap();

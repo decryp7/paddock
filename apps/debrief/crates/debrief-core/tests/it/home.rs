@@ -52,16 +52,23 @@ fn history_covers_every_timed_event_with_the_trends() {
     let s = store();
     let home = home_summary(s, &HomeRequest::default()).unwrap();
     let summary = s.summary().unwrap();
-    assert_eq!(home.histogram.len(), 60);
-    let timed: u64 = home.histogram.iter().flatten().map(|&n| u64::from(n)).sum();
+    let history = home.history.unwrap();
+    assert_eq!(history.state, debrief_core::ports::timeline::BarsState::Exact);
+    assert!((10..=60).contains(&history.histogram.len()), "{} buckets", history.histogram.len());
+    let timed: u64 = history.histogram.iter().flatten().map(|&n| u64::from(n)).sum();
     assert_eq!(timed, (summary.total - summary.untimed) as u64);
-    assert!(home.bucket_ms > 0.0);
-    let errors: u64 = home.error_trend.iter().map(|&n| u64::from(n)).sum();
-    let warnings: u64 = home.warning_trend.iter().map(|&n| u64::from(n)).sum();
-    assert_eq!(home.error_trend.len(), home.histogram.len());
-    assert_eq!(home.warning_trend.len(), home.histogram.len());
+    let bucket = history.bucket_ms as i64;
+    let first = summary.from.unwrap();
+    assert!(
+        history.from <= first && first < history.from + bucket,
+        "the first event is in the first bucket"
+    );
+    let errors: u64 = history.error_trend.iter().map(|&n| u64::from(n)).sum();
+    let warnings: u64 = history.warning_trend.iter().map(|&n| u64::from(n)).sum();
+    assert_eq!(history.error_trend.len(), history.histogram.len());
+    assert_eq!(history.warning_trend.len(), history.histogram.len());
     assert!(errors <= home.errors as u64 && warnings <= home.warnings as u64);
-    assert!(home.markers.windows(2).all(|w| w[0].ts <= w[1].ts), "markers by time");
+    assert!(history.markers.windows(2).all(|w| w[0].ts <= w[1].ts), "markers by time");
 }
 
 #[test]
@@ -76,7 +83,8 @@ fn bucket_counts_are_clamped() {
         },
     )
     .unwrap();
-    assert_eq!(few.histogram.len(), MIN_HOME_BUCKETS);
+    let few = few.history.unwrap().histogram.len();
+    assert!((1..=MIN_HOME_BUCKETS).contains(&few), "{few}");
     let many = home_summary(
         s,
         &HomeRequest {
@@ -86,7 +94,8 @@ fn bucket_counts_are_clamped() {
         },
     )
     .unwrap();
-    assert_eq!(many.histogram.len(), MAX_HOME_BUCKETS);
+    let many = many.history.unwrap().histogram.len();
+    assert!(many > few && many <= MAX_HOME_BUCKETS, "{many}");
 }
 
 #[test]
@@ -95,8 +104,7 @@ fn an_empty_store_has_no_history() {
     let home = home_summary(&s, &HomeRequest::default()).unwrap();
     assert_eq!((home.sources, home.events, home.anomaly_count, home.exception_groups), (0, 0, 0, 0));
     assert_eq!((home.from, home.to), (None, None));
-    assert!(home.histogram.is_empty() && home.error_trend.is_empty() && home.markers.is_empty());
-    assert_eq!(home.bucket_ms, 0.0);
+    assert_eq!(home.history, None);
 }
 
 #[test]
@@ -127,8 +135,7 @@ fn without_analyses_the_counts_and_history_come_back_and_the_slow_parts_are_skip
     .unwrap();
     assert!(full.analysed && !fast.analysed);
     assert_eq!((fast.events, fast.errors, fast.warnings), (full.events, full.errors, full.warnings));
-    assert_eq!(fast.histogram, full.histogram);
-    assert_eq!(fast.markers, full.markers);
+    assert_eq!(fast.history, full.history);
     assert_eq!((fast.anomaly_count, fast.exception_groups, fast.exception_events), (0, 0, 0));
     assert!(fast.anomalies.is_empty());
     assert!(fast.left_out.is_empty());

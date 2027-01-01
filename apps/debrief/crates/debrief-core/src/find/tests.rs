@@ -226,8 +226,8 @@ impl SearchSource for Unbuilt {
     fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
         SearchSource::summary(&self.0)
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<crate::ports::PageReply> {
-        SearchSource::page(&self.0, req)
+    fn read(&self, req: &ReadQuery) -> StoreResult<crate::ports::ReadReply> {
+        SearchSource::read(&self.0, req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
         SearchSource::facet(&self.0, req)
@@ -266,13 +266,12 @@ impl SearchSource for Stale {
     fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
         SearchSource::summary(&self.0)
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<crate::ports::PageReply> {
-        let mut p = SearchSource::page(&self.0, req)?;
-        if req.query.text.is_empty() && req.query.filters.is_empty() && req.query.sources.is_empty() && req.query.ql.is_empty() {
-            return Ok(p);
+    fn read(&self, req: &ReadQuery) -> StoreResult<crate::ports::ReadReply> {
+        let mut p = SearchSource::read(&self.0, req)?;
+        let q = &req.page.query;
+        if !(q.text.is_empty() && q.filters.is_empty() && q.sources.is_empty() && q.ql.is_empty()) {
+            p = crate::ports::ReadReply::whole(Vec::new());
         }
-        p.total = 0;
-        p.rows.clear();
         Ok(p)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {

@@ -12,7 +12,7 @@ use crate::api::ParsePreviewRequest;
 use crate::condition::Condition;
 use crate::model::Record;
 use crate::pipeline::Pipeline;
-use crate::ports::PageQuery;
+use crate::ports::ReadQuery;
 use crate::profile::{compile_conditions, CompiledProfile};
 use crate::query::Query;
 use crate::spans::{Edge, Pairer, Per, RunStatus, SpanCfg};
@@ -488,17 +488,12 @@ fn query<S: SurveyStore + ?Sized>(store: &S, ql: &str) -> Previewed {
         Ok(None) => {}
         Err(e) => return Err(format!("the query cannot be checked: {e}")),
     }
-    let req = PageQuery {
-        query: Query {
-            ql: ql.to_string(),
-            ..Query::default()
-        },
-        offset: 0,
-        limit: 1,
-        descending: false,
-        anchor: None,
+    let query = Query {
+        ql: ql.to_string(),
+        ..Query::default()
     };
-    let matches = store.page(&req).map_err(|e| format!("the query cannot run: {e:#}"))?.total;
+    let found = store.read(&ReadQuery::first(query, 1)).and_then(|found| found.counted());
+    let matches = found.map_err(|e| format!("the query cannot run: {e:#}"))?;
     if matches == 0 {
         return Err("the query finds no events".into());
     }

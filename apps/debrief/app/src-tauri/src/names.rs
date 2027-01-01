@@ -902,7 +902,7 @@ mod tests {
         fn summary(&self) -> debrief_core::ports::StoreResult<debrief_core::ports::SummaryReply> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn page(&self, _: &debrief_core::ports::PageQuery) -> debrief_core::ports::StoreResult<debrief_core::ports::PageReply> {
+        fn read(&self, _: &debrief_core::ports::ReadQuery) -> debrief_core::ports::StoreResult<debrief_core::ports::ReadReply> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn facet(&self, _: &debrief_core::api::FacetRequest) -> debrief_core::ports::StoreResult<debrief_core::api::Facet> {

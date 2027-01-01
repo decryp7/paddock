@@ -1,12 +1,12 @@
 //! Owned request and reply types of the ports (camelCase on the wire). Requests the in-memory store
 //! already has (`TimelineRequest`, `FacetRequest`, ...) are reused from [`crate::api`].
 
+use super::page::PageKey;
 use super::{StoreError, StoreResult};
 use crate::api::{FieldInfo, SourceInfo, UnrecognizedFile};
 use crate::batch::{EventId, SourceId, TsState};
 use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
-use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
 use paddock_limits::{Bounded, Total};
 use serde::{Deserialize, Serialize};
@@ -16,29 +16,6 @@ use std::path::PathBuf;
 
 /// Most rows of one page.
 pub const MAX_PAGE_ROWS: usize = 5000;
-
-/// A page of events: `limit` rows from `offset` in time order (or reversed), or the page that holds
-/// `anchor` when it matches.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct PageQuery {
-    pub query: Query,
-    pub offset: usize,
-    pub limit: usize,
-    pub descending: bool,
-    pub anchor: Option<EventId>,
-}
-
-impl PageQuery {
-    /// The page size, within 1..=[`MAX_PAGE_ROWS`] (0 = the default of 500).
-    pub fn rows(&self) -> usize {
-        if self.limit == 0 {
-            500
-        } else {
-            self.limit.min(MAX_PAGE_ROWS)
-        }
-    }
-}
 
 /// The parser a source was read with (ADR 0026: parsers are individual TOML files matched per file).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -175,6 +152,18 @@ pub struct EventView {
     pub search_match: Option<SearchMatch>,
 }
 
+impl EventView {
+    /// Its place in the order of all events.
+    pub fn key(&self) -> PageKey {
+        PageKey {
+            ts: self.ts,
+            source: self.source,
+            ordinal: self.ordinal,
+            id: self.id,
+        }
+    }
+}
+
 /// How an event matched the search box's text (smart search).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,16 +207,6 @@ pub struct PartialMatches {
 }
 
 impl EventView {
-    /// The event's place in the order of all events.
-    pub fn key(&self) -> super::page::PageKey {
-        super::page::PageKey {
-            ts: self.ts,
-            source: self.source,
-            ordinal: self.ordinal,
-            id: self.id,
-        }
-    }
-
     /// The event as a record (for code written over records: redaction, reports). Ids beyond `u32` saturate
     /// until records carry `EventId`s.
     pub fn to_record(&self) -> crate::model::Record {
@@ -244,17 +223,6 @@ impl EventView {
             markers: 0,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageReply {
-    /// Events matching the query.
-    pub total: usize,
-    pub offset: usize,
-    pub rows: Vec<EventView>,
-    /// Index (in the whole result) of the anchor event, when it matches.
-    pub anchor_index: Option<usize>,
 }
 
 /// What is loaded.
@@ -419,11 +387,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn page_queries_are_bounded_and_camel_case() {
-        let q: PageQuery = serde_json::from_str(r#"{"anchor": 42, "limit": 9000}"#).unwrap();
-        assert_eq!(q.anchor, Some(EventId(42)));
-        assert_eq!(q.rows(), MAX_PAGE_ROWS);
-        assert_eq!(PageQuery::default().rows(), 500);
+    fn events_are_camel_case_and_say_how_they_matched() {
         let view = view();
         let json = serde_json::to_value(&view).unwrap();
         assert!(json.get("searchMatch").is_none());

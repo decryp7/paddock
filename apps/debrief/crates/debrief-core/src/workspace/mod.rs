@@ -10,6 +10,7 @@ mod dashboard;
 mod export;
 mod facet;
 mod insights;
+mod lanes;
 mod page;
 mod ports;
 pub use ports::{event_view, summary_reply, WorkspaceStore};

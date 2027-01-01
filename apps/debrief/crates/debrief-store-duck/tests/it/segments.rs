@@ -4,7 +4,7 @@ use crate::common;
 
 use common::{assert_blocks_consistent, log_samples, store_with, TempDir};
 use debrief_core::batch::{EventId, SourceId};
-use debrief_core::ports::{Ingest, PageQuery, Query, StoreError};
+use debrief_core::ports::{Ingest, Query, ReadQuery, StoreError};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::segments::SEGMENTS_DIR;
 use debrief_store_duck::{DuckStore, StoreOptions};
@@ -25,13 +25,7 @@ fn positions_follow_time_order_and_rows_come_by_id() {
     let total = store.positioned().unwrap();
     assert_eq!(total as usize, report.events);
     // The unfiltered page in time order equals the ids at positions 0.. and the rows fetched by id.
-    let page = store
-        .page(&PageQuery {
-            limit: 300,
-            offset: 1000,
-            ..Default::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 300).from_place(1000)).unwrap();
     let ids = store.ids_at(1000, 300).unwrap();
     assert_eq!(ids, page.rows.iter().map(|r| r.id).collect::<Vec<_>>());
     assert_eq!(store.position_of(ids[7]).unwrap(), Some(1007));
@@ -263,7 +257,7 @@ fn a_damaged_segment_is_a_typed_error_not_a_crash() {
     let failure = match DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()) {
         Err(e) => e,
         Ok(store) => store
-            .page(&debrief_core::ports::PageQuery::default())
+            .read(&debrief_core::ports::ReadQuery::first(Default::default(), 500))
             .err()
             .or_else(|| store.summary().err())
             .expect("reading a damaged segment fails"),

@@ -99,18 +99,19 @@ mod tests {
             .expect("not cancelled");
         let page = block(crate::workspace_commands::query_page(
             main_window(&app),
-            debrief_core::ports::PageQuery {
-                query: Filter {
+            debrief_core::ports::ReadQuery::first(
+                Filter {
                     text: "imeout".into(),
                     ..Filter::default()
                 },
-                ..Default::default()
-            },
+                500,
+            )
+            .page,
         ))
         .unwrap();
         assert_eq!(
             found.added,
-            Total::Exact { n: page.total as u64 },
+            Total::Exact { n: page.rows.len() as u64 },
             "every substring match of `imeout` is a partial match"
         );
         assert!(with_running(|m| m.get("main").is_none()), "the finished scan is forgotten");

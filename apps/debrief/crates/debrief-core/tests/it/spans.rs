@@ -475,11 +475,13 @@ fn total(reply: &debrief_core::spans::RunsReply) -> u64 {
     }
 }
 
-/// 1,001 runs of one instance: the oldest one isn't kept, and the table says that some can be missing.
+/// 1,001 runs of one instance, each from its start to its stop: the oldest one isn't kept, and the table says that some can be missing.
 #[test]
 fn a_table_that_could_not_keep_all_runs_says_so() {
     let dir = Dir::new("kept");
-    let text: String = (0..1_001).map(|n| line(n / 60, 1, "Application started")).collect();
+    let text: String = (0..1_001)
+        .flat_map(|n| ["started", "stopping"].map(|what| line(n / 60, 1, &format!("Application {what}"))))
+        .collect();
     dir.write("worker.txt", &text);
     let reply = open(&dir).runs(&RunsRequest {
         limit: Some(5),

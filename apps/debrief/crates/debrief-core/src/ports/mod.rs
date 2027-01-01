@@ -16,6 +16,7 @@ mod console_views;
 mod dto;
 pub mod in_logs;
 mod inspect;
+pub mod lanes;
 mod live;
 pub mod page;
 mod session;
@@ -36,11 +37,13 @@ pub use inspect::{
 
 pub use dto::{
     content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsReply, EventsRequest, FixEvaluation, ImportReport,
-    IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch,
-    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
+    IndexStatus, OpenedFiles, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchRequest,
+    SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
+pub use page::{PageAnchor, PageKey, PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
 pub use session::ImportSession;
+pub use timeline::{BarsReply, BarsRequest, LanesReply, LanesRequest};
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
 pub use crate::analysis::run::{AnalysisRun, TracesReply};
@@ -50,7 +53,7 @@ use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -188,17 +191,14 @@ pub trait Ingest: Send + Sync {
 pub trait Query: Send + Sync {
     /// Sources, totals, fields and marker kinds.
     fn summary(&self) -> StoreResult<SummaryReply>;
-    /// One page of matching events, in time order (untimed last).
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
-    /// Events for a reader in the program: the whole answer or an error (see [`page`]). The stores answer it from commit 6b
-    /// of roadmap 2047 on; until then it is an error, which no reader can take for "none".
-    fn read(&self, _req: &page::ReadQuery) -> StoreResult<page::ReadReply> {
-        Err(StoreError::unsupported("reading events as a whole", "2047, commit 6b"))
-    }
+    /// Events for a reader in the program: the whole answer or an error (see [`page`]).
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;
     /// Events by id, and which of the ids name none.
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply>;
-    /// Instance lanes and the level histogram (timed events only).
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline>;
+    /// One page of the list of lanes: one lane for each instance with timed events.
+    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply>;
+    /// The bars, marks and logs of some lanes.
+    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply>;
     /// Value counts of one field.
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet>;
     /// Every matching event in time order, batch by batch, until `visit` breaks. The batches leave the
@@ -461,6 +461,11 @@ impl<
     > Store for T
 {
 }
+
+/// The window's own handle on the store: it gives the pages of the list on screen too.
+pub trait ScreenStore: Store + ScreenPages {}
+
+impl<T: Store + ScreenPages> ScreenStore for T {}
 
 #[cfg(test)]
 mod tests {

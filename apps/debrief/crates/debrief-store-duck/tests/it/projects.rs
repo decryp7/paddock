@@ -8,7 +8,7 @@ use common::{samples, TempDir};
 use debrief_core::api::ContextRequest;
 use debrief_core::ingest::ProblemKind;
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{Diagnostics, Filter, Ingest, PageQuery, Profiles, Query, QuickFix, StoreError};
+use debrief_core::ports::{Diagnostics, Filter, Ingest, Profiles, Query, QuickFix, ReadQuery, StoreError};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::{Path, PathBuf};
@@ -147,14 +147,13 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     let project = dir.0.join("incident.debrief");
     let store = import(&project, &logs);
     let page = store
-        .page(&PageQuery {
-            query: Filter {
+        .read(&ReadQuery::first(
+            Filter {
                 text: "started".into(),
                 ..Filter::default()
             },
-            limit: 5,
-            ..PageQuery::default()
-        })
+            5,
+        ))
         .unwrap();
     let event = page
         .rows
@@ -266,15 +265,7 @@ fn a_store_written_by_duckdb_1_x_opens_and_stays_readable_for_it() {
             text: "started".into(),
             ..Filter::default()
         };
-        store
-            .page(&PageQuery {
-                query,
-                limit: 5,
-                ..PageQuery::default()
-            })
-            .unwrap()
-            .rows
-            .len()
+        store.read(&ReadQuery::first(query, 5)).unwrap().rows.len()
     };
     assert!(found(&store) > 0);
     drop(store);

@@ -95,18 +95,15 @@ fn both_stores_find_the_planted_cause() {
     // The evidence query selects exactly the subset events with the value.
     let views = p
         .duck
-        .page(&debrief_core::ports::PageQuery {
-            query: Filter {
+        .read(&debrief_core::ports::ReadQuery::first(
+            Filter {
                 ql: host.query.clone(),
                 ..Filter::default()
             },
-            offset: 0,
-            limit: 100,
-            descending: false,
-            anchor: None,
-        })
+            100,
+        ))
         .unwrap();
-    assert_eq!(views.total, 60);
+    assert_eq!(views.counted(), Ok(60));
 }
 
 #[test]

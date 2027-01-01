@@ -8,7 +8,7 @@
 use crate::api::FacetRequest;
 use crate::batch::EventId;
 use crate::limits::{highest, OUTLIERS, OUTLIER_FIELDS, OUTLIER_VALUES};
-use crate::ports::{Bounded, Cut, PageQuery, Query as QueryPort, StoreError, StoreResult};
+use crate::ports::{Bounded, Cut, Query as QueryPort, ReadQuery, StoreError, StoreResult};
 use crate::query::Query;
 use paddock_limits::{FieldPath, Total};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,9 @@ pub struct Outlier {
     pub query: String,
     /// Up to [`EVIDENCE_EVENTS`] events of the subset with the value.
     pub sample_ids: Vec<EventId>,
+    /// Why `sample_ids` is empty, when the examples could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples_unread: Option<String>,
 }
 
 /// The outliers of a window.
@@ -186,14 +189,7 @@ fn narrowed(base: &Query, filter: &str) -> Query {
 }
 
 fn count_of(store: &dyn QueryPort, q: &Query) -> StoreResult<usize> {
-    let page = store.page(&PageQuery {
-        query: q.clone(),
-        offset: 0,
-        limit: 1,
-        descending: false,
-        anchor: None,
-    })?;
-    Ok(page.total)
+    store.read(&ReadQuery::first(q.clone(), 1))?.counted()
 }
 
 fn cancelled() -> StoreResult<()> {
@@ -292,6 +288,7 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
                 p_value: p_value(g),
                 query: format!("{field} = {} and ({subset})", quote(&v.value)),
                 sample_ids: Vec::new(),
+                samples_unread: None,
             });
         }
         if let Some(cut) = in_subset.values.cuts().first() {
@@ -315,7 +312,14 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
     let cut = Cut::counted_top(&OUTLIERS, FieldPath::lit("outliers"), shown, all, highest("significance"), 0);
     for o in &mut found {
         cancelled()?;
-        o.sample_ids = evidence(store, &req.query, &o.query);
+        match evidence(store, &req.query, &o.query) {
+            Ok(ids) => o.sample_ids = ids,
+            Err(StoreError::Cancelled) => return Err(StoreError::Cancelled),
+            Err(e) => {
+                log::warn!("outliers: examples could not be read: {e}");
+                o.samples_unread = Some(format!("examples could not be read: {e}"));
+            }
+        }
     }
     let values_cut = Cut::counted_top(
         &OUTLIER_VALUES,
@@ -329,19 +333,10 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
     Ok(report)
 }
 
-/// The first few events of the subset that carry the value; empty when the store cannot answer the query.
-fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> Vec<EventId> {
-    let q = narrowed(window, filter);
-    match store.page(&PageQuery {
-        query: q,
-        offset: 0,
-        limit: EVIDENCE_EVENTS,
-        descending: false,
-        anchor: None,
-    }) {
-        Ok(p) => p.rows.iter().map(|r| r.id).collect(),
-        Err(_) => Vec::new(),
-    }
+/// The first few events of the subset that carry the value.
+fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> StoreResult<Vec<EventId>> {
+    let found = store.read(&ReadQuery::first(narrowed(window, filter), EVIDENCE_EVENTS).rows_only())?;
+    Ok(found.rows.iter().map(|r| r.id).collect())
 }
 
 /// The fields to examine, and the cut when there are more of them.

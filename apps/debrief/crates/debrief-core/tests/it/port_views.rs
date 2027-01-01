@@ -4,11 +4,14 @@
 
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest,
-    QueryRequest, SourceContext, Timeline, TimelineRequest,
+    QueryRequest, SourceContext,
 };
 use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
-use debrief_core::ports::{Bounded, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, EventsRequest, Filter, LanesReply, LanesRequest, Query, ReadQuery, ReadReply, StoreError, StoreResult,
+    SummaryReply,
+};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
@@ -134,6 +137,25 @@ fn select_filters_by_condition_and_time_in_either_direction() {
 }
 
 #[test]
+fn newest_first_goes_on_over_a_page_and_over_its_exact_end() {
+    use debrief_core::ports::MAX_PAGE_ROWS;
+    for n in [MAX_PAGE_ROWS, MAX_PAGE_ROWS + 1, 2 * MAX_PAGE_ROWS + 1] {
+        let mut events: Vec<Ev> = (1..n as i64).map(|t| (Some(t), 2, 0, "later", None)).collect();
+        events.push((Some(0), 2, 0, "first", None));
+        let store = Fake::new(events);
+        let found: ViewFilter =
+            serde_json::from_value(json!({"when": [{"field": "@message", "op": "contains", "value": "first"}], "newestFirst": true}))
+                .unwrap();
+        assert!(found.newest_first);
+        assert_eq!(
+            messages(&PortView::new(&store).unwrap().select(&found, 10).unwrap()),
+            ["first"],
+            "{n} events"
+        );
+    }
+}
+
+#[test]
 fn newest_first_on_an_empty_store_is_empty() {
     let store = Fake::new(vec![]);
     let view = PortView::new(&store).unwrap();
@@ -174,14 +196,17 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn summary(&self) -> StoreResult<SummaryReply> {
             Err(StoreError::Invalid("no summary".into()))
         }
-        fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
-            self.0.page(r)
+        fn read(&self, r: &ReadQuery) -> StoreResult<ReadReply> {
+            self.0.read(r)
         }
         fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)
@@ -316,14 +341,17 @@ fn the_scan_stops_at_the_cap() {
         fn summary(&self) -> StoreResult<SummaryReply> {
             self.0.summary()
         }
-        fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
-            self.0.page(r)
+        fn read(&self, r: &ReadQuery) -> StoreResult<ReadReply> {
+            self.0.read(r)
         }
         fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)

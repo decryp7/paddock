@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::test_support::{block, main_window, samples, test_app, TempDir};
 use crate::windows::CurrentWindow;
 use crate::ErrorCode;
-use debrief_core::ports::PageQuery;
+use debrief_core::ports::ReadQuery;
 use debrief_notes::context::Focus;
 use debrief_notes::{Anchor, NoteChange, NoteDraft, Region};
 use serde_json::{json, Value};
@@ -54,7 +54,13 @@ fn workspace(tag: &str) -> (TempDir, App, std::path::PathBuf) {
 }
 
 fn first_event(app: &App) -> u64 {
-    main_window(app).engine.store().unwrap().page(&PageQuery::default()).unwrap().rows[0]
+    main_window(app)
+        .engine
+        .store()
+        .unwrap()
+        .read(&ReadQuery::first(Default::default(), 500))
+        .unwrap()
+        .rows[0]
         .id
         .0
 }

@@ -552,10 +552,14 @@ impl Inner {
     /// The data version (bumped by every change to the events, persisted, so cached results of an
     /// earlier session are never mistaken for current ones).
     pub(crate) fn data_version(&self, conn: &Connection) -> StoreResult<u64> {
-        let v: Option<String> = conn
-            .query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get(0))
-            .ok();
-        Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+        match conn.query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get::<_, String>(0)) {
+            Ok(v) => v
+                .parse()
+                .map_err(|_| StoreError::Damaged(format!("the version of the data is not a number: {v}; open the logs again"))),
+            // Nothing was written yet.
+            Err(duckdb::Error::QueryReturnedNoRows) => Ok(0),
+            Err(e) => Err(engine(e)),
+        }
     }
 
     /// The cached value of `kind` for the canonical text `key` in the current data version.

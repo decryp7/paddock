@@ -131,19 +131,24 @@ fn check_analyses(p: &Pair) {
         assert!(d.result.is_complete(), "{name}: {:?}", d.result.cuts());
         assert!(!d.result.result().is_empty(), "{name}: patterns");
         covered += d.result.result().iter().map(|p| p.count).sum::<usize>();
-        same(&format!("patterns {name}"), to(p.ws.patterns(&r).unwrap()), to(&d.result), &ids);
+        same(
+            &format!("patterns {name}"),
+            to(p.ws.patterns(&r).unwrap()),
+            to(d.result.result()),
+            &ids,
+        );
         // A second request is served from the cache.
         assert_eq!(p.duck.patterns(&r).unwrap(), d);
         same(
             &format!("exceptions {name}"),
             to(p.ws.exception_groups(&r).unwrap()),
-            to(p.duck.exception_groups(&r).unwrap().result),
+            to(p.duck.exception_groups(&r).unwrap().result.into_result()),
             &ids,
         );
         same(
             &format!("anomalies {name}"),
             to(p.ws.anomalies(&r).unwrap()),
-            to(p.duck.anomalies(&r).unwrap().result),
+            to(p.duck.anomalies(&r).unwrap().result.into_result()),
             &ids,
         );
         let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result.into_result());
@@ -156,7 +161,7 @@ fn check_analyses(p: &Pair) {
         same(
             &format!("overview {name}"),
             to(p.ws.overview(&r).unwrap()),
-            to(p.duck.overview(&r).unwrap()),
+            to(p.duck.overview(&r).unwrap().into_result()),
             &ids,
         );
         same(
@@ -249,10 +254,15 @@ fn check_analyses(p: &Pair) {
     }));
     let d = p.duck.compare(&cr).unwrap();
     assert!(d.is_complete());
-    same("compare", to(p.ws.compare(&cr).unwrap()), to(d), &ids);
+    same("compare", to(p.ws.compare(&cr).unwrap()), to(d.into_result()), &ids);
     // The moment around the middle.
     let mr = req(json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}));
-    same("moment", to(p.ws.moment(&mr).unwrap()), to(p.duck.moment(&mr).unwrap()), &ids);
+    same(
+        "moment",
+        to(p.ws.moment(&mr).unwrap()),
+        to(p.duck.moment(&mr).unwrap().into_result()),
+        &ids,
+    );
     // Correlation across all events.
     let host = p
         .duck

@@ -11,13 +11,16 @@ use crate::{engine, DuckStore, Inner};
 use debrief_core::analysis::FieldStats;
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldInfo,
-    FieldStatsRequest, FileKind, QueryRequest, SourceContext, SourceInfo, Timeline, TimelineRequest,
+    FieldStatsRequest, FileKind, QueryRequest, SourceContext, SourceInfo,
 };
 use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
 use debrief_core::model::Level;
-use debrief_core::ports::{Bounded, EventsReply, EventsRequest, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
+use debrief_core::ports::page::{PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, EventsReply, EventsRequest, Filter, LanesReply, LanesRequest, Query, StoreResult, SummaryReply,
+};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots};
@@ -630,25 +633,30 @@ impl Inner {
     }
 }
 
+impl ScreenPages for DuckStore {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+        self.inner.screen_page(req)
+    }
+}
+
 impl Query for DuckStore {
     fn summary(&self) -> StoreResult<SummaryReply> {
         self.inner.summary()
     }
 
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        let mut page = self.inner.page(req)?;
-        debrief_core::ports::mark_search_matches(&mut page.rows, &req.query);
-        Ok(page)
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        self.inner.look(&req.page, req.count)?.read()
     }
 
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
         self.inner.events(req)
     }
 
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
-        // A live window bounds the timeline like a time range does.
-        let query = self.inner.resolve_window(&req.query)?.into_owned();
-        self.inner.timeline(&TimelineRequest { query, ..req.clone() })
+    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply> {
+        self.inner.lanes(req)
+    }
+    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply> {
+        self.inner.bars(req)
     }
 
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {

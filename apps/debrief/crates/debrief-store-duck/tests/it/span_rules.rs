@@ -5,7 +5,7 @@ use crate::common;
 
 use common::TempDir;
 use debrief_core::batch::EventId;
-use debrief_core::ports::{Analysis, Filter, Ingest, PageQuery, Profiles, Query};
+use debrief_core::ports::{Analysis, Filter, Ingest, Profiles, Query, ReadQuery};
 use debrief_core::spans::infer::{SpanExample, SpanHints, SpanRuleCheck, SpanRuleRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -16,15 +16,14 @@ fn line(minute: u32, msg: &str) -> String {
 
 fn id_of(store: &DuckStore, text: &str) -> EventId {
     let page = store
-        .page(&PageQuery {
-            query: Filter {
+        .read(&ReadQuery::first(
+            Filter {
                 text: text.into(),
                 case_sensitive: true,
                 ..Filter::default()
             },
-            limit: 1,
-            ..PageQuery::default()
-        })
+            1,
+        ))
         .unwrap();
     page.rows.first().unwrap_or_else(|| panic!("no event \"{text}\"")).id
 }
@@ -60,7 +59,9 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
         },
     };
     let proposal = store.propose_span_rule(&req).unwrap();
-    assert!(proposal.candidates.is_complete());
+    let kept = debrief_core::spans::infer::MAX_CANDIDATES;
+    let shown = (proposal.candidates.result().len(), proposal.candidates.is_complete());
+    assert_eq!(shown, (kept, false), "there are more ways to pair the examples than it lists");
     let best = &proposal.candidates.result()[0];
     assert_eq!(best.candidate.example_keys, vec!["XXXX1"], "{proposal:#?}");
     assert!(best.evaluation.is_complete());

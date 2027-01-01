@@ -139,7 +139,7 @@ fn background_phases_and_idle_loops() {
     'steps: {
         use debrief_core::names::build::vocabulary_from;
         use debrief_core::names::group::{group, look_alikes};
-        use debrief_core::ports::{Filter, PageQuery};
+        use debrief_core::ports::{Filter, ReadQuery};
         use debrief_core::query::TextMode;
         let t = Instant::now();
         let reply = match store.catalogue(&CatalogueRequest {
@@ -161,16 +161,17 @@ fn background_phases_and_idle_loops() {
         let mut pages = Vec::new();
         for &i in wanted.iter().take(5) {
             let t = Instant::now();
-            let _ = store.page(&PageQuery {
-                query: Filter {
-                    text: format!("\"{}\"", groups[i].canonical().replace('"', " ")),
-                    text_mode: TextMode::Words,
-                    ..Filter::default()
-                },
-                offset: 0,
-                limit: 30,
-                ..PageQuery::default()
-            });
+            let _ = store.read(
+                &ReadQuery::first(
+                    Filter {
+                        text: format!("\"{}\"", groups[i].canonical().replace('"', " ")),
+                        text_mode: TextMode::Words,
+                        ..Filter::default()
+                    },
+                    30,
+                )
+                .rows_only(),
+            );
             pages.push(ms(t.elapsed()));
         }
         eprintln!(

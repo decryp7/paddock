@@ -133,6 +133,12 @@ fn refresh(store: &WorkspaceStore, session: &mut Live, path: &Path) -> TailRepor
     with_earlier(earlier, session.after_refresh(store, &appended, &options()))
 }
 
+/// One refresh, the first one since the last call, however long that is ago.
+fn refresh_after_a_gap(store: &WorkspaceStore, session: &mut Live, path: &Path, now: i64) -> TailReport {
+    session.now = now;
+    refresh(store, session, path)
+}
+
 /// One refresh in which the store answers none of the questions in `failing`.
 fn refresh_without_answers(
     store: &WorkspaceStore,
@@ -385,7 +391,7 @@ fn silences_of(tag: &str, instances: usize, cooldown: &str, later: &[u32], mute:
 
 #[test]
 fn the_501st_instance_that_falls_silent_raises_its_alert() {
-    // With `alive` that is 501 lanes: the newest one was cut off by the timeline's limit of 500, and nobody said so.
+    // With `alive` that is 501 lanes: the newest one was cut off by the limit of 500, and nobody said so.
     let alerts = silences_of("silence-501", 500, "1h", &[30], None).remove(0);
     assert!(
         alerts.iter().any(|a| a.instance.as_deref() == Some("late")),
@@ -397,7 +403,7 @@ fn the_501st_instance_that_falls_silent_raises_its_alert() {
 
 #[test]
 fn above_its_limit_the_silence_alarm_says_how_many_instances_it_does_not_watch() {
-    // With `alive` that is 2,002 lanes, two more than one timeline answers with; `alive` is among the 2,000.
+    // With `alive` that is 2,002 lanes, two more than one answer has; `alive` is among the 2,000.
     let alerts = silences_of("silence-2002", 2_001, "1h", &[30], None).remove(0);
     let (named, unnamed): (Vec<_>, Vec<_>) = alerts.iter().partition(|a| a.kind == "silence");
     assert_eq!(named.len(), 1_999);
@@ -443,7 +449,7 @@ fn a_round_that_could_not_look_loses_no_silence() {
     append(&path, &line(45, "INF", "WEB01", "tick"));
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
     let mut failing = Delegating::new(&store);
-    failing.timeline_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    failing.lanes_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
     session.now = 45_000;
     let round = session.after_refresh(&failing, &appended, &options());
     assert!(round.alerts.is_empty() && !round.is_empty());
@@ -454,6 +460,27 @@ fn a_round_that_could_not_look_loses_no_silence() {
     append(&path, &line(60, "INF", "WEB01", "tick"));
     let next = refresh(&store, &mut session, &path);
     assert_eq!(of_kind(&next, "silence"), ["WEB02"]);
+}
+
+#[test]
+fn a_part_of_the_lines_makes_nobody_silent() {
+    use debrief_core::ports::timeline::Counted;
+    let counting = Counted::Counting { looked: 1, of: 9 };
+    for (tag, counted, words) in [
+        ("counting", counting, "1 of 9 events are counted"),
+        ("not-known", Counted::NotKnown("reading in".into()), "reading in"),
+    ] {
+        let (_dir, store, path, mut live) = one_falls_silent(tag);
+        append(&path, &line(45, "INF", "WEB01", "tick"));
+        let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+        let mut part = Delegating::new(&store);
+        part.lanes_counted = Some(counted);
+        let round = live.after_refresh(&part, &appended, &options());
+        assert_eq!(
+            told(&round),
+            [format!("instances that fall silent can't look at the events: busy: {words}")]
+        );
+    }
 }
 
 #[test]
@@ -508,23 +535,16 @@ fn a_rule_makes_up_for_the_time_in_which_it_could_not_look() {
     assert!(round.alerts.is_empty());
     // The log moves on by more than the window before the store answers again.
     append(&path, &line(120, "INF", "A", "tick"));
-    let next = refresh(&store, &mut session, &path);
+    let next = refresh_after_a_gap(&store, &mut session, &path, 120_000);
     assert_eq!(of_kind(&next, "rule"), ["errors"]);
     let alert = &next.alerts[0];
     assert_eq!(alert.span.last() - alert.span.from(), 2_000);
     assert_eq!(alert.message, "errors: 3 matching events within 10 s up to 10:00:22");
     assert_eq!(
-        store
-            .page(&debrief_core::ports::PageQuery {
-                query: alert.evidence_query.clone(),
-                offset: 0,
-                limit: 10,
-                descending: false,
-                anchor: None,
-            })
+        Query::read(&store, &debrief_core::ports::ReadQuery::first(alert.evidence_query.clone(), 10))
             .unwrap()
-            .total,
-        3
+            .counted(),
+        Ok(3)
     );
 }
 
@@ -583,7 +603,7 @@ fn a_crash_then(tag: &str, fail: bool, moves_on_to: u32) -> (TailReport, TailRep
         }
     });
     append(&path, &line(moves_on_to, "INF", "WEB02", "tick"));
-    let next = refresh(&store, &mut session, &path);
+    let next = refresh_after_a_gap(&store, &mut session, &path, i64::from(moves_on_to) * 1_000);
     (first, next)
 }
 
@@ -1078,16 +1098,12 @@ fn crashes_that_one_look_finds_are_one_alert_that_shows_all_of_them() {
         crashes[0].message.starts_with(&format!("WEB01 crashed at {}", at(200))),
         "{crashes:?}"
     );
-    let shown = store
-        .page(&debrief_core::ports::PageQuery {
-            query: crashes[0].evidence_query.clone(),
-            offset: 0,
-            limit: 10,
-            descending: false,
-            anchor: None,
-        })
-        .unwrap();
-    assert_eq!(shown.total, 4);
+    let shown = Query::read(
+        &store,
+        &debrief_core::ports::ReadQuery::first(crashes[0].evidence_query.clone(), 10),
+    )
+    .unwrap();
+    assert_eq!(shown.counted(), Ok(4));
 }
 
 #[test]

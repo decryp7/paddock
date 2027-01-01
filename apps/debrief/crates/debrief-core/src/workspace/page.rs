@@ -1,12 +1,52 @@
 //! Paged record listing.
 
 use super::{Page, PageRequest, RecordView, Workspace};
+use crate::batch::{EventId, SourceId};
 use crate::model::Record;
+use crate::ports::page::{Cutout, Earlier, PageKey, PageQuery, Standing};
+use crate::ports::StoreResult;
 use crate::query::CompiledQuery;
 use anyhow::Result;
 use std::borrow::Cow;
 
+pub(super) fn key(r: &Record) -> PageKey {
+    PageKey {
+        ts: r.ts,
+        source: SourceId(r.source),
+        ordinal: u64::from(r.line),
+        id: EventId(u64::from(r.id)),
+    }
+}
+
 impl Workspace {
+    /// The records of a page, which page it is and how many records match.
+    pub(super) fn look(&self, req: &PageQuery) -> StoreResult<(Vec<RecordView<'_>>, Cutout, u64)> {
+        req.rows_asked()?;
+        let ids = self.matching(&req.query).map_err(super::ports::invalid)?;
+        let cq = self.compile(&req.query).map_err(super::ports::invalid)?;
+        // The records stand in the order of their keys, and so do the numbers of those that match.
+        let record = |id: u32| &self.records[id as usize];
+        let sought = req.sought(|id| {
+            let at = usize::try_from(id.get()).ok();
+            Ok(at.and_then(|at| self.records.get(at)).map(key))
+        })?;
+        let earlier = sought.map_or(0, |e| ids.partition_point(|&id| e.holds(&key(record(id)))));
+        let standing = Standing {
+            total: ids.len() as u64,
+            earlier: earlier as u64,
+            own: ids
+                .get(earlier)
+                .is_some_and(|&id| sought == Some(Earlier::ThanKey(key(record(id))))),
+        };
+        let cut = req.cutout(standing);
+        let skews = self.offsets_by_source();
+        let rows = cut
+            .places(standing.total, req.descending)
+            .map(|n| self.view(record(ids[n as usize]), &cq, &skews))
+            .collect();
+        Ok((rows, cut, standing.total))
+    }
+
     fn view<'a>(&'a self, r: &'a Record, cq: &CompiledQuery, skews: &std::collections::HashMap<u32, i64>) -> RecordView<'a> {
         let source_name = self.source_name(r.source);
         RecordView {

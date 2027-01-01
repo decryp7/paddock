@@ -98,7 +98,7 @@ fn events_stats_and_neighbours() {
     assert!(call("field_stats", json!({"field": "x", "ql": "(("})).is_error);
 
     let n = call("neighbours", json!({"record_id": id, "before": 2, "after": 50}));
-    assert!(parsed(&n)["lines"].as_array().unwrap().len() >= 3);
+    assert!(parsed(&n)["lines"]["result"].as_array().unwrap().len() >= 3);
     assert_eq!(n.evidence.record_ids, [id]);
     assert!(call("neighbours", json!({"record_id": 4_000_000})).is_error);
 }

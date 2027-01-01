@@ -5,7 +5,7 @@
 
 use super::{AnnotationView, ViewFilter, ViewRecord, MAX_VIEW_RECORDS};
 use crate::model::Record;
-use crate::ports::{Filter, PageQuery, Query, StoreResult, SummaryReply, MAX_PAGE_ROWS};
+use crate::ports::{Filter, Query, ReadQuery, StoreResult, SummaryReply, MAX_PAGE_ROWS};
 use crate::profile::compile_conditions;
 use crate::query::Times;
 use crate::time_span::TimeSpan;
@@ -89,19 +89,11 @@ impl<S: Query + ?Sized> AnnotationView for PortView<'_, S> {
         let mut out = Vec::new();
         if filter.newest_first {
             // Pages from the newest end (events without a time first, as the grid shows them newest first).
-            let (mut offset, mut read) = (0usize, 0usize);
+            let mut next = ReadQuery::first(range, MAX_PAGE_ROWS).newest_first().rows_only();
+            let mut read = 0usize;
             loop {
-                let page = self
-                    .store
-                    .page(&PageQuery {
-                        query: range.clone(),
-                        offset,
-                        limit: MAX_PAGE_ROWS,
-                        descending: true,
-                        anchor: None,
-                    })
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                let n = page.rows.len();
+                let page = self.store.read(&next).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let last = page.rows.last().map(|e| e.key()).filter(|_| page.rows.len() == MAX_PAGE_ROWS);
                 for e in page.rows {
                     let r = e.to_record();
                     if matches(&r) {
@@ -112,9 +104,9 @@ impl<S: Query + ?Sized> AnnotationView for PortView<'_, S> {
                         return Ok(out);
                     }
                 }
-                offset += n;
-                if n == 0 || offset >= page.total {
-                    return Ok(out);
+                match last {
+                    Some(last) => next = next.after(last),
+                    None => return Ok(out),
                 }
             }
         }

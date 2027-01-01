@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::{assert_blocks_consistent, assert_blocks_consistent_with, pair_of, store_with, TempDir};
-use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, PageQuery, Query, Search, SearchRequest, Skew};
+use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, Query, ReadQuery, Search, SearchRequest, Skew};
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SuggestRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -19,10 +19,7 @@ fn manual(source: u32, offset_ms: i64) -> SetOffsetRequest {
 
 fn times(store: &DuckStore) -> Vec<(String, Option<i64>)> {
     store
-        .page(&PageQuery {
-            limit: 100,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 100))
         .unwrap()
         .rows
         .iter()
@@ -85,10 +82,7 @@ fn search_hits_follow_an_offset_in_time_order() {
     };
     let in_time_order = |store: &DuckStore| {
         store
-            .page(&PageQuery {
-                limit: 10,
-                ..PageQuery::default()
-            })
+            .read(&ReadQuery::first(Default::default(), 10))
             .unwrap()
             .rows
             .iter()
@@ -226,10 +220,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     let order: Vec<&str> = before.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(order, ["a1", "b1", "a2", "b2"]);
     let ids_before: Vec<_> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -244,10 +235,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     );
     // Events keep their ids when they move in time.
     let ids_after: std::collections::HashMap<_, _> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -262,10 +250,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     let shift = |m: &str| after.iter().find(|r| r.0 == m).unwrap().1.unwrap() - before.iter().find(|r| r.0 == m).unwrap().1.unwrap();
     assert_eq!((shift("a1"), shift("b1"), shift("b2")), (0, 20_000, 20_000));
     let ids_after: Vec<_> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -418,14 +403,13 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
         let s = by_path(&p.duck_paths, host);
         let page = p
             .duck
-            .page(&PageQuery {
-                query: Filter {
+            .read(&ReadQuery::first(
+                Filter {
                     sources: vec![s],
                     ..Filter::default()
                 },
-                limit: 1,
-                ..PageQuery::default()
-            })
+                1,
+            ))
             .unwrap();
         page.rows[0].id.0 as u32
     };
