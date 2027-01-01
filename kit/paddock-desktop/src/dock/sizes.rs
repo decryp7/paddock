@@ -2,8 +2,10 @@
 
 use super::tree::Area;
 
-/// What a kind of panel needs, in units of length. They are the same on every screen, whatever its scale. `least` is meant for text of the
-/// ordinary size: with larger text the panel needs as much more.
+/// What a kind of panel needs, in units of length. They are the same on every screen, whatever its scale.
+///
+/// GPUI Kit draws no part smaller than 100. In a window that has less than this for each part that stands beside another, or above it, the
+/// last one isn't seen: give the program's window a least size for its parts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sizes {
     /// The width and the height that it wants when a part of the dock opens with it. `None`: no wish.
@@ -33,13 +35,6 @@ impl Sizes {
             Area::Bottom => Some(height),
             Area::Center => None,
         }
-    }
-
-    /// The least size for text that is `text` times as large as the ordinary one.
-    pub(super) fn least_at(&self, text: f32) -> (f32, f32) {
-        // Smaller text makes no panel usable that has less room.
-        let text = if text.is_finite() { text.max(1.0) } else { 1.0 };
-        (self.least.0 * text, self.least.1 * text)
     }
 }
 
@@ -100,9 +95,10 @@ pub(super) fn fit(room: f32, sizes: &[f32], least: &[f32]) -> Vec<f32> {
 
 /// The sizes after the divider behind part `at` went by `by`, to the end when that is positive. The part that it goes to gives first, then the
 /// ones behind that one. When all have their least size it stops. A part that is smaller already, in a small window, gives nothing.
+/// Without a least size for each part nothing changes.
 pub(super) fn drag(sizes: &[f32], least: &[f32], at: usize, by: f32) -> Vec<f32> {
     let mut sizes = sizes.to_vec();
-    if at + 1 >= sizes.len() || !by.is_finite() {
+    if at + 1 >= sizes.len() || least.len() != sizes.len() || !by.is_finite() {
         return sizes;
     }
     let (taker, givers): (_, Vec<usize>) = if by > 0.0 {
@@ -154,6 +150,19 @@ mod tests {
         }
     }
 
+    /// A part of the split has closed, and nobody has noticed yet.
+    #[test]
+    fn a_divider_without_a_least_size_for_each_part_moves_nothing() {
+        let start = [200.0, 300.0, 200.0];
+        for least in [&[100.0, 150.0][..], &[], &[100.0; 4]] {
+            for at in 0..3 {
+                for by in [50.0, -50.0, 900.0, -900.0] {
+                    assert_eq!(drag(&start, least, at, by), start, "{least:?} {at} {by}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_divider_stops_at_the_least_size() {
         let least = [100.0, 150.0, 100.0];
@@ -201,24 +210,6 @@ mod tests {
         ];
         for (name, part, wanted) in rows {
             assert_eq!(part.least(), wanted, "{name}");
-        }
-    }
-
-    /// A screen with a scale shows the same units larger, so nothing is calculated for it.
-    #[test]
-    fn larger_text_needs_more_room() {
-        let sizes = Sizes {
-            least: (200.0, 120.0),
-            ..Sizes::default()
-        };
-        let rows = [
-            ("ordinary", 1.0, (200.0, 120.0)),
-            ("larger", 1.5, (300.0, 180.0)),
-            ("smaller", 0.8, (200.0, 120.0)),
-            ("nonsense", f32::NAN, (200.0, 120.0)),
-        ];
-        for (name, text, wanted) in rows {
-            assert_eq!(sizes.least_at(text), wanted, "{name}");
         }
     }
 }

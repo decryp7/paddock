@@ -114,7 +114,7 @@ impl DockAreaRenderer for Skin {
 
     fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
         let drawn = self.plain.render_dock(dock, content, window, cx);
-        divider::edge(&self.dock, dock, drawn)
+        divider::edge(&self.dock, dock, self.plain.closed_dock_extent(dock.placement()), drawn)
     }
 
     fn build_placeholder(&self, state: &PanelState, window: &mut Window, cx: &mut App) -> Option<Arc<dyn BasePanelView>> {

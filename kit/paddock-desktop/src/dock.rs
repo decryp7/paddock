@@ -20,7 +20,7 @@ pub use sizes::Sizes;
 pub use tree::Area;
 
 use crate::{layout, windows};
-use divider::{Grabbed, Inner, Outer, Splits};
+use divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
@@ -30,7 +30,7 @@ use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, Size, Styled, Subscription, WeakEntity, Window, div, px,
+    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
@@ -166,8 +166,8 @@ pub struct Dock {
     /// The sizes of the parts of each split.
     inner: Vec<(NodeId, Inner)>,
     splits: Splits,
-    /// The size with which the dock was drawn last.
-    drawn: Option<Size<Pixels>>,
+    /// How the dock was drawn last.
+    drawn: Option<Drawn>,
     _changes: Subscription,
 }
 
@@ -517,7 +517,7 @@ impl Dock {
         });
         let saved = Saved {
             version: VERSION,
-            dock: self.arranged(cx),
+            dock: self.arranged(cx).into_state(),
             away: away.collect(),
             closed: self.closed.clone(),
             drafts: self.drafts.clone(),
@@ -762,7 +762,7 @@ impl Dock {
             .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
             .collect();
         let name = |wanted: PanelId| names.iter().find(|(id, _)| *id == wanted).map(|(_, name)| name.clone());
-        let anchor = tree::anchor(panel.entity_id().into(), self.area.read(cx), cx, name);
+        let anchor = tree::anchor(panel.entity_id().into(), self.area.read(cx), &self.arranged(cx), name);
         self.area.update(cx, |area, cx| area.remove_panel(panel.clone(), window, cx));
         Some((panel, anchor))
     }

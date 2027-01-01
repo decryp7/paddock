@@ -7,7 +7,6 @@ use super::tree::{self, Area};
 use super::{Changed, Dock};
 use crate::drag;
 use gpui::component::dock::{DockArea, DockAreaState, DockContext, DockPlacement, DockState, NodeId, PaneNode, PaneRef};
-use gpui::theme::Theme;
 use gpui::{
     AnyElement, App, Axis, Bounds, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
     Point, Size, Styled, WeakEntity, Window, canvas, div, px,
@@ -15,8 +14,6 @@ use gpui::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The text of the ordinary size, for which the least sizes are meant: `body` in the kit's tokens.
-const ORDINARY: f32 = 13.0;
 /// So far beside a divider it can still be taken.
 const REACH: f32 = 4.0;
 /// Two sizes that differ by less are the same.
@@ -29,14 +26,24 @@ pub(super) type Splits = Rc<RefCell<Vec<(NodeId, Axis, Bounds<Pixels>)>>>;
 pub(super) enum Grabbed {
     /// The edge of an outer part, and how far beside it the pointer took it.
     Edge(DockContext, Point<Pixels>),
-    /// The one behind part `at` of a split, with the sizes at the start and where it was taken.
+    /// The one behind part `at` of a split, with its parts and their sizes at the start, where it was taken, and the sizes that it gave last.
     Between {
         node: NodeId,
         axis: Axis,
         at: usize,
+        parts: Vec<NodeId>,
         sizes: Vec<f32>,
         from: Point<Pixels>,
+        gave: Vec<f32>,
     },
+}
+
+/// How the dock was drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Drawn {
+    size: Size<Pixels>,
+    /// One group is shown larger and covers the others.
+    one_fills_it: bool,
 }
 
 /// The size of an outer part.
@@ -50,8 +57,35 @@ pub(super) struct Outer {
 
 /// The sizes of the parts of a split, in the same way.
 pub(super) struct Inner {
+    parts: Vec<NodeId>,
     wanted: Vec<f32>,
     has: Vec<f32>,
+}
+
+impl Inner {
+    /// What these parts want, now that they have the sizes `now`. Another proportion than the one that was given to them comes from the person or
+    /// from an arrangement, and is what is wanted from then on. When a part is gone, the others still want what they wanted.
+    fn wanted(&self, parts: &[NodeId], now: &[f32]) -> Option<Vec<f32>> {
+        let at = parts.iter().map(|part| self.parts.iter().position(|p| p == part));
+        let at: Vec<usize> = at.collect::<Option<_>>()?;
+        let of = |sizes: &[f32]| at.iter().map(|n| sizes.get(*n).copied()).collect::<Option<Vec<_>>>();
+        let (has, wanted) = (of(&self.has)?, of(&self.wanted)?);
+        is_same(&scaled(&has, now.iter().sum()), now).then_some(wanted)
+    }
+}
+
+/// The arrangement with the sizes that are wanted. In a window that is too small for all, the sizes on the screen are others, and whoever
+/// remembers something needs these. Only [`Dock::arranged`] makes one.
+pub(super) struct Arranged(DockAreaState);
+
+impl Arranged {
+    pub(super) fn state(&self) -> &DockAreaState {
+        &self.0
+    }
+
+    pub(super) fn into_state(self) -> DockAreaState {
+        self.0
+    }
 }
 
 /// The same proportion in another room.
@@ -95,12 +129,13 @@ pub(super) fn between(dock: &WeakEntity<Dock>, axis: Axis, look: Option<AnyEleme
     div().relative().size_full().children(look).child(band).into_any_element()
 }
 
-/// An outer part with the handle at its edge. `content` is the part as GPUI Kit draws it.
-pub(super) fn edge(dock: &WeakEntity<Dock>, part: &DockContext, content: AnyElement) -> AnyElement {
+/// An outer part with the handle at its edge. `content` is the part as GPUI Kit draws it, and `strip` the size that it has while it is closed.
+pub(super) fn edge(dock: &WeakEntity<Dock>, part: &DockContext, strip: Pixels, content: AnyElement) -> AnyElement {
     let held = part.clone();
     let placement = part.placement();
     let band = band(dock, placement.axis(), move |dock, at, cx| {
-        let (bounds, size) = (dock.area.read(cx).bounds(), held.size());
+        let bounds = dock.area.read(cx).bounds();
+        let size = if held.is_open() { held.size() } else { strip };
         let edge = match held.placement() {
             DockPlacement::Left => bounds.left() + size,
             DockPlacement::Right => bounds.right() - size,
@@ -128,15 +163,15 @@ pub(super) fn notes(splits: &Splits, node: NodeId, axis: Axis) -> impl IntoEleme
 }
 
 /// What stands below this node, as far as its size goes.
-fn part(node: &PaneNode, area: &DockArea, text: f32, cx: &App) -> Part {
+fn part(node: &PaneNode, area: &DockArea, cx: &App) -> Part {
     match node.kind() {
         PaneRef::Tabs { panels, .. } => {
             // conformance: dropped-error — the failure gives the view back: it is no panel of this kind
             let ours = panels.iter().filter_map(|id| area.panel(*id)?.view().downcast::<DockPanel>().ok());
-            Part::Tabs(ours.map(|p| p.read(cx).kind.sizes.least_at(text)).collect())
+            Part::Tabs(ours.map(|p| p.read(cx).kind.sizes.least).collect())
         }
         PaneRef::Split { axis, children, .. } => {
-            let children = children.iter().map(|child| part(child, area, text, cx)).collect();
+            let children = children.iter().map(|child| part(child, area, cx)).collect();
             if axis == Axis::Horizontal {
                 Part::Beside(children)
             } else {
@@ -146,40 +181,41 @@ fn part(node: &PaneNode, area: &DockArea, text: f32, cx: &App) -> Part {
     }
 }
 
-/// How large the text is, beside the one for which the least sizes are meant.
-fn text(cx: &App) -> f32 {
-    f32::from(Theme::get(cx).text.body.size) / ORDINARY
+/// The parts of a split and their least sizes along it.
+struct Parts {
+    ids: Vec<NodeId>,
+    least: Vec<f32>,
 }
 
 impl Dock {
     /// The least width and height of a part of the dock.
     fn least_of(&self, one: Area, cx: &App) -> (f32, f32) {
         let area = self.area.read(cx);
-        let root = area.layout(one.placement()).map(|tree| part(tree.root(), area, text(cx), cx));
+        let root = area.layout(one.placement()).map(|tree| part(tree.root(), area, cx));
         root.unwrap_or(Part::Tabs(Vec::new())).least()
     }
 
-    /// The least sizes of the parts of this split, along it, and the sizes that they have on the screen.
-    fn split(&self, node: NodeId, cx: &App) -> Option<(Vec<f32>, Vec<f32>)> {
+    /// The parts of this split. `None`: the dock has no such split any more.
+    fn parts(&self, node: NodeId, cx: &App) -> Option<Parts> {
         let area = self.area.read(cx);
-        let tree = Area::ALL
-            .iter()
-            .filter_map(|a| area.layout(a.placement()))
-            .find(|t| t.find_node(node).is_some())?;
-        let PaneRef::Split { axis, children, .. } = tree.find_node(node)?.kind() else {
+        let PaneRef::Split { axis, children, .. } = tree::find(area, node)?.kind() else {
             return None;
         };
-        let text = text(cx);
         let least = children.iter().map(|child| {
-            let (width, height) = part(child, area, text, cx).least();
+            let (width, height) = part(child, area, cx).least();
             along(axis, width, height)
         });
-        Some((least.collect(), tree::on_screen(area, node, cx)?))
+        Some(Parts {
+            least: least.collect(),
+            ids: children.iter().map(PaneNode::id).collect(),
+        })
     }
 
     /// Takes the divider that stands at this place.
     fn grab_between(&mut self, axis: Axis, from: Point<Pixels>, cx: &mut Context<Self>) {
         let at = along(axis, from.x.into(), from.y.into());
+        let area = self.area.read(cx);
+        let now = area.dump(cx);
         let mut nearest: Option<(f32, NodeId, usize, Vec<f32>)> = None;
         for (node, _, bounds) in self
             .splits
@@ -187,7 +223,9 @@ impl Dock {
             .iter()
             .filter(|(_, a, bounds)| *a == axis && bounds.contains(&from))
         {
-            let Some((_, sizes)) = self.split(*node, cx) else { continue };
+            let Some(sizes) = tree::on_screen(area, &now, *node) else {
+                continue;
+            };
             let mut edge = along(axis, bounds.left().into(), bounds.top().into());
             for (n, size) in sizes.iter().enumerate().take(sizes.len().saturating_sub(1)) {
                 edge += size;
@@ -201,10 +239,13 @@ impl Dock {
         if far > 2.0 * REACH {
             return log::warn!("a divider was taken at a place where the dock has none");
         }
+        let Some(parts) = self.parts(node, cx) else { return };
         self.grabbed = Some(Grabbed::Between {
             node,
             axis,
             at,
+            parts: parts.ids,
+            gave: sizes.clone(),
             sizes,
             from,
         });
@@ -215,9 +256,11 @@ impl Dock {
         match &self.grabbed {
             None => {}
             Some(Grabbed::Edge(held, beside)) => {
-                let to = to - *beside;
-                let (held, bounds) = (held.clone(), self.area.read(cx).bounds());
-                let mut to = to;
+                let (held, mut to) = (held.clone(), to - *beside);
+                if !self.area.read(cx).has_dock(held.placement()) {
+                    return self.lost_divider(window, cx);
+                }
+                let bounds = self.area.read(cx).bounds();
                 match held.placement() {
                     DockPlacement::Left => to.x = to.x.max(bounds.left() + px(self.least_of(Area::Left, cx).0)),
                     DockPlacement::Right => to.x = to.x.min(bounds.right() - px(self.least_of(Area::Right, cx).0)),
@@ -238,20 +281,34 @@ impl Dock {
                 node,
                 axis,
                 at,
+                parts,
                 sizes,
                 from,
+                gave,
             }) => {
+                let Some(now) = self.parts(*node, cx).filter(|now| now.ids == *parts) else {
+                    return self.lost_divider(window, cx);
+                };
                 let by = along(*axis, (to.x - from.x).into(), (to.y - from.y).into());
-                let Some((least, now)) = self.split(*node, cx) else { return };
-                let wanted = sizes::drag(sizes, &least, *at, by);
-                if is_same(&now, &wanted) {
+                let gives = sizes::drag(sizes, &now.least, *at, by);
+                if is_same(gave, &gives) {
                     return;
                 }
                 let node = *node;
-                let wanted = wanted.into_iter().map(px).collect();
-                self.area.update(cx, |area, cx| area.set_split_sizes(node, wanted, window, cx));
+                let all = gives.iter().copied().map(px).collect();
+                self.area.update(cx, |area, cx| area.set_split_sizes(node, all, window, cx));
+                if let Some(Grabbed::Between { gave, .. }) = &mut self.grabbed {
+                    *gave = gives;
+                }
             }
         }
+    }
+
+    /// The parts beside the divider are others now: a panel has closed meanwhile, or came. The person has to take it again.
+    fn lost_divider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.let_go_of_divider(window, cx);
+        // Nobody knows the new sizes before they were drawn.
+        self.drawn = None;
     }
 
     fn let_go_of_divider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,17 +334,23 @@ impl Dock {
         })
     }
 
-    /// Calls [`settle`](Self::settle) when the dock was drawn with another size than before.
+    /// Calls [`settle`](Self::settle) when the dock was drawn with another size than before, and when one group begins or ends to fill it: GPUI
+    /// Kit says nothing of that.
     pub(super) fn sees_its_size(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (dock, before) = (cx.weak_entity(), self.drawn);
+        let one_fills_it = self.area.read(cx).is_zoomed();
         canvas(
             move |bounds, window, cx| {
-                if before != Some(bounds.size) {
+                let drawn = Drawn {
+                    size: bounds.size,
+                    one_fills_it,
+                };
+                if before != Some(drawn) {
                     let dock = dock.clone();
                     window.defer(cx, move |window, cx| {
                         // One that is gone needs no room.
                         gpui::if_there(dock.update(cx, |dock, cx| {
-                            dock.drawn = Some(bounds.size);
+                            dock.drawn = Some(drawn);
                             dock.settle(window, cx);
                         }));
                     });
@@ -305,7 +368,7 @@ impl Dock {
         let Some(room) = self.drawn.filter(|_| self.grabbed.is_none()) else {
             return;
         };
-        let (width, height): (f32, f32) = (room.width.into(), room.height.into());
+        let (width, height): (f32, f32) = (room.size.width.into(), room.size.height.into());
         let center = self.least_of(Area::Center, cx);
         let bottom = self.least_of(Area::Bottom, cx);
         // The part at the bottom stands below the middle.
@@ -317,30 +380,35 @@ impl Dock {
         let sides = [Area::Left, Area::Right].map(|a| (a, self.least_of(a, cx).0));
         self.share(&sides, middle.width.into(), width, window, cx);
         self.share(&[(Area::Bottom, bottom.1)], center.1, height, window, cx);
+        // One that isn't drawn stands in a part that is folded away, or behind the group that fills the dock. It still wants what it wanted.
+        let area = self.area.read(cx);
+        self.inner.retain(|(node, _)| tree::find(area, *node).is_some());
         let drawn: Vec<_> = self.splits.borrow().iter().map(|(node, ..)| *node).collect();
-        self.inner.retain(|(node, _)| drawn.contains(node));
+        if drawn.is_empty() {
+            return;
+        }
+        let now = area.dump(cx);
         for node in drawn {
-            self.share_split(node, window, cx);
+            self.share_split(node, &now, window, cx);
         }
     }
 
-    /// Shares the room of a split between its parts.
-    fn share_split(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((least, now)) = self.split(node, cx) else { return };
-        let room = now.iter().sum();
-        let known = self.inner.iter().find(|(n, _)| *n == node).map(|(_, known)| known);
-        // GPUI Kit keeps the proportion when the window changes its size. Another proportion comes from the person or from an arrangement.
-        let wanted = match known.filter(|k| is_same(&scaled(&k.has, room), &now)) {
-            Some(known) => known.wanted.clone(),
-            None => now.clone(),
+    /// Shares the room of a split between its parts. `now`: the dock with the sizes on the screen.
+    fn share_split(&mut self, node: NodeId, now: &DockAreaState, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Parts { ids, least }) = self.parts(node, cx) else { return };
+        let Some(now) = tree::on_screen(self.area.read(cx), now, node) else {
+            return;
         };
-        let fits = sizes::fit(room, &wanted, &least);
+        let known = self.inner.iter().find(|(n, _)| *n == node);
+        let wanted = known.and_then(|(_, known)| known.wanted(&ids, &now)).unwrap_or_else(|| now.clone());
+        let fits = sizes::fit(now.iter().sum(), &wanted, &least);
         if !is_same(&now, &fits) {
             let fits = fits.iter().copied().map(px).collect();
             self.area.update(cx, |area, cx| area.set_split_sizes(node, fits, window, cx));
         }
         self.inner.retain(|(n, _)| *n != node);
-        self.inner.push((node, Inner { wanted, has: fits }));
+        let (parts, has) = (ids, fits);
+        self.inner.push((node, Inner { parts, wanted, has }));
     }
 
     fn is_open(&self, one: Area, cx: &App) -> bool {
@@ -379,9 +447,10 @@ impl Dock {
         }
     }
 
-    /// The arrangement of GPUI Kit's dock, with the sizes that the outer parts had before the window became too small.
-    pub(super) fn arranged(&self, cx: &App) -> DockAreaState {
-        let mut state = self.area.read(cx).dump(cx);
+    /// The arrangement of GPUI Kit's dock, with the sizes that all parts had before the window became too small.
+    pub(super) fn arranged(&self, cx: &App) -> Arranged {
+        let area = self.area.read(cx);
+        let mut state = area.dump(cx);
         let parts = [
             (Area::Left, &mut state.left_dock),
             (Area::Right, &mut state.right_dock),
@@ -393,16 +462,20 @@ impl Dock {
                 *dock = DockState::new(dock.panel().clone(), one.placement(), px(known.wanted), dock.open());
             }
         }
-        let area = self.area.read(cx);
         for (node, known) in &self.inner {
-            let Some(now) = tree::on_screen(area, *node, cx) else { continue };
-            let room = now.iter().sum();
-            let wanted = scaled(&known.wanted, room);
+            let Some(now) = tree::on_screen(area, &state, *node) else {
+                continue;
+            };
+            let Some(parts) = tree::find(area, *node).map(tree::children) else {
+                continue;
+            };
+            let Some(wanted) = known.wanted(&parts, &now) else { continue };
+            let wanted = scaled(&wanted, now.iter().sum());
             // Only where the window is too small for what was wanted.
-            if is_same(&now, &scaled(&known.has, room)) && !is_same(&now, &wanted) {
+            if !is_same(&now, &wanted) {
                 tree::save_sizes(area, &mut state, *node, &wanted);
             }
         }
-        state
+        Arranged(state)
     }
 }
