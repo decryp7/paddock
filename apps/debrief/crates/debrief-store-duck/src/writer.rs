@@ -81,11 +81,15 @@ pub(crate) fn clock_offsets(conn: &Connection) -> Result<HashMap<String, i64>> {
 /// Absolute paths of the listed segments, in id order.
 pub(crate) fn segment_files(conn: &Connection, dir: &Path) -> Result<Vec<String>> {
     let seg_dir = dir.join(SEGMENTS_DIR);
+    let names = segment_names(conn)?.into_iter();
+    Ok(names.map(|f| seg_dir.join(f).to_string_lossy().into_owned()).collect())
+}
+
+/// The names of the listed data files, in the order of their events.
+pub(crate) fn segment_names(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT file FROM segments ORDER BY first_id")?;
-    let files = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    files
-        .map(|f| Ok(seg_dir.join(f?).to_string_lossy().into_owned()))
-        .collect::<Result<Vec<_>>>()
+    let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(names.collect::<duckdb::Result<_>>()?)
 }
 
 /// Recreates the `events` and `events_wide` views over the listed segments.
