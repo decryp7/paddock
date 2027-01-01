@@ -48,36 +48,36 @@ debrief_store_client::store_port_table!(worker_dispatch, [Worker]);
 
 impl Worker {
     fn serve_clear(&self, s: &DuckStore, _: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&Ingest::clear(s)?)
+        changed(s, Ingest::clear(s)?)
     }
     fn serve_open(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let p: Paths = body(b)?;
-        reply(&self.session(Ingest::open(s, &p.paths)?))
+        changed(s, self.session(Ingest::open(s, &p.paths)?))
     }
     fn serve_reload(&self, s: &DuckStore, _: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&self.session(Ingest::reload(s)?))
+        changed(s, self.session(Ingest::reload(s)?))
     }
     fn serve_refresh(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let p: Paths = body(b)?;
-        reply(&self.session(Ingest::refresh(s, &p.paths)?))
+        changed(s, self.session(Ingest::refresh(s, &p.paths)?))
     }
     fn serve_remove_source(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&Ingest::remove_source(s, body::<Source>(b)?.id)?)
+        changed(s, Ingest::remove_source(s, body::<Source>(b)?.id)?)
     }
     fn serve_set_source_encoding(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let r: protocol::SetSourceEncoding = body(b)?;
-        reply(&self.session(Ingest::set_source_encoding(s, r.source, r.encoding.as_deref())?))
+        changed(s, self.session(Ingest::set_source_encoding(s, r.source, r.encoding.as_deref())?))
     }
     fn serve_restore(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let state: WorkspaceState = body(b)?;
-        reply(&self.session(Ingest::restore(s, &state)?))
+        changed(s, self.session(Ingest::restore(s, &state)?))
     }
     fn serve_append_tail(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         reply(&Ingest::append_tail(s, &body::<Paths>(b)?.paths)?)
     }
     fn serve_open_at_end(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let p: Paths = body(b)?;
-        reply(&self.session(Tail::open_at_end(s, &p.paths)?))
+        changed(s, self.session(Tail::open_at_end(s, &p.paths)?))
     }
 
     fn serve_run_query(&self, s: &DuckStore, b: serde_json::Value, cx: Call<'_>) -> StoreResult<serde_json::Value> {
@@ -91,17 +91,17 @@ impl Worker {
     }
 
     fn serve_set_profile(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&self.session(Profiles::set_profile(s, body::<Profile>(b)?)?))
+        changed(s, self.session(Profiles::set_profile(s, body::<Profile>(b)?)?))
     }
     fn serve_set_parsers(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         reply(&Profiles::set_parsers(s, &body(b)?)?)
     }
     fn serve_reread_parsers(&self, s: &DuckStore, _: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&self.session(Profiles::reread_parsers(s)?))
+        changed(s, self.session(Profiles::reread_parsers(s)?))
     }
     fn serve_assign_parser(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let r: protocol::AssignParser = body(b)?;
-        reply(&self.session(Profiles::assign_parser(s, r.source, r.parser.as_deref())?))
+        changed(s, self.session(Profiles::assign_parser(s, r.source, r.parser.as_deref())?))
     }
 
     fn serve_export_project(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {

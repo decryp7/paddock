@@ -617,6 +617,19 @@ fn a_store_whose_worker_broke_off_still_knows_its_folder_and_what_was_removed_fr
 }
 
 #[test]
+fn a_folder_is_known_although_the_worker_breaks_off_right_after_it_was_opened() {
+    let (dir, logs) = (TempDir::new("right-after"), TempDir::new("right-after-logs"));
+    std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a.log\n").unwrap();
+    let w = worker();
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    let _session = store.open(std::slice::from_ref(&logs.0)).unwrap();
+    kill_and_wait(&w);
+    reads_again(&store);
+    assert_eq!(names(&store), ["a.log"]);
+    w.shutdown();
+}
+
+#[test]
 fn a_store_that_is_opened_again_gets_its_lists_back() {
     use debrief_core::ports::OpenedFiles;
     let (dir, logs) = (TempDir::new("again"), TempDir::new("again-logs"));

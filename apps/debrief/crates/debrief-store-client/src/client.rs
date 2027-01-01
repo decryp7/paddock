@@ -9,7 +9,7 @@
 //! the call, and the worker interrupts the running statement.
 
 use crate::protocol::{
-    self, ExportProject, Handle, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    self, Changed, ExportProject, Handle, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
     ThirdPartyPlugin, WorkerStatus,
 };
 use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
@@ -459,10 +459,6 @@ impl StoreWorker {
         };
         let lease = self.inner.sup.lease().map_err(ipc_error)?;
         store.ensure_open(&lease.conn, create).inspect_err(|e| self.report(&lease, e))?;
-        if !create {
-            // One that was still open has lists of its own.
-            store.learn_files();
-        }
         Ok(store)
     }
 
@@ -497,10 +493,9 @@ impl StoreWorker {
             dir: opened.dir,
             profile: Arc::new(Mutex::new(req.profile)),
             parsers: Arc::new(Mutex::new(None)),
-            files: Arc::new(Files::new(OpenedFiles::default())),
+            files: Arc::new(Files::new(opened.files)),
             limits,
         };
-        store.learn_files();
         // Reopening after a restart uses the profile with the project's overrides merged in.
         if let Ok(active) = store.active_profile() {
             store.remember_profile(&active);
@@ -573,15 +568,15 @@ pub struct RemoteStore {
 /// What the worker last said about a store's files.
 struct Files {
     known: Mutex<OpenedFiles>,
-    /// Held while the worker is asked, so that an older answer never replaces a newer one.
-    asking: Mutex<()>,
+    /// Held while an operation changes them, so that an older answer never replaces a newer one.
+    changing: Mutex<()>,
 }
 
 impl Files {
     fn new(known: OpenedFiles) -> Files {
         Files {
             known: Mutex::new(known),
-            asking: Mutex::new(()),
+            changing: Mutex::new(()),
         }
     }
 }
@@ -614,6 +609,8 @@ impl RemoteStore {
             )));
         }
         lock(&conn.handles).insert(self.dir.clone(), h.store);
+        // One that was still open in the worker has lists of its own.
+        *lock(&self.files.known) = h.files;
         Ok(h.store)
     }
 
@@ -732,23 +729,26 @@ impl RemoteStore {
         &self.dir
     }
 
-    /// Asks the worker which files the store holds now, and remembers it for reopening after a restart. Every operation that can
-    /// change them ends with this, also one that failed: part of it may have happened.
-    fn learn_files(&self) {
-        let _asking = lock(&self.files.asking);
-        match self.call(StoreOp::OpenedFiles, &()) {
-            Ok(files) => *lock(&self.files.known) = files,
-            Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
+    /// An operation that can change which files are opened or removed. They come with its reply, and are remembered for reopening after a
+    /// restart.
+    fn changing_files<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
+        let _changing = lock(&self.files.changing);
+        match self.call::<Changed<T>>(op, body) {
+            Ok(done) => {
+                *lock(&self.files.known) = done.files;
+                Ok(done.reply)
+            }
+            Err(e) => {
+                // Part of it may have happened. A worker that broke off knows nothing any more: what it said before is still right.
+                if !matches!(&e, StoreError::Engine(m) if m.starts_with(CRASHED)) {
+                    match self.call(StoreOp::OpenedFiles, &()) {
+                        Ok(files) => *lock(&self.files.known) = files,
+                        Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
+                    }
+                }
+                Err(e)
+            }
         }
-    }
-
-    /// Passes on the result of an operation that can change which files are opened or removed.
-    fn files_changed<T>(&self, result: StoreResult<T>) -> StoreResult<T> {
-        // A worker that broke off knows nothing any more; what it said before is still right.
-        if !matches!(&result, Err(StoreError::Engine(m)) if m.starts_with(CRASHED)) {
-            self.learn_files();
-        }
-        result
     }
 
     /// Remembers the profile for reopening after a restart (the worker's store has it already).

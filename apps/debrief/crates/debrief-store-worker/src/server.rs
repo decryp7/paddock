@@ -41,6 +41,14 @@ fn reply<T: Serialize>(v: &T) -> StoreResult<serde_json::Value> {
     serde_json::to_value(v).map_err(|e| StoreError::Engine(format!("cannot encode the reply: {e}")))
 }
 
+/// The reply of an operation that can change which files the store holds.
+fn changed<T: Serialize>(s: &DuckStore, v: T) -> StoreResult<serde_json::Value> {
+    reply(&protocol::Changed {
+        reply: v,
+        files: s.opened_files(),
+    })
+}
+
 pub use crate::plugins::install_plugins;
 
 /// Runs `work` on a thread named `name` and waits for it at most `budget`. `work` says what it is doing in the text it is
@@ -183,10 +191,11 @@ impl Worker {
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
         // A folder is open once per worker: a second open gets the same store, a create is refused (`DuckStore::create_with`).
         if !req.create {
-            if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
+            if let Some((h, (_, open))) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
                 return Ok(Handle {
                     store: *h,
                     wire: protocol::WIRE_VERSION,
+                    files: open.opened_files(),
                 });
             }
         }
@@ -201,11 +210,13 @@ impl Worker {
             debrief_core::ports::Profiles::set_parsers(&store, setup)?;
         }
         store.give_back_files(req.files);
+        let files = store.opened_files();
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.stores).insert(h, (dir, store));
         Ok(Handle {
             store: h,
             wire: protocol::WIRE_VERSION,
+            files,
         })
     }
 
@@ -224,8 +235,14 @@ impl Worker {
         // One that was open there is `store` itself: this closes nothing.
         stores.retain(|_, (d, _)| *d != dir);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let files = store.opened_files();
         stores.insert(h, (dir.clone(), store));
-        Ok(OpenedProject { store: h, dir, manifest })
+        Ok(OpenedProject {
+            store: h,
+            dir,
+            manifest,
+            files,
+        })
     }
 
     fn session(&self, s: ImportSession) -> Session {

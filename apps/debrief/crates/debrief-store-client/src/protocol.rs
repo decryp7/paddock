@@ -111,6 +111,15 @@ pub struct OpenProject {
     pub parsers: Option<debrief_core::parser::ParserSetup>,
 }
 
+/// The reply of an operation that can change which files are opened or removed, with the files as they are after it. In one reply, so
+/// that they are known although the worker breaks off right after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed<T> {
+    pub reply: T,
+    pub files: debrief_core::ports::OpenedFiles,
+}
+
 /// An opened project: its store's handle and folder, and its manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +127,7 @@ pub struct OpenedProject {
     pub store: u64,
     pub dir: PathBuf,
     pub manifest: debrief_core::package::ProjectManifest,
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 /// Error code of every store error (the kind is in [`WireError`]).
@@ -302,11 +312,14 @@ pub struct Limits {
     pub memory_limit: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Handle {
     pub store: u64,
     /// The worker's [`WIRE_VERSION`]; the client refuses a worker that speaks another.
     pub wire: u32,
+    /// What is opened in it and removed from it. Absent from a worker of another version, which `wire` refuses.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
