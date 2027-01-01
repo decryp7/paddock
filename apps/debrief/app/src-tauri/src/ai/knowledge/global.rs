@@ -1,15 +1,15 @@
-//! The global knowledge files (ADR 0029): `<config>/ai/knowledge/`, one `<id>.md` per file and `index.json`
-//! (versioned: names, order, enabled flags). Reading never fails: a missing or damaged index is rebuilt from the `.md`
-//! files found. When something is there that can't be used (an index from a newer Debrief, a folder, the index or a
-//! listed file that can't be read), what can be read is used and nothing is changed here: [`GlobalKnowledge::read_only`]
-//! says why. Every change is written (text first, then the index, each atomically) before it is visible, and the text of
-//! a new file never over one that is there.
-
+//! The global knowledge files (ADR 0029): `<config>/ai/knowledge/`, one `<id>.md` per file and `index.json`, a
+//! [`VersionedFile`] with their names, order and enabled flags. Reading never fails: a damaged list gives the one of the
+//! save before it, and without one the list is made again from the `.md` files. Whether the user had switched those off
+//! isn't known then, so they come back switched off. When something is there that can't be used (a list from a newer
+//! Debrief, a folder, the list or a listed file that can't be read), what can be read is used and nothing is changed here:
+//! [`GlobalKnowledge::read_only`] says why. Every change is written before it is visible, and the text of a new file never
+//! over one that is there.
 use crate::config_store::write_atomic;
 use crate::sync::lock;
 use debrief_ai::knowledge::{check_id, KnowledgeChange, KnowledgeFile, KnowledgeSet, MAX_FILES, MAX_FILE_BYTES};
 use debrief_ai::{AiError, Result};
-use paddock_env::{there, There};
+use paddock_env::{there, Problem, There, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 pub const INDEX_FILE: &str = "index.json";
 pub const INDEX_VERSION: u32 = 1;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
-    version: u32,
+    /// None: there is no list, so it is made from the files of the folder.
     #[serde(default)]
-    files: Vec<Entry>,
+    files: Option<Vec<Entry>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,6 +36,34 @@ fn yes() -> bool {
     true
 }
 
+/// The folder, and the list in it that was read: that one doesn't write over what it could not use.
+struct Folder {
+    dir: PathBuf,
+    list: VersionedFile<Index>,
+}
+
+impl Folder {
+    fn new(dir: PathBuf) -> Folder {
+        let list = VersionedFile::new(dir.join(INDEX_FILE), INDEX_VERSION);
+        Folder { dir, list }
+    }
+
+    fn text(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.md"))
+    }
+
+    fn save_list(&self, set: &KnowledgeSet) -> Result<()> {
+        let entry = |f: &KnowledgeFile| Entry {
+            id: f.id.clone(),
+            name: f.name.clone(),
+            enabled: f.enabled,
+        };
+        let files = Some(set.files().iter().map(entry).collect());
+        let saved = self.list.save(&Index { files });
+        saved.map_err(|e| AiError::Io(format!("cannot save the list of knowledge files: {e}")))
+    }
+}
+
 struct State {
     set: Arc<KnowledgeSet>,
     warnings: Vec<String>,
@@ -45,15 +73,16 @@ struct State {
 
 /// The global knowledge files. Without a folder (tests, no configuration folder) they live in memory only.
 pub struct GlobalKnowledge {
-    dir: Option<PathBuf>,
+    folder: Option<Folder>,
     state: Mutex<State>,
 }
 
 impl GlobalKnowledge {
     /// Reads the folder (never fails; problems become warnings).
     pub fn open(dir: Option<PathBuf>) -> GlobalKnowledge {
-        let state = match &dir {
-            Some(d) => load(d),
+        let folder = dir.map(Folder::new);
+        let state = match &folder {
+            Some(f) => load(f),
             None => State {
                 set: Arc::default(),
                 warnings: vec![],
@@ -64,7 +93,7 @@ impl GlobalKnowledge {
             log::warn!("AI knowledge: {w}");
         }
         GlobalKnowledge {
-            dir,
+            folder,
             state: Mutex::new(state),
         }
     }
@@ -88,7 +117,8 @@ impl GlobalKnowledge {
     }
 
     pub fn update(&self, id: &str, change: &KnowledgeChange) -> Result<KnowledgeFile> {
-        self.change(|set| set.update(id, change).cloned(), Does::Update)
+        let does = if change.text.is_some() { Does::Text } else { Does::List };
+        self.change(|set| set.update(id, change).cloned(), does)
     }
 
     pub fn remove(&self, id: &str) -> Result<KnowledgeFile> {
@@ -104,26 +134,38 @@ impl GlobalKnowledge {
         }
         let mut next = (*st.set).clone();
         let file = f(&mut next)?;
-        if let Some(dir) = &self.dir {
-            let path = dir.join(format!("{}.md", file.id));
+        if let Some(folder) = &self.folder {
+            let path = folder.text(&file.id);
             match does {
-                Does::Add => write_new(&path, &file.text),
-                Does::Update => write_atomic(&path, file.text.as_bytes()),
-                Does::Remove => Ok(()),
-            }
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::AlreadyExists => AiError::Io(format!(
-                    "the knowledge file was not saved: {} is there already and not in the list. Move it away, then try again",
-                    path.display()
-                )),
-                _ => AiError::Io(format!("cannot save the knowledge file: {e}")),
-            })?;
-            save_index(dir, &next)?;
-            if matches!(does, Does::Remove) {
-                // It is off the list. What stays is never written over, and a new file of that name is refused with its path.
-                if let Err(e) = std::fs::remove_file(&path) {
-                    log::warn!("AI knowledge: {} stays: {e}", path.display());
+                Does::Add => write_new(&path, &file.text).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => AiError::Io(format!(
+                        "the knowledge file was not saved: {} is there already and not in the list. Move it away, then try again",
+                        path.display()
+                    )),
+                    _ => AiError::Io(format!("cannot save the knowledge file: {e}")),
+                })?,
+                Does::Text => {
+                    write_atomic(&path, file.text.as_bytes()).map_err(|e| AiError::Io(format!("cannot save the knowledge file: {e}")))?;
                 }
+                // The file first: one that stays without being on the list would be in the way of the next new one.
+                Does::Remove => match there(std::fs::remove_file(&path)) {
+                    There::Yes(()) | There::No => {}
+                    There::NotKnown(e) => {
+                        return Err(AiError::Io(format!(
+                            "the knowledge file was not removed: {} can't be deleted ({e}). Close other programs that have it open, then \
+                             try again",
+                            path.display()
+                        )))
+                    }
+                },
+                Does::List => {}
+            }
+            if let Err(e) = folder.save_list(&next) {
+                if matches!(does, Does::Add) {
+                    // Made just now, and not on the list: it would be in the way of the next try.
+                    discard(&path);
+                }
+                return Err(e);
             }
         }
         st.set = Arc::new(next);
@@ -135,7 +177,10 @@ impl GlobalKnowledge {
 #[derive(Clone, Copy)]
 enum Does {
     Add,
-    Update,
+    /// The text is another one.
+    Text,
+    /// Only the name or the switch: the text stays as it lies there, also when another program changed it.
+    List,
     Remove,
 }
 
@@ -150,34 +195,22 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     drop(file);
     if written.is_err() {
         // Half a text, made just now: nobody has it yet, and it would only be in the way.
-        if let Err(e) = std::fs::remove_file(path) {
-            log::warn!("AI knowledge: the unfinished {} stays: {e}", path.display());
-        }
+        discard(path);
     }
     written
 }
 
-fn save_index(dir: &Path, set: &KnowledgeSet) -> Result<()> {
-    let index = Index {
-        version: INDEX_VERSION,
-        files: set
-            .files()
-            .iter()
-            .map(|f| Entry {
-                id: f.id.clone(),
-                name: f.name.clone(),
-                enabled: f.enabled,
-            })
-            .collect(),
-    };
-    let json = serde_json::to_vec_pretty(&index).map_err(|e| AiError::Io(e.to_string()))?;
-    write_atomic(&dir.join(INDEX_FILE), &json).map_err(|e| AiError::Io(format!("cannot save the knowledge index: {e}")))
+/// Takes away a file that this change has just made.
+fn discard(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        log::warn!("AI knowledge: {} was not saved whole and stays: {e}", path.display());
+    }
 }
 
-/// The text of `<dir>/<id>.md`. None: there is no such file. The error says why it can't be used.
-fn read_text(dir: &Path, id: &str) -> std::result::Result<Option<String>, String> {
+/// The text of a file. None: there is no such file. The error says why it can't be used.
+fn read_text(path: &Path) -> std::result::Result<Option<String>, String> {
     use std::io::Read as _;
-    let file = match there(std::fs::File::open(dir.join(format!("{id}.md")))) {
+    let file = match there(std::fs::File::open(path)) {
         There::Yes(file) => file,
         There::No => return Ok(None),
         There::NotKnown(e) => return Err(e.to_string()),
@@ -212,35 +245,75 @@ impl Trouble {
         self.read_only.get_or_insert(why);
     }
 
-    fn rebuilt(&mut self, dir: &Path) -> Vec<Entry> {
-        rebuild(dir).unwrap_or_else(|e| {
+    /// The files of the folder that are not in `listed`, switched off: whether the user had switched them off isn't known.
+    fn unlisted(&mut self, dir: &Path, listed: &[Entry]) -> Vec<Entry> {
+        let mut found = found_in(dir).unwrap_or_else(|e| {
             self.stays(until_repaired(&format!("The folder {}", dir.display()), &e.to_string()));
             vec![]
-        })
+        });
+        found.retain(|f| listed.iter().all(|l| l.id != f.id));
+        found
+    }
+
+    /// The list, made again from the files of the folder.
+    fn rebuilt(&mut self, dir: &Path, was: &str) -> Vec<Entry> {
+        let found = self.unlisted(dir, &[]);
+        if !found.is_empty() {
+            self.warnings.push(format!(
+                "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they \
+                 are switched off: switch on those that the AI may read."
+            ));
+        }
+        found
     }
 }
 
-fn load(dir: &Path) -> State {
-    let mut trouble = Trouble::default();
-    let index = dir.join(INDEX_FILE);
-    let entries = match there(std::fs::read(&index)) {
-        There::Yes(bytes) => match serde_json::from_slice::<Index>(&bytes) {
-            Ok(i) if i.version <= INDEX_VERSION => i.files,
-            Ok(i) => {
-                let why = "The knowledge files were saved by a newer Debrief: they are used but cannot be changed here. Update Debrief.";
-                trouble.stays(why.into());
-                i.files
-            }
-            Err(_) => {
-                let damaged = "The list of knowledge files was damaged; it was rebuilt from the files in the folder.";
-                trouble.warnings.push(damaged.into());
-                trouble.rebuilt(dir)
-            }
-        },
-        There::No => trouble.rebuilt(dir),
-        There::NotKnown(e) => {
-            trouble.stays(until_repaired(&format!("The list {}", index.display()), &e.to_string()));
+/// The list of a newer Debrief, as far as this one understands it. It is only looked at: nothing is written then.
+fn newer_list(path: &Path) -> Vec<Entry> {
+    let read = std::fs::read(path).map_err(|e| e.to_string());
+    let list = read.and_then(|bytes| serde_json::from_slice::<Index>(&bytes).map_err(|e| e.to_string()));
+    match list {
+        Ok(list) => list.files.unwrap_or_default(),
+        Err(why) => {
+            log::warn!("AI knowledge: the newer list is not understood, so no file is used: {why}");
             vec![]
+        }
+    }
+}
+
+fn load(folder: &Folder) -> State {
+    let dir = &folder.dir;
+    let mut trouble = Trouble::default();
+    let list = folder.list.load();
+    let (entries, made_again) = match (list.problem, list.value.files) {
+        (None, Some(files)) => (files, false),
+        (None, None) => (trouble.rebuilt(dir, "missing"), true),
+        (Some(Problem::Damaged { reason, .. }), None) => {
+            log::warn!("AI knowledge: the list is damaged: {reason}");
+            (trouble.rebuilt(dir, "damaged"), true)
+        }
+        (Some(Problem::Damaged { reason, .. }), Some(mut files)) => {
+            log::warn!("AI knowledge: the list is damaged, the one before it is used: {reason}");
+            let added = trouble.unlisted(dir, &files);
+            let mut said = "The list of knowledge files was damaged, so the one before your last change is used. Check which files are \
+                            switched on."
+                .to_string();
+            if !added.is_empty() {
+                let ids: Vec<&str> = added.iter().map(|f| f.id.as_str()).collect();
+                said.push_str(&format!(" Files that it doesn't name are switched off: {}.", ids.join(", ")));
+            }
+            trouble.warnings.push(said);
+            files.extend(added);
+            (files, true)
+        }
+        (Some(Problem::Newer { .. } | Problem::MissingMigration { .. }), _) => {
+            let why = "The knowledge files were saved by a newer Debrief: they are used but cannot be changed here. Update Debrief.";
+            trouble.stays(why.into());
+            (newer_list(folder.list.path()), false)
+        }
+        (Some(Problem::Unreadable { reason }), _) => {
+            trouble.stays(until_repaired(&format!("The list {}", folder.list.path().display()), &reason));
+            (vec![], false)
         }
     };
     let mut files = Vec::new();
@@ -249,7 +322,7 @@ fn load(dir: &Path) -> State {
             continue;
         }
         let name = format!("The knowledge file \"{}\" ({}.md)", e.name, e.id);
-        let file = match read_text(dir, &e.id) {
+        let file = match read_text(&folder.text(&e.id)) {
             Ok(Some(text)) => KnowledgeFile::new(&e.id, &e.name, e.enabled, &text).map_err(|why| why.to_string()),
             Ok(None) => {
                 trouble.warnings.push(format!("{name} is no longer there."));
@@ -262,15 +335,22 @@ fn load(dir: &Path) -> State {
             Err(why) => trouble.stays(until_repaired(&name, &why)),
         }
     }
+    let set = KnowledgeSet::from_files(files);
+    // The next start finds it as it is now, and doesn't make it again with other answers.
+    if made_again && trouble.read_only.is_none() && !set.files().is_empty() {
+        if let Err(e) = folder.save_list(&set) {
+            log::warn!("AI knowledge: {e}");
+        }
+    }
     State {
-        set: Arc::new(KnowledgeSet::from_files(files)),
+        set: Arc::new(set),
         warnings: trouble.warnings,
         read_only: trouble.read_only,
     }
 }
 
-/// Entries for the `<id>.md` files of the folder (enabled, named after the file), in id order. A folder that isn't there has none.
-fn rebuild(dir: &Path) -> std::io::Result<Vec<Entry>> {
+/// Entries for the `<id>.md` files of the folder (switched off, named after the file), in id order. A folder that isn't there has none.
+fn found_in(dir: &Path) -> std::io::Result<Vec<Entry>> {
     let found = match there(std::fs::read_dir(dir)) {
         There::Yes(found) => found.collect::<std::io::Result<Vec<_>>>()?,
         There::No => return Ok(vec![]),
@@ -293,7 +373,7 @@ fn rebuild(dir: &Path) -> std::io::Result<Vec<Entry>> {
         .map(|(_, id)| Entry {
             name: id.clone(),
             id,
-            enabled: true,
+            enabled: false,
         })
         .collect())
 }
@@ -348,12 +428,15 @@ mod tests {
             s.files().iter().map(|f| (f.name.as_str(), f.text.as_str())).collect::<Vec<_>>(),
             [("k1", "one"), ("k2", "two")]
         );
-        assert!(g.warnings()[0].contains("rebuilt"));
-        // A missing index is rebuilt silently.
+        let off = |g: &GlobalKnowledge| g.snapshot().files().iter().all(|f| !f.enabled);
+        assert!(off(&g) && g.warnings()[0].contains("was damaged") && g.warnings()[0].contains("switched off"));
+        // The next start finds the same, without being told again.
+        let again = GlobalKnowledge::open(Some(d.clone()));
+        assert_eq!((again.snapshot(), again.warnings().len()), (g.snapshot(), 0));
+        // The same without a list: whether the files were switched off is not known then either.
         std::fs::remove_file(d.join(INDEX_FILE)).unwrap();
         let g = GlobalKnowledge::open(Some(d.clone()));
-        assert_eq!((g.snapshot().files().len(), g.warnings().len()), (2, 0));
-        // The next change writes a good index again.
+        assert!(off(&g) && g.snapshot().files().len() == 2 && g.warnings()[0].contains("was missing"));
         g.add("New", "three").unwrap();
         assert!(GlobalKnowledge::open(Some(d)).warnings().is_empty());
     }
@@ -395,6 +478,96 @@ mod tests {
         assert_eq!(g.snapshot().files()[0].text, "fact");
         assert!(matches!(g.add("x", ""), Err(AiError::Refused(_))));
         assert_eq!(std::fs::read_to_string(d.join(INDEX_FILE)).unwrap(), index);
+    }
+
+    #[test]
+    fn a_newer_list_of_another_shape_is_never_written_over() {
+        let (_t, d) = dir("newer-shape");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("k1.md"), "fact").unwrap();
+        let list = r#"{"version": 9, "files": {}}"#;
+        std::fs::write(d.join(INDEX_FILE), list).unwrap();
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        assert!(g.read_only().unwrap().contains("newer") && g.snapshot().files().is_empty());
+        assert!(matches!(g.add("x", ""), Err(AiError::Refused(_))));
+        assert_eq!(std::fs::read_to_string(d.join(INDEX_FILE)).unwrap(), list);
+    }
+
+    #[test]
+    fn a_damaged_list_gives_the_names_and_switches_of_the_save_before_it() {
+        let (_t, d) = dir("cut-off");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        let (one, off) = (
+            g.add("Glossary", "one").unwrap(),
+            KnowledgeChange {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        g.update(&one.id, &off).unwrap();
+        g.add("Later", "two").unwrap();
+        let whole = std::fs::read(d.join(INDEX_FILE)).unwrap();
+        std::fs::write(d.join(INDEX_FILE), &whole[..whole.len() / 2]).unwrap();
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        let seen =
+            |g: &GlobalKnowledge| -> Vec<(String, bool)> { g.snapshot().files().iter().map(|f| (f.name.clone(), f.enabled)).collect() };
+        // The list before it doesn't know the last one: nobody knows whether the user had switched it off.
+        let expected = vec![("Glossary".to_string(), false), ("k2".to_string(), false)];
+        assert_eq!(seen(&g), expected);
+        let w = g.warnings().join("\n");
+        assert!(
+            w.contains("Check which files are switched on") && w.contains("switched off: k2"),
+            "{w}"
+        );
+        let again = GlobalKnowledge::open(Some(d));
+        assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
+    }
+
+    #[test]
+    fn a_failed_save_of_the_list_leaves_no_text_in_the_way_of_the_next_try() {
+        let (_t, d) = dir("list-fails");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        std::fs::create_dir_all(d.join(INDEX_FILE)).unwrap();
+        assert!(matches!(g.add("Glossary", "one"), Err(AiError::Io(_))));
+        assert!(held(&d).is_empty() && g.snapshot().files().is_empty());
+        std::fs::remove_dir(d.join(INDEX_FILE)).unwrap();
+        assert_eq!(g.add("Glossary", "one").unwrap().id, "k1");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_deleted_stays_on_the_list() {
+        let (_t, d) = dir("delete-fails");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        g.add("Glossary", "one").unwrap();
+        // A folder in its place can't be deleted as a file on any system.
+        std::fs::remove_file(d.join("k1.md")).unwrap();
+        std::fs::create_dir(d.join("k1.md")).unwrap();
+        let why = g.remove("k1").unwrap_err().to_string();
+        assert!(why.contains("k1.md can't be deleted") && why.contains("try again"), "{why}");
+        assert_eq!(g.snapshot().files().len(), 1);
+        std::fs::remove_dir(d.join("k1.md")).unwrap();
+        g.remove("k1").unwrap();
+        assert!(g.snapshot().files().is_empty());
+    }
+
+    #[test]
+    fn a_text_changed_by_another_program_stays_when_only_the_switch_changes() {
+        let (_t, d) = dir("edited");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        g.add("Glossary", "one").unwrap();
+        std::fs::write(d.join("k1.md"), "edited").unwrap();
+        let switch = KnowledgeChange {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        g.update("k1", &switch).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("k1.md")).unwrap(), "edited");
+        let text = KnowledgeChange {
+            text: Some("new".into()),
+            ..Default::default()
+        };
+        g.update("k1", &text).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("k1.md")).unwrap(), "new");
     }
 
     /// Everything in the folder, as it lies there.
