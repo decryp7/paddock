@@ -175,11 +175,7 @@ pub fn parse_kept(text: &str) -> Result<Kept, String> {
         }
     }
     // A name that no layout makes would never be found, and nobody would notice.
-    if let Some(daily) = kept
-        .daily
-        .iter()
-        .find(|daily| daily.layout.is_empty())
-    {
+    if let Some(daily) = kept.daily.iter().find(|daily| daily.layout.is_empty()) {
         return Err(format!(
             "kept-folders.txt: no `slot` line makes a folder like the daily one '{}'. Fix its name.",
             daily.layout
