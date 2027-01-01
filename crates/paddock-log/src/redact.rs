@@ -4,13 +4,15 @@
 //! - masks values of secret-like keys (`Token`, `ApiKey`, `Password`, `Authorization`, ...) as `***`,
 //! - replaces values of content-like keys (`Content`, `Body`, `Line`, `Text`, `Prompt`, `Query`, ...) by a count
 //!   (`<omitted: 120 characters>`), so the log still shows that something was there,
+//! - takes passwords and keys out of every other text, the message included, by the rules of [`crate::redact_secrets`] that suit a log,
 //! - cuts every other string to [`MAX_VALUE`] characters and the message to [`MAX_MESSAGE`].
 //!
 //! Callers decide what they log; this is the net under them. Apps add rules with [`Redactor::with_hook`] (and the report
 //! writer of plan X2 can reuse the same trait). [`fingerprint`] is the way to show that two values were equal without
 //! writing them.
 
-use serde_json::Value;
+use crate::secrets::for_log;
+use serde_json::{Map, Value};
 use std::sync::Arc;
 
 /// Longest string property (characters); longer ones are cut with `…`.
@@ -33,8 +35,8 @@ pub trait Redact: Send + Sync + 'static {
     fn message(&self, message: &str) -> String;
 }
 
-/// A hook that sees a property first: `Some(Some(v))` writes `v`, `Some(None)` drops the property, `None` leaves it to the
-/// default rules.
+/// A hook that sees a property first: `Some(Some(v))` writes `v` without the passwords and keys in it, `Some(None)` drops the property,
+/// `None` leaves it to the default rules.
 pub type Hook = Arc<dyn Fn(&str, &Value) -> Option<Option<Value>> + Send + Sync>;
 
 /// The default [`Redact`]: the rules in the module docs plus the app's hooks.
@@ -69,7 +71,7 @@ impl Redact for Redactor {
     fn field(&self, key: &str, value: Value) -> Option<Value> {
         for hook in &self.hooks {
             if let Some(answer) = hook(key, &value) {
-                return answer;
+                return answer.map(without_secrets);
             }
         }
         if is_secret_key(key) {
@@ -83,7 +85,7 @@ impl Redact for Redactor {
         } else {
             MAX_VALUE
         };
-        Some(match value {
+        Some(match without_secrets(value) {
             Value::String(s) => Value::from(cap(&s, max)),
             // A nested object or array is text for the log's purposes: bounded like a string.
             v @ (Value::Array(_) | Value::Object(_)) => {
@@ -99,7 +101,27 @@ impl Redact for Redactor {
     }
 
     fn message(&self, message: &str) -> String {
-        cap(message, MAX_MESSAGE)
+        cap(&for_log(message), MAX_MESSAGE)
+    }
+}
+
+/// `value` without the passwords and keys in its texts, at any depth, and without the values of names that say secret.
+fn without_secrets(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::from(for_log(&s).into_owned()),
+        Value::Array(items) => items.into_iter().map(without_secrets).collect(),
+        Value::Object(fields) => {
+            let clean = |(key, v): (String, Value)| {
+                let v = if is_secret_key(&key) {
+                    Value::from(SECRET)
+                } else {
+                    without_secrets(v)
+                };
+                (key, v)
+            };
+            Value::Object(fields.into_iter().map(clean).collect::<Map<_, _>>())
+        }
+        v => v,
     }
 }
 
@@ -207,6 +229,25 @@ mod tests {
         for key in ["Keys", "Keybinding", "Rows"] {
             assert_eq!(r.field(key, json!("v")), Some(json!("v")), "{key}");
         }
+    }
+
+    #[test]
+    fn a_secret_inside_a_value_is_masked_at_any_depth() {
+        let r = Redactor::new().with_hook(|k, v| (k == "Kept").then(|| Some(v.clone())));
+        let given = json!(["token=abc", { "password": [1], "note": "pw=x", "n": 2 }]);
+        let want =
+            json!(["token=[redacted]", { "password": "***", "note": "pw=[redacted]", "n": 2 }]);
+        for key in ["Items", "Kept"] {
+            assert_eq!(r.field(key, given.clone()), Some(want.clone()), "{key}");
+        }
+        // First masked, then cut: no half of a secret stays at the end.
+        let long = format!("{}ghp_{}", "x ".repeat(MAX_VALUE / 2 - 5), "a".repeat(30));
+        assert!(
+            !r.field("Note", json!(long))
+                .unwrap()
+                .to_string()
+                .contains("ghp_")
+        );
     }
 
     #[test]
