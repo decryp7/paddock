@@ -855,8 +855,6 @@ mod tests {
         assert!(win.live.flush_wanted.load(Ordering::SeqCst), "the follow-up is wanted");
 
         // The follow-up (no paths) once the window is over writes the held event, runs the annotators and stops asking.
-        // (When the file counts as idle is asked of the file itself, so that time really passes.)
-        std::thread::sleep(Duration::from_millis(tail_options(&win).carry_flush_ms + 200));
         let again = apply_changes_at(&win, &[], started + TAIL_EVERY);
         assert_eq!(again.appended, 1, "{again:?}");
         assert_eq!(runs(), 2, "the waiting events were annotated by the follow-up");

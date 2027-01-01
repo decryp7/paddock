@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_there_is_an_error() {
-        assert!(parse_file(std::path::Path::new("/definitely/not/here.dll")).is_err());
+        assert!(parse_file(std::path::Path::new("definitely-not-here.dll")).is_err());
     }
 
     #[cfg(windows)]

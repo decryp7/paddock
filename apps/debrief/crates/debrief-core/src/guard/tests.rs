@@ -379,14 +379,16 @@ fn a_plugin_in_its_own_process_has_only_the_budgets_of_its_tools() {
         ..Budgets::default()
     });
     h.runs_apart("d");
-    let late = || {
-        std::thread::sleep(Duration::from_millis(300));
-        Ok(1)
-    };
-    assert_eq!(g.call(CallKind::Sniff, "late", late).unwrap(), 1);
-    assert_eq!(g.call_detached(CallKind::Service, "late", late).unwrap(), 1);
-    assert_eq!(g.call_detached_within(CallKind::Service, short, "late", late).unwrap(), 1);
+    assert_eq!(h.admit("d", CallKind::Sniff).unwrap(), None);
+    // Only a call with a budget gets a thread of its own, so that it can be left behind.
+    let on = || Ok(std::thread::current().id());
+    let here = std::thread::current().id();
+    assert_eq!(g.call_detached(CallKind::Service, "service", on).unwrap(), here);
+    assert_eq!(g.call_detached_within(CallKind::Service, short, "service", on).unwrap(), here);
     assert_eq!((h.get("d").failures, h.get("d").hung), (0, false));
+    // It works until the end of this test.
+    let (_ends, work) = std::sync::mpsc::channel::<()>();
+    let late = move || Ok(work.recv().is_err());
     let e = g.call_detached_within(CallKind::Tool, short, "late", late).unwrap_err().to_string();
     assert!(e.contains("did not finish within 1 ms; the call was abandoned"), "{e}");
 }
