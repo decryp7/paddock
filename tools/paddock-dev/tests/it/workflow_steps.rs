@@ -787,7 +787,7 @@ fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
     assert_eq!(page_job_gaps(&ci), Vec::<String>::new());
     for (from, to, gap) in [
         ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
-        ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),
+        ("needs: [plan, app,", "needs: [plan,", "`needs` is"),
         ("always() && inputs.called != true", "!cancelled()", "`if` is not"),
         (" || needs.plan.result != 'success'", "", "`if` is not"),
         ("rerun_jobs || '[\"run-page\"]'", "rerun_jobs || '[]'", "`if` is not"),
