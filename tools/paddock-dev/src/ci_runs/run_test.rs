@@ -78,7 +78,9 @@ pub const POLL: Duration = Duration::from_secs(15);
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
 /// The step of the workflow that makes the list and then runs the tests.
-pub const TESTS_STEP: &str = "Tests (stress)";
+pub const TESTS_STEP: &str = "Tests";
+/// Its name until January 2027. A new run can still be compared with one from before that, or with one of a branch without the new name.
+pub const OLD_TESTS_STEP: &str = "Tests (stress)";
 /// How often `--new` runs each new or changed test on Linux and on Windows when `--stress` is not given: once (decision 1994). Repeating a
 /// test proves nothing about a race; its cause is planted instead.
 pub const NEW_STRESS_DEFAULT: u32 = 1;
@@ -1090,7 +1092,7 @@ fn reading(client: &mut Client, info: &RunInfo, asked: u32) -> Result<Reading, S
     })))
 }
 
-/// Whose tool the step `Tests (stress)` of run-test.yml started, as it printed it (read as [`release_path`] reads its line).
+/// Whose tool the step [`TESTS_STEP`] of run-test.yml started, as it printed it (read as [`release_path`] reads its line).
 fn tool_line(log: &str) -> Option<String> {
     log.lines()
         .find_map(|raw| Some(plain(raw).strip_prefix("::notice::run-test: ./dev is ")?.trim_end().to_string()))

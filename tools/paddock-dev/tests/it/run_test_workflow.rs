@@ -229,7 +229,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
     (
         ".gitea/workflows/run-test.yml",
         Some("run-test"),
-        "Tests (stress)",
+        "Tests",
         "\"$WORKSPACE\"",
     ),
 ];
@@ -278,7 +278,7 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
 /// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
 fn not_measured_problems(text: &str) -> Vec<String> {
     let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
-    let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
+    let (tests, collect) = (of("Tests"), of("Collect the results"));
     let file = format!("\"$RUNNER_TEMP/run-test-results/{}\"", paddock_env::not_measured::FILE_NAME);
     let mut p = Vec::new();
     let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
@@ -345,7 +345,7 @@ fn the_tests_of_a_lost_right_can_look_in_every_place() {
         coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),
         "{coverage}"
     );
-    let stress = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let stress = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     assert!(
         stress.contains("tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;"),
         "{stress}"
@@ -470,7 +470,7 @@ fn read_real(file: &str) -> String {
 /// What is wrong with the list that `ci run-test --new` reads ([`paddock_dev::nextest_list`]): it is made before the tests run, of the same
 /// workspace, flags, profile and filter, into the file that the tool looks for, and a list that fails ends the step.
 fn list_problems(text: &str) -> Vec<&'static str> {
-    let tests = step_script(text, Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(text, Some("run-test"), "Tests").unwrap();
     let lines: Vec<&str> = tests.lines().collect();
     let at = |what: &str| lines.iter().position(|l| l.contains(what) && !l.trim_start().starts_with('#'));
     let (Some(list), Some(run)) = (at("cargo nextest list"), at("cargo nextest run")) else {
@@ -513,7 +513,7 @@ fn list_problems(text: &str) -> Vec<&'static str> {
     }
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
-    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests (stress)")).unwrap();
+    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests")).unwrap();
     if step["env"]["MAY_RUN"].as_str() != Some("${{ inputs.may_run }}") {
         out.push("MAY_RUN is not the input");
     }
@@ -764,7 +764,7 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
         !collect.contains("PADDOCK_BUILD_FOLDER/nextest") && !collect.contains("target/nextest/ci/junit.xml"),
         "{collect}"
     );
-    let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
 }
@@ -795,9 +795,9 @@ fn collect_problems(text: &str) -> Vec<String> {
     // The flag expands from `TESTS_RAN`, which reads the outcome of the step with `id: tests`: lose either and `--expect-report` never expands.
     if !steps
         .iter()
-        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests (stress)"))
+        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests"))
     {
-        out.push("`Tests (stress)` has no `id: tests`".into());
+        out.push("`Tests` has no `id: tests`".into());
     }
     if step["env"]["TESTS_RAN"].as_str() != Some("${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}") {
         out.push("the step's `TESTS_RAN` is not the outcome of `steps.tests`".into());
@@ -1004,7 +1004,7 @@ fn an_app_is_prepared_before_its_tests_as_in_its_own_leg() {
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
     let at = |name: &str| steps.iter().position(|s| s["name"].as_str() == Some(name));
     let prepare = at("Prepare the app").expect("no step prepares the app");
-    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests (stress)").unwrap());
+    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests").unwrap());
     // After a step that failed it doesn't run, and when it fails the tests don't.
     assert_eq!(
         steps[prepare]["if"].as_str(),

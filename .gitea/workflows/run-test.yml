@@ -292,7 +292,7 @@ jobs:
           if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
-      - name: Tests (stress)
+      - name: Tests
         id: tests
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
@@ -310,7 +310,7 @@ jobs:
           whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"
           [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ] || whose="main's tool $tool"
           echo "::notice::run-test: ./dev is $whose"
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
+          echo "::notice::run-test: $FILTER, each test $STRESS time(s), in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
           # A report of an earlier run on this host must never be taken for this run's: remove it first.
           rm -f target/nextest/ci/junit.xml
           # nextest counts a test that could not look as passed. It says so in this file, and `Collect the results` reads it.
@@ -332,7 +332,7 @@ jobs:
           esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`

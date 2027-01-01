@@ -418,7 +418,7 @@ pub fn before(client: &mut Client, run: &RunInfo, os: Os) -> Result<Option<Befor
         return Ok(None);
     };
     // Ended before the step that starts the tests.
-    if job.never_ran() || job.skipped_steps.iter().any(|s| s == super::TESTS_STEP) {
+    if job.never_ran() || job.skipped_steps.iter().any(|s| s == super::TESTS_STEP || s == super::OLD_TESTS_STEP) {
         return Ok(None);
     }
     let unknown = |why: &str| Err(format!("which tests run {} ran on {} is not known: {why}", run.id, os.input()));

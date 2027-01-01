@@ -786,7 +786,7 @@ fn a_run_gives_the_list_it_built_and_says_when_only_blind_tests_keep_it_from_gre
     for (conclusion, red_steps, blind, only) in [
         ("failure", &[COLLECT_STEP][..], record, true),
         ("success", &[], record, true),
-        ("failure", &["Tests (stress)", COLLECT_STEP], record, false),
+        ("failure", &[TESTS_STEP, COLLECT_STEP], record, false),
         ("failure", &[], record, false),
         ("cancelled", &[COLLECT_STEP], record, false),
         // A line that can't be read may be of any test.
@@ -1184,6 +1184,8 @@ fn what_a_run_did_on_a_system_is_read_or_not_known_and_never_guessed() {
     for (job, step, conclusion, entries) in [
         ("run-test (windows-latest)", (TESTS_STEP, "success"), "success", None),
         (mac, (TESTS_STEP, "skipped"), "failure", None),
+        // A run from before January 2027.
+        (mac, ("Tests (stress)", "skipped"), "failure", None),
         (mac, failed, "failure", Some(&[(LISTED, "")][..])),
     ] {
         assert_eq!(of(job, step, conclusion, entries), Ok(None), "{job} {step:?}");

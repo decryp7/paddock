@@ -1861,7 +1861,7 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
 const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
- * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:
+ * Where a tag run could still download the tool (rule 78). Two rules, both on parsed jobs and steps:
  * (token) the rule sits in the same env block as PADDOCK_DEV_TOKEN, or in the job env when the token is on a step; (usage) every job
  * that runs ./dev (a `./dev` command, or job-isolation, which runs it) has the rule in its job env, or in the step's own env for a
  * `./dev` command. The plan action is covered by its own file (token rule) since it sets the rule where it runs ./dev.

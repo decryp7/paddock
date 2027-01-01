@@ -4,7 +4,8 @@
 - Amends: ADR [0085](../0085-release-builds-never-consume-caches-branch-runs-can-write.md) §4 item 2, §5 item 3, D9 and D10; ADR
   [0022](../0022-rust-developer-and-ci-tool.md), what it says of a release's compile cache ("Release and tag jobs bypass every cache", "releases build from source without shared
   caches", and the amendment of 2026-12-24, "no S3, no lane of the kept mount, no cargo downloads linked from it"); the two amendments of 2026-11-22 about the store,
-  [0014](0014-rustfs-s3-default-sccache-2026-11-22.md) item 3 and [0111](0111-rustfs-s3-default-sccache-2026-11-22.md) ("Release, rule 54 and tag builds stay on the local disk"); rule 78.
+  [0014](0014-rustfs-s3-default-sccache-2026-11-22.md) item 3 and [0111](0111-rustfs-s3-default-sccache-2026-11-22.md) ("Release, rule 54 and tag builds stay on the local disk"), and
+  [0022, the publish token of 2026-12-20](0022-dev-tool-publish-token-2026-12-20.md) ("Release and tag builds read the same folder, without the S3 store"); rule 78.
 - Enforcing checks: `tools/paddock-dev/tests/it/setup_rust.rs` (`a_release_uses_the_shared_compile_cache_as_every_run_does`) and conformance C141 (each job that sets up Rust, and each
   workflow that calls `ci.yml`, hands the key of the store on).
 - Evidence head (ADR 0091), read 2027-01-01: `feat/small-savings` = `2979dbb0aa`, not on main. No claim here is about released code.
