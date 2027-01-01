@@ -16,8 +16,8 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 ![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=62e715fa)
 
 
-> **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window;
-> it is not published yet. Dyno is a monitor: it shows, explains and warns, and changes nothing by itself. Taming, cleanup and tuning are
+> **Status.** The newest version is 1.2.0, with a new window.
+> Dyno is a monitor: it shows, explains and warns, and changes nothing by itself. Taming, cleanup and tuning are
 > dropped, not postponed ([ADR 0021](docs/adr/0021-monitoring-only.md)). [docs/features.md](docs/features.md) says exactly what is real
 > and [docs/roadmap.md](docs/roadmap.md) lists what is left.
 
@@ -101,8 +101,8 @@ suite tie-ins, session recording, a multi-PC view.
 
 ## Quick start
 
-The packages of this version aren't published yet. The steps below are for them. Their names begin with `Dyno`. Later versions come
-from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
+Download the package for your system from the [page of version 1.2.0](https://dev.decryptology.net/decryp7/paddock/releases/tag/dyno-v1.2.0).
+Its name begins with `Dyno`. Later versions come from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
 
 **You have Dyno 1.1.0 or older?** Uninstall it first: both have the same name and the same folder. The new Dyno begins anew and takes over
 no history or settings. [The steps for each system](docs/user-guide.md#coming-from-dyno-110).
@@ -143,7 +143,7 @@ The icon needs a desktop that shows such icons; GNOME needs the extension AppInd
 | Platform adapters | macOS and Linux: sensors, details, locks, startup, facts, user activity (macOS tested on a real Mac, Linux in CI's Linux job). Windows: the same but for the details of a process and the locks of a file, which are not wired yet. |
 | App | A new window, drawn with GPUI: pages, settings, icons with menu and popup. It has no web page inside. |
 | Privileges | Everything runs with your own rights; unreadable figures say why and other users' processes are one "Other users" row. The administrator helper is optional (ADR 0027); "start as administrator at login" comes later. |
-| Installers | 1.1.0 is published. Those of this version (Windows installer, macOS app, `.deb`, AppImage) are built, not published. |
+| Installers | Windows installer, macOS app, `.deb` and AppImage. |
 
 ## Roadmap
 

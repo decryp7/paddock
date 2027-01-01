@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.2.0] - 2026-11-21
+## [1.2.0] - 2027-01-01
 
 Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
 
