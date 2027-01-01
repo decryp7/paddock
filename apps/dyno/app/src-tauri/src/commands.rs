@@ -150,6 +150,7 @@ impl Commands {
         if !https_only(url) {
             return Err(CommandError::bad("Only https addresses are opened."));
         }
+        // When no browser takes it, a question with the address stays until the person answers, and this thread waits as long.
         asks_person(|| self.desk.open_url(url)).map_err(CommandError::internal)
     }
 
@@ -241,6 +242,7 @@ impl Commands {
         if !cfg!(windows) {
             return Err(CommandError::bad("The taskbar settings page exists on Windows only."));
         }
+        // Nobody is asked: when it fails, the caller gets the reason.
         self.desk.open_settings(TASKBAR_SETTINGS_URL).map_err(|e| {
             CommandError::internal(format!(
                 "The Windows taskbar settings could not be opened ({e}). Open Settings > Personalization > Taskbar."
