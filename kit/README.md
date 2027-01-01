@@ -4,8 +4,8 @@ Everything that Paddock's programs share on screen. Design: roadmap 1928.
 
 | Folder | Holds |
 |---|---|
-| `paddock-kit` | GPUI and GPUI Kit under one name, the look (`theme`, from `src/tokens.toml`), the bundled fonts, texts (`text`), numbers and dates by region (`number`), page objects and pictures for tests (`test_support`) |
-| `paddock-desktop` | windows (`windows`) and displays (`screens`) |
+| `paddock-kit` | GPUI and GPUI Kit under one name, the look (`theme`, from `src/tokens.toml`), the bundled fonts, texts (`text`), numbers and dates by region (`number`), tables (`table`), an editor for texts in a language (`editor`), page objects and pictures for tests (`test_support`) |
+| `paddock-desktop` | windows (`windows`), displays (`screens`) and panels that dock (`dock`) |
 | `sample` | "Paddock Sample", the program that shows every part |
 
 - **Only `paddock-kit` names GPUI and GPUI Kit.** A program lists `paddock-kit` in its `Cargo.toml` and writes

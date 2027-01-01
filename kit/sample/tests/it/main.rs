@@ -127,6 +127,20 @@ fn the_page_with_the_tables_works(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_line_is_added_to_the_file_when_nothing_is_wrong_in_it(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.resize(1000.0, 800.0);
+    main.click("editor").click("new-setting").type_text("color = red");
+    main.click_off("add-setting");
+    assert!(main.shows("new-setting-wrong"));
+    main.press("secondary-a").type_text("level = warn").press("enter");
+    cx.run_until_parked();
+    assert!(!main.shows("new-setting-wrong"));
+    // The line is empty again.
+    main.click_off("add-setting");
+}
+
+#[gpui::test]
 fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     let main = started(cx);
     main.click("workbench").click("hidden-sample.hints");
