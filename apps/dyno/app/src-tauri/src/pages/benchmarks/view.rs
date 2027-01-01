@@ -257,10 +257,10 @@ impl Benchmarks {
         }
     }
 
-    /// Whether a run can start now: the agent answers, none is measuring, none is asked for, and no question is open.
+    /// Whether a run can start now: the agent answers, none is measuring, none is asked for or has just begun, and no question is open.
     pub(super) fn can_start(&self, cx: &App) -> bool {
         let answers = data::standing(cx).away().is_none();
-        answers && !self.starting && self.asks_first.is_none() && self.running(cx).is_none()
+        answers && !self.starting && !self.overview.read(cx).settles() && self.asks_first.is_none() && self.running(cx).is_none()
     }
 
     /// Something else is chosen. The adapters are asked for when they are needed, because the agent starts a program for it.
@@ -365,7 +365,7 @@ impl Benchmarks {
                     if let Some(run) = run {
                         cx.set_global(Last { run, start });
                     }
-                    page.look(cx);
+                    page.overview.update(cx, Asked::after_change);
                 }
                 Err(e) if e.code == ErrorCode::NeedsConsent => page.asks_first = Some((start, e.message.into())),
                 Err(e) => page.tell(Tone::Danger, trouble::said(&e)),

@@ -75,8 +75,13 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
         .create(true)
         .append(true)
         .open(log)?;
+    let line = match args.is_empty() {
+        // The installer started the app.
+        true => format!("started {}", std::env::current_exe()?.display()),
+        false => args.join(" "),
+    };
     // In one piece: another program may write at the same time.
-    file.write_all(format!("{}\n", args.join(" ")).as_bytes())?;
+    file.write_all(format!("{line}\n").as_bytes())?;
     let chosen = |what: &str| {
         let text = std::env::var_os(format!("PADDOCK_STUB_{what}"));
         text.map(|text| text.to_string_lossy().into_owned())

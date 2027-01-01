@@ -70,12 +70,18 @@ pub fn updates_message(app: &str, dir: &str, why: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedDir {
     canonical: String,
+    exists: bool,
 }
 
 impl CheckedDir {
     /// The canonical folder.
     pub fn path(&self) -> &str {
         &self.canonical
+    }
+
+    /// Whether the folder was there. A first install asks before its installer makes it, and then nothing may be made in it yet.
+    pub fn exists(&self) -> bool {
+        self.exists
     }
 }
 
@@ -101,6 +107,7 @@ pub fn check(facts: &dyn DirFacts, dir: &str) -> Result<CheckedDir, DirRefusal> 
     facts.protection(&found).map_err(DirRefusal::Protection)?;
     Ok(CheckedDir {
         canonical: found.canonical,
+        exists: found.exists,
     })
 }
 
@@ -272,7 +279,10 @@ mod tests {
 
     #[test]
     fn a_missing_folder_has_no_owner_to_check() {
-        assert!(check(&fake(r"C:\Program Files\Dyno", false, false, None), "x").is_ok());
+        let first = check(&fake(r"C:\Program Files\Dyno", false, false, None), "x");
+        assert!(!first.unwrap().exists());
+        let again = fake(r"C:\Program Files\Dyno", true, false, Some(ADMINS));
+        assert!(check(&again, "x").unwrap().exists());
     }
 
     #[test]
