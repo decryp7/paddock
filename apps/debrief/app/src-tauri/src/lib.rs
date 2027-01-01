@@ -667,7 +667,7 @@ pub(crate) mod test_support {
             },
             state: shared,
             windows,
-            lifecycle: lifecycle::Lifecycle::begin(None, safe_mode),
+            lifecycle: std::sync::Arc::new(lifecycle::Lifecycle::begin(None, safe_mode)),
             clock: clock.clone(),
             timings: Default::default(),
             updates: None,

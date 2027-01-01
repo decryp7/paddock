@@ -22,10 +22,10 @@ pub mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
-use crate::lifecycle::{Lifecycle, NeededStores, SessionUnread};
+use crate::lifecycle::Lifecycle;
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
-use plan::{Category, Folders, Step};
+use plan::{Category, Folders, Guard, Step};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -103,8 +103,26 @@ fn items_of(categories: &[Category], ids: &[CategoryId]) -> usize {
     categories.iter().filter(|c| ids.contains(&c.id)).map(|c| c.items.len()).sum()
 }
 
+/// Asks for each item, as it goes, whether it may: of the saved sessions that is the lifecycle's to say.
+fn guard(life: &Lifecycle) -> impl Fn(CategoryId, &std::path::Path, &mut dyn FnMut()) -> Result<(), String> + '_ {
+    |id, path, remove| match id {
+        CategoryId::Sessions => life.remove_session(path, false, remove),
+        CategoryId::WaitingSessions => life.remove_session(path, true, remove),
+        CategoryId::BundleExtracts | CategoryId::WebviewCache | CategoryId::Logs | CategoryId::ErrorSnapshots | CategoryId::Stores => {
+            remove();
+            Ok(())
+        }
+    }
+}
+
 /// Clears `ids` among `categories` in order; `step` says how far it is.
-fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> StorageClearResult {
+fn clear_all(
+    categories: &[Category],
+    ids: &[CategoryId],
+    cancel: &AtomicBool,
+    step: &mut dyn FnMut(Step),
+    guard: &Guard,
+) -> StorageClearResult {
     let mut results: Vec<CategoryClearResult> = Vec::new();
     let mut cancelled = false;
     for id in ids {
@@ -113,7 +131,7 @@ fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, s
             break;
         }
         let result = match categories.iter().find(|c| c.id == *id) {
-            Some(c) => plan::clear(c, cancel, step),
+            Some(c) => plan::clear(c, cancel, step, guard),
             // Not on this computer (e.g. no stores yet): nothing to clear.
             None => CategoryClearResult::new(*id),
         };
@@ -190,7 +208,9 @@ pub async fn storage_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<u6
             move |ctx| {
                 let folders = folders(&job.app);
                 let categories = plan::categories(&folders);
-                let r = clear_all(&categories, &ids, &job.cancel, &mut steps(ctx, items_of(&categories, &ids)));
+                let life = job.app.state::<Lifecycle>();
+                let step = &mut steps(ctx, items_of(&categories, &ids));
+                let r = clear_all(&categories, &ids, &job.cancel, step, &guard(life));
                 let freed = r.freed_bytes.to_string();
                 let skipped = r.categories.iter().map(|c| c.skipped_count).sum::<u64>();
                 let ms = started.elapsed().as_millis().to_string();
@@ -267,18 +287,6 @@ fn process_alive(pid: u32) -> bool {
     pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
 
-/// Store folders the windows have open; `None` when there is nobody to ask, which is not "none".
-fn open_stores(app: &App) -> Option<Vec<PathBuf>> {
-    let windows = app.state::<crate::windows::Windows>();
-    let open = windows.all();
-    Some(open.iter().filter_map(|win| win.engine.opened()).map(|s| s.store_dir()).collect())
-}
-
-/// Store folders autosaved sessions reopen.
-fn kept_stores(app: &App) -> Result<NeededStores, SessionUnread> {
-    app.state::<Lifecycle>().session_stores()
-}
-
 fn store_root_of(app: &App) -> Option<PathBuf> {
     Some(app.state::<crate::AppState>().store_root.clone())
 }
@@ -288,13 +296,12 @@ pub async fn storage_stores(app: App) -> CmdResult<stores::StoreFolders> {
     let Some(root) = store_root_of(&app) else {
         return Ok(stores::StoreFolders::default());
     };
-    let (open, kept) = (open_stores(&app), kept_stores(&app));
+    let life = app.state::<Arc<Lifecycle>>().clone();
     crate::sync::blocking("listing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: open.as_deref(),
-            kept: kept.as_ref(),
-            alive: &process_alive,
+            life: &life,
+            may_run: &process_alive,
         };
         stores::list(&needs, &mut Budget::standard()).map_err(|e| {
             crate::CmdError::new(
@@ -321,12 +328,10 @@ pub async fn storage_stores_clear(app: App, op: OpId, ids: Vec<String>) -> CmdRe
             let result = match store_root_of(&job.app) {
                 None => stores::StoreClearResult::default(),
                 Some(root) => {
-                    let (open, kept) = (open_stores(&job.app), kept_stores(&job.app));
                     let needs = stores::Needs {
                         root: &root,
-                        open: open.as_deref(),
-                        kept: kept.as_ref(),
-                        alive: &process_alive,
+                        life: job.app.state::<Lifecycle>(),
+                        may_run: &process_alive,
                     };
                     stores::clear(&needs, &ids, &job.cancel, &mut steps(ctx, ids.len()))
                 }
@@ -365,29 +370,26 @@ pub async fn storage_set_policy(app: App, policy: stores::StoragePolicy) -> CmdR
 }
 
 /// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take, on a thread of its own.
-/// Which stores the saved sessions need is asked first, here: when that is not known, any store may be one of them, so nothing is
-/// started and the answer is `None`.
+/// What the saved sessions need is asked once here: when that is not known, every store would stay, so nothing is started and the answer
+/// is `None`. Each store is asked about again as it goes.
 pub(crate) fn clean_stores_at_start(
     config: Option<PathBuf>,
     root: &std::path::Path,
-    life: &Lifecycle,
+    life: &Arc<Lifecycle>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    let kept = match life.session_stores() {
-        Ok(kept) => kept,
-        Err(unread) => {
-            unread.log_kept_at_start("left-over store");
-            return None;
-        }
-    };
-    let root = root.to_path_buf();
+    if let Err(unread) = life.session_sources() {
+        unread.log_kept_at_start("left-over store");
+        return None;
+    }
+    let (root, life) = (root.to_path_buf(), life.clone());
     Some(std::thread::spawn(move || {
-        crate::engine::sweep_scratch(&root, &kept);
-        auto_clean_stores(config, &root, &kept);
+        crate::engine::sweep_scratch(&root, &life, &process_alive);
+        auto_clean_stores(config, &root, &life);
     }))
 }
 
 /// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.
-fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &NeededStores) {
+fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, life: &Lifecycle) {
     let policy: stores::StoragePolicy = crate::config_store::ConfigStore::new(config).load(POLICY_FILE, POLICY_VERSION);
     if policy.auto_clean_days == 0 {
         return;
@@ -395,10 +397,8 @@ fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &Nee
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let needs = stores::Needs {
         root,
-        // A store that a window opens meanwhile has the number of this process in its name, so it stays.
-        open: Some(&[]),
-        kept: Ok(kept),
-        alive: &process_alive,
+        life,
+        may_run: &process_alive,
     };
     let r = stores::clear_unused_for(&needs, policy.auto_clean_days, now, &AtomicBool::new(false));
     if let Some(first) = r.skipped.first() {

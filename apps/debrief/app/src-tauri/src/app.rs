@@ -69,7 +69,7 @@ services! {
     context: crate::app_context::AppContext,
     state: crate::AppState,
     windows: Arc<crate::windows::Windows>,
-    lifecycle: crate::lifecycle::Lifecycle,
+    lifecycle: Arc<crate::lifecycle::Lifecycle>,
     timings: crate::startup_timings::StartupTimings,
     after_paint: crate::after_first_paint::AfterFirstPaint,
     background: crate::background::BackgroundTasks,
@@ -93,6 +93,12 @@ services! {
     reports: crate::activity::report::open::OpenedReports,
     collections: crate::tools::CollectionJobs,
     storage: crate::storage::StorageJobs,
+}
+
+impl Holds<crate::lifecycle::Lifecycle> for Services {
+    fn held(&self) -> &crate::lifecycle::Lifecycle {
+        &self.lifecycle
+    }
 }
 
 impl Holds<crate::windows::Windows> for Services {

@@ -27,8 +27,9 @@ pub struct Folders {
     pub session_start: Option<SystemTime>,
     /// This process is the single (main) instance, which owns the data folder's sessions. `None`, not known: they are not cleared.
     pub main_instance: Option<bool>,
-    /// The sessions that still wait to be restored: only their own category clears them.
-    pub waiting_sessions: WaitingSessions,
+    /// The sessions that still wait to be restored: only their own category clears them. When that is not known, none is
+    /// cleared.
+    pub waiting_sessions: Result<WaitingSessions, SessionUnread>,
     /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
     pub bundle_sources: Result<NeededSources, SessionUnread>,
 }
@@ -337,6 +338,13 @@ fn sessions(f: &Folders) -> Category {
     if f.main_instance != Some(true) {
         c.clearable = Err("another Debrief instance owns these sessions; clear them from that window".into());
     }
+    let waiting: &[PathBuf] = match &f.waiting_sessions {
+        Ok(waiting) => waiting,
+        Err(unread) => {
+            c.clearable = c.clearable.and(Err(unread.to_string()));
+            &[]
+        }
+    };
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
         let dir = data.join(folder);
@@ -355,7 +363,7 @@ fn sessions(f: &Folders) -> Category {
                 Ok(Some(false) | None) => continue,
                 Err(why) => Some(not_looked_at(&why)),
             };
-            if !f.waiting_sessions.contains(&p) {
+            if !waiting.contains(&p) {
                 items.push(Item::path(p).protected(keep));
             }
         }
@@ -367,9 +375,11 @@ fn sessions(f: &Folders) -> Category {
 
 /// What was not restored yet: on a line of its own, and only there.
 fn waiting_sessions(f: &Folders) -> Option<Category> {
-    let data = f.data.as_ref().filter(|_| !f.waiting_sessions.is_empty())?;
+    // While they are not known, the line of the other sessions says why.
+    let waiting = f.waiting_sessions.as_ref().ok().filter(|waiting| !waiting.is_empty())?;
+    let data = f.data.as_ref()?;
     let mut c = Category::new(CategoryId::WaitingSessions, Some(data.join("recovered")), Some(data.clone()));
-    c.items = f.waiting_sessions.iter().cloned().map(Item::path).collect();
+    c.items = waiting.iter().cloned().map(Item::path).collect();
     c.note = Some(match c.items.len() {
         1 => "1 session that you have not restored yet. Clearing removes it for good.".into(),
         n => format!("{n} sessions that you have not restored yet. Clearing removes them for good."),
@@ -451,8 +461,12 @@ pub enum Step {
     Item,
 }
 
-/// Clears one category: every unprotected item, confined to the canonical root. Things that stay are reported in the result.
-pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> CategoryClearResult {
+/// Asked for each item of a category right before it goes: runs the removal, or says why the item stays.
+pub type Guard<'a> = dyn Fn(CategoryId, &Path, &mut dyn FnMut()) -> Result<(), String> + 'a;
+
+/// Clears one category: every unprotected item that `guard` lets go, confined to the canonical root. Things that stay are reported in
+/// the result.
+pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step), guard: &Guard) -> CategoryClearResult {
     if let Err(e) = &c.clearable {
         return CategoryClearResult::failed(c.id, e.clone());
     }
@@ -477,8 +491,12 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> C
             match confined(&root, &item.path) {
                 Err(e) => out.skip(&item.path, e),
                 Ok(path) => match whole(&path, cancel, &mut |n| step(Step::Looked(n))) {
-                    Ok(path) => {
-                        remove(&path, cancel, &mut out);
+                    Ok(all) => {
+                        if let Err(why) = guard(c.id, &path, &mut || {
+                            remove(&all, cancel, &mut out);
+                        }) {
+                            out.skip(&item.path, why);
+                        }
                     }
                     Err(Stays::Cancelled) => {
                         out.cut_short = true;

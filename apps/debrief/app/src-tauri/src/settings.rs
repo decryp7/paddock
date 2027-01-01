@@ -1424,7 +1424,7 @@ pub(crate) mod tests {
         let _log = crate::activity::test_capture();
         let t = Temp::new("commands");
         let life = lifecycle::Lifecycle::begin(Some(t.0.join("data")), false);
-        let app = crate::test_support::test_app_with(Some(t.0.join("profiles")), |p| p.lifecycle = life);
+        let app = crate::test_support::test_app_with(Some(t.0.join("profiles")), |p| p.lifecycle = life.into());
         let h = app.handle().clone();
         assert_eq!(live_tail_debounce(&h), DEFAULT_LIVE_TAIL_DEBOUNCE);
         init(&h);

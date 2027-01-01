@@ -18,8 +18,8 @@ pub mod store_failure;
 pub mod summary;
 
 use crate::error::{CmdError, CmdResult};
-use crate::lifecycle::{NeededStores, OwnStore};
-use crate::paths::resolved;
+use crate::lifecycle::keep::{Asks, HeldStore, Kept};
+use crate::lifecycle::Lifecycle;
 use crate::ErrorCode;
 use debrief_core::package::ProjectManifest;
 use debrief_core::ports::{Store, StoreError, StoreResult};
@@ -27,7 +27,6 @@ use debrief_core::profile::CompiledProfile;
 use debrief_core::redact::Redactor;
 use debrief_core::{PluginRegistry, Profile};
 use paddock_env::{there, There};
-use paddock_proc::Presence;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -165,10 +164,10 @@ impl StoreHost for WorkerHost {
 }
 
 /// What the window's store folder is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreKind {
-    /// Debrief's own scratch folder for this window (deleted when the window closes).
-    Scratch(OwnStore),
+    /// Debrief's own scratch folder for this window: it goes with the window, unless a saved session still needs it.
+    Scratch,
     /// A project folder the user chose or opened (kept).
     Project,
 }
@@ -203,6 +202,8 @@ struct Current {
     id: StoreId,
     store: SharedStore,
     kind: StoreKind,
+    /// Says that it is open to whoever removes stores; none while the window has nobody to tell.
+    _held: Option<HeldStore>,
 }
 
 /// What a window has of a store. One value under one lock, so no store can come in between a check and the closing.
@@ -237,6 +238,8 @@ pub struct Engine {
     /// Where scratch stores of this window are made (`<data>/stores`).
     root: PathBuf,
     label: String,
+    /// Who knows what the saved sessions need ([`Engine::kept_by`]). Without it no store is removed.
+    life: std::sync::OnceLock<Arc<Lifecycle>>,
     current: RwLock<Slot>,
     /// The profile a new store starts with (the window's).
     profile: Mutex<Profile>,
@@ -262,6 +265,7 @@ impl Engine {
         Engine {
             root,
             label: label.to_string(),
+            life: Default::default(),
             current: RwLock::default(),
             profile: Mutex::new(profile),
             parsers: Mutex::new(debrief_core::parser::ParserSetup::builtins()),
@@ -272,6 +276,15 @@ impl Engine {
             ordering: Mutex::new(crate::ordering::State::default()),
             host,
         }
+    }
+
+    /// The window's stores are kept and removed with what `life` knows of the saved sessions. Once.
+    pub(crate) fn kept_by(&self, life: &Arc<Lifecycle>) {
+        let _ = self.life.set(life.clone()); // it has one already: the app's one
+    }
+
+    fn hold(&self, dir: &Path) -> Option<HeldStore> {
+        self.life.get().map(|life| life.hold(dir))
     }
 
     /// The folder of this window's scratch stores.
@@ -301,6 +314,7 @@ impl Engine {
             Slot::Unused => {}
         }
         let dir = self.scratch_dir();
+        let held = self.hold(&dir);
         let profile = crate::sync::lock(&self.profile).clone();
         let store = self.host.create(&dir, &profile).map_err(|e| unavailable(&e))?;
         self.hand_parsers(store.as_ref());
@@ -309,7 +323,8 @@ impl Engine {
         *slot = Slot::Open(Current {
             id,
             store: store.clone(),
-            kind: OwnStore::made_here(&dir).map_or(StoreKind::Project, StoreKind::Scratch),
+            kind: StoreKind::Scratch,
+            _held: held,
         });
         Ok((id, store))
     }
@@ -361,7 +376,7 @@ impl Engine {
     /// What the store's folder is (`None` before the first use).
     #[cfg(test)]
     pub(crate) fn kind(&self) -> Option<StoreKind> {
-        crate::sync::read(&self.current).open().map(|c| c.kind.clone())
+        crate::sync::read(&self.current).open().map(|c| c.kind)
     }
 
     /// A new folder's path. One that is there already is an earlier process's with the same number, and a session may name it.
@@ -387,11 +402,12 @@ impl Engine {
     pub(crate) fn replace(&self, store: SharedStore, kind: StoreKind) -> CmdResult<()> {
         self.hand_parsers(store.as_ref());
         self.new_ordering_episode();
-        let dir = store.store_dir();
+        let held = self.hold(&store.store_dir());
         let next = Slot::Open(Current {
             id: StoreId::next(),
             store: store.clone(),
             kind,
+            _held: held,
         });
         let previous = {
             let mut slot = crate::sync::write(&self.current);
@@ -403,12 +419,8 @@ impl Engine {
         };
         // Else a store that is let go of below would still be held here.
         drop(store);
-        if let Slot::Open(mut p) = previous {
-            if matches!(&p.kind, StoreKind::Scratch(own) if may_be_same(own.dir(), &dir)) {
-                // The same store opened again (a session of this run): its folder belongs to the new one.
-                p.kind = StoreKind::Project;
-            }
-            retire(p);
+        if let Slot::Open(p) = previous {
+            self.retire(p);
         }
         Ok(())
     }
@@ -423,6 +435,8 @@ impl Engine {
     /// Opens the store already in `dir` (a restored window) as the window's store.
     pub(crate) fn reopen(&self, dir: &Path, kind: StoreKind) -> CmdResult<SharedStore> {
         let profile = crate::sync::lock(&self.profile).clone();
+        // Until the window has it.
+        let _held = self.hold(dir);
         let store = self.host.open(dir, &profile).map_err(|e| unavailable(&e))?;
         self.replace(store.clone(), kind)?;
         Ok(store)
@@ -453,12 +467,28 @@ impl Engine {
         crate::sync::lock(&self.last_report).clone()
     }
 
-    /// The open store goes with the window from now on, if it is the one in `own`.
-    pub(crate) fn owns(&self, own: OwnStore) {
-        if let Slot::Open(c) = &mut *crate::sync::write(&self.current) {
-            if resolved(&c.store.store_dir()).is_ok_and(|open| resolved(own.dir()).is_ok_and(|own| own == open)) {
-                c.kind = StoreKind::Scratch(own);
+    /// Closes a store; a scratch folder goes with it when nothing else needs it.
+    fn retire(&self, c: Current) {
+        c.store.close();
+        let (dir, kind) = (c.store.store_dir(), c.kind);
+        // The window's hold on the store, before its folder goes.
+        drop(c);
+        if kind != StoreKind::Scratch {
+            return;
+        }
+        let Some(life) = self.life.get() else {
+            return log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
+        };
+        match life.free_store(&self.root, &dir, &Asks::Window(&self.label)) {
+            // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
+            // swept at the next start.
+            Ok(free) => {
+                if let Err(e) = free.remove(|dir| std::fs::remove_dir_all(dir)) {
+                    log::debug!("scratch store not removed yet ({e}); swept at the next start");
+                }
             }
+            Err(why @ Kept::NotKnown(_)) => log::warn!("A window's store stays until a later start: {why}"),
+            Err(why) => log::info!("A window's store stays: {why}"),
         }
     }
 
@@ -470,47 +500,14 @@ impl Engine {
             if keep {
                 c.store.close();
             } else {
-                retire(c);
+                self.retire(c);
             }
         }
     }
 }
 
-/// Whether both name one folder, by whatever name each has for it. Yes as well when that cannot be found out: the folder stays then.
-fn may_be_same(a: &Path, b: &Path) -> bool {
-    match (resolved(a), resolved(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        (Err(e), _) | (_, Err(e)) => {
-            log::warn!("Whether a store's folder is still in use could not be found out ({e}): it stays until a later start");
-            true
-        }
-    }
-}
-
-/// Closes a store; a scratch folder goes with it.
-fn retire(c: Current) {
-    c.store.close();
-    let kind = c.kind;
-    // The window's handle on the store, before its folder goes.
-    drop(c.store);
-    if let StoreKind::Scratch(own) = kind {
-        // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
-        // swept at the next start.
-        if let Err(e) = std::fs::remove_dir_all(own.dir()) {
-            log::debug!("scratch store not removed yet ({e}); swept at the next start");
-        }
-    }
-}
-
-/// Removes scratch store folders that no window uses (left by a crash or a busy folder), except `keep` (the
-/// stores autosaved sessions reopen) and those of Debrief processes still running (another instance).
-pub(crate) fn sweep_scratch(root: &Path, keep: &NeededStores) {
-    sweep_scratch_by(root, keep, &paddock_proc::presence);
-}
-
-/// [`sweep_scratch`] over a look at a pid (tests give one that cannot read the process table). A folder goes only when
-/// its owner is **proven gone**: `Running` and `Unknown` keep it (rule 53, rule 105 (3)).
-fn sweep_scratch_by(root: &Path, keep: &NeededStores, look: &dyn Fn(u32) -> Presence) {
+/// Removes the store folders in `root` that nothing needs (left by a crash or a busy folder). `may_run` looks at a process.
+pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32) -> bool) {
     let entries = match there(std::fs::read_dir(root)) {
         There::Yes(entries) => entries,
         There::No => return,
@@ -518,38 +515,26 @@ fn sweep_scratch_by(root: &Path, keep: &NeededStores, look: &dyn Fn(u32) -> Pres
             return log::warn!("The left-over stores could not be listed ({e}): none was removed; the next start tries again")
         }
     };
-    let keep: Vec<PathBuf> = match keep.iter().map(|k| resolved(k)).collect() {
-        Ok(keep) => keep,
-        Err(e) => {
-            return log::warn!(
-                "Where a store of a saved session is could not be read ({e}): no left-over store was removed; the next start tries again"
-            )
-        }
-    };
+    // per-item: each one is asked about right before it goes; a start finds a handful.
     for entry in entries {
-        let looked = entry.and_then(|e| {
-            let path = e.path();
-            Ok((e.file_type()?.is_dir(), resolved(&path)?, path))
-        });
-        let (is_dir, real, path) = match looked {
-            Ok(looked) => looked,
+        let path = match entry.and_then(|e| Ok((e.file_type()?.is_dir(), e.path()))) {
+            Ok((true, path)) => path,
+            // A link is no store folder, whatever it points to.
+            Ok((false, _)) => continue,
             Err(e) => {
                 log::warn!("A left-over store could not be looked at ({e}) and stays; the next start tries again");
                 continue;
             }
         };
-        // A link is no store folder, whatever it points to. An opened `.debriefz` is a store one folder deeper.
-        if !is_dir || keep.iter().any(|store| store.starts_with(&real)) {
-            continue;
-        }
-        if let Some(pid) = scratch_pid(&path) {
-            if pid == std::process::id() || look(pid) != Presence::Gone {
-                continue;
+        match life.free_store(root, &path, &Asks::CleanUp(may_run)) {
+            Ok(free) => {
+                if let Err(e) = free.remove(|dir| std::fs::remove_dir_all(dir)) {
+                    // The next start tries again.
+                    log::debug!("a scratch store is still in use ({e})");
+                }
             }
-        }
-        if let Err(e) = std::fs::remove_dir_all(&path) {
-            // The next start tries again.
-            log::debug!("a scratch store is still in use ({e})");
+            Err(why @ Kept::NotKnown(_)) => log::warn!("A left-over store stays, and the next start tries again: {why}"),
+            Err(_) => {}
         }
     }
 }
@@ -721,6 +706,7 @@ pub(crate) mod local;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::keep::tests::knows;
 
     /// A window's store has an identity that changes with the store, so a job tied to one store sees that the window now holds
     /// another (two stores can be at the same catalogue generation).
@@ -754,26 +740,31 @@ mod tests {
     fn a_store_that_is_reopened_in_its_own_window_stays() {
         let t = crate::test_support::TempDir::new("engine-reopen-own");
         let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        engine.kept_by(&knows(&[], &[]).life);
         let dir = engine.store().unwrap().store_dir();
-        engine.reopen(&dir, StoreKind::Scratch(OwnStore::made_here(&dir).unwrap())).unwrap();
+        engine.reopen(&dir, StoreKind::Scratch).unwrap();
         assert!(dir.try_exists().unwrap(), "the window has it open");
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
     }
 
-    /// A session's store stays when its window closes, until the window has all of the session.
+    /// A window that closes takes its scratch store along, and no project, and nothing while nobody can say what the sessions need.
     #[test]
-    fn a_reopened_store_goes_with_its_window_only_once_it_is_its_own() {
+    fn a_store_goes_with_its_window_only_when_it_may() {
         let t = crate::test_support::TempDir::new("engine-owns");
-        for owned in [false, true] {
+        for (kind, asked, goes) in [
+            (StoreKind::Scratch, true, true),
+            (StoreKind::Project, true, false),
+            (StoreKind::Scratch, false, false),
+        ] {
             let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
-            let dir = engine.store().unwrap().store_dir();
-            engine.reopen(&dir, StoreKind::Project).unwrap();
-            if owned {
-                engine.owns(OwnStore::made_here(&dir).unwrap());
+            if asked {
+                engine.kept_by(&knows(&[], &[]).life);
             }
+            let dir = engine.store().unwrap().store_dir();
+            engine.reopen(&dir, kind).unwrap();
             engine.shutdown(false);
-            assert_eq!(dir.try_exists().unwrap(), !owned);
+            assert_eq!(dir.try_exists().unwrap(), !goes, "{kind:?}, asked: {asked}");
         }
     }
 
@@ -785,30 +776,15 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let [one, other] = crate::test_support::both_names(&t, &root);
         let engine = Engine::new(local::host(), one, "main", Profile::default_profile());
+        engine.kept_by(&knows(&[], &[]).life);
         let dir = engine.store().unwrap().store_dir();
         let by_other_name = other.join(dir.file_name().unwrap());
         for name in [&by_other_name, &dir] {
-            engine.reopen(name, StoreKind::Scratch(OwnStore::made_here(name).unwrap())).unwrap();
+            engine.reopen(name, StoreKind::Scratch).unwrap();
             assert!(dir.try_exists().unwrap(), "the window has it open");
         }
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_store_folder_stays_while_it_is_not_known_whether_the_new_store_is_in_it() {
-        let t = crate::test_support::TempDir::new("engine-replace-loop");
-        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
-        let dir = engine.store().unwrap().store_dir();
-        // A link to itself: its place can't be found out, and removing it would work.
-        let looped = t.0.join(format!("main-{}-0", std::process::id()));
-        std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        engine
-            .reopen(&dir, StoreKind::Scratch(OwnStore::made_here(&looped).unwrap()))
-            .unwrap();
-        engine.reopen(&dir, StoreKind::Project).unwrap();
-        assert!(looped.symlink_metadata().is_ok());
     }
 
     /// A job that outlives its window asks for the store once more: a new one would stay open, with its folder.
@@ -839,7 +815,7 @@ mod tests {
         engine.shutdown(true);
         let late = t.0.join("stores").join(format!("main-{}-0", std::process::id()));
         let store = local::host().create(&late, &Profile::default_profile()).unwrap();
-        let refused = engine.replace(store, StoreKind::Scratch(OwnStore::made_here(&late).unwrap()));
+        let refused = engine.replace(store, StoreKind::Scratch);
         assert_eq!(refused.unwrap_err().code, ErrorCode::Cancelled);
         assert!(engine.opened().is_none(), "the store was let go of");
         assert!(late.try_exists().unwrap(), "its folder stays: a session may name it");
@@ -928,10 +904,11 @@ mod tests {
         let t = crate::test_support::TempDir::new("engine-slot");
         let root = t.0.join("stores");
         let engine = Engine::new(local::host(), root.clone(), "main", Profile::default_profile());
+        engine.kept_by(&knows(&[], &[]).life);
         assert!(engine.opened().is_none());
         let a = engine.store().unwrap();
         assert!(Arc::ptr_eq(&a, &engine.store().unwrap()), "one store per window");
-        assert!(matches!(engine.kind(), Some(StoreKind::Scratch(_))));
+        assert!(matches!(engine.kind(), Some(StoreKind::Scratch)));
         let first = a.store_dir();
         assert!(first.starts_with(&root));
         drop(a);
@@ -953,7 +930,9 @@ mod tests {
         let mine = root.join(format!("main-{}-9", std::process::id()));
         std::fs::create_dir_all(&dead).unwrap();
         std::fs::create_dir_all(&mine).unwrap();
-        sweep_scratch(&root, &vec![kept.clone()].into());
+        sweep_scratch(&root, &knows(&[], std::slice::from_ref(&kept)).life, &|pid| {
+            pid == std::process::id()
+        });
         assert!(!root.join("stale").exists() && !dead.exists());
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));
@@ -969,7 +948,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let looped = t.0.join("loop");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        sweep_scratch_by(&t.0.join("stores"), &vec![looped].into(), &|_| Presence::Gone);
+        sweep_scratch(&t.0.join("stores"), &knows(&[], &[looped]).life, &|_| false);
         assert!(store.try_exists().unwrap());
     }
 
@@ -982,7 +961,7 @@ mod tests {
         let neighbour = root.join("w-7-4294967290-10");
         std::fs::create_dir_all(&unpacked).unwrap();
         std::fs::create_dir_all(&neighbour).unwrap();
-        sweep_scratch_by(&root, &vec![unpacked.clone()].into(), &|_| Presence::Gone);
+        sweep_scratch(&root, &knows(&[], std::slice::from_ref(&unpacked)).life, &|_| false);
         assert!(unpacked.try_exists().unwrap(), "a session names it");
         assert!(!neighbour.try_exists().unwrap(), "nobody names it");
     }
@@ -996,7 +975,7 @@ mod tests {
         let names = crate::test_support::both_names(&t, &root);
         for (swept, named) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
             std::fs::create_dir(&neighbour).unwrap();
-            sweep_scratch_by(swept, &vec![named.join("w-7-4294967290-1")].into(), &|_| Presence::Gone);
+            sweep_scratch(swept, &knows(&[], &[named.join("w-7-4294967290-1")]).life, &|_| false);
             assert!(needed.try_exists().unwrap(), "{swept:?} {named:?}: a session names it");
             assert!(!neighbour.try_exists().unwrap(), "{swept:?} {named:?}: nobody names it");
         }
@@ -1009,11 +988,10 @@ mod tests {
         let root = t.0.join("stores");
         let owner = root.join("w-7-4294967290-1");
         std::fs::create_dir_all(&owner).unwrap();
-        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Unknown);
-        assert!(owner.exists(), "an owner that could not be looked at keeps its folder");
-        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Running);
-        assert!(owner.exists(), "a running owner keeps its folder");
-        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Gone);
+        let knows = knows(&[], &[]);
+        sweep_scratch(&root, &knows.life, &|_| true);
+        assert!(owner.exists(), "an owner that may be running keeps its folder");
+        sweep_scratch(&root, &knows.life, &|_| false);
         assert!(!owner.exists(), "a proven-gone owner's folder goes");
     }
 }

@@ -791,7 +791,6 @@ pub(crate) fn open_project_file_in_job(
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
     let store = project.store.as_deref().map(PathBuf::from);
-    let session_store = store.clone().filter(|d| d.starts_with(state.engine.scratch_root()));
     // A store that is there and is not opened may hold what its files do not: notes, pasted text.
     let store_gone = store
         .as_deref()
@@ -799,9 +798,11 @@ pub(crate) fn open_project_file_in_job(
     let reopened = match store.filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
+            // A session's store goes with its window, once no session needs it any more; that of a project the user opens stays.
+            let own = restoring.is_some() && dir.starts_with(state.engine.scratch_root());
+            let kind = if own { StoreKind::Scratch } else { StoreKind::Project };
             let reopen = move || -> Result<_, CmdError> {
-                // Not the window's own before all of the session is here: a session that goes on waiting keeps its store.
-                let store = win.engine.reopen(&dir, StoreKind::Project)?;
+                let store = win.engine.reopen(&dir, kind)?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
                 Ok(store)
             };
@@ -847,10 +848,7 @@ pub(crate) fn open_project_file_in_job(
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
     // All of it is here: its store, or every file it names when the store is gone.
     if let Some(restoring) = restoring.filter(|_| reopened || (store_gone && missing.is_empty())) {
-        let restored = restoring.done();
-        if let Some(own) = session_store.filter(|_| reopened).and_then(|dir| restored.own_store(&dir)) {
-            state.engine.owns(own);
-        }
+        restoring.done();
     }
     Ok(OpenedProject {
         path: shown,
@@ -1399,7 +1397,7 @@ mod tests {
     ) -> (App, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
         let dir = TempDir::new("session-store");
         let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
-        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life.into());
         let app = opened_in(app, &[samples().join("log4net")]);
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
@@ -1545,8 +1543,11 @@ mod tests {
         let opened = reopen(&app, "w-2", file);
         assert!(opened.summary.total > 0, "its files are imported again");
         autosave(&app, "w-2");
-        let needed = app.state::<crate::lifecycle::Lifecycle>().session_stores().unwrap();
-        assert!(needed.contains(&damaged), "{needed:?}");
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        assert_eq!(
+            crate::lifecycle::keep::tests::stays(life, &damaged),
+            Some(crate::lifecycle::keep::Kept::Session)
+        );
         assert_eq!(waiting(&app).len(), 1);
         drop(dir);
     }

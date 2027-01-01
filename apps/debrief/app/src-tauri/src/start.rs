@@ -17,7 +17,7 @@ pub struct Parts {
     pub context: AppContext,
     pub state: AppState,
     pub windows: Windows,
-    pub lifecycle: Lifecycle,
+    pub lifecycle: Arc<Lifecycle>,
     pub clock: Arc<dyn crate::jobs::Clock>,
     pub timings: StartupTimings,
     pub ai: Arc<crate::ai::core::AiCore>,
@@ -41,6 +41,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
             save_delay,
         } = parts;
         let windows = Arc::new(windows);
+        windows.kept_by(&lifecycle);
         let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
         Services {
             timings,
@@ -161,7 +162,11 @@ pub fn start(
     }
     crate::lifecycle::install_panic_logging();
     timings.step("logging");
-    let lifecycle = Lifecycle::begin_in(context.data.clone(), context.safe_mode, InstanceScope::of(context.single_instance));
+    let lifecycle = Arc::new(Lifecycle::begin_in(
+        context.data.clone(),
+        context.safe_mode,
+        InstanceScope::of(context.single_instance),
+    ));
     let previous_crash = lifecycle.previous_crash;
     let opens = crate::instance::existing(paths);
     lifecycle.expects(&opens);
