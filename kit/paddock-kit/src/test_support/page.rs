@@ -25,6 +25,13 @@ pub fn only_looks<T>(look: impl FnOnce() -> T) -> T {
     look()
 }
 
+/// Ends the test when this is done inside a wait.
+#[track_caller]
+pub(super) fn refuses_in_a_look(what: &str) {
+    let why = "inside a wait it can come twice: act once before it, and wait for what comes of it";
+    assert!(!ONLY_LOOKS.get(), "{what}: {why}");
+}
+
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
 /// An element is found by its name: the id of one of GPUI Kit's parts, its label, or the `debug_selector` of an element of our own. Each
@@ -57,6 +64,14 @@ impl Page {
         self.visual()
     }
 
+    /// As [`Page::hand`], once nothing is on its way to the windows.
+    #[track_caller]
+    fn hand_at_rest(&self) -> VisualTestContext {
+        let hand = self.hand();
+        super::news::rests(&self.cx);
+        hand
+    }
+
     /// As [`Page::hand`], on the window as it is now.
     fn hand_when_drawn(&self) -> VisualTestContext {
         self.hand();
@@ -87,8 +102,13 @@ impl Page {
         self.drawn().update(focused)
     }
 
-    /// Where the element is, or `None` when the window doesn't show it.
+    /// Where the element is, or `None` when the window doesn't show it. Outside a wait everything is let in first, because a place that is
+    /// measured while an answer is on its way is another one a moment later.
+    #[track_caller]
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
+        if !ONLY_LOOKS.get() {
+            super::news::rests(&self.cx);
+        }
         self.find(name).map(|(at, _)| at)
     }
 
@@ -130,7 +150,7 @@ impl Page {
 
     /// Whether the window shows the element.
     pub fn shows(&self, name: &str) -> bool {
-        self.bounds(name).is_some()
+        self.find(name).is_some()
     }
 
     /// What a person can't see whole or can't tell apart: a part of GPUI Kit's that leaves the window at a side or is cut off there, a field
@@ -193,7 +213,7 @@ impl Page {
     }
 
     fn at(&self, name: &str) -> Point<Pixels> {
-        self.bounds(name).unwrap_or_else(|| self.missing(name)).center()
+        self.find(name).unwrap_or_else(|| self.missing(name)).0.center()
     }
 
     fn missing(&self, name: &str) -> ! {
@@ -222,7 +242,13 @@ impl Page {
     fn at_when_on(&self, name: &str) -> Point<Pixels> {
         let look = || {
             let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
-            if is_off { Err("it is there and off") } else { Ok(at.center()) }
+            if is_off {
+                // What turns it on may stand at the gate.
+                super::news::lets_all_in(&self.cx);
+                Err("it is there and off")
+            } else {
+                Ok(at.center())
+            }
         };
         look().unwrap_or_else(|_| wait_for_seen(&format!("{name:?} in the {} to be on, for a click", self.name), look))
     }
@@ -237,7 +263,9 @@ impl Page {
     pub fn click_off(&self, name: &str) -> &Self {
         let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
         assert!(is_off, "{name:?} in the {} is not off", self.name);
-        self.click_at(at.center())
+        // Nothing is waited for: it may be off only until an answer comes.
+        self.hand().simulate_click(at.center(), Modifiers::default());
+        self
     }
 
     /// Clicks the middle of an element. One that is off is waited for; [`Page::click_off`] is for a test that means it.
@@ -248,15 +276,15 @@ impl Page {
 
     /// Clicks with keys held down.
     pub fn click_with(&self, name: &str, modifiers: Modifiers) -> &Self {
-        let mut hand = self.hand();
+        let mut hand = self.hand_at_rest();
         hand.simulate_click(self.at_when_on(name), modifiers);
         self
     }
 
     /// Clicks the middle of an element with the right button.
     pub fn click_other(&self, name: &str) -> &Self {
+        let mut cx = self.hand_at_rest();
         let (at, button) = (self.at(name), MouseButton::Right);
-        let mut cx = self.hand();
         cx.simulate_mouse_down(at, button, Modifiers::default());
         cx.simulate_mouse_up(at, button, Modifiers::default());
         self
@@ -264,12 +292,13 @@ impl Page {
 
     /// Clicks a place in the window.
     pub fn click_at(&self, at: Point<Pixels>) -> &Self {
-        self.hand().simulate_click(at, Modifiers::default());
+        self.hand_at_rest().simulate_click(at, Modifiers::default());
         self
     }
 
     /// Clicks a place once more, so soon that the system counts it as the second click of a double click.
     pub fn click_again_at(&self, at: Point<Pixels>) -> &Self {
+        // Directly after the first click: nothing is let in between the two.
         let (mut cx, button, modifiers) = (self.hand_when_drawn(), MouseButton::Left, Modifiers::default());
         cx.simulate_event(MouseDownEvent {
             button,
@@ -293,6 +322,7 @@ impl Page {
         let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.
         for key in keys.replace("secondary-", secondary).leak().split_whitespace() {
+            drop(self.hand_at_rest());
             self.hand_when_drawn().simulate_keystrokes(key);
             // A key may close its window, and then nobody hears it go up.
             if self.cx.windows().contains(&self.window) {
@@ -305,6 +335,7 @@ impl Page {
 
     /// Types a text into whatever has the focus.
     pub fn type_text(&self, text: &str) -> &Self {
+        drop(self.hand_at_rest());
         self.hand_when_drawn().simulate_input(text);
         self
     }
@@ -316,7 +347,7 @@ impl Page {
 
     /// The first part of a drag: the button stays down until [`Page::release`].
     pub fn hold(&self, name: &str, dx: f32, dy: f32) -> &Self {
-        let mut cx = self.hand();
+        let mut cx = self.hand_at_rest();
         let from = self.at_when_on(name);
         cx.simulate_mouse_move(from, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
@@ -341,8 +372,8 @@ impl Page {
 
     /// Moves the pointer to (`dx`, `dy`) from the middle of an element.
     pub fn point_at(&self, name: &str, dx: f32, dy: f32) -> &Self {
+        let mut cx = self.hand_at_rest();
         let to = self.at(name) + point(px(dx), px(dy));
-        let mut cx = self.hand();
         cx.simulate_mouse_move(to, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
         self
@@ -355,6 +386,7 @@ impl Page {
 
     /// Turns the wheel where the pointer is.
     pub fn scroll_here(&self, dx: f32, dy: f32, modifiers: Modifiers) -> &Self {
+        drop(self.hand_at_rest());
         let mut cx = self.hand_when_drawn();
         let position = cx.update(|w, _| w.mouse_position());
         cx.simulate_event(ScrollEvent {
@@ -381,7 +413,7 @@ impl Page {
 
     /// The person's click on the window's close button. Says whether the window closed.
     pub fn click_close(&self) -> bool {
-        let closes = self.hand().simulate_close();
+        let closes = self.hand_at_rest().simulate_close();
         if closes {
             // The system closes the window then; a window in memory has no system.
             self.vanish();
