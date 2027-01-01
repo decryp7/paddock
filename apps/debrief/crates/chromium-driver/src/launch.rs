@@ -197,6 +197,7 @@ pub fn write_theme(data_dir: &Path, accent: u32) -> std::io::Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
     merge(&mut root, theme_preferences(accent));
+    // conformance: write-atomic — the profile of our own browser; it goes back to its own settings when this can't be read
     std::fs::write(file, root.to_string())
 }
 

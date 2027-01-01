@@ -262,6 +262,7 @@ impl Package {
         let entry = zip
             .by_name(&expected.path)
             .map_err(|_| PackageError::MissingFile(expected.path.clone()))?;
+        // conformance: write-atomic — the folder of an install that is not finished yet
         let mut out = std::fs::File::create(dest).map_err(|e| PackageError::Io(format!("cannot write {}: {e}", dest.display())))?;
         let (size, sha256) = hash_bounded(entry, MAX_BINARY_BYTES, &expected.path, |b| out.write_all(b))?;
         out.sync_all()?;

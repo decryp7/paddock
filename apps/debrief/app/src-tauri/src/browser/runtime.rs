@@ -138,7 +138,7 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
             .ok_or("the download does not contain a browser for this system")?;
         mark_runnable(&exe.path);
         chromium_driver::install::self_test(&exe.path).map_err(|e| e.to_string())?;
-        std::fs::write(root.join("current.txt"), PINNED_VERSION).map_err(|e| e.to_string())
+        paddock_env::write_atomic(&root.join("current.txt"), PINNED_VERSION.as_bytes(), false).map_err(|e| e.to_string())
     })();
     let _ = std::fs::remove_file(&zip);
     match result {
@@ -188,6 +188,7 @@ fn download(url: &str, to: &Path, report: &mut dyn FnMut(u64, u64) -> bool) -> R
 
 /// Copies `body` to `to`, hashing while writing and reporting bytes; refuses more than [`MAX_DOWNLOAD`].
 fn copy_hashed(mut body: impl Read, to: &Path, total: u64, report: &mut dyn FnMut(u64, u64) -> bool) -> Result<String, String> {
+    // conformance: write-atomic — a download in our own folder, used only when its hash is right
     let mut out = chromium_driver::install::HashingWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;
@@ -287,11 +288,11 @@ pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
     })
 }
 
-/// Ends the running browsers with `stop` and only then removes the folder they run from. A folder that is not there is no error.
+/// Ends the running browsers with `stop` and only then removes the folder they run from. It is an error unless the folder is known to be gone.
 fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
     stop();
     let Some(root) = root else { return Ok(()) };
-    std::fs::remove_dir_all(root).or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
+    std::fs::remove_dir_all(root).or_else(|e| if matches!(root.try_exists(), Ok(false)) { Ok(()) } else { Err(e) })
 }
 
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).
@@ -328,6 +329,16 @@ mod tests {
         // A folder that stays is an error: a file in its place can't be removed as one.
         std::fs::write(&root, "x").unwrap();
         assert!(remove_installed(Some(&root), || {}).is_err() && root.is_file());
+    }
+
+    /// Nobody can look through a link to itself, so "removed" would be a guess.
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_that_cannot_be_looked_for_is_not_called_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let looped = dir.path().join("data");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert!(remove_installed(Some(&looped.join("chromium")), || {}).is_err());
     }
 
     #[test]

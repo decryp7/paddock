@@ -289,6 +289,7 @@ fn extract_capped(bundle: &Path, dest_root: &Path, limits: Limits) -> Result<Ext
         let entry = zip.by_index(i).context("invalid zip entry")?;
         let target = dir.join(&rel);
         std::fs::create_dir_all(target.parent().unwrap_or(&dir))?;
+        // conformance: write-atomic — the folder was made anew above
         let mut out = HashingWriter::new(std::fs::File::create(&target).with_context(|| format!("cannot write {}", target.display()))?);
         // The declared size may lie: cap what is actually read.
         let n = std::io::copy(&mut entry.take(limits.entry + 1), &mut out).with_context(|| format!("cannot extract {name}"))?;

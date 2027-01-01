@@ -112,6 +112,19 @@ pub(super) fn io_err(e: std::io::Error) -> AiError {
     }
 }
 
+pub(super) fn unreadable(path: &Path, e: &std::io::Error) -> AiError {
+    AiError::Io(format!("{} can't be read: {e}", path.display()))
+}
+
+/// How long the file at `path` is, `None` when there is none. Whatever can't be looked at is an error, never "no file".
+pub(super) fn file_len(path: &Path) -> Result<Option<u64>> {
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(Some(m.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(path, &e)),
+    }
+}
+
 impl Downloader<'_> {
     /// Downloads `remote` into `dir` and returns the final path. If a complete, correct file is
     /// already there it is kept. Cancelling keeps the `.part` file so the next run resumes.
@@ -159,7 +172,7 @@ impl Downloader<'_> {
         std::fs::create_dir_all(dir)?;
         let dest = dir.join(name);
         let part = dir.join(format!("{name}.part"));
-        if dest.is_file() && std::fs::metadata(&dest)?.len() == remote.size {
+        if file_len(&dest)? == Some(remote.size) {
             progress.begin(Phase::Verifying, remote.size, 0);
             if sha256_file(&dest, progress)? == remote.sha256 {
                 return Ok(dest);
@@ -167,9 +180,9 @@ impl Downloader<'_> {
             std::fs::remove_file(&dest)?;
         }
         let sidecar = segmented::sidecar_path(&part);
-        let part_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let part_len = file_len(&part)?.unwrap_or(0);
         // An interrupted segmented download left its finished ranges in the sidecar.
-        let saved = segmented::load_sidecar(&sidecar, remote, part_len);
+        let saved = segmented::load_sidecar(&sidecar, remote, part_len)?;
         if saved.is_none() {
             let _ = std::fs::remove_file(&sidecar);
         }
@@ -241,7 +254,7 @@ impl Downloader<'_> {
             }
             let before = have;
             let result = self.fetch_into(remote, part, have, progress, hasher.as_mut());
-            have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+            have = file_len(part)?.unwrap_or(0);
             if have > remote.size {
                 let _ = std::fs::remove_file(part);
                 return Err(AiError::Integrity("the host sent more data than the file size".into()));

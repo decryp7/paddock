@@ -103,9 +103,7 @@ fn keep_frame(dir: &Path, n: usize, e: &Extracted) -> Result<FrameRecord> {
     let rel = format!("{FRAMES_DIR}/{n:04}.{ext}");
     std::fs::create_dir_all(dir.join(FRAMES_DIR))?;
     let target = dir.join(&rel);
-    let part = target.with_extension("part");
-    std::fs::write(&part, clean.bytes())?;
-    std::fs::rename(&part, &target)?;
+    paddock_env::write_atomic(&target, clean.bytes(), false).map_err(std::io::Error::from)?;
     Ok(FrameRecord {
         video_ms: e.video_ms,
         image: rel,

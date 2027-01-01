@@ -309,7 +309,7 @@ impl CollectorTemplate {
     pub fn to_xml(&self) -> Result<String> {
         let counters = self.counters()?;
         let name = self.name.trim();
-        let mut w = Writer::new_with_indent(Vec::new(), b'\t', 1);
+        let mut w = Writer::new_with_indent(Vec::new(), '\t', 1);
         w.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))?;
         let described = if self.processes.is_empty() {
             "all processes".to_string()

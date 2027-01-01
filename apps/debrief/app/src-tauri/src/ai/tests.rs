@@ -884,8 +884,10 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
         "{q}"
     );
     assert_eq!(q["removed"], json!(["1 value from your logs"]));
+    assert_eq!(q["notChecked"], "the values of fields can't be searched yet", "{q}");
     let q = ipc(&main, "browser_event_query", json!({"recordId": id})).unwrap();
     assert_eq!(q["source"], "engine", "{q}");
+    assert!(q["notChecked"].is_null(), "the names of the logs were all read: {q}");
     assert!(!q["query"].as_str().unwrap().contains("WEB0"), "{q}");
     let d = ipc(
         &main,

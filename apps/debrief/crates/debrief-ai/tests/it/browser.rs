@@ -530,7 +530,7 @@ impl Researcher for FakeResearcher {
                 read: vec![],
                 skipped: vec![],
                 no_results: Some(why.into()),
-                results_page: Some("https://www.google.com/search?q=HRESULT+0x80070005+IIS".into()),
+                results_page: Some("https://www.google.com/search?q=0x80070005+IIS".into()),
             });
         }
         Ok(ResearchReport {
@@ -557,7 +557,7 @@ fn the_model_researches_by_itself_and_the_answer_cites_the_pages() {
     let a = assistant(vec![
         tool(
             "web_research",
-            json!({"question": "what does HRESULT 0x80070005 mean for IIS?", "query": "HRESULT 0x80070005 IIS", "max_results": 30}),
+            json!({"question": "what does HRESULT 0x80070005 mean for IIS?", "query": "0x80070005 IIS", "max_results": 30}),
         ),
         text("It means access denied [1]."),
     ]);
@@ -596,10 +596,10 @@ fn the_model_researches_by_itself_and_the_answer_cites_the_pages() {
 fn one_question_makes_at_most_the_searches_allowed_per_question() {
     let call = |q: &str| tool("web_research", json!({"question": "what does it mean?", "query": q}));
     let a = assistant(vec![
-        call("HRESULT 0x80070005 IIS"),
+        call("0x80070005 IIS"),
         call("0x80070005 app pool"),
         call("E_ACCESSDENIED IIS"),
-        call("access denied IIS folder"),
+        call("IIS folder denied"),
         text("It means access denied [1]."),
     ]);
     let b = FakeBrowser::new(docs_page());
@@ -698,7 +698,7 @@ fn a_research_that_finds_nothing_says_why_and_offers_the_results_page() {
     let a = assistant(vec![
         tool(
             "web_research",
-            json!({"question": "what does 0x80070005 mean?", "query": "HRESULT 0x80070005 IIS"}),
+            json!({"question": "what does 0x80070005 mean?", "query": "0x80070005 IIS"}),
         ),
         text("Google showed no result links; open the results page."),
     ]);
@@ -727,7 +727,7 @@ fn a_research_that_finds_nothing_says_why_and_offers_the_results_page() {
         card,
         (
             "search".to_string(),
-            "https://www.google.com/search?q=HRESULT+0x80070005+IIS".to_string(),
+            "https://www.google.com/search?q=0x80070005+IIS".to_string(),
             "Open the results page".to_string()
         )
     );
@@ -738,7 +738,7 @@ fn a_research_that_finds_nothing_says_why_and_offers_the_results_page() {
         "{tool_result}"
     );
     // A research from a button: the card comes before the answer.
-    let report = r.research("q", "HRESULT 0x80070005 IIS", 5).unwrap();
+    let report = r.research("q", "0x80070005 IIS", 5).unwrap();
     let mut s = ChatSession::new("chat-2");
     let mut seen = Vec::new();
     s.record_answer_with(

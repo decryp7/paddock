@@ -119,6 +119,7 @@ impl HitsCache {
     pub fn writer(&self) -> Result<IdsWriter> {
         let path = self.dir.join(format!("ids-{}.parquet", self.next.fetch_add(1, Ordering::Relaxed)));
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::UInt64, false)]));
+        // conformance: write-atomic — a cache of this run, under a number of its own
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         // Deleted when dropped unfinished.
         let target = HitsFile { path };
@@ -190,6 +191,7 @@ impl IdsWriter {
 fn write(path: &Path, ids: Vec<u64>) -> Result<()> {
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::UInt64, false)]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(UInt64Array::from(ids))])?;
+    // conformance: write-atomic — a cache of this run, under a number of its own
     let mut w = ArrowWriter::try_new(std::fs::File::create(path)?, schema, None)?;
     w.write(&batch)?;
     w.close()?;

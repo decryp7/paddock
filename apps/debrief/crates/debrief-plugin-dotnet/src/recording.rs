@@ -28,6 +28,7 @@ impl FileSink {
     /// Creates (or truncates) the file at `path`.
     pub fn create(path: &Path) -> std::io::Result<FileSink> {
         Ok(FileSink {
+            // conformance: write-atomic — a new name in our own folder of recordings
             file: Some(std::fs::File::create(path)?),
             path: path.to_path_buf(),
         })

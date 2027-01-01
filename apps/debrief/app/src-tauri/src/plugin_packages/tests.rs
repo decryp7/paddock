@@ -198,7 +198,7 @@ fn the_list_reads_the_install_folder_and_reports_damaged_records() {
         dir: Some(dir.clone()),
         ..Installed::none()
     };
-    let l = list(&installed);
+    let l = list(&installed).unwrap();
     assert_eq!(l.plugins.len(), 1);
     assert_eq!(l.plugins[0].id, "com.example.kv");
     assert_eq!(l.damaged.len(), 1);
@@ -211,8 +211,8 @@ fn the_list_reads_the_install_folder_and_reports_damaged_records() {
         .unwrap();
     assert_eq!(r.granted, [Permission::Network], "only what it asks for");
     assert!(!dir.set_enabled("com.example.kv", false).unwrap().enabled);
-    assert_eq!(list(&installed).plugins[0].state, InstalledState::Disabled);
-    assert!(list(&Installed::none()).plugins.is_empty());
+    assert_eq!(list(&installed).unwrap().plugins[0].state, InstalledState::Disabled);
+    assert!(list(&Installed::none()).unwrap().plugins.is_empty());
 }
 
 #[test]

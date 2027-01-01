@@ -167,6 +167,7 @@ fn keygen(mut args: Vec<String>) -> Result<()> {
         bail!("{} exists; never overwrite a key", out.display());
     }
     let key = SecretKey::generate()?;
+    // conformance: write-atomic — a key is never written over, so the file is new
     std::fs::write(&out, format!("{}\n", key.to_text())).with_context(|| format!("cannot write {}", out.display()))?;
     println!("Secret key: {} (keep it private; anyone with it can sign as you)", out.display());
     println!(

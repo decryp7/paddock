@@ -107,6 +107,7 @@ fn write_bootstrap(bootstrap: &Bootstrap) -> Result<(TempDir, std::path::PathBuf
     let dir = crate::scratch::private_tempdir("debrief-elevate-").map_err(fail)?;
     let file = dir.path().join("bootstrap.json");
     let json = serde_json::to_vec(bootstrap).map_err(|e| IpcError::Spawn(e.to_string()))?;
+    // conformance: write-atomic — a fresh private folder
     std::fs::write(&file, json).map_err(fail)?;
     Ok((dir, file))
 }

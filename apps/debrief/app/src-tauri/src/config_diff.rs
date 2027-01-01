@@ -179,14 +179,11 @@ pub async fn export_config_diff(
     let parsers = parsers(&state).await?;
     blocking(move || {
         let c = computed(&parsers, &l, &r, &options.compare)?;
-        let file = std::fs::File::create(&target).map_err(|e| anyhow::anyhow!("cannot create {}: {e}", target.display()))?;
-        let mut out = std::io::BufWriter::new(file);
         let sides = Sides {
             left: &c.left.path,
             right: &c.right.path,
         };
-        let rows = write_diff(&c.diff, &options.view, format, &sides, &mut out)?;
-        std::io::Write::flush(&mut out)?;
+        let rows = paddock_env::write_atomic_with(&target, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
         let (safe, n) = (crate::activity::privacy::safe_path(&target), rows.to_string());
         crate::activity::domain_event(
             "export.written",
@@ -389,7 +386,9 @@ mod tests {
             export(None).unwrap_err(),
             crate::error::file_exists(format!("{csv} already exists; confirm to replace it"))
         );
+        let older = crate::test_support::Older::of(Path::new(&csv));
         assert_eq!(export(Some(true)).unwrap().rows, 2);
+        older.is_whole();
         assert!(block(export_config_diff(
             main_window(&app),
             granted(&app),

@@ -18,7 +18,7 @@ use crate::access::StoreRef;
 use crate::assistant::{ToolHost, ToolLimits, ToolOutcome, WebSource};
 use crate::chat::ChatEvent;
 use crate::llm::ToolSpec;
-use crate::web::{private_terms_in, sanitize_edited};
+use crate::web::{names_in, sanitize_edited};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -181,24 +181,15 @@ impl<'a> BrowserTools<'a> {
         }
     }
 
-    fn terms(&self) -> Vec<String> {
-        self.store.with(private_terms_in)
-    }
-
-    /// Whether an event of the loaded logs contains `value` in its message or a field (one bounded search).
-    fn in_logs(&self, value: &str) -> bool {
-        self.store.with(|s| super::research::value_in_logs(s, value))
-    }
-
-    fn leaks(&self, text: &str, terms: &[String]) -> LeakReport {
-        leak::check(text, terms, &|v| self.in_logs(v))
+    fn leaks(&self, text: &str) -> LeakReport {
+        leak::check_store(self.store, text)
     }
 
     /// The leak guard reads an address as it would be sent: host and decoded path and query.
-    fn url_leaks(&self, url: &str, terms: &[String]) -> LeakReport {
+    fn url_leaks(&self, url: &str) -> LeakReport {
         match WebUrl::parse(url) {
-            Ok(u) => self.leaks(&format!("{}{}", u.host(), u.decoded_tail()), terms),
-            Err(_) => self.leaks(url, terms),
+            Ok(u) => self.leaks(&format!("{}{}", u.host(), u.decoded_tail())),
+            Err(_) => self.leaks(url),
         }
     }
 
@@ -216,10 +207,9 @@ impl<'a> BrowserTools<'a> {
         let title = clip(input.get("title").and_then(Value::as_str).unwrap_or("").trim(), 120);
         let search = input.get("search").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let url = input.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-        let terms = self.terms();
         let (kind, target, query) = match (search, url) {
             (Some(q), None) => {
-                let safe = match sanitize_edited(q, &terms) {
+                let safe = match sanitize_edited(q, &self.store.with(|s| names_in(s, q))) {
                     Ok(s) => s.query,
                     Err(e) => return ToolOutcome::err(e),
                 };
@@ -235,13 +225,14 @@ impl<'a> BrowserTools<'a> {
             },
             _ => return ToolOutcome::err("give either search or url"),
         };
-        let segments = self.url_leaks(target.as_str(), &terms).segments;
+        let LeakReport { segments, not_checked } = self.url_leaks(target.as_str());
         (self.emit)(ChatEvent::LinkSuggestion {
             kind: kind.into(),
             url: target.as_str().to_string(),
             title: if title.is_empty() { target.site().to_string() } else { title },
             query,
             segments,
+            not_checked,
         });
         ToolOutcome::ok(
             "The link was shown to the user as a card; it opens only if they click it. Do not repeat it in your answer.".into(),
@@ -261,12 +252,12 @@ impl<'a> BrowserTools<'a> {
         (!question.is_empty()).then_some((question, query))
     }
 
-    fn offer(&mut self, question: String, query: String, needs_confirm: bool, terms: &[String]) {
-        let segments = self.leaks(&query, terms).segments;
+    fn offer(&mut self, question: String, query: String, needs_confirm: bool, checked: LeakReport) {
         (self.emit)(ChatEvent::ResearchOffer {
             question,
             query,
-            segments,
+            segments: checked.segments,
+            not_checked: checked.not_checked,
             needs_confirm,
         });
     }
@@ -275,8 +266,8 @@ impl<'a> BrowserTools<'a> {
         let Some((question, query)) = Self::research_args(input) else {
             return ToolOutcome::err("give the question");
         };
-        let terms = self.terms();
-        self.offer(question, query, false, &terms);
+        let checked = self.leaks(&query);
+        self.offer(question, query, false, checked);
         ToolOutcome::ok(
             "The user was offered a Research button (and agent mode) as a card. Tell them in one sentence; do not guess the answer.".into(),
             "research offered",
@@ -290,10 +281,10 @@ impl<'a> BrowserTools<'a> {
         let Some((question, query)) = Self::research_args(input) else {
             return ToolOutcome::err("give the question");
         };
-        let terms = self.terms();
+        let checked = self.leaks(&query);
         // Workspace data in the search text: the user confirms (or edits) it before anything is searched.
-        if self.leaks(&query, &terms).any() {
-            self.offer(question, query, true, &terms);
+        if checked.any() {
+            self.offer(question, query, true, checked);
             return ToolOutcome::ok(
                 "The search text would contain data from the logs, so the user was asked to confirm it with a Research button. Tell them in one sentence.".into(),
                 "research needs confirmation",
@@ -471,12 +462,11 @@ impl<'a> BrowserTools<'a> {
             self.log(&action, site, ActionOutcome::Stopped, step);
             return ToolOutcome::err(stopped);
         }
-        let terms = self.terms();
         let leaks = Leaks {
-            url: action.target().map(|u| self.url_leaks(u, &terms)).unwrap_or_default(),
+            url: action.target().map(|u| self.url_leaks(u)).unwrap_or_default(),
             text: match &action {
-                AgentAction::Type { text, .. } => self.leaks(text, &terms),
-                AgentAction::Search { query, .. } => self.leaks(query, &terms),
+                AgentAction::Type { text, .. } => self.leaks(text),
+                AgentAction::Search { query, .. } => self.leaks(query),
                 _ => LeakReport::default(),
             },
         };
@@ -571,6 +561,7 @@ impl<'a> BrowserTools<'a> {
                 }],
                 None => vec![],
             },
+            not_checked: leaks.url.not_checked.clone().or_else(|| leaks.text.not_checked.clone()),
             ask,
         };
         self.next_request += 1;

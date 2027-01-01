@@ -28,9 +28,15 @@ pub struct Delegating<'a, S> {
     pub page_fails_from: Option<usize>,
     /// Makes `run_query` fail with this error instead of running the query.
     pub run_query_error: Option<StoreError>,
-    pages: std::sync::atomic::AtomicUsize,
+    pub pages: std::sync::atomic::AtomicUsize,
     /// Makes `check_query` fail with this error instead of checking anything.
     pub check_query_error: Option<StoreError>,
+    /// Makes `summary` fail with this error.
+    pub summary_error: Option<StoreError>,
+    /// Makes `facet` fail with this error.
+    pub facet_error: Option<StoreError>,
+    /// What `store_overview` answers instead of the wrapped store.
+    pub overview: Option<StoreOverview>,
 }
 
 impl<'a, S> Delegating<'a, S> {
@@ -43,6 +49,9 @@ impl<'a, S> Delegating<'a, S> {
             run_query_error: None,
             pages: Default::default(),
             check_query_error: None,
+            summary_error: None,
+            facet_error: None,
+            overview: None,
         }
     }
 
@@ -50,6 +59,25 @@ impl<'a, S> Delegating<'a, S> {
     pub fn failing_pages_from(inner: &'a S, n: usize) -> Self {
         Delegating {
             page_fails_from: Some(n),
+            ..Self::new(inner)
+        }
+    }
+
+    /// A store that says it is doing this.
+    pub fn doing(inner: &'a S, activity: StoreActivity) -> Self {
+        Delegating {
+            overview: Some(StoreOverview {
+                dir: String::new(),
+                size_bytes: 0,
+                events: 0,
+                sources: 0,
+                segments: 0,
+                data_version: 0,
+                format_version: 0,
+                activity,
+                last_import: None,
+                pending_compaction: 0,
+            }),
             ..Self::new(inner)
         }
     }
@@ -95,7 +123,10 @@ impl<S: Ingest> Ingest for Delegating<'_, S> {
 
 impl<S: Query> Query for Delegating<'_, S> {
     fn summary(&self) -> StoreResult<SummaryReply> {
-        self.inner.summary()
+        match &self.summary_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.summary(),
+        }
     }
     fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
         let call = self.pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -111,7 +142,10 @@ impl<S: Query> Query for Delegating<'_, S> {
         self.inner.timeline(req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
-        self.inner.facet(req)
+        match &self.facet_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.facet(req),
+        }
     }
     fn scan(&self, filter: &Filter, visit: &mut dyn FnMut(&EventBatch) -> ControlFlow<()>) -> StoreResult<()> {
         self.inner.scan(filter, visit)
@@ -285,7 +319,10 @@ impl<S: Projects> Projects for Delegating<'_, S> {
 
 impl<S: Inspect> Inspect for Delegating<'_, S> {
     fn store_overview(&self) -> StoreResult<StoreOverview> {
-        self.inner.store_overview()
+        match &self.overview {
+            Some(o) => Ok(o.clone()),
+            None => self.inner.store_overview(),
+        }
     }
     fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
         self.inner.store_segments(req)

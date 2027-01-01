@@ -709,28 +709,28 @@ impl Inner {
             sf.exact,
             usize::MAX,
         )?;
-        let file = std::fs::File::create(path).map_err(|e| StoreError::Io(format!("cannot create {}: {e}", req.path)))?;
-        let mut out = std::io::BufWriter::new(file);
         let mut counts = debrief_core::redact::Counts::new();
         let names = &ctx.names;
-        let mut rows = stream.by_ref().map(|r| {
-            let group = cq.group_key_of(&r);
-            let source_name = names.get(&r.rec.source).map_or("", String::as_str);
-            let record = match &redactor {
-                Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
-                None => std::borrow::Cow::Owned(r.rec),
-            };
-            debrief_core::export::ExportRow {
-                record,
-                source_name,
-                group,
-            }
-        });
-        let written = exporter.export(&mut rows, &mut out);
-        drop(rows);
-        stream.finish()?;
-        let events = written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))?;
-        std::io::Write::flush(&mut out).map_err(|e| StoreError::Io(format!("cannot write {}: {e}", req.path)))?;
+        let events = paddock_env::write_atomic_with(path, |out| {
+            let mut rows = stream.by_ref().map(|r| {
+                let group = cq.group_key_of(&r);
+                let source_name = names.get(&r.rec.source).map_or("", String::as_str);
+                let record = match &redactor {
+                    Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
+                    None => std::borrow::Cow::Owned(r.rec),
+                };
+                debrief_core::export::ExportRow {
+                    record,
+                    source_name,
+                    group,
+                }
+            });
+            let written = exporter.export(&mut rows, out);
+            drop(rows);
+            // Cancelled or failed: then the rows that came are not all.
+            stream.finish()?;
+            written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))
+        })?;
         Ok(debrief_core::api::ExportResult {
             format: exporter.id().into(),
             path: req.path.clone(),

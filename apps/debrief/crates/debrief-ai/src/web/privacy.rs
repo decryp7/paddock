@@ -3,6 +3,7 @@
 //! keys and long numbers, and the result is capped in length. Everything that survives is generic enough
 //! to type into a search box.
 
+use super::terms::{find_name, NamesInText};
 use debrief_collect::{Counts, RedactConfig, Redactor};
 use regex::Regex;
 use serde::Deserialize;
@@ -27,6 +28,8 @@ pub struct SafeQuery {
     pub query: String,
     /// What was removed, for the approval dialog ("2 file paths").
     pub removed: Vec<String>,
+    /// Names from the logs may still stand in the text: why that couldn't be checked.
+    pub not_checked: Option<String>,
 }
 
 struct Rules {
@@ -259,29 +262,9 @@ pub fn strip_terms(text: &str, terms: &[String]) -> (String, usize) {
     let mut ordered: Vec<&String> = terms.iter().filter(|t| t.chars().count() >= 3).collect();
     ordered.sort_by_key(|t| std::cmp::Reverse(t.len()));
     for term in ordered {
-        let needle = term.to_lowercase();
-        let mut from = 0;
-        loop {
-            let hay = out.to_lowercase();
-            // `to_lowercase` can change byte lengths for exotic characters; only use matches whose text round-trips.
-            if hay.len() != out.len() {
-                break;
-            }
-            let Some(rel) = hay[from..].find(&needle) else { break };
-            let (start, end) = (from + rel, from + rel + needle.len());
-            let before = out[..start].chars().next_back();
-            let after = out[end..].chars().next();
-            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-            if !word(before) && !word(after) {
-                out.replace_range(start..end, " ");
-                removed += 1;
-                from = start + 1;
-            } else {
-                from = end;
-            }
-            if from >= out.len() {
-                break;
-            }
+        for at in find_name(&out, term).into_iter().rev() {
+            out.replace_range(at, " ");
+            removed += 1;
         }
     }
     let tidy = out.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -366,14 +349,14 @@ fn clean_product(p: &str) -> String {
 pub fn compose_query(
     intent: &QueryIntent,
     resolve_template: &dyn Fn(usize) -> Option<String>,
-    private_terms: &[String],
+    names: &NamesInText,
 ) -> Result<SafeQuery, String> {
     let mut parts: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
     // Names the logs identify as private go first, while the text is still intact ("orders-20261014.clef" must
     // be recognised before the number inside it is blanked); then the general redaction.
     let take = |text: String, parts: &mut Vec<String>, removed: &mut Vec<String>| {
-        let (text, known) = strip_terms(&text, private_terms);
+        let (text, known) = strip_terms(&text, &names.names);
         if known > 0 {
             removed.push(format!("{known} names from your logs"));
         }
@@ -385,7 +368,7 @@ pub fn compose_query(
     };
     if let Some(raw) = intent.product.as_deref() {
         // Redact first (an e-mail address must be recognised as one), then keep only name characters.
-        let (known_free, known) = strip_terms(raw, private_terms);
+        let (known_free, known) = strip_terms(raw, &names.names);
         if known > 0 {
             removed.push(format!("{known} names from your logs"));
         }
@@ -438,7 +421,7 @@ pub fn compose_query(
         );
     }
     let joined = parts.join(" ");
-    let (joined, known) = strip_terms(&joined, private_terms);
+    let (joined, known) = strip_terms(&joined, &names.names);
     if known > 0 {
         removed.push(format!("{known} names from your logs"));
     }
@@ -448,13 +431,17 @@ pub fn compose_query(
     }
     removed.sort();
     removed.dedup();
-    Ok(SafeQuery { query, removed })
+    Ok(SafeQuery {
+        query,
+        removed,
+        not_checked: names.not_checked.clone(),
+    })
 }
 
 /// Re-applies redaction and the length cap to text the user edited in the approval dialog.
-pub fn sanitize_edited(text: &str, private_terms: &[String]) -> Result<SafeQuery, String> {
+pub fn sanitize_edited(text: &str, names: &NamesInText) -> Result<SafeQuery, String> {
     let (clean, mut removed) = redact(text);
-    let (clean, known) = strip_terms(&clean, private_terms);
+    let (clean, known) = strip_terms(&clean, &names.names);
     if known > 0 {
         removed.push(format!("{known} names from your logs"));
     }
@@ -462,13 +449,24 @@ pub fn sanitize_edited(text: &str, private_terms: &[String]) -> Result<SafeQuery
     if !query.chars().any(char::is_alphanumeric) {
         return Err("nothing was left to search for after removing private details".into());
     }
-    Ok(SafeQuery { query, removed })
+    Ok(SafeQuery {
+        query,
+        removed,
+        not_checked: names.not_checked.clone(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    fn names(names: &[String]) -> NamesInText {
+        NamesInText {
+            names: names.to_vec(),
+            not_checked: None,
+        }
+    }
 
     fn clean(s: &str) -> String {
         redact(s).0
@@ -606,7 +604,7 @@ mod tests {
             free_text: Some("on host WEB02.prod.contoso.corp for user=jdoe".into()),
         };
         let tpl = |id: usize| (id == 7).then(|| "Failed to capture payment <*> for order <*> after <*> ms".to_string());
-        let q = compose_query(&intent, &tpl, &[]).unwrap();
+        let q = compose_query(&intent, &tpl, &NamesInText::default()).unwrap();
         assert_eq!(
             q.query,
             "OrderService GatewayTimeoutException 0x80072EE2 Failed to capture payment for order after ms on host for"
@@ -620,7 +618,7 @@ mod tests {
                     ..Default::default()
                 },
                 &tpl,
-                &[]
+                &NamesInText::default()
             )
             .unwrap()
             .query
@@ -638,7 +636,7 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &terms,
+            &names(&terms),
         )
         .unwrap();
         assert_eq!(q.query, "log4net 5");
@@ -654,7 +652,7 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &terms,
+            &names(&terms),
         )
         .unwrap();
         assert_eq!(q.query, "5 log4net");
@@ -673,7 +671,7 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &[],
+            &NamesInText::default(),
         )
         .unwrap();
         assert_eq!(q.query, "Could not post invoice to ERP at");
@@ -685,7 +683,7 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &[],
+            &NamesInText::default(),
         )
         .unwrap();
         assert_eq!(q.query, "timeout");
@@ -700,19 +698,19 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &[],
+            &NamesInText::default(),
         )
         .unwrap();
         assert_eq!(q.query, "System.TimeoutException");
         assert!(q.removed.contains(&"1 unrecognised error code".to_string()));
-        assert!(compose_query(&QueryIntent::default(), &no_templates, &[]).is_err());
+        assert!(compose_query(&QueryIntent::default(), &no_templates, &NamesInText::default()).is_err());
         assert!(compose_query(
             &QueryIntent {
                 free_text: Some("C:\\Users\\bob\\x.txt 10.0.0.1".into()),
                 ..Default::default()
             },
             &no_templates,
-            &[]
+            &NamesInText::default()
         )
         .is_err());
     }
@@ -727,11 +725,11 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &[],
+            &NamesInText::default(),
         )
         .unwrap();
         assert!(q.query.chars().count() <= MAX_QUERY_CHARS);
-        let q2 = sanitize_edited(&long, &[]).unwrap();
+        let q2 = sanitize_edited(&long, &NamesInText::default()).unwrap();
         assert!(q2.query.chars().count() <= MAX_QUERY_CHARS && !q2.query.ends_with("whil"));
     }
 
@@ -740,6 +738,12 @@ mod tests {
         let terms: Vec<String> = ["WEB02", "legacy-billing", "ab"].iter().map(|s| s.to_string()).collect();
         let (t, n) = strip_terms("timeout on web02 in Legacy-Billing and web02x, WEB02. ab", &terms);
         assert_eq!((t.as_str(), n), ("timeout on in and web02x, . ab", 3));
+        let web = ["WEB02".to_string()];
+        assert_eq!(
+            strip_terms("İ WEB02 is down", &web),
+            ("İ is down".to_string(), 1),
+            "a letter that changes its length"
+        );
         assert_eq!(strip_terms("nothing here", &terms), ("nothing here".to_string(), 0));
         assert_eq!(strip_terms("anything", &[]).1, 0);
         let q = compose_query(
@@ -749,7 +753,7 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &terms,
+            &names(&terms),
         )
         .unwrap();
         assert_eq!(q.query, "OrderService System.TimeoutException");
@@ -760,12 +764,12 @@ mod tests {
                 ..Default::default()
             },
             &no_templates,
-            &["orders-20261014.clef".to_string(), "web02".to_string()],
+            &names(&["orders-20261014.clef".to_string(), "web02".to_string()]),
         )
         .unwrap();
         assert!(!q.query.contains("clef") || q.query == "serilog-clef", "{}", q.query);
         assert!(!q.query.contains("web02") && !q.query.contains("2026"));
-        assert_eq!(sanitize_edited("timeout WEB02", &terms).unwrap().query, "timeout");
+        assert_eq!(sanitize_edited("timeout WEB02", &names(&terms)).unwrap().query, "timeout");
     }
 
     #[test]
@@ -781,9 +785,9 @@ mod tests {
 
     #[test]
     fn user_edits_are_redacted_again() {
-        let e = sanitize_edited("timeout reading from db01.corp.local as user=bob", &[]).unwrap();
+        let e = sanitize_edited("timeout reading from db01.corp.local as user=bob", &NamesInText::default()).unwrap();
         assert_eq!(e.query, "timeout reading from as");
-        assert!(sanitize_edited("10.1.1.1", &[]).is_err());
+        assert!(sanitize_edited("10.1.1.1", &NamesInText::default()).is_err());
     }
 
     #[test]
@@ -793,7 +797,7 @@ mod tests {
             product: Some("Acme; DROP TABLE users; -- jdoe@corp.com".into()),
             ..Default::default()
         };
-        let q = compose_query(&hostile, &no_templates, &[]).unwrap().query;
+        let q = compose_query(&hostile, &no_templates, &NamesInText::default()).unwrap().query;
         for banned in ["jdoe", "@", "C:\\", "secrets.txt", ";", " "] {
             if banned == " " {
                 continue;
@@ -828,7 +832,7 @@ mod tests {
             et in "\\PC{0,300}", code in "\\PC{0,30}", prod in "\\PC{0,100}", free in "\\PC{0,500}",
         ) {
             let intent = QueryIntent { exception_type: Some(et), error_code: Some(code), product: Some(prod), free_text: Some(free), pattern_id: None };
-            if let Ok(q) = compose_query(&intent, &no_templates, &[]) {
+            if let Ok(q) = compose_query(&intent, &no_templates, &NamesInText::default()) {
                 prop_assert!(q.query.chars().count() <= MAX_QUERY_CHARS);
                 prop_assert!(!q.query.contains('@'));
             }

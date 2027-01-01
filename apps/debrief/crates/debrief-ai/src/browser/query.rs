@@ -3,7 +3,7 @@
 //! first line of the message), then removes names known from the logs and anything private. The user sees
 //! the result, with what was removed, and can edit it before the browser opens.
 
-use crate::web::{compose_query, private_terms_in, QueryIntent, SafeQuery};
+use crate::web::{compose_query, names_in, NamesInText, QueryIntent, SafeQuery};
 use debrief_core::ports::Store;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -42,8 +42,8 @@ fn first_line(s: &str) -> &str {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
 }
 
-/// The search text for an event; `private_terms` are the names known from the logs.
-pub fn event_query(e: &EventText, private_terms: &[String]) -> Result<SafeQuery, String> {
+/// The search text for an event; `names` tells the names from the logs that stand in a text.
+pub fn event_query(e: &EventText, names: &dyn Fn(&str) -> NamesInText) -> Result<SafeQuery, String> {
     let exc = e.exception.as_deref().unwrap_or("");
     let exception_type = exception_type(exc);
     let code = error_code(&e.message).or_else(|| error_code(first_line(exc)));
@@ -65,13 +65,14 @@ pub fn event_query(e: &EventText, private_terms: &[String]) -> Result<SafeQuery,
     if let Some(c) = &code {
         free = free.replace(c.as_str(), " ");
     }
+    let names = names(&format!("{} {free}", exception_type.as_deref().unwrap_or("")));
     let intent = QueryIntent {
         exception_type,
         error_code: code,
         free_text: Some(free),
         ..Default::default()
     };
-    compose_query(&intent, &|_| None, private_terms)
+    compose_query(&intent, &|_| None, &names)
 }
 
 /// The text parts of event `id` in the loaded logs (`None` when there is no such event).
@@ -91,12 +92,20 @@ pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
 /// "Search the web for this error" for event `id`: the redacted search text, or why there is none.
 pub fn search_for_event(store: &dyn Store, id: u32) -> Result<SafeQuery, String> {
     let e = event_text_of(store, id).ok_or_else(|| format!("there is no event #{id} in the loaded logs"))?;
-    event_query(&e, &private_terms_in(store))
+    event_query(&e, &|text| names_in(store, text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The store's answer: those of `known` that stand in the text.
+    fn names<const N: usize>(known: [&'static str; N]) -> impl Fn(&str) -> NamesInText {
+        move |text| NamesInText {
+            names: known.iter().filter(|n| text.contains(**n)).map(|n| n.to_string()).collect(),
+            not_checked: None,
+        }
+    }
 
     fn ev(message: &str, template: Option<&str>, exception: Option<&str>) -> EventText {
         EventText {
@@ -114,13 +123,13 @@ mod tests {
                 None,
                 Some("System.TimeoutException: The operation has timed out.\n   at Gateway.Call()"),
             ),
-            &["WEB02".to_string()],
+            &names(["WEB02"]),
         )
         .unwrap();
         assert_eq!(q.query, "System.TimeoutException The operation has timed out.");
         let q = event_query(
             &ev("Login failed for alice@contoso.com on WEB02 with 0x80070005", None, None),
-            &["WEB02".into()],
+            &names(["WEB02"]),
         )
         .unwrap();
         assert!(q.query.contains("0x80070005") && q.query.contains("Login failed"), "{q:?}");
@@ -135,7 +144,7 @@ mod tests {
     fn templates_drop_the_variable_parts() {
         let q = event_query(
             &ev("Slow request /orders/4711 took 5300 ms", Some("Slow request <*> took <*> ms"), None),
-            &[],
+            &names([]),
         )
         .unwrap();
         assert_eq!(q.query, "Slow request took ms");
@@ -157,6 +166,6 @@ mod tests {
 
     #[test]
     fn nothing_searchable_is_an_error() {
-        assert!(event_query(&ev("10.0.0.5 alice@contoso.com", None, None), &[]).is_err());
+        assert!(event_query(&ev("10.0.0.5 alice@contoso.com", None, None), &names([])).is_err());
     }
 }

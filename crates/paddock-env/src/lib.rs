@@ -11,7 +11,7 @@
 //! - [`check_folder`] and [`private_fallback_dir`]: the one folder-trust check (owner and mode from a handle) and the last-resort
 //!   folder, which is per user and verified, never a shared fixed path.
 //! - [`write_atomic`]: the atomic replace under it, for files that are not JSON state; [`write_atomic_created`] where
-//!   the caller creates the temporary file (an owner-only, unshared file for a secret on Windows).
+//!   the caller creates the temporary file (an owner-only, unshared file for a secret on Windows), [`write_atomic_with`] where the content comes in pieces (an export).
 //! - [`clock`]: the clock port (`Clock`, the real `SystemClock`, a test's `ManualClock`): the one place production code reads the time (C193).
 //! - [`command`]: the canonical no-console `Command` constructor, [`command::RESTRICTING`] (the variables no policy strips from a child,
 //!   ER-47) and [`command::clear_env`], the one function that clears a child's environment.
@@ -89,7 +89,7 @@ pub mod winpath;
 pub use address::{Login, login_of, shown_address, shown_host};
 pub use app::AppId;
 pub use append::append_line;
-pub use atomic::{write_atomic, write_atomic_created};
+pub use atomic::{NewFile, write_atomic, write_atomic_created, write_atomic_with};
 pub use command::{
     RESTRICTING, Restriction, clear_env, clear_env_from, clear_env_pinned_from, restricting_names,
 };

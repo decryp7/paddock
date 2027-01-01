@@ -50,6 +50,7 @@ pub fn self_test(tools: &Tools, scratch: &Path, cancel: &AtomicBool) -> Result<S
     std::fs::create_dir_all(scratch)?;
     let result = (|| {
         let clip = scratch.join("clip.y4m");
+        // conformance: write-atomic — a fresh scratch folder
         std::fs::write(&clip, testclip::y4m())?;
         let work = scratch.join("work");
         std::fs::create_dir_all(&work)?;

@@ -107,53 +107,29 @@ pub struct CheckedQuery {
     /// Workspace data in the text: the user must confirm (or edit) before anything is searched.
     pub needs_confirm: bool,
     pub segments: Vec<leak::Segment>,
+    /// Why it couldn't be checked against the logs as a whole; the user must confirm then, too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
 }
 
-/// Checks a search text with the leak guard (`terms`: names known from the logs; `in_logs`: looks a value up).
-pub fn check_query(query: &str, terms: &[String], in_logs: &dyn Fn(&str) -> bool) -> std::result::Result<CheckedQuery, String> {
+/// Checks a search text with the leak guard (`guard` checks one text).
+pub fn check_query(query: &str, guard: &dyn Fn(&str) -> LeakReport) -> std::result::Result<CheckedQuery, String> {
     let q: String = clip(query.split_whitespace().collect::<Vec<_>>().join(" ").trim(), MAX_QUERY_CHARS);
     if q.is_empty() {
         return Err("there is nothing to search for".into());
     }
-    let report: LeakReport = leak::check(&q, terms, in_logs);
+    let report = guard(&q);
     Ok(CheckedQuery {
         needs_confirm: report.any(),
         segments: report.segments,
+        not_checked: report.not_checked,
         query: q,
     })
 }
 
-/// Whether an event of the loaded logs contains `value` in its message or a field (one bounded search): the
-/// leak guard's look-up.
-pub fn value_in_logs(store: &dyn debrief_core::ports::Store, value: &str) -> bool {
-    let needle = value.trim().to_lowercase();
-    if needle.chars().count() < 3 {
-        return false;
-    }
-    let req = debrief_core::ports::PageQuery {
-        query: debrief_core::query::Query {
-            text: value.trim().to_string(),
-            ..debrief_core::query::Query::default()
-        },
-        offset: 0,
-        limit: 5,
-        descending: false,
-        anchor: None,
-    };
-    store.page(&req).is_ok_and(|p| {
-        p.rows.iter().any(|r| {
-            r.message.to_lowercase().contains(&needle)
-                || r.fields
-                    .values()
-                    .any(|v| v.as_str().is_some_and(|t| t.to_lowercase().contains(&needle)))
-        })
-    })
-}
-
-/// Checks a search text against the loaded logs (names known from them, values found in them).
+/// Checks a search text against the loaded logs.
 pub fn check_store_query(store: crate::access::StoreRef<'_>, query: &str) -> std::result::Result<CheckedQuery, String> {
-    let terms = store.with(crate::web::private_terms_in);
-    check_query(query, &terms, &|v| store.with(|s| value_in_logs(s, v)))
+    check_query(query, &|text| leak::check_store(store, text))
 }
 
 /// A page the research read.
@@ -203,6 +179,7 @@ impl ResearchReport {
                 text: url.clone(),
                 leak: None,
             }],
+            not_checked: None,
             url,
             title: "Open the results page".into(),
             query: Some(self.query.clone()),
@@ -1750,15 +1727,26 @@ mod tests {
         assert_eq!(w.visited.lock().unwrap().iter().filter(|u| u.as_str() == SEARCH).count(), 2);
     }
 
+    /// The leak guard over logs that hold `known` and nothing else of the text.
+    fn guard<const N: usize>(known: [&'static str; N]) -> impl Fn(&str) -> crate::browser::LeakReport {
+        move |text| {
+            let names = crate::web::NamesInText {
+                names: known.iter().map(|n| n.to_string()).collect(),
+                not_checked: None,
+            };
+            crate::browser::leak::check(text, &names, &|_| crate::web::InLogs::NotInLogs)
+        }
+    }
+
     #[test]
     fn queries_are_checked_by_the_leak_guard() {
-        let terms = vec!["WEB02".to_string()];
-        let clean = check_query("  HRESULT   0x80070005 IIS ", &terms, &|_| false).unwrap();
+        let logs = guard(["WEB02"]);
+        let clean = check_query("  HRESULT   0x80070005 IIS ", &logs).unwrap();
         assert_eq!((clean.query.as_str(), clean.needs_confirm), ("HRESULT 0x80070005 IIS", false));
-        let leaky = check_query("why does WEB02 fail", &terms, &|_| false).unwrap();
+        let leaky = check_query("why does WEB02 fail", &logs).unwrap();
         assert!(leaky.needs_confirm);
         assert!(leaky.segments.iter().any(|s| s.text == "WEB02" && s.leak.is_some()));
-        assert!(check_query("   ", &terms, &|_| false).is_err());
+        assert!(check_query("   ", &logs).is_err());
     }
 
     /// A web whose results page is a recorded-shape fixture (`results::fixtures`), each result readable.

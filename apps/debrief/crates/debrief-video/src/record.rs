@@ -345,12 +345,8 @@ impl VideoFolder {
         let dir = self.dir(&r.key)?.join(MEDIA_DIR);
         std::fs::create_dir_all(&dir)?;
         let dest = dir.join(safe_file_name(&r.name));
-        let part = dest.with_extension("part");
-        std::fs::copy(from, &part).map_err(|e| {
-            let _ = std::fs::remove_file(&part);
-            VideoError::from(e)
-        })?;
-        std::fs::rename(&part, &dest)?;
+        let mut video = std::fs::File::open(from)?;
+        paddock_env::write_atomic_with(&dest, |new| std::io::copy(&mut video, new))?;
         Ok(dest)
     }
 
@@ -513,7 +509,11 @@ pub(crate) mod tests {
         std::fs::write(&src, b"video bytes").unwrap();
         let copy = folder.include(&r, &src).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"video bytes");
-        assert_eq!(folder.media_path(&r).unwrap(), Some(copy));
+        assert_eq!(folder.media_path(&r).unwrap(), Some(copy.clone()));
+        // A folder is no video: the copy that is there stays, with nothing beside it.
+        assert!(folder.include(&r, dir.path()).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"video bytes");
+        assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
         folder.exclude(&r).unwrap();
         assert_eq!(folder.media_path(&r).unwrap(), None);
         assert!(folder.include(&r, &dir.path().join("missing.mp4")).is_err());

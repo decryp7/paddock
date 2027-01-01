@@ -81,7 +81,7 @@ pub fn import_from(path: &Path) -> Result<Playbook> {
 /// Writes a playbook to a file the user chose.
 pub fn export_to(path: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
-    std::fs::write(path, playbook.to_json()).context("the playbook cannot be written")
+    paddock_env::write_atomic(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
 }
 
 #[cfg(test)]
@@ -151,6 +151,10 @@ mod tests {
         let f = d.join("shared with colleague.json");
         export_to(&f, p).unwrap();
         assert_eq!(&import_from(&f).unwrap(), p);
+        let older = d.join("older.json");
+        std::fs::hard_link(&f, &older).unwrap();
+        export_to(&f, &templates()[1]).unwrap();
+        assert_eq!(&import_from(&older).unwrap(), p, "the older file is replaced, never written over");
         assert!(import_from(&d.join("missing.json")).is_err());
         let mut bad = p.clone();
         bad.id = "Bad".into();

@@ -233,6 +233,7 @@ fn run_sampling(
         }
         let (syms, sym_notes) = crate::symbolize::symbolize(symbols, &set.images, &set.addresses(), limits.max_addresses);
         notes.extend(sym_notes);
+        // conformance: write-atomic — a new name in our own folder of recordings
         let file = std::fs::File::create(out)?;
         let written = write_nettrace(&set, &syms, std::io::BufWriter::with_capacity(1 << 20, file)).and_then(|(w, stats)| {
             let f = w.into_inner().map_err(|e| e.into_error())?;

@@ -82,6 +82,7 @@ pub fn convert(
     options: Options,
     symbolize: Symbolize<'_>,
 ) -> Result<Converted, EtwError> {
+    // conformance: write-atomic — a new name in our own folder of recordings
     let file = std::fs::File::create(out)?;
     let mut writer = Some(BufWriter::with_capacity(1 << 20, file));
     let header = std::cell::Cell::new(LogHeader::default());

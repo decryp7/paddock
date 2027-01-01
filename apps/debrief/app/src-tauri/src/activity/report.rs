@@ -561,13 +561,13 @@ pub struct Written {
 }
 
 /// Writes the report to `dest` (a `.zip` in an existing folder). Returns what it holds.
-/// A failed write leaves no partial file. Entries are written in a fixed order with the report's time, so
+/// A failed write leaves the older file of that name as it is. Entries are written in a fixed order with the report's time, so
 /// the same inputs give the same bytes.
 pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::Result<Written> {
     let dest = crate::snapshots::checked_destination(dest).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let result = (|| -> anyhow::Result<Written> {
+    paddock_env::write_atomic_with(&dest, |new| {
         let files = all_files(inputs, description);
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&dest)?);
+        let mut zip = zip::ZipWriter::new(new);
         // The zip crate records the writing platform (DOS on Windows, Unix elsewhere) unless told; fixing it keeps
         // a report byte-identical wherever it is built (the committed sample is checked on every CI platform).
         let opts = zip::write::SimpleFileOptions::default()
@@ -587,11 +587,7 @@ pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::R
             screenshots: files.iter().filter(|f| f.kind == FileKind::Snapshot).count(),
             redacted: redacted.total(),
         })
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&dest);
-    }
-    result
+    })
 }
 
 fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
@@ -892,7 +888,10 @@ pub(crate) mod tests {
         assert!(on.entries.iter().any(|e| is_image(&e.name)));
         let out = d.join("r.zip");
         inputs.include_screenshots = false;
+        std::fs::write(&out, "the report of last week").unwrap();
+        let older = crate::test_support::Older::of(&out);
         write(&inputs, "", &out).unwrap();
+        older.is_whole();
         let zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         assert!(!zip.file_names().filter_map(Result::ok).any(|n| is_image(&n)));
         std::fs::remove_dir_all(d).unwrap();
