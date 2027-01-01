@@ -94,7 +94,7 @@ impl Restriction {
 /// - `RUSTUP_AUTO_INSTALL=0`: rustup (1.28.1 and later) does not install a missing pinned toolchain into `~/.rustup` when a probe
 ///   runs (ER-45).
 /// - `CARGO_NET_OFFLINE=true` (or `1`): cargo does not reach the network.
-/// - `PADDOCK_DEV_DOWNLOAD=0`: the download ban of release and tag jobs; without it `./dev` may download a prebuilt tool (ADR 0022).
+/// - `PADDOCK_DEV_DOWNLOAD=0`: the download ban of the jobs that publish or make a tag; without it `./dev` may download a prebuilt tool (ADR 0022).
 ///   `1` and `local` (a landing's bundle job: the shared cache, no store) loosen it; any other value is read as `0`.
 /// - `PADDOCK_TOOLCHAIN_FAILED=1`: an earlier step of the job failed to install the toolchain, so `./dev` does not try again.
 ///

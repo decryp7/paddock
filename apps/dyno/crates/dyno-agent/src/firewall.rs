@@ -249,12 +249,12 @@ impl FirewallCentre {
         let readers = if own_folder { local_readers(host, clock) } else { not_asked(host) };
         let asked = own_folder && cfg!(target_os = "linux") && host == HelperHost::Linux;
         let tools = asked.then(|| Box::new(dyno_platform::runner::SystemRunner) as Box<dyn ToolRunner>);
-        FirewallCentre::with(host, readers, helper_sources, dyno_core::limits::at_most(WAIT), tools)
+        FirewallCentre::with(host, readers, helper_sources, paddock_env::hang_guard::at_most(WAIT), tools)
     }
 
     /// Readers given (tests); the helper is off until bound.
     pub fn new(os: HelperHost, readers: Readers, helper_sources: Vec<RuleSource>) -> FirewallCentre {
-        FirewallCentre::with_wait(os, readers, helper_sources, dyno_core::limits::at_most(WAIT))
+        FirewallCentre::with_wait(os, readers, helper_sources, paddock_env::hang_guard::at_most(WAIT))
     }
 
     /// Gives the sources only the helper reads the helper to ask (composition, once the agent exists). The kept view is dropped.
@@ -308,7 +308,7 @@ impl FirewallCentre {
                 has_helper_sources: std::sync::atomic::AtomicBool::new(!helper_sources.is_empty()),
                 helper_sources: Mutex::new(helper_sources_over(&helper_sources, &off)),
                 helper_port: Mutex::new(off),
-                kept: Keeps::new(dyno_core::limits::at_most(REUSE)),
+                kept: Keeps::new(paddock_env::hang_guard::at_most(REUSE)),
             }),
             wait: Mutex::new(wait),
         }

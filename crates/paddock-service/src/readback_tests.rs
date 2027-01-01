@@ -5,11 +5,12 @@
 
 use crate::backend::{
     Backend, ElevatedWindowsService, Inspection, Job, LastExit, LaunchdBundled, LaunchdFile,
-    Registration, Systemd, Target, UnitFile, UnitFileState, UnitOrigin, WindowsRun, WindowsService,
+    Registration, Start, Systemd, Target, UnitFile, UnitFileState, UnitOrigin, WindowsRun,
+    WindowsService,
 };
-use crate::port::{AppServiceStatus, Output, RegisterError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
 use crate::spec::{Kind, ServiceSpec};
-use crate::testing::{FakeAppService, FakeElevator, FakeSystem};
+use crate::testing::{FakeAppService, FakeElevator, FakeScm, FakeSystem};
 use std::path::PathBuf;
 
 const LABEL: &str = "net.decryptology.dyno.helper";
@@ -213,7 +214,9 @@ fn a_static_unit_is_manual_and_a_masked_one_is_masked() {
 
 const SVC_EXE: &str = r"C:\Program Files\Dyno Helper\dyno-helper.exe";
 
+/// The service over a service manager that remembers what it is told. An answer that a test gives after this call wins.
 fn scm(sys: &FakeSystem) -> WindowsService {
+    sys.emulate_scm();
     sys.put_program(SVC_EXE);
     WindowsService::new(
         spec(Kind::SystemService),
@@ -246,7 +249,6 @@ fn at(sys: &FakeSystem, prefix: &str) -> usize {
 #[test]
 fn a_service_is_created_configured_and_read_back_before_it_is_started() {
     let sys = FakeSystem::new();
-    sys.emulate_scm();
     let mut b = scm(&sys);
     sys.answer("sc query", sc_query("4  RUNNING", "0", "0"));
     b.register().unwrap();
@@ -270,13 +272,12 @@ fn a_registration_that_reads_back_wrong_is_deleted_and_never_started() {
         None,
     ] {
         let sys = FakeSystem::new();
-        sys.emulate_scm();
+        let mut b = scm(&sys);
         if let Some(out) = held.clone() {
             sys.answer("sc qc", out);
         } else {
             sys.answer("sc qc", Output::ok("[SC] QueryServiceConfig SUCCESS\n"));
         }
-        let mut b = scm(&sys);
         let e = b.register().unwrap_err();
         assert!(
             matches!(&e, RegisterError::TakenBack { left: None, .. })
@@ -290,6 +291,123 @@ fn a_registration_that_reads_back_wrong_is_deleted_and_never_started() {
             "{held:?} started: {cmds:?}"
         );
     }
+}
+
+/// Windows holds another start or other restarts than were written, or doesn't say: the new service is deleted and never started. The delay
+/// says nothing about a service that doesn't start with the computer.
+#[test]
+fn a_service_that_windows_would_start_or_restart_otherwise_is_deleted_and_never_started() {
+    const ON: &str = "REG_DWORD    0x2";
+    const MANUAL: &str = "REG_DWORD    0x3";
+    const OFF: &str = "REG_DWORD    0x4";
+    // One restart after a second, instead of 10 s, 1 and 5 minutes.
+    const OTHER_RESTARTS: &str =
+        "REG_BINARY    805101000000000000000000010000001400000001000000E8030000";
+    type Row<'a> = (Start, &'a str, Option<&'a str>, bool);
+    let mut rows: Vec<Row> = vec![
+        (
+            Start::On,
+            "DelayedAutostart",
+            Some("REG_DWORD    0x0"),
+            false,
+        ),
+        (Start::On, "DelayedAutostart", None, false),
+        (
+            Start::Manual,
+            "DelayedAutostart",
+            Some("REG_DWORD    0x1"),
+            true,
+        ),
+        (
+            Start::Off,
+            "DelayedAutostart",
+            Some("REG_DWORD    0x1"),
+            true,
+        ),
+    ];
+    for (asked, right) in [(Start::On, ON), (Start::Manual, MANUAL), (Start::Off, OFF)] {
+        rows.extend([ON, MANUAL, OFF].map(|held| (asked, "Start", Some(held), held == right)));
+        rows.extend([
+            (asked, "Start", None, false),
+            (asked, "FailureActions", Some(OTHER_RESTARTS), false),
+            (asked, "FailureActions", None, false),
+            (
+                asked,
+                "FailureActionsOnNonCrashFailures",
+                Some("REG_DWORD    0x0"),
+                false,
+            ),
+            (asked, "FailureActionsOnNonCrashFailures", None, false),
+        ]);
+    }
+    for (asked, name, held, kept) in rows {
+        let (sys, windows) = (FakeSystem::new(), FakeScm::default());
+        let mut b = scm(&sys);
+        windows.answer_on(&sys);
+        let (theirs, data) = (windows.clone(), held.map(str::to_string));
+        let value = name.to_string();
+        sys.before_each(move |line| {
+            if line.starts_with("reg query HKLM") {
+                theirs.change("Dyno", |s| {
+                    match &data {
+                        Some(data) => s.values.insert(value.clone(), data.clone()),
+                        None => s.values.remove(&value),
+                    };
+                });
+            }
+        });
+        let done = b.register_as(asked);
+        let case = format!("{asked:?}, {name} is {held:?}: {done:?}");
+        let commands = sys.commands();
+        let ran = |what: &str| commands.iter().any(|c| c.starts_with(what));
+        assert!(ran("reg query HKLM") && ran("sc create"), "{case}");
+        assert_eq!(windows.service("Dyno").is_some(), kept, "{case}");
+        if kept {
+            assert!(!ran("sc delete"), "{case}");
+            assert_eq!(ran("sc start"), asked != Start::Off, "{case}");
+        } else {
+            assert!(
+                matches!(&done, Err(RegisterError::TakenBack { why, left: None }) if why.contains(name)),
+                "{case}"
+            );
+            assert!(!ran("sc start"), "{case}");
+        }
+    }
+    for silent in [
+        Ok(Output::code(5)),
+        Ok(Output::ok("")),
+        Err(RunError::NoReply("reg".into())),
+    ] {
+        let sys = FakeSystem::new();
+        let mut b = scm(&sys);
+        sys.on("reg query HKLM", move |_, _| silent.clone());
+        let done = b.register();
+        assert!(
+            matches!(&done, Err(RegisterError::TakenBack { left: None, .. })),
+            "{done:?}"
+        );
+        assert!(!sys.commands().iter().any(|c| c.starts_with("sc start")));
+    }
+}
+
+/// The access list that lets users start the service is no difference: a first installation keeps it.
+#[test]
+fn a_new_service_that_users_may_start_is_kept() {
+    let sys = FakeSystem::new();
+    sys.emulate_scm();
+    sys.put_program(SVC_EXE);
+    let helper = ServiceSpec::builder(LABEL, "Dyno", "dyno-helper")
+        .kind(Kind::SystemService)
+        .windows_start(crate::spec::WindowsStart::Auto)
+        .hardening(
+            crate::hardening::Hardening::new()
+                .windows_privileges(["SeChangeNotifyPrivilege"])
+                .users_may_start(),
+        )
+        .build()
+        .unwrap();
+    let mut b = WindowsService::new(helper, Target::exe(SVC_EXE), Box::new(sys.clone()));
+    assert_eq!(b.register().unwrap().job, Job::Running);
 }
 
 #[test]
@@ -795,10 +913,11 @@ fn an_event_source_that_cannot_be_registered_does_not_stop_the_service_from_bein
 
 #[test]
 fn an_event_source_that_cannot_be_registered_or_removed_because_reg_hangs_is_only_logged() {
-    use crate::port::RunError;
     let sys = FakeSystem::new();
     let mut b = scm(&sys);
-    sys.on("reg ", |_, _| Err(RunError::TimedOut("reg".into())));
+    for change in ["reg add", "reg delete"] {
+        sys.on(change, |_, _| Err(RunError::TimedOut("reg".into())));
+    }
     sys.answer("sc query", sc_query("4  RUNNING", "0", "0"));
     sys.answer("sc qc", sc_qc("2  AUTO_START", SVC_EXE));
     assert_eq!(b.register().unwrap().job, Job::Running);
@@ -811,7 +930,6 @@ fn an_event_source_that_cannot_be_registered_or_removed_because_reg_hangs_is_onl
 
 #[test]
 fn a_systemd_manager_that_hangs_on_show_leaves_the_new_fields_empty() {
-    use crate::port::RunError;
     let sys = FakeSystem::new();
     let mut b = system_unit(&sys);
     sys.put_file(ETC_UNIT, &b.definition());
@@ -975,13 +1093,14 @@ fn systemd_names_the_main_process_of_the_unit_by_identity() {
 #[test]
 fn a_process_that_the_system_does_not_tell_is_not_called_none() {
     let sys = FakeSystem::new();
+    let mut service = scm(&sys);
     sys.answer("/bin/launchctl print", Output::code(1))
         .answer("systemctl show", Output::code(1))
         .answer("sc queryex", Output::code(5));
     let backends: [&mut dyn Backend; 3] = [
         &mut launchd_file(&sys),
         &mut system_unit(&sys),
-        &mut scm(&sys),
+        &mut service,
     ];
     for b in backends {
         let seen = b.job_process();
@@ -999,12 +1118,12 @@ fn a_process_that_the_system_does_not_tell_is_not_called_none() {
         launchd_print("running", 1, "\tpid = 4242\n"),
     )
     .answer("sc queryex", Output::ok("STATE : 4  RUNNING\nPID : 4242\n"));
-    for why in [launchd_file(&sys).job_process(), scm(&sys).job_process()] {
+    for why in [launchd_file(&sys).job_process(), service.job_process()] {
         assert!(why.as_ref().is_err_and(|w| w.contains("4242")), "{why:?}");
     }
     // A service that Windows does not know runs nothing.
     sys.answer("sc queryex", Output::code(1060));
-    assert_eq!(scm(&sys).job_process(), Ok(None));
+    assert_eq!(service.job_process(), Ok(None));
 }
 
 #[test]

@@ -42,6 +42,8 @@ Var DesktopFolder
 Var ProgramFolder
 ; Where the app is installed already, as the registry says.
 Var InstalledIn
+; 1: an installer from before this form put it there.
+Var OlderForm
 ; 1: NSIS took no folder from the /D= of the command line.
 Var FolderNotRead
 ; How often this run waited 100 ms for a file that is in use, for all files together.
@@ -124,9 +126,11 @@ Function .onInit
   !insertmacro BEGIN
   !insertmacro READ_OPTION "/UPDATE" $UpdateMode
   ReadRegStr $InstalledIn ${PADDOCK_HIVE} "${UNINSTKEY}" "InstallLocation"
-  ; Tauri's installers wrote it between quotes.
+  ; The installers from before this one wrote it between quotes.
+  StrCpy $OlderForm 0
   StrCpy $0 $InstalledIn 1
   ${If} $0 == '"'
+    StrCpy $OlderForm 1
     StrCpy $InstalledIn $InstalledIn -1 1
   ${EndIf}
   StrCpy $FolderNotRead 0
@@ -327,9 +331,9 @@ Function StartApp
   !insertmacro _PADDOCK_START_AS_USER "$INSTDIR\${MAINBINARYNAME}.exe"
 FunctionEnd
 
-; ---- The helper with administrator rights ----
-; `[windows.helper]` in bundle.toml. It runs as a service, from a protected copy in a folder of its own.
-!ifdef HELPER
+; ---- The services ----
+; `[windows.helper]` in bundle.toml runs from a protected copy in a folder of its own, `[windows.service]` from the app's folder.
+!ifdef HELPER | SERVICE_PROGRAM
 !ifdef PADDOCK_TEST_HARNESS
   !define SERVICES "${SOFTWARE}\Services"
   !define SC "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -340,12 +344,12 @@ FunctionEnd
 ; 1: the programs of the folder may be started.
 Var FolderIsSafe
 
-!macro HELPER_SERVICE_IN _VAR
-  ReadRegStr ${_VAR} ${PADDOCK_HIVE} "${SERVICES}\${HELPER_SERVICE}" "ImagePath"
+!macro SERVICE_IN _VAR _SERVICE
+  ReadRegStr ${_VAR} ${PADDOCK_HIVE} "${SERVICES}\${_SERVICE}" "ImagePath"
 !macroend
 
 ; $0: how it ended, or "timeout" when it said nothing for two minutes and was ended.
-!macro HELPER_CALL _PROGRAM _WORDS
+!macro PROGRAM_CALL _PROGRAM _WORDS
   DetailPrint "${_PROGRAM} ${_WORDS}"
   nsExec::ExecToLog /TIMEOUT=120000 '"${_PROGRAM}" ${_WORDS}'
   Pop $0
@@ -354,47 +358,115 @@ Var FolderIsSafe
 
 ; Only one that is there: nobody but the user switches it on. The app runs with the older one too, and offers the update again.
 !macro HELPER_REFRESHED
-  !insertmacro HELPER_SERVICE_IN $0
+  !insertmacro SERVICE_IN $0 "${HELPER_SERVICE}"
   ${If} $0 != ""
-    !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" refresh
+    !insertmacro PROGRAM_CALL "$INSTDIR\${HELPER}" refresh
     ${If} $0 != 0
       !insertmacro _PADDOCK_NOTE "the helper with administrator rights was not updated (code $0). ${PRODUCTNAME} offers it in its settings"
     ${EndIf}
   ${EndIf}
 !macroend
 
-; Before the first file goes. Afterwards nobody could remove a service that runs with all rights. The helper is asked whether its service is
-; there or not: it takes the service away first, so when it stopped after that, the next uninstall has the rest to do.
-!macro HELPER_GONE
+; How often Windows is asked, twice a second, whether the service has ended.
+!ifdef PADDOCK_TEST_HARNESS
+  !define SERVICE_ASKED 4
+!else
+  !define SERVICE_ASKED 240
+!endif
+
+; The last step before the files: until here a refusal has replaced nothing. While the service runs, Windows doesn't let its file be replaced.
+; Windows' own tool stops it by its name, so nothing depends on what the installed version knows. It is asked until nothing runs any more.
+; Compared as text: as a number, NSIS takes "error" and "timeout" for 0.
+!macro SERVICE_STOPPED
+  !insertmacro SERVICE_IN $0 "${SERVICE_NAME}"
+  ${If} $0 != ""
+    StrCpy $2 0
+    ${Do}
+      !insertmacro PROGRAM_CALL "${SC}" "stop ${SERVICE_NAME}"
+      ${If} $0 == 1062 ; it doesn't run
+      ${OrIf} $0 == 1060 ; there is none any more
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 + 1
+      StrCpy $1 $0
+      ${If} $0 == 0 ; it was told to stop
+      ${OrIf} $0 == 1061 ; it is about to stop or to run
+        ${If} $2 < ${SERVICE_ASKED}
+          StrCpy $1 ""
+        ${EndIf}
+      ${EndIf}
+      ${If} $1 != ""
+        !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not installed: its service could not be stopped (code $1). No file was replaced. Restart Windows and run this installer again." ${PADDOCK_LEVEL_TOOL_FAILED} "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
+!macroend
+
+; The person is told when the service could not be made or started. Windows answers as soon as it begins to start: one that ends right after
+; that isn't seen here.
+!macro SERVICE_STEP _PROGRAM _STEP _WORDS
+  !insertmacro PROGRAM_CALL "${_PROGRAM}" "${_STEP}${_WORDS}"
+  ${If} $0 != 0
+  ${AndIf} $0 != 1056 ; it runs already
+    StrCpy $2 "${_STEP} ended with code $0"
+    ${If} $0 == 1060
+      StrCpy $2 "Windows knows no service of this name"
+    ${EndIf}
+    !insertmacro _PADDOCK_NOTE "the service does not run: $2. Start ${PRODUCTNAME}, which can repair it"
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the service does not run: $2"
+    ${If} $PassiveMode != 1
+      MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is installed, but its service does not run: $2. Start ${PRODUCTNAME}, which can repair it." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; The first installation makes the service, with its program. An update starts it by its name when it starts with Windows, and makes none: a
+; service that is missing is told.
+!macro SERVICE_RUNS
+  ${If} $InstalledIn == ""
+    !insertmacro SERVICE_STEP "$INSTDIR\${SERVICE_PROGRAM}" "install" ""
+  ${Else}
+    ReadRegDWORD $2 ${PADDOCK_HIVE} "${SERVICES}\${SERVICE_NAME}" "Start"
+    ${If} $2 <> 3 ; by hand
+    ${AndIf} $2 <> 4 ; off
+      !insertmacro SERVICE_STEP "${SC}" "start" " ${SERVICE_NAME}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Before the first file goes. Afterwards nobody could remove the service. Its program is asked whether the service is there or not: it takes
+; the service away first, so when it stopped after that, the next uninstall has the rest to do. _WHAT: "helper" or "service".
+!macro SERVICE_GONE _WHAT _PROGRAM _SERVICE
   StrCpy $1 "error"
   ${If} $FolderIsSafe = 1
-  ${AndIf} ${FileExists} "$INSTDIR\${HELPER}"
-    !insertmacro HELPER_CALL "$INSTDIR\${HELPER}" uninstall
+  ${AndIf} ${FileExists} "$INSTDIR\${_PROGRAM}"
+    !insertmacro PROGRAM_CALL "$INSTDIR\${_PROGRAM}" uninstall
     StrCpy $1 $0
   ${EndIf}
   ; Nobody could ask it: nothing of the folder may run, or the program is gone, or Windows can't start it.
   ${If} $1 == "error"
-    !insertmacro HELPER_SERVICE_IN $0
+    !insertmacro SERVICE_IN $0 "${_SERVICE}"
     StrCpy $1 0
     ${If} $0 != ""
       ; Windows' own tool can take the service away. A service that doesn't stop is gone after the next restart, so only the second
       ; answer counts.
-      !insertmacro HELPER_CALL "${SC}" "stop ${HELPER_SERVICE}"
-      !insertmacro HELPER_CALL "${SC}" "delete ${HELPER_SERVICE}"
+      !insertmacro PROGRAM_CALL "${SC}" "stop ${_SERVICE}"
+      !insertmacro PROGRAM_CALL "${SC}" "delete ${_SERVICE}"
       StrCpy $1 $0
     ${EndIf}
     ; Also without a program and without a service: an uninstall before this one may have stopped in between.
     ${If} $1 == 0
-      DetailPrint "NOTE the helper could not be asked: its files may still be there"
-      !insertmacro _PADDOCK_TEST_LOG "NOTE the helper could not be asked: its files may still be there"
-      MessageBox MB_ICONEXCLAMATION|MB_OK "The helper of ${PRODUCTNAME} could not be asked to remove its own files, so some may be left. It has no service any more and does nothing. After a restart of Windows you can delete what you find: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
+      DetailPrint "NOTE the ${_WHAT} could not be asked: its files may still be there"
+      !insertmacro _PADDOCK_TEST_LOG "NOTE the ${_WHAT} could not be asked: its files may still be there"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "The ${_WHAT} of ${PRODUCTNAME} could not be asked to remove its own files, so some may be left. It is not registered with Windows any more and does nothing. After a restart of Windows you can delete what you find: the folders with ${PRODUCTNAME} in their names, in Program Files and in ProgramData." /SD IDOK
     ${EndIf}
   ${EndIf}
   ${If} $1 != 0
     ${If} $PaddockHaveSetup == 1
-      !insertmacro _PADDOCK_NOTE "the helper with administrator rights could not be removed (code $1)"
+      !insertmacro _PADDOCK_NOTE "the ${_WHAT} could not be removed (code $1)"
     ${EndIf}
-    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled: its helper with administrator rights could not be removed (code $1). Restart Windows and uninstall ${PRODUCTNAME} again. If that does not help, run the installer of ${PRODUCTNAME} once more and uninstall it then." ${PADDOCK_LEVEL_TOOL_FAILED} ""
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} is not uninstalled: its ${_WHAT} could not be removed (code $1). Restart Windows and uninstall ${PRODUCTNAME} again. If that does not help, run the installer of ${PRODUCTNAME} once more and uninstall it then." ${PADDOCK_LEVEL_TOOL_FAILED} ""
   ${EndIf}
 !macroend
 !endif
@@ -404,6 +476,13 @@ Section Install
   !insertmacro PADDOCK_INSTALLING
   ${If} $FolderNotRead = 1
     !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder behind /D= can't be used. Write it like $ProgramFolder\${PRODUCTNAME}, without quotes." ${PADDOCK_LEVEL_BAD_DIR} ""
+  ${EndIf}
+  ; Nothing is taken over from it, and only its own uninstaller knows what belongs to it.
+  ${If} $OlderForm = 1
+  ${AndIf} ${FileExists} "$InstalledIn\uninstall.exe"
+    ; The reason is written beside that app, not into the folder behind /D=, which nobody has checked yet.
+    StrCpy $INSTDIR $InstalledIn
+    !insertmacro PADDOCK_ABORT "Uninstall the older ${PRODUCTNAME} first (Settings > Apps), then run this installer again." ${PADDOCK_LEVEL_OLDER_FORM} ""
   ${EndIf}
   ; A second copy would take the place of the first one in Settings > Apps, and nobody could remove the first one.
   ${If} $InstalledIn != ""
@@ -416,6 +495,9 @@ Section Install
   !insertmacro PADDOCK_NOT_OLDER "${VERSION}"
   !insertmacro PADDOCK_GUARD_PER_USER
   !insertmacro PADDOCK_STOP_ALL
+  !ifdef SERVICE_PROGRAM
+    !insertmacro SERVICE_STOPPED
+  !endif
 
   ; First the names, then the files. When this install stops half way, the next one and the uninstall know what it had written.
   File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
@@ -466,6 +548,9 @@ Section Install
   !ifdef HELPER
     !insertmacro HELPER_REFRESHED
   !endif
+  !ifdef SERVICE_PROGRAM
+    !insertmacro SERVICE_RUNS
+  !endif
   !insertmacro PADDOCK_FINISH_INSTALL
 SectionEnd
 
@@ -486,15 +571,18 @@ Section Uninstall
   !insertmacro PADDOCK_REFUSE_IN_PLACE
   ; For the steps of an app that start one of its programs: they do so only after 0.
   !insertmacro PADDOCK_DIR_ACCEPTED
-  !ifdef HELPER
+  !ifdef HELPER | SERVICE_PROGRAM
     StrCpy $FolderIsSafe 0
     ${If} $0 == 0
       StrCpy $FolderIsSafe 1
     ${EndIf}
   !endif
   !insertmacro PADDOCK_STOP_ALL
+  !ifdef SERVICE_PROGRAM
+    !insertmacro SERVICE_GONE "service" "${SERVICE_PROGRAM}" "${SERVICE_NAME}"
+  !endif
   !ifdef HELPER
-    !insertmacro HELPER_GONE
+    !insertmacro SERVICE_GONE "helper" "${HELPER}" "${HELPER_SERVICE}"
   !endif
 
   ; While the installed tool is there: the user at the desktop runs it.

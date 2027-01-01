@@ -7,5 +7,4 @@ not_held = [
     "packages",
     "port",
     "port_retire",
-    "release_isolation",
 ]

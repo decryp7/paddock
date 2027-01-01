@@ -644,7 +644,7 @@ impl AgentLink {
             request: Box::new(request),
             wants,
         };
-        let result = match peer.call(asks, dyno_core::limits::at_most(timeout)) {
+        let result = match peer.call(asks, paddock_env::hang_guard::at_most(timeout)) {
             Ok(Message::Reply(r)) => (*r).map_err(CommandError::from),
             Ok(_) => Err(CommandError::internal("The agent sent something unexpected.")),
             Err(IpcError::Timeout) => Err(CommandError::new(ErrorCode::Timeout, "The agent did not answer in time.")),

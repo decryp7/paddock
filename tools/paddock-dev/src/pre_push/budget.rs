@@ -27,8 +27,10 @@ pub const HANG_MEASURED_GAP_SECS: [(&str, f64); 5] = [
 /// The time a long row may show no output and use no CPU before `run --stall` ends it (exit 81). A hang detector, never a speed
 /// limit (ER-12): at least three times the longest gap measured for the kind ([`HANG_MEASURED_GAP_SECS`]), in whole 5-minute steps, so
 /// a healthy row never gets near it, and a hung one (the local sccache server, 2026-11-27) costs 10 to 15 minutes, not the 60-minute row cap.
-pub const HANG_LIMITS: [(&str, Duration); 5] = [
+pub const HANG_LIMITS: [(&str, Duration); 6] = [
     ("clippy", Duration::from_secs(900)),
+    // Not measured by itself: it is the kit's `clippy` once more, with fewer features.
+    ("clippy-default", Duration::from_secs(900)),
     ("clippy-windows", Duration::from_secs(900)),
     ("conformance-tests", Duration::from_secs(900)),
     ("member-audits", Duration::from_secs(600)),
@@ -54,7 +56,14 @@ mod tests {
                 "{kind}: {limit:?} is not a wide margin over {longest} s"
             );
         }
-        for kind in ["tests", "clippy", "clippy-windows", "conformance-tests", "member-audits"] {
+        for kind in [
+            "tests",
+            "clippy",
+            "clippy-default",
+            "clippy-windows",
+            "conformance-tests",
+            "member-audits",
+        ] {
             assert!(hang_limit(kind).is_some(), "{kind}");
         }
         for kind in ["fmt", "lockfile", "commit-lint", "gates-register", "doctest"] {

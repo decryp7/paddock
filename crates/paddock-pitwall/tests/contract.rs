@@ -30,9 +30,8 @@ fn keyed() -> FakeState {
     }
 }
 
-/// A client whose matter is the answer, not the time.
 fn keyless(port: u16) -> Client {
-    Client::new(port, app()).with_timeouts(PATIENT, PATIENT)
+    Client::new(port, app())
 }
 
 fn client(fake: &FakePitwall) -> Client {
@@ -314,6 +313,7 @@ fn an_error_event_in_the_stream_is_the_engines_error() {
 }
 
 #[test]
+// clock: expires — the server that holds its answer back
 fn slow_answers_time_out_with_the_limit_that_ran_out() {
     let quick = Timeouts {
         connect: PATIENT.connect,
@@ -371,6 +371,7 @@ fn a_calls_deadline_ends_the_retries() {
 // Errors and retries
 
 #[test]
+// clock: data — what the server asks for; the sleeper only writes it down
 fn overload_is_retried_with_the_servers_retry_after_and_other_errors_are_not() {
     let rec = Arc::new(Recorder::default());
     let fake = FakePitwall::start(FakeState {
@@ -679,7 +680,6 @@ fn rig_with(state: FakeState, stepped: bool, pid: u32, api: u32) -> Rig {
     );
     cfg.clock = Arc::new(clock.clone());
     cfg.sleeper = sleeper;
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     let link = Link::new(cfg);
     let (etx, events) = channel();
     link.set_listener(Arc::new(move |e| {
@@ -864,12 +864,11 @@ fn every_way_pitwall_can_be_absent_is_a_state_with_a_fix() {
 #[test]
 fn a_pitwall_that_nobody_can_tell_about_is_not_called_not_running() {
     let link_in = |dir: &std::path::Path, port| {
-        let mut cfg = LinkConfig::new(
+        let cfg = LinkConfig::new(
             app(),
             Locator::in_dir(dir, port, Arc::new(|p| p == 42)),
             Arc::new(MemorySecrets::new("Debrief")),
         );
-        (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
         Link::new(cfg)
     };
     let failing = || {
@@ -1236,8 +1235,7 @@ fn discovery_finds_the_fake_through_its_file_and_ignores_a_damaged_one() {
     // The well-known-port guess reaches the same server.
     let guess = Locator::in_dir(r.dir.path(), Some(r.fake.port), Arc::new(|_| false));
     store_key(&r);
-    let mut cfg = LinkConfig::new(app(), guess, r.secrets.clone());
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
+    let cfg = LinkConfig::new(app(), guess, r.secrets.clone());
     assert!(Link::new(cfg).probe().usable);
 }
 
@@ -1579,7 +1577,6 @@ fn a_link_that_has_not_seen_pitwall_says_what_is_missing() {
         secrets,
     );
     cfg.tuning.retry = Some(Policy::NONE);
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     cfg.sleeper = Arc::new(Recorder::default());
     assert!(Link::new(cfg).probe().usable);
 }
@@ -1840,4 +1837,10 @@ fn a_killed_fake_refuses_connections_at_once() {
             "the port still accepts after kill"
         );
     }
+}
+
+#[test]
+fn a_late_answer_is_waited_for_in_a_test() {
+    let tuning = paddock_pitwall::Tuning::default();
+    assert_eq!((tuning.quick, tuning.chat), (PATIENT, PATIENT));
 }

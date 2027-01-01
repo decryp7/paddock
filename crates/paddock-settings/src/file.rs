@@ -4,6 +4,10 @@
 //! - **Versioned**: [`FORMAT_VERSION`]. A file written by a newer app version is not read (its fields may mean something
 //!   else) and is moved aside as `settings.json.v<N>` (`.v<N>.1`, ... when that name is taken), so a downgrade doesn't overwrite it. Five
 //!   copies of a kind are kept; when all their names are taken, the next one replaces the last.
+//! - **Another form**: a file with other fields than the two above is not damaged, only not ours to read: an older version of the app wrote
+//!   it. Nothing is taken over. It means defaults and is kept aside as `settings.json.old-form`.
+//!   Today one app meets this: Dyno 1.1.0 wrote such a file where the new Dyno keeps its settings, `%LOCALAPPDATA%\Dyno\settings.json` on
+//!   Windows and `~/Library/Application Support/Dyno/settings.json` on macOS (on Linux the folders differ).
 //! - **Tolerant**: a missing file means defaults; a damaged one (not JSON, the wrong shape, larger than
 //!   [`MAX_FILE_BYTES`]) means defaults too and is kept aside as `settings.json.corrupt` so nothing is lost silently. A file
 //!   that can't be read or can't be moved aside stays where it is, and nothing is saved over it ([`Loaded::keep`]). Each
@@ -46,6 +50,8 @@ pub enum LoadProblemKind {
     Damaged,
     /// Written by a newer version of the app (kept aside as `.v<N>`).
     Newer,
+    /// Whole, but not in the form that this crate writes: most likely from an older version of the app (kept aside as `.old-form`).
+    OtherForm,
     /// It could not be read (permissions, a folder in its place); left where it is.
     Unreadable,
 }
@@ -57,7 +63,7 @@ pub struct LoadProblem {
     pub kind: LoadProblemKind,
     /// For the user: what happened and what was done about it.
     pub message: String,
-    /// The file name the damaged or newer file was kept as, if it was moved.
+    /// The name that the file was kept under, if it was moved.
     pub kept_as: Option<String>,
 }
 
@@ -75,18 +81,22 @@ pub struct Loaded {
 pub fn load(path: &Path) -> Loaded {
     match read(path) {
         Ok(None) => Loaded::default(),
-        Ok(Some(file)) if file.version > FORMAT_VERSION => unused(
-            LoadProblemKind::Newer,
-            format!(
-                "The settings were written by a newer version of the app (format {}).",
-                file.version
-            ),
-            keep_aside(path, &format!("v{}", file.version)),
-        ),
         Ok(Some(file)) => Loaded {
             file,
             ..Loaded::default()
         },
+        Err(Failure::Newer(version)) => unused(
+            LoadProblemKind::Newer,
+            format!(
+                "The settings were written by a newer version of the app (format {version})."
+            ),
+            keep_aside(path, &format!("v{version}")),
+        ),
+        Err(Failure::OtherForm(_)) => unused(
+            LoadProblemKind::OtherForm,
+            "These settings have a form that this version doesn't use, probably from an older version.".into(),
+            keep_aside(path, "old-form"),
+        ),
         Err(Failure::Damaged(why)) => unused(
             LoadProblemKind::Damaged,
             format!("The settings file could not be read ({why})."),
@@ -104,10 +114,11 @@ pub fn load(path: &Path) -> Loaded {
 pub fn peek(path: &Path) -> Result<SettingsFile, String> {
     match read(path) {
         Ok(None) => Ok(SettingsFile::default()),
-        Ok(Some(file)) if file.version > FORMAT_VERSION => {
-            Err(format!("written by a newer app (format {})", file.version))
-        }
         Ok(Some(file)) => Ok(file),
+        Err(Failure::Newer(version)) => Err(format!("written by a newer app (format {version})")),
+        Err(Failure::OtherForm(field)) => {
+            Err(format!("it has another form, with the field \"{field}\""))
+        }
         Err(Failure::Damaged(why) | Failure::Unreadable(why)) => Err(why),
     }
 }
@@ -145,8 +156,15 @@ fn moved(path: &Path, aside: &Path) -> Result<String, String> {
     Ok(file_name(aside))
 }
 
+/// The fields of [`SettingsFile`]. A file with any other has another form.
+const FIELDS: [&str; 2] = ["version", "sections"];
+
 enum Failure {
     Damaged(String),
+    /// Its format.
+    Newer(u64),
+    /// A field that is not one of ours.
+    OtherForm(String),
     Unreadable(String),
 }
 
@@ -175,8 +193,17 @@ fn read(path: &Path) -> Result<Option<SettingsFile>, Failure> {
     }
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|e| Failure::Damaged(format!("not JSON: {e}")))?;
-    if !value.is_object() {
+    let Value::Object(fields) = &value else {
         return Err(Failure::Damaged("not a JSON object".into()));
+    };
+    // Before the other fields: a newer version may have added some.
+    if let Some(version) = fields.get("version").and_then(Value::as_u64)
+        && version > u64::from(FORMAT_VERSION)
+    {
+        return Err(Failure::Newer(version));
+    }
+    if let Some(field) = fields.keys().find(|f| !FIELDS.contains(&f.as_str())) {
+        return Err(Failure::OtherForm(truncate(field)));
     }
     let file: SettingsFile =
         serde_json::from_value(value).map_err(|e| Failure::Damaged(e.to_string()))?;
@@ -199,7 +226,7 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Moves a file aside to the first free slot of `kind` (`.corrupt`, `.v7`); the last one is replaced when all are taken.
+/// Moves a file aside to the first free slot of `kind` (`.corrupt`, `.old-form`, `.v7`); the last one is replaced when all are taken.
 fn keep_aside(path: &Path, kind: &str) -> Result<String, String> {
     let base = file_name(path);
     let slot = |n: u32| {
@@ -280,8 +307,9 @@ mod tests {
             "{ nope",
             "[1, 2]",
             r#"{"version":1,"sections":{"a":3}}"#,
-            r#"{"version":1,"other":true}"#,
             r#"{"version":"x"}"#,
+            // Cut off in the middle, so nobody can tell which form it had.
+            r#"{"version":1,"launchAtLogin":true,"sampling":{"inter"#,
         ]
         .iter()
         .enumerate()
@@ -350,6 +378,54 @@ mod tests {
         assert_eq!(kept.as_deref(), Some("settings.json.v7.1"));
         let first = std::fs::read_to_string(t.path().join("settings.json.v7")).unwrap();
         assert!(first.contains(r#""x": 1"#), "{first}");
+    }
+
+    /// A newer version may have added fields beside the ones we know.
+    #[test]
+    fn a_newer_file_with_more_fields_is_newer_and_not_of_an_older_version() {
+        let t = temp();
+        let path = t.path().join(FILE_NAME);
+        std::fs::write(&path, r#"{"version":2,"sections":{},"profiles":[]}"#).unwrap();
+        assert!(peek(&path).unwrap_err().contains("newer app (format 2)"));
+        let p = load(&path).problem.unwrap();
+        assert_eq!(
+            (p.kind, p.kept_as.as_deref()),
+            (LoadProblemKind::Newer, Some("settings.json.v2"))
+        );
+    }
+
+    #[test]
+    fn a_file_of_another_form_is_not_called_damaged_and_is_kept_as_it_is() {
+        for text in [
+            r#"{"launchAtLogin":true,"sampling":{"intervalMs":1000}}"#,
+            r#"{"version":1,"other":true}"#,
+            r#"{"version":1,"sections":{},"other":true}"#,
+            r#"{"version":"1.0","theme":"dark"}"#,
+        ] {
+            let t = temp();
+            let path = t.path().join(FILE_NAME);
+            std::fs::write(&path, text).unwrap();
+            assert!(peek(&path).unwrap_err().contains("another form"), "{text}");
+            assert!(path.try_exists().unwrap(), "a look moves nothing");
+            let loaded = load(&path);
+            assert_eq!(
+                (&loaded.file, &loaded.keep),
+                (&SettingsFile::default(), &None)
+            );
+            let p = loaded.problem.expect("the person is told");
+            assert_eq!(p.kind, LoadProblemKind::OtherForm, "{text}");
+            assert_eq!(
+                p.message,
+                "These settings have a form that this version doesn't use, probably from an older version. Defaults are in use; the file \
+                 was kept as settings.json.old-form."
+            );
+            let kept = t.path().join(p.kept_as.unwrap());
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+            assert!(
+                !path.try_exists().unwrap(),
+                "the next save writes a new one"
+            );
+        }
     }
 
     #[test]

@@ -132,7 +132,7 @@ pub enum Class {
 pub fn class_of(g: &Gate) -> Option<Class> {
     let first = g.id.split([' ', ',']).next().unwrap_or("");
     match first {
-        "lockfile" | "fmt" | "clippy" | "clippy-windows" if !g.cwd.is_empty() => Some(Class::Cargo(vec![g.cwd.clone()])),
+        "lockfile" | "fmt" | "clippy" | "clippy-default" | "clippy-windows" if !g.cwd.is_empty() => Some(Class::Cargo(vec![g.cwd.clone()])),
         // `member-audits` reads about 14k to 36k files across the whole tree (the ADR 0116 trace, amendment 2026-11-26: a declared input
         // set gains nothing), so it keys like the other repository-wide rows. Whether the base's tip or the merge base is in the key is
         // declared once, in the row table ([`crate::gate_rows::ROWS`], `reads`).

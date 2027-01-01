@@ -4,14 +4,19 @@ use crate::control::Control;
 use crate::error::{ArchiveError, Result, io};
 #[cfg(feature = "zip")]
 use crate::limits;
+#[cfg(feature = "xz")]
+use crate::options::Limits;
 use crate::options::Options;
+#[cfg(feature = "xz")]
+use crate::unxz::{Stopped, Unxz};
 use crate::writer::{Cap, Kind, Report, Writer};
 use std::cell::Cell;
+use std::fs::File;
+#[cfg(feature = "xz")]
+use std::io::Write;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::rc::Rc;
-#[cfg(feature = "xz")]
-use std::{io::Write, path::PathBuf};
 
 /// An archive format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +78,15 @@ struct Counting<R> {
     pos: Rc<Cell<u64>>,
 }
 
+impl Counting<File> {
+    fn open(path: &Path) -> Result<Self> {
+        Ok(Counting {
+            inner: File::open(path).map_err(io("open", path))?,
+            pos: Rc::default(),
+        })
+    }
+}
+
 impl<R: Read> Read for Counting<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
@@ -87,7 +101,14 @@ struct Monotonic<'a> {
     last: Cell<u64>,
 }
 
-impl Monotonic<'_> {
+impl<'a> Monotonic<'a> {
+    fn new(ctl: &'a dyn Control) -> Self {
+        Monotonic {
+            ctl,
+            last: Cell::new(0),
+        }
+    }
+
     fn set(&self, done: u64) {
         if done > self.last.get() {
             self.last.set(done);
@@ -96,60 +117,66 @@ impl Monotonic<'_> {
     }
 }
 
-/// Unpacks `archive` (of `format`) into the existing, empty folder `root`; `tmp` is where a `.tar.xz` is expanded first.
-#[cfg_attr(
-    not(feature = "xz"),
-    expect(unused_variables, reason = "nothing is expanded first")
-)]
+/// Unpacks `archive` (of `format`) into the existing, empty folder `root`.
 pub(crate) fn read_into(
     archive: &Path,
     format: Format,
     root: &Path,
-    tmp: &Path,
     opts: &Options,
     ctl: &dyn Control,
 ) -> Result<Report> {
     let len = std::fs::metadata(archive)
         .map_err(io("read", archive))?
         .len();
-    let cap = Cap::new(opts, len);
+    let cap = Cap::new(&opts.limits, len);
+    let to = Target {
+        root,
+        opts,
+        ctl,
+        cap,
+    };
     match format {
         #[cfg(feature = "zip")]
         Format::Zip => zip_into(archive, root, opts, ctl, cap),
-        Format::Tar => tar_into(
-            std::fs::File::open(archive).map_err(io("open", archive))?,
-            len,
-            root,
-            opts,
-            ctl,
-            cap,
-            |f| Box::new(f),
-        ),
-        Format::TarGz => tar_into(
-            std::fs::File::open(archive).map_err(io("open", archive))?,
-            len,
-            root,
-            opts,
-            ctl,
-            cap,
-            |f| Box::new(flate2::read::GzDecoder::new(f)),
-        ),
+        Format::Tar => {
+            let mut packed = Counting::open(archive)?;
+            let pos = packed.pos.clone();
+            tar_into(&mut packed, &pos, len, to)
+        }
+        Format::TarGz => {
+            let packed = Counting::open(archive)?;
+            let pos = packed.pos.clone();
+            tar_into(&mut flate2::read::GzDecoder::new(packed), &pos, len, to)
+        }
         #[cfg(feature = "xz")]
         Format::TarXz => {
-            let expanded = unxz(archive, tmp, opts, ctl, cap)?;
-            let _guard = RemoveOnDrop(expanded.clone());
-            let elen = std::fs::metadata(&expanded)
-                .map_err(io("read", &expanded))?
-                .len();
-            tar_into(
-                std::fs::File::open(&expanded).map_err(io("open", &expanded))?,
-                elen,
-                root,
-                opts,
+            // Tar adds a 512-byte header per entry and padding on top of the content.
+            let around = (opts.limits.max_entries as u64)
+                .saturating_mul(1024)
+                .saturating_add(1024);
+            let whole = Cap {
+                bytes: cap.bytes.saturating_add(around),
+                ..cap
+            };
+            let packed = Counting::open(archive)?;
+            let pos = packed.pos.clone();
+            let stopped = Stopped::default();
+            let mut content = Unxz::new(
+                BufReader::new(packed),
+                archive.to_path_buf(),
+                whole,
                 ctl,
-                cap,
-                |f| Box::new(f),
-            )
+                stopped.clone(),
+            );
+            let done = tar_into(&mut content, &pos, len, to);
+            if let Some(why) = stopped.take() {
+                return Err(why);
+            }
+            let report = done?;
+            // Behind the last entry stands the checksum of everything before it.
+            let mut buf = vec![0; 64 * 1024];
+            while content.more(&mut buf)? > 0 {}
+            Ok(report)
         }
         #[cfg(not(all(feature = "xz", feature = "zip")))]
         other => Err(ArchiveError::Unsupported(format!(
@@ -158,108 +185,58 @@ pub(crate) fn read_into(
     }
 }
 
+/// Writes what the `.xz` file `archive` holds into `out`, at most `cap` bytes of it. Returns how many they were.
 #[cfg(feature = "xz")]
-struct RemoveOnDrop(PathBuf);
-
-#[cfg(feature = "xz")]
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        paddock_proc::cleanup::remove_file_warn(&self.0);
-    }
-}
-
-/// A writer that stops at a size and checks for cancel, so a decompression bomb ends early.
-#[cfg(feature = "xz")]
-struct Limited<'a> {
-    inner: std::fs::File,
-    written: u64,
-    cap: u64,
-    err: ArchiveError,
-    ctl: &'a dyn Control,
-}
-
-#[cfg(feature = "xz")]
-impl Write for Limited<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        // `unxz` asks `ctl` again and gives its answer.
-        if self.ctl.check().is_err() {
-            return Err(std::io::Error::other("cancelled"));
-        }
-        self.written += buf.len() as u64;
-        if self.written > self.cap {
-            return Err(std::io::Error::other("too large"));
-        }
-        self.inner.write_all(buf)?;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-#[cfg(feature = "xz")]
-fn unxz(
+pub(crate) fn xz_into(
     archive: &Path,
-    tmp: &Path,
-    opts: &Options,
+    limits: &Limits,
+    out: &mut File,
+    dest: &Path,
     ctl: &dyn Control,
-    cap: Cap,
-) -> Result<PathBuf> {
-    ctl.phase("expand", "Expanding", None);
-    let file = std::fs::File::open(archive).map_err(io("open", archive))?;
-    let out = std::fs::File::create(tmp).map_err(io("write", tmp))?;
-    let guard = RemoveOnDrop(tmp.to_path_buf());
-    // Tar adds a 512-byte header per entry and padding on top of the content.
-    let tar_overhead = (opts.limits.max_entries as u64)
-        .saturating_mul(1024)
-        .saturating_add(1024);
-    let mut w = Limited {
-        inner: out,
-        written: 0,
-        cap: cap.bytes.saturating_add(tar_overhead),
-        err: cap.error(),
-        ctl,
-    };
-    let result = lzma_rs::xz_decompress(&mut BufReader::new(file), &mut w);
-    match result {
-        Ok(()) => {
-            w.flush().map_err(io("write", tmp))?;
-            std::mem::forget(guard);
-            Ok(tmp.to_path_buf())
+) -> Result<u64> {
+    let len = std::fs::metadata(archive)
+        .map_err(io("read", archive))?
+        .len();
+    let cap = Cap::new(limits, len).or_file(limits);
+    ctl.phase("unpack", "Unpacking", Some(len));
+    let packed = Counting::open(archive)?;
+    let pos = packed.pos.clone();
+    let progress = Monotonic::new(ctl);
+    let name = archive.to_path_buf();
+    let mut content = Unxz::new(BufReader::new(packed), name, cap, ctl, Stopped::default());
+    let mut buf = vec![0; 64 * 1024];
+    let mut written = 0;
+    loop {
+        let n = content.more(&mut buf)?;
+        if n == 0 {
+            progress.set(len);
+            return Ok(written);
         }
-        Err(e) => {
-            drop(guard);
-            ctl.check()?;
-            if w.written > w.cap {
-                Err(w.err)
-            } else {
-                Err(ArchiveError::Corrupt(format!("{e}")))
-            }
-        }
+        out.write_all(&buf[..n]).map_err(io("write", dest))?;
+        written += n as u64;
+        progress.set(pos.get().min(len));
     }
 }
 
-fn tar_into(
-    file: std::fs::File,
-    len: u64,
-    root: &Path,
-    opts: &Options,
-    ctl: &dyn Control,
+/// Where the entries of an archive go, and what holds for them.
+struct Target<'a> {
+    root: &'a Path,
+    opts: &'a Options,
+    ctl: &'a dyn Control,
     cap: Cap,
-    wrap: impl FnOnce(Counting<std::fs::File>) -> Box<dyn Read>,
-) -> Result<Report> {
-    ctl.phase("unpack", "Unpacking", Some(len));
-    let pos = Rc::new(Cell::new(0));
-    let progress = Monotonic {
+}
+
+/// Unpacks the tar that `content` reads. `pos` counts what was read of the archive, which has `len` bytes.
+fn tar_into(content: &mut dyn Read, pos: &Cell<u64>, len: u64, to: Target<'_>) -> Result<Report> {
+    let Target {
+        root,
+        opts,
         ctl,
-        last: Cell::new(0),
-    };
-    let counted = Counting {
-        inner: file,
-        pos: pos.clone(),
-    };
-    let mut tar = tar::Archive::new(BufReader::new(wrap(counted)));
+        cap,
+    } = to;
+    ctl.phase("unpack", "Unpacking", Some(len));
+    let progress = Monotonic::new(ctl);
+    let mut tar = tar::Archive::new(BufReader::new(content));
     let mut w = Writer::new(root, opts, ctl, cap);
     let corrupt = |e: std::io::Error| ArchiveError::Corrupt(e.to_string());
     for entry in tar.entries().map_err(corrupt)? {
@@ -321,10 +298,7 @@ fn zip_into(
         total = total.saturating_add(zip.by_index_raw(i).map_err(corrupt)?.size());
     }
     ctl.phase("unpack", "Unpacking", Some(total));
-    let progress = Monotonic {
-        ctl,
-        last: Cell::new(0),
-    };
+    let progress = Monotonic::new(ctl);
     let mut w = Writer::new(root, opts, ctl, cap);
     let mut done = 0u64;
     for i in 0..zip.len() {

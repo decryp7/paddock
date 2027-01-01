@@ -3,7 +3,7 @@
 //! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
 //!
 //! After TERM the agent ends itself with 143 when its stop takes too long: 10 s in the program, the hang guard in the one built for tests
-//! (`dyno_core::limits`), so a busy machine doesn't decide how it ends. The 10 s and the forced end have their own tests in `cli.rs`.
+//! (`paddock_env::hang_guard::at_most`), so a busy machine doesn't decide how it ends. The 10 s and the forced end have their own tests in `cli.rs`.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]

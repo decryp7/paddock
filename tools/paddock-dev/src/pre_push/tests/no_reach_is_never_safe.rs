@@ -23,7 +23,7 @@ fn table(plan: &serde_json::Value, f: &Facts) -> (String, Exit, Vec<(String, Row
     (r.text, r.exit, rows)
 }
 
-/// Covers the call sites in `gates::plan_rows` (no Cargo workspace), `gates::member_tests` and `gates::inactive_windows_unreached`.
+/// Covers the call sites in `gates::plan_rows` (no Cargo workspace) and `gates::member_tests`.
 #[test]
 fn a_plan_with_no_reach_never_prints_safe_to_push() {
     let plans = [
@@ -44,7 +44,7 @@ fn a_plan_with_no_reach_never_prints_safe_to_push() {
     }
 }
 
-/// Covers the call site `gates::plan_rows` (the "no Cargo workspace" row) and `gates::inactive_windows_unreached`: a row decided by
+/// Covers the call site `gates::plan_rows` (the "no Cargo workspace" row): a row decided by
 /// the plan's reach is not measured, never a skip, when the plan names none. Before decision 221 the first of them was a skip.
 #[test]
 fn a_reach_decided_row_is_not_measured_when_the_plan_names_no_reach() {

@@ -36,7 +36,7 @@ pub struct StepInfo<'a> {
 pub struct Observation<'a> {
     /// When this reading was taken, on the executor's clock.
     pub now: Instant,
-    /// How long the step has been running: since it took the slot (a step that needs none: since its start). Queue time is not in it.
+    /// How long the step has been running: since its program started. What it waited before that is not in it.
     pub active_for: Duration,
     /// The size of the step's output file now (it only grows).
     pub log_len: u64,
@@ -110,7 +110,7 @@ pub fn stuck_how(s: &Stuck) -> String {
     format!("stuck ({}): {}; no progress for {} s", s.guard, s.reason, s.quiet.as_secs())
 }
 
-/// One step's phases with their durations, one line (ER-27): queued for the slot, running, and how it ended; the guard that ended it
+/// One step's phases with their durations, one line (ER-27): waiting for a free machine, running, and how it ended; the guard that ended it
 /// is named when one did.
 pub fn phase_line(id: &str, queued: Option<f64>, ran: f64, how: &str, guard: Option<&str>, note: Option<&str>) -> String {
     let queued = queued.map_or(String::new(), |q| format!("queued {q:.1} s, "));

@@ -220,10 +220,6 @@ impl FakeLoad {
             Mutex::new(Some(64 * 1024)),
         )
     }
-    /// Changes the memory available, in MiB (None: unknown).
-    pub fn set_memory_mb(&self, mb: Option<u64>) {
-        *self.2.lock().unwrap() = mb;
-    }
     /// Changes the idle share (None: unknown).
     pub fn set_idle(&self, idle: Option<f64>) {
         *self.1.lock().unwrap() = idle;

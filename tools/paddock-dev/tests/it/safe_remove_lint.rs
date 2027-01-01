@@ -92,8 +92,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         2,
         "does not ask: an empty hooks folder it made itself, and a link of the job",
     ),
-    ("release_isolation/fixture.rs", FOLDER, 2, "a test fixture's own temp folder"),
-    ("release_isolation/fixture.rs", EMPTY, 1, "a test fixture's own temp folder"),
     ("pre_push/tests/worktrees.rs", FOLDER, 3, "a unit test's own temp folders"),
     ("pre_push/tests/base_choice.rs", BRANCH, 2, "a unit test's own repository"),
 ];

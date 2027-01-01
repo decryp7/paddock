@@ -368,12 +368,12 @@ moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether 
 [[retired]]
 id = "C07"
 commit = "3909849cf0"
-moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): the tag names the version, the bundler compares it with every finished program (crates/paddock-bundle/src/windows.rs, crates/paddock-bundle/src/installer.rs), and nothing is signed without every gate; conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
+moved_to = "the release workflow of every app (.gitea/workflows/app-release.yml): the tag names the version, the bundler compares it with every finished program (crates/paddock-bundle/src/windows.rs, crates/paddock-bundle/src/installer.rs), and nothing is signed without every gate; conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
 
 [[retired]]
 id = "C08"
 commit = "3909849cf0"
-moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): name, version and signature of every file before it is published, then each address that installed copies download from, and latest.json read back last. No app carries a copy of the publishing scripts any more"
+moved_to = "the release workflow of every app (.gitea/workflows/app-release.yml): name, version and signature of every file before it is published, then each address that installed copies download from, and latest.json read back last. No app carries a copy of the publishing scripts any more"
 
 [[retired]]
 id = "C48"

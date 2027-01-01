@@ -546,16 +546,14 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     assert_eq!(run(&job, &|_| {}), "");
 }
 
-/// The first compile or test step of a job waits for room and says so in its record; the next ones do not, and a landing's never do.
+/// Each step of a job that compiles or tests waits for room and says so in its record; a landing's never do.
 #[test]
-fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
+fn each_heavy_step_of_a_job_waits_for_room() {
     let job = Job::new();
-    // No machine has this much memory free, so "full" does not depend on this one.
+    // By this limit every machine is full, so nothing depends on this one.
     let waited = |name: &str, kind: &str, id: &str| {
         let mut c = job.step(true, &["--name", name, "--kind", kind, "--", "git", "--version"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
-        // Only memory says whether it is full: the processors of the machine that runs this test do not.
-        c.env("DEVKIT_RUN_WAIT_IDLE", "0");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
@@ -566,84 +564,151 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         said.contains("no room after")
     };
     std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
-    let forget = || {
-        let files = std::fs::read_dir(job.dir.path().join("temp")).unwrap().flatten();
-        let mark = files.map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "room"));
-        std::fs::remove_file(mark.unwrap()).unwrap();
-    };
     assert!(!waited("A", "test", "0123456789abcdef.full.landing"), "a landing holds its runner");
     assert!(!waited("B", "setup", ""), "it neither compiles nor tests");
-    assert!(waited("C", "compile", ""), "the first one waits");
-    assert!(!waited("D", "test", ""), "the job has waited");
+    assert!(waited("C", "compile", ""), "the first one");
+    assert!(waited("D", "test", ""), "the next one too");
     let waits = job.steps().concat().into_iter().filter_map(|l| match l.event {
         Event::Fact(Fact::Service(s)) => Some(s.service.as_str().to_string()),
         _ => None,
     });
     // `git` takes no number of threads, and the record says that the late step got none.
-    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory", "room-threads"]);
-    forget();
-    assert!(waited("E", "test", ""), "control: without the mark it waits again");
-    forget();
+    assert_eq!(
+        waits.collect::<Vec<_>>(),
+        ["room-processor", "room-threads", "room-processor", "room-threads"]
+    );
     // The longest wait ends in a start with one thread, where the command takes a number; and what it starts does not wait again.
     #[cfg(unix)]
     {
         let tool = job.dir.path().join("vitest");
         paddock_testkit::exe::write_program(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
-        // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
+        // A `run` below a landing's step, or below one that has waited, does not look for room itself: the wait is settled.
         let below = |id: &str| {
             let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
-            c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+            c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
             c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
             c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
             c.env_remove("DEVKIT_RUN_ROOM");
             text(&c.output().unwrap().stdout)
         };
         assert_eq!(below("0123456789abcdef.full.landing"), "1 run\n", "a landing");
-        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "the first step of the job");
-        assert_eq!(below(""), "1 run\n", "the next one");
-        forget();
+        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "one that waited");
         let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
-        forget();
         // The whole-workspace Clippy steps are of the kind `check`, and are the largest compile.
         let cargo = job.dir.path().join("cargo");
         std::fs::copy(&tool, &cargo).unwrap();
         let mut c = job.step(true, &["--name", "K", "--kind", "check", "--", cargo.to_str().unwrap(), "clippy"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 clippy --jobs=1\n");
-        forget();
         // The lines of `ci run` are not changed, and a late start says so.
         std::fs::create_dir_all(job.repo().join("crates")).unwrap();
         let line = serde_json::json!({ "checks": [format!("{} run", tool.display())] });
         std::fs::write(job.repo().join("crates/paddock.ci.json"), line.to_string()).unwrap();
         let mut c = job.ci(true);
         c.args(["run", "crates", "checks", "--kind", "test", "--root"]).arg(job.repo());
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         let out = c.output().unwrap();
         let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
         assert!(said.contains("threads unchanged"), "{said}");
-        forget();
     }
-    let memory = paddock_run::history::History::of_memory(&job.dir.path().join("shared"));
-    memory.add("Quick checks / F", 1 << 20, 1).unwrap();
-    assert!(
-        !waited("F", "compile", ""),
-        "its last run needed little, and there is more than that"
-    );
-    // What a step needed is kept once it was looked at while it worked.
-    let held = r#"n=0; while [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done"#;
-    let mut c = job.step(true, &["--name", "G", "--kind", "test", "--", "bash", "-c", held]);
-    c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
-    c.env("DEVKIT_RUN_WAIT_IDLE", "0").env("DEVKIT_RUN_WAIT_MEMORY_GB", "0");
-    assert!(c.output().unwrap().status.success());
-    assert!(memory.highest("Quick checks / G").unwrap().is_some_and(|bytes| bytes > 0));
+}
+
+/// Writes a script into the checkout of `job` and answers with the command that runs it there.
+fn script(job: &Job, name: &str, text: &str) -> String {
+    std::fs::write(job.repo().join(name), text).unwrap();
+    format!("bash {name}")
+}
+
+/// Each of the two waits for the other's file: one after the other, the first would never end (roadmap 1924).
+#[test]
+fn a_second_command_runs_at_the_same_time_and_prints_after_the_first() {
+    for recorded in [false, true] {
+        let job = Job::new();
+        let wait = |mine: &str, other: &str| {
+            format!("echo {mine} begins; echo {mine} > {mine}; until [ -e {other} ]; do sleep 0.05; done; echo {mine} ends")
+        };
+        script(&job, "first.sh", &wait("one", "two"));
+        let beside = format!("Second={}", script(&job, "second.sh", &wait("two", "one")));
+        let args = ["--name", "First", "--kind", "check", "--beside", &beside, "--", "bash", "first.sh"];
+        let out = job.step(recorded, &args).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(text(&out.stdout), "one begins\none ends\ntwo begins\ntwo ends\n");
+        assert!(said.contains("First ended well") && said.contains("Second ended well"), "{said}");
+        if recorded {
+            let steps = job.steps();
+            let mut names: Vec<&str> = steps.iter().map(|s| s[0].place.step.as_str()).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["First", "Second"]);
+        }
+    }
+}
+
+#[test]
+fn either_of_two_commands_makes_the_step_red_and_is_named() {
+    let job = Job::new();
+    for (first, second, code, named) in [
+        (0, 0, 0, &[][..]),
+        (0, 5, 5, &["Second failed (exit 5)"]),
+        (3, 0, 3, &["First failed (exit 3)"]),
+        (3, 5, 3, &["First failed (exit 3)", "Second failed (exit 5)"]),
+    ] {
+        script(&job, "first.sh", &format!("exit {first}"));
+        let beside = format!("Second={}", script(&job, "second.sh", &format!("exit {second}")));
+        let args = ["--name", "First", "--beside", &beside, "--", "bash", "first.sh"];
+        let out = job.step(true, &args).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{said}");
+        assert_eq!(said.matches("::error::").count(), named.len(), "{said}");
+        assert!(named.iter().all(|n| said.contains(n)), "{said}");
+    }
+    let gone = ["--beside", "Second=no-such-program-here", "--", "bash", "-c", "exit 0"];
+    assert_eq!(job.step(true, &gone).output().unwrap().status.code(), Some(127));
+}
+
+/// Each of two commands that run side by side asks for room itself, and each record says so: both are heavy.
+#[test]
+fn each_of_two_commands_waits_for_room_by_itself() {
+    let job = Job::new();
+    std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+    let args = [
+        "--name",
+        "First",
+        "--kind",
+        "compile",
+        "--beside",
+        "Second=git --version",
+        "--",
+        "git",
+        "--version",
+    ];
+    let mut c = job.step(true, &args);
+    // By this limit every machine is full, so nothing depends on this one.
+    c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
+    c.env("GITHUB_REF", "refs/heads/ci/x")
+        .env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+    c.env_remove("DEVKIT_RUN_ROOM");
+    let out = c.output().unwrap();
+    let said = text(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.matches("no room after").count(), 2, "{said}");
+    let steps = job.steps();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        let name = step[0].place.step.as_str().to_string();
+        let waited = step
+            .iter()
+            .any(|l| matches!(&l.event, Event::Fact(Fact::Service(s)) if s.service.as_str().starts_with("room-")));
+        assert!(waited, "{name}");
+    }
 }
 
 #[test]
@@ -820,6 +885,79 @@ mod processes {
         assert!(saw.try_exists().unwrap(), "the command was not told");
         assert!(!command.confirmed_running());
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
+    }
+
+    /// A stop ends both commands of a step, and nothing that they started stays.
+    #[test]
+    fn a_stop_ends_both_commands() {
+        for recorded in [false, true] {
+            let job = Job::new();
+            let lasting = |name: &str| {
+                let pid = job.dir.path().join(name);
+                let text = format!("sleep 600 & echo $! > '{0}.helper'; echo $$ > '{0}'; wait", pid.display());
+                (script(&job, &format!("{name}.sh"), &text), pid)
+            };
+            let ((_, first), (second, second_pid)) = (lasting("first"), lasting("second"));
+            let beside = format!("Second={second}");
+            let args = ["--name", "First", "--beside", &beside, "--", "bash", "first.sh"];
+            let mut child = job
+                .step(recorded, &args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let all: Vec<ProcessId> = [&first, &second_pid]
+                .into_iter()
+                .flat_map(|pid| [told(pid), told(&pid.with_extension("helper"))])
+                .collect();
+            assert!(paddock_proc::ask(ProcessId::of(child.id()).unwrap()));
+            assert_eq!(child.wait().unwrap().signal(), Some(15), "recorded {recorded}");
+            for process in all {
+                assert!(!process.confirmed_running(), "recorded {recorded}: {process:?}");
+            }
+        }
+    }
+
+    /// A stop while a step still waits for room: its command never starts, and neither does a second one beside it.
+    fn stop_during_the_wait(two: bool) {
+        let job = Job::new();
+        std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+        let started = |name: &str| job.dir.path().join(name);
+        let starts = |name: &str| script(&job, &format!("{name}.sh"), &format!("echo yes > '{}'", started(name).display()));
+        starts("first");
+        let beside = format!("Second={}", starts("second"));
+        let mut args = vec!["--name", "First", "--kind", "test"];
+        if two {
+            args.extend(["--beside", beside.as_str()]);
+        }
+        args.extend(["--", "bash", "first.sh"]);
+        let mut c = job.step(true, &args);
+        // By this limit every machine is full, and the longest wait is far longer than this test.
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "3600");
+        c.env("GITHUB_REF", "refs/heads/ci/x")
+            .env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        // Kept until the end: the step still writes there when it is stopped.
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().unwrap()));
+        let all = 1 + usize::from(two);
+        let waits = lines.by_ref().map(Result::unwrap).filter(|l| l.contains("waits for room"));
+        assert_eq!(waits.take(all).count(), all, "each says that it waits");
+        assert!(paddock_proc::ask(ProcessId::of(child.id()).unwrap()));
+        assert_eq!(child.wait().unwrap().signal(), Some(15), "two: {two}");
+        for name in ["first", "second"] {
+            assert!(!started(name).try_exists().unwrap(), "two: {two}: {name} started");
+        }
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_of_one_command_starts_nothing() {
+        stop_during_the_wait(false);
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_of_two_commands_starts_neither() {
+        stop_during_the_wait(true);
     }
 
     /// So does one of a step without a record that waits for its command because of what the tests have to say.
