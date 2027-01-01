@@ -257,10 +257,18 @@ fn stub(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic::Atomic
 #[test]
 fn the_real_look_reads_the_status_of_a_stub_server() {
     let (url, _) = stub(vec![403, 502, 200, 404]);
-    let mut r = CurlReach;
-    let got: Vec<Reach> = (0..4).map(|_| r.reach(&format!("{url}/bucket"))).collect();
+    // The matter is the status: a machine that stands still for longer than a look may take (run 15219: 10 s) only makes this slower.
+    let patient = paddock_testkit::HANG_GUARD.as_secs();
+    let look = |_| CurlReach::within(&format!("{url}/bucket"), (patient, patient));
+    let got: Vec<Reach> = (0..4).map(look).collect();
     assert_eq!(got, vec![down(403), down(502), down(200), down(404)]);
     assert!(got[0].why_down().is_none() && got[1].why_down().is_some());
+}
+
+/// What a shipped look may take. The test above gives more.
+#[test]
+fn a_look_of_the_tool_connects_within_4_seconds_and_ends_within_8() {
+    assert_eq!(LOOK_SECONDS, (4, 8));
 }
 
 #[test]

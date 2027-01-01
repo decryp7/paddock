@@ -59,11 +59,19 @@ pub trait Reacher {
 /// The real look: `curl`, no credentials, no redirects followed, a few seconds at most, standard input closed.
 pub struct CurlReach;
 
-/// The longest one look may take (connection and answer): a service that needs longer is not answering.
-const LOOK_SECONDS: &str = "8";
+/// The longest one look may take to connect, and in all: a service that needs longer is not answering.
+const LOOK_SECONDS: (u64, u64) = (4, 8);
 
 impl Reacher for CurlReach {
     fn reach(&mut self, url: &str) -> Reach {
+        CurlReach::within(url, LOOK_SECONDS)
+    }
+}
+
+impl CurlReach {
+    /// One look with its limits in seconds. A test whose matter is the answer, not the time, gives more: a machine that stands still is not a
+    /// service that is down.
+    fn within(url: &str, (connect, whole): (u64, u64)) -> Reach {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut cmd = paddock_proc::command("curl");
         // clock: matter — how long one look takes; a server that is too slow for it is "down", and the wait looks again
@@ -76,9 +84,9 @@ impl Reacher for CurlReach {
             "-w",
             "%{http_code}",
             "--connect-timeout",
-            "4",
+            &connect.to_string(),
             "--max-time",
-            LOOK_SECONDS,
+            &whole.to_string(),
             "--url",
             url,
         ]);
