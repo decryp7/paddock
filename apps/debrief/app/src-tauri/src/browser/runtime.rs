@@ -9,6 +9,7 @@ use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use chromium_driver::discover::Os;
+use paddock_env::There;
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -292,7 +293,13 @@ pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
 fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
     stop();
     let Some(root) = root else { return Ok(()) };
-    paddock_env::remove_tree(root).or_else(|e| if matches!(root.try_exists(), Ok(false)) { Ok(()) } else { Err(e) })
+    let gone = || paddock_env::there(root.symlink_metadata());
+    match gone() {
+        There::No => Ok(()),
+        There::NotKnown(why) => Err(why),
+        // Somebody else may remove it meanwhile.
+        There::Yes(_) => paddock_env::remove_tree(root).or_else(|e| if matches!(gone(), There::No) { Ok(()) } else { Err(e) }),
+    }
 }
 
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).

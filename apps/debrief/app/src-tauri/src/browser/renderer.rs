@@ -45,6 +45,9 @@ pub(super) fn failed(e: DriverError) -> BrowserError {
     }
 }
 
+/// How long a step away from a page may take to load.
+const LEAVE_WAIT: Duration = Duration::from_secs(5);
+
 /// Asks the page until it answers, at most `wait`. Without an answer nothing goes on: the last reason is the error.
 fn answer<T>(wait: Duration, ask: impl Fn() -> Result<T, DriverError>) -> Result<T, BrowserError> {
     let end = Instant::now() + wait;
@@ -55,6 +58,11 @@ fn answer<T>(wait: Duration, ask: impl Fn() -> Result<T, DriverError>) -> Result
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+}
+
+/// The address that an answer came from: its own `origin` when that is a site, for the page may have changed since it was at `url`.
+fn answered_from<'a>(url: &'a str, origin: Option<&'a str>) -> &'a str {
+    origin.filter(|o| WebUrl::parse(o).is_ok()).unwrap_or(url)
 }
 
 /// Whether a chat with these rules may be on the page at `url`; the reason when not. An empty page and the browser's own error page
@@ -111,20 +119,33 @@ impl ChromiumPage {
         });
     }
 
+    /// Runs `script` in the page and gives its answer on: the one way to the page's text and to its parts. The rules decide each time about
+    /// the address before the script runs, and about the one that the answer came from.
     fn eval(&self, script: impl FnOnce(&Nonce) -> String) -> Result<Map<String, Value>, BrowserError> {
         let s = self.session()?;
         let url = answer(ANSWER_WAIT, || s.page.info())?.url;
+        self.may_be_at(&url)?;
         let origin = WebUrl::parse(&url).ok().map(|u| u.origin());
         let nonce = Nonce::new();
         let mut gate = ReplyGate::new(nonce.clone(), origin);
         let v = s.page.evaluate(&script(&nonce)).map_err(failed)?;
         let raw = v.as_str().ok_or_else(|| BrowserError::Failed("the page did not answer".into()))?;
-        gate.accept(raw).map_err(|e| match e {
+        let reply = gate.accept(raw).map_err(|e| match e {
             ReplyError::Script(s) if s == "gone" => BrowserError::PageChanged("the element is gone".into()),
             ReplyError::Script(s) if s == "changed" => BrowserError::PageChanged("the element is a different one now".into()),
             ReplyError::Script(s) if s == "password" => BrowserError::Failed("refused: that is a password field".into()),
             other => other.into(),
-        })
+        })?;
+        self.may_be_at(answered_from(&url, reply.get("origin").and_then(Value::as_str)))?;
+        Ok(reply)
+    }
+
+    /// Whether the rules let the chat be on the page at `url`.
+    fn may_be_at(&self, url: &str) -> Result<(), BrowserError> {
+        match &self.rules {
+            Some(rules) => may_be_on(rules, url).map_err(BrowserError::Failed),
+            None => Ok(()),
+        }
     }
 
     fn driving(&self) -> Result<(), BrowserError> {
@@ -177,14 +198,38 @@ impl ChromiumPage {
         self.hand_off_challenges(s)?;
         let url = answer(ANSWER_WAIT, || s.page.info())?.url;
         if let Some(Err(why)) = self.rules.as_ref().map(|rules| may_be_on(rules, &url)) {
-            return Err(BrowserError::Failed(match s.page.back(Duration::from_secs(5)) {
-                Ok(()) => why,
-                Err(e) => format!("{why}; the page is still open, because going back failed ({e})"),
-            }));
+            return Err(BrowserError::Failed(self.leave(s, why)));
         }
         s.remember_url();
         self.cue(activity, &url);
         Ok(())
+    }
+
+    /// Leaves a page that this chat may not be on, for `why`: to the earlier page, else to an empty one, else the browser ends. Each time
+    /// the address that is open then decides, not what the step said. Returns what to tell.
+    fn leave(&self, s: &Session, why: String) -> String {
+        let left = || {
+            let now = answer(ANSWER_WAIT, || s.page.info())?;
+            self.may_be_at(&now.url)
+        };
+        let back = s.page.back(LEAVE_WAIT);
+        if left().is_ok() {
+            return why;
+        }
+        let empty = s.page.navigate("about:blank", LEAVE_WAIT);
+        if left().is_ok() {
+            return format!("{why}; an empty page is open now");
+        }
+        log::warn!("A page that the chat may not visit did not go (back: {back:?}, empty page: {empty:?}), so its browser ends");
+        // Another browser of this window, started meanwhile, is not touched.
+        if self
+            .renderers
+            .current(&self.owner)
+            .is_some_and(|now| std::ptr::eq(Arc::as_ptr(&now), s))
+        {
+            self.renderers.kill(&self.owner);
+        }
+        format!("{why}; its browser was closed, because the page did not go")
     }
 
     fn act(&self, script: impl FnOnce(&Nonce) -> String) -> Result<(), BrowserError> {
@@ -280,6 +325,17 @@ mod tests {
             assert!(e.to_string().contains("Settings"));
         }
         assert!(!r.kill("main"));
+    }
+
+    #[test]
+    fn an_answer_comes_from_its_own_site() {
+        for (origin, from) in [
+            (Some("https://example.org"), "https://example.org"),
+            (Some("null"), "about:blank"),
+            (None, "about:blank"),
+        ] {
+            assert_eq!(answered_from("about:blank", origin), from);
+        }
     }
 
     #[test]
@@ -1052,6 +1108,60 @@ mod tests {
                     matches!(&end, Err(BrowserError::Failed(why)) if why.contains("not now")),
                     "{refusal:?}: {end:?}"
                 );
+                r.renderers.kill_all();
+            }
+        }
+
+        /// Whatever step came before, or none.
+        #[test]
+        fn a_page_is_read_only_where_the_chat_may_be() {
+            let mut r = rig(Mode::Obey, 1);
+            research_step(&r);
+            r.page.rules = Some(rules_without_a_site());
+            let read = [
+                r.page.capture().map(|_| ()),
+                r.page.snapshot().map(|_| ()),
+                r.page.results_page(&[]).map(|_| ()),
+            ];
+            for end in read {
+                assert!(
+                    matches!(&end, Err(BrowserError::Failed(why)) if why.contains("may not visit")),
+                    "{end:?}"
+                );
+            }
+            r.renderers.kill_all();
+        }
+
+        /// The rules of a chat that drives and may visit no site.
+        fn rules_without_a_site() -> Arc<ChatBrowser> {
+            let limits = debrief_ai::browser::AgentLimits::default();
+            let rules = ChatBrowser::new(limits);
+            rules.set_agent(true, limits);
+            Arc::new(rules)
+        }
+
+        /// The fake's earlier page is the one that is open, so going back changes nothing.
+        #[test]
+        fn a_page_that_a_chat_may_not_visit_is_not_open_after_the_step() {
+            for (empty_page_opens, said) in [(true, "an empty page is open now"), (false, "its browser was closed")] {
+                let mut r = rig(Mode::Obey, 1);
+                research_step(&r);
+                let s = r.renderers.current("main").unwrap();
+                r.page.rules = Some(rules_without_a_site());
+                if !empty_page_opens {
+                    r.fake.act(UserAction::RefuseNavigation).unwrap();
+                    let refuses = || s.page.navigate(&s.page.info().unwrap().url, ANSWER_WAIT).is_err();
+                    assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, refuses));
+                }
+                let end = r.page.settle(&s, Activity::Reading);
+                assert!(
+                    matches!(&end, Err(BrowserError::Failed(why)) if why.contains("may not visit") && why.contains(said)),
+                    "{end:?}"
+                );
+                match empty_page_opens {
+                    true => assert_eq!(s.page.info().unwrap().url, "about:blank"),
+                    false => assert!(r.renderers.current("main").is_none()),
+                }
                 r.renderers.kill_all();
             }
         }
