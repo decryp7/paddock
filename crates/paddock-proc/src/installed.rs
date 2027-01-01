@@ -33,6 +33,10 @@ pub const EXIT_STILL_RUNNING: i32 = 11;
 /// How often the process table is read at most.
 const ROUNDS: usize = 3;
 
+/// The longest wait for the end of a program that is just ending. Between "it is ending" and "it has ended" Windows names no program for it
+/// and refuses to end it, so that alone says nothing about whether it runs on.
+const ENDING: Duration = Duration::from_secs(1);
+
 /// How long each step may take. These are an installer's bounds, not a UI's (ER-19 is about the app's own jobs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
@@ -289,7 +293,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
     );
 
     let mut spent = Duration::ZERO;
-    let mut left = Vec::new();
+    let mut left: Vec<RmProcess> = Vec::new();
     for round in 1..=ROUNDS {
         let found = end_listed(machine, req, bounds, &wanted, &mut report, &mut spent);
         // Nothing new since the last check, so its answer stands.
@@ -301,9 +305,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
             break;
         }
     }
-    for image in &left {
-        remember(&mut report, image);
-    }
+    still_there(machine, bounds, left, &mut report, &mut spent);
     log::info!(
         "stop-all: done in {:?}: {} acted on, {} still running",
         started.elapsed(),
@@ -349,18 +351,12 @@ fn end_listed<M: Machine>(
     };
     let found = candidates.len();
     for c in candidates {
-        if report.privilege_error.is_some() {
-            remember(report, &c.image);
-            continue;
+        // Without the privilege this user's own programs can still be looked at and ended. Each that can't is named with its reason.
+        let privileged = privilege(machine, report);
+        let action = end_by_handle(machine, req, bounds, &c, spent, privileged);
+        if privileged {
+            machine.drop_privilege();
         }
-        if let Err(e) = machine.enable_privilege() {
-            log::warn!("stop-all: {e}");
-            report.privilege_error = Some(e);
-            remember(report, &c.image);
-            continue;
-        }
-        let action = end_by_handle(machine, req, bounds, &c, spent);
-        machine.drop_privilege();
         if matches!(action.outcome, Outcome::Failed(_)) {
             remember(report, &c.image);
         }
@@ -369,33 +365,97 @@ fn end_listed<M: Machine>(
     found
 }
 
-/// The check: Restart Manager names whatever still uses the files, in any session. Gives the names of the listed programs among them.
+/// Enables the privilege, and says whether it is. It is asked for only until it fails once.
+fn privilege<M: Machine>(machine: &mut M, report: &mut StopReport) -> bool {
+    if report.privilege_error.is_some() {
+        return false;
+    }
+    match machine.enable_privilege() {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("stop-all: it goes on without the privilege: {e}");
+            report.privilege_error = Some(e);
+            false
+        }
+    }
+}
+
+/// Whether `held` has ended. One that is just ending gets [`ENDING`] at most, and the wait is over as soon as it has.
+fn has_ended<M: Machine>(
+    machine: &mut M,
+    held: &M::Held,
+    bounds: &Bounds,
+    spent: &mut Duration,
+) -> bool {
+    let bound = ENDING.min(bounds.end_total.saturating_sub(*spent));
+    let (ended, took) = machine.wait_exit(held, bound);
+    *spent += took;
+    ended
+}
+
+/// Restart Manager's answer is from a moment ago, so each program that it named is looked at once more. What is still there, or can't be
+/// looked at, still runs.
+fn still_there<M: Machine>(
+    machine: &mut M,
+    bounds: &Bounds,
+    left: Vec<RmProcess>,
+    report: &mut StopReport,
+    spent: &mut Duration,
+) {
+    for p in left {
+        let privileged = privilege(machine, report);
+        let gone = match machine.open(p.id.pid(), false) {
+            Err(OpenFailure::Gone) => true,
+            Err(OpenFailure::Denied(_)) => false,
+            // Its number may belong to another program by now.
+            Ok(held) => held.id() != p.id || has_ended(machine, &held, bounds, spent),
+        };
+        if privileged {
+            machine.drop_privilege();
+        }
+        if gone {
+            log::info!("stop-all: {} ({}) has ended meanwhile", p.name, p.id);
+            continue;
+        }
+        let image = p.image.unwrap_or(p.name);
+        remember(report, &image);
+        // One that could not be ended has its reason already.
+        let told = |a: &Action| a.id == Some(p.id) && matches!(a.outcome, Outcome::Failed(_));
+        if !report.actions.iter().any(told) {
+            let why = "Restart Manager says that it uses the install folder";
+            note(
+                report,
+                Action {
+                    image,
+                    id: Some(p.id),
+                    session: p.session,
+                    outcome: Outcome::Failed(why.into()),
+                    graceful: false,
+                },
+            );
+        }
+    }
+}
+
+/// The check: Restart Manager names whatever still uses the files, in any session. Gives the listed programs among them.
 fn still_used<M: Machine>(
     machine: &mut M,
     req: &Request<'_>,
     files: &[PathBuf],
     wanted: &[String],
     report: &mut StopReport,
-) -> Vec<String> {
+) -> Vec<RmProcess> {
     let mut left = Vec::new();
     // Reading another user's process needs the privilege, so it is enabled around the listing too.
-    let checking = report.privilege_error.is_none()
-        && match machine.enable_privilege() {
-            Ok(()) => true,
-            Err(e) => {
-                log::warn!("stop-all: the last check runs without the privilege: {e}");
-                report.privilege_error = Some(e);
-                false
-            }
-        };
+    let privileged = privilege(machine, report);
     let listed = machine.rm_list(files);
-    if checking {
+    if privileged {
         machine.drop_privilege();
     }
     match listed {
         Ok(rest) => {
             for p in rest
-                .iter()
+                .into_iter()
                 .filter(|p| p.id != req.own && !req.spare.contains(&p.id.pid()))
             {
                 let counts = p
@@ -409,7 +469,7 @@ fn still_used<M: Machine>(
                         p.session,
                         p.id
                     );
-                    left.push(p.image.as_deref().unwrap_or(&p.name).to_owned());
+                    left.push(p);
                 } else {
                     log::info!(
                         "stop-all: {} ({}) maps the files but is not a listed program; ignored",
@@ -433,6 +493,7 @@ fn end_by_handle<M: Machine>(
     bounds: &Bounds,
     c: &Candidate,
     spent: &mut Duration,
+    privileged: bool,
 ) -> Action {
     let mut action = Action {
         image: c.image.clone(),
@@ -456,7 +517,7 @@ fn end_by_handle<M: Machine>(
     action.session = held.session();
     match held.image() {
         // Windows names no program for one that has ended.
-        None if machine.wait_exit(&held, Duration::ZERO).0 => return action,
+        None if has_ended(machine, &held, bounds, spent) => return action,
         None => {
             action.outcome = Outcome::Failed("its image path could not be read".into());
             return action;
@@ -474,7 +535,9 @@ fn end_by_handle<M: Machine>(
         && machine.request_close(&held)
     {
         // Waiting needs no privilege (SYNCHRONIZE on a handle already held): drop it, and take it again for the forced end.
-        machine.drop_privilege();
+        if privileged {
+            machine.drop_privilege();
+        }
         let bound = bounds.graceful.min(bounds.end_total.saturating_sub(*spent));
         let (exited, took) = machine.wait_exit(&held, bound);
         *spent += took;
@@ -482,7 +545,7 @@ fn end_by_handle<M: Machine>(
             action.graceful = true;
             return action;
         }
-        if let Err(e) = machine.enable_privilege() {
+        if privileged && let Err(e) = machine.enable_privilege() {
             action.outcome = Outcome::Failed(format!("it ignored the request to close and {e}"));
             return action;
         }
@@ -494,7 +557,7 @@ fn end_by_handle<M: Machine>(
             return action;
         }
         // One that is just ending may refuse it.
-        Err(OpenFailure::Denied(_)) if machine.wait_exit(&held, Duration::ZERO).0 => return action,
+        Err(OpenFailure::Denied(_)) if has_ended(machine, &held, bounds, spent) => return action,
         Err(OpenFailure::Denied(code)) => {
             action.outcome =
                 Outcome::Failed(format!("it could not be opened to end (error {code})"));
@@ -507,7 +570,7 @@ fn end_by_handle<M: Machine>(
     }
     // Windows refuses to end one that has just ended (error 5).
     if let Err(e) = machine.terminate(&end)
-        && !machine.wait_exit(&end, Duration::ZERO).0
+        && !has_ended(machine, &end, bounds, spent)
     {
         action.outcome = Outcome::Failed(e.to_string());
         return action;

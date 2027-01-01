@@ -630,19 +630,11 @@ fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     reason = "both windows are alive, because GPUI has them borrowed, and belong to this thread"
 )]
 fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
-    fn hwnd(window: &Window) -> Option<isize> {
-        // conformance: dropped-error — a window in memory has no window of the system
-        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-            _ => None,
-        }
-    }
-    let Some(child) = hwnd(dialog) else { return };
+    let Some(child) = windows::hwnd(dialog) else { return };
     // conformance: dropped-error — a parent that closed just now can't be the owner
-    if let Ok(Some(owner)) = parent.update(cx, |_, w, _| hwnd(w)) {
-        unsafe { SetWindowLongPtrW(child as _, GWLP_HWNDPARENT, owner) };
+    if let Ok(Some(owner)) = parent.update(cx, |_, w, _| windows::hwnd(w)) {
+        unsafe { SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner as isize) };
     }
 }
 

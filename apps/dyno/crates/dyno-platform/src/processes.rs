@@ -770,6 +770,21 @@ mod tests {
         assert!(matches!(s.details(missing), Err(PlatformError::NotFound(_))));
     }
 
+    /// The control for [`dyno_core::process::is_program`]: Windows does list its idle time, by that number and name.
+    #[cfg(windows)]
+    #[test]
+    fn windows_lists_its_idle_time_as_number_0() {
+        let listed = SysinfoProcesses::new(Box::new(NoDetails)).processes();
+        let idle: Vec<_> = listed
+            .iter()
+            .filter(|p| !dyno_core::process::is_program("windows", p.pid))
+            .collect();
+        assert!(
+            matches!(idle[..], [p] if p.pid == 0 && p.name == dyno_core::process::IDLE_NAME),
+            "{idle:?}"
+        );
+    }
+
     /// The system hides the start of another account's process from the library, and the list reads it another way. The details compared
     /// that start with "none", 1970, and said that a running process had exited.
     #[cfg(unix)]
