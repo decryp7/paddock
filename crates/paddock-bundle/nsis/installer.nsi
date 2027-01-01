@@ -403,7 +403,8 @@ Var FolderIsSafe
   ${EndIf}
 !macroend
 
-; The person is told when the service doesn't run afterwards.
+; The person is told when the service could not be made or started. Windows answers as soon as it begins to start: one that ends right after
+; that isn't seen here.
 !macro SERVICE_STEP _PROGRAM _STEP _WORDS
   !insertmacro PROGRAM_CALL "${_PROGRAM}" "${_STEP}${_WORDS}"
   ${If} $0 != 0
@@ -479,6 +480,8 @@ Section Install
   ; Nothing is taken over from it, and only its own uninstaller knows what belongs to it.
   ${If} $OlderForm = 1
   ${AndIf} ${FileExists} "$InstalledIn\uninstall.exe"
+    ; The reason is written beside that app, not into the folder behind /D=, which nobody has checked yet.
+    StrCpy $INSTDIR $InstalledIn
     !insertmacro PADDOCK_ABORT "Uninstall the older ${PRODUCTNAME} first (Settings > Apps), then run this installer again." ${PADDOCK_LEVEL_OLDER_FORM} ""
   ${EndIf}
   ; A second copy would take the place of the first one in Settings > Apps, and nobody could remove the first one.

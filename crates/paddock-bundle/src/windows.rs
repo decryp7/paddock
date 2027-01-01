@@ -44,7 +44,7 @@ pub struct Windows {
 /// ended; otherwise the update ends and no file was replaced. Afterwards it is started again when it starts with Windows. One that somebody
 /// switched off, or starts by hand, stays as it is, and one that is missing isn't made again.
 ///
-/// When the service doesn't run at the end, the app is installed all the same. The installer says so and sends the person to the app, so the
+/// When the service could not be made or started, the app is installed all the same. The installer says so and sends the person to the app, so the
 /// app has to offer the repair.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

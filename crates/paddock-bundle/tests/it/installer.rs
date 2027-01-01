@@ -574,6 +574,12 @@ fn an_app_from_an_older_form_of_installer_is_uninstalled_first() {
         assert_eq!(pc.files(), files);
         assert_eq!(std::fs::read(pc.folder().join("try.exe")).unwrap(), b"old");
     }
+    // Also when another folder is asked for, and nothing is written there.
+    let other = pc.place("Program Files").join("Another Name");
+    assert_eq!(pc.install_into(&other.display().to_string()), 50);
+    let beside = format!("note --dir {}", pc.folder().display());
+    assert!(pc.said(&beside), "{:?}", pc.log());
+    assert!(!other.try_exists().unwrap());
     // Its uninstaller is gone, so nobody could follow that advice.
     std::fs::remove_file(pc.folder().join("uninstall.exe")).unwrap();
     assert_eq!(pc.install(""), 0);
