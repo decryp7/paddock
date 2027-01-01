@@ -342,7 +342,11 @@ fn imports_report_progress_and_can_be_cancelled() {
     assert_eq!((snap.current, snap.eta_ms), (None, None), "nothing in flight after the import");
 
     // Cancel while importing: an importer pulls the brake as soon as a file is done. What is read after that is not imported.
-    struct Brake(std::sync::Mutex<Option<std::sync::Arc<debrief_core::workspace::ImportProgress>>>);
+    #[derive(Default)]
+    struct Brake {
+        pulled: std::sync::Mutex<Option<std::sync::Arc<debrief_core::workspace::ImportProgress>>>,
+        read: std::sync::atomic::AtomicUsize,
+    }
     impl debrief_core::importers::Importer for Brake {
         fn id(&self) -> &'static str {
             "brake"
@@ -355,7 +359,8 @@ fn imports_report_progress_and_can_be_cancelled() {
             }
         }
         fn import(&self, _: &debrief_core::importers::ImportCtx, _: &str) -> anyhow::Result<debrief_core::importers::Imported> {
-            if let Some(p) = self.0.lock().unwrap().as_ref().filter(|p| p.snapshot().done > 0) {
+            self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(p) = self.pulled.lock().unwrap().as_ref().filter(|p| p.snapshot().done > 0) {
                 p.cancel();
             }
             let mut r = debrief_core::model::Record::new(1);
@@ -367,7 +372,7 @@ fn imports_report_progress_and_can_be_cancelled() {
             })
         }
     }
-    let brake = std::sync::Arc::new(Brake(std::sync::Mutex::new(None)));
+    let brake = std::sync::Arc::new(Brake::default());
     let mut importers = debrief_core::importers::Importers::new();
     struct Shared(std::sync::Arc<Brake>);
     impl debrief_core::importers::Importer for Shared {
@@ -383,7 +388,7 @@ fn imports_report_progress_and_can_be_cancelled() {
     }
     importers.register(Box::new(Shared(brake.clone())));
     let mut ws = Workspace::with_importers(Profile::default_profile(), importers).unwrap();
-    *brake.0.lock().unwrap() = Some(ws.progress());
+    *brake.pulled.lock().unwrap() = Some(ws.progress());
     let d2 = Dir::new("progress2");
     for i in 0..200 {
         d2.write(&format!("g{i:03}.log"), b"BRAKE\n");
@@ -392,7 +397,11 @@ fn imports_report_progress_and_can_be_cancelled() {
     let snap = ws.progress().snapshot();
     assert!(snap.cancelled && !snap.running && snap.done == 200);
     let imported = ws.summary().total;
-    assert!((1..200).contains(&imported), "cancel stopped the import early ({imported} of 200)");
+    let read = brake.read.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        imported > 0 && imported <= read && read < 200,
+        "cancel stops the reading early ({imported} imported, {read} read of 200)"
+    );
     // The files not read are listed, so the user sees what is missing.
     let not_read = ws
         .summary()
@@ -402,7 +411,7 @@ fn imports_report_progress_and_can_be_cancelled() {
         .count();
     assert_eq!(not_read, 200 - imported);
     // Opening again imports the files that were skipped.
-    *brake.0.lock().unwrap() = None;
+    *brake.pulled.lock().unwrap() = None;
     ws.open(std::slice::from_ref(&d2.0)).unwrap();
     assert_eq!(ws.summary().total, 200);
     assert!(ws.summary().unrecognized.is_empty());

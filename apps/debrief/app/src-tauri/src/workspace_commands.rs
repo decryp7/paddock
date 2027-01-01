@@ -1402,7 +1402,7 @@ mod tests {
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
-        let file = dir.0.join("last-session.debriefproj");
+        let file = dir.0.join(SESSION);
         session.save(&file).unwrap();
         (app, session, file, dir, total)
     }
@@ -1552,10 +1552,14 @@ mod tests {
         drop(dir);
     }
 
+    const SESSION: &str = "last-session.debriefproj";
+
     /// Debrief in `scope` as the process `pid` reopens a session whose store this test made, in window `w-2`, after the window that
-    /// made it let go of it. The store's folder.
-    fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32) -> (App, PathBuf, TempDir) {
-        let (app, session, file, dir, _) = a_saved_session_of(scope, pid);
+    /// made it let go of it. Its file is called `name`. The store's folder.
+    fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32, name: &str) -> (App, PathBuf, TempDir) {
+        let (app, session, saved, dir, _) = a_saved_session_of(scope, pid);
+        let file = saved.with_file_name(name);
+        std::fs::rename(saved, &file).unwrap();
         app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
         reopen(&app, "w-2", file);
         let store = PathBuf::from(session.store.unwrap());
@@ -1572,7 +1576,7 @@ mod tests {
     /// "Restart in Safe Mode" hands the session of the main instance to a second process: the main one still names that store.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
-        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id(), SESSION);
         app.state::<Windows>().remove("w-2").unwrap();
         assert!(store.try_exists().unwrap(), "a session of the main instance names it");
     }
@@ -1580,7 +1584,7 @@ mod tests {
     /// The same when another project takes its place in the window.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_another_project_opens() {
-        let (app, store, dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
+        let (app, store, dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id(), SESSION);
         let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
         let other = dir.0.join("other.debriefz");
         w.engine
@@ -1611,9 +1615,17 @@ mod tests {
     /// In the main instance a reopened store goes with its window. (One that a window made itself: `engine::tests`.)
     #[test]
     fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
-        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294);
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
         app.state::<Windows>().remove("w-2").unwrap();
         assert!(!store.try_exists().unwrap());
+    }
+
+    /// The store of a project that a person opens stays, also when it lies among Debrief's own, as in a copy of a session.
+    #[test]
+    fn the_store_of_an_opened_project_stays_when_its_window_closes() {
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, "copy.debriefproj");
+        app.state::<Windows>().remove("w-2").unwrap();
+        assert!(store.try_exists().unwrap());
     }
 
     #[test]
