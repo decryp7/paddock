@@ -527,7 +527,8 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         return Err(format!("the files still cannot be read: {e}"));
     }
     let lines = group.sample_lines.len();
-    let with_timestamp = p.records.result().iter().filter(|r| r.ts.is_some()).count();
+    let records = p.records.without_cuts("the sample has fewer lines than were asked for");
+    let with_timestamp = records.iter().filter(|r| r.ts.is_some()).count();
     if (with_timestamp as f64) < lines as f64 * MIN_PARSED {
         return Err(format!(
             "it reads {with_timestamp} of {lines} sample lines with a timestamp ({}%)",
@@ -535,12 +536,10 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         ));
     }
     Ok(ProposalPreview::Parse {
-        parsed: p.records.result().len(),
+        parsed: records.len(),
         lines,
         with_timestamp,
-        examples: p
-            .records
-            .result()
+        examples: records
             .iter()
             .take(EXAMPLES)
             .map(|r| r.message.chars().take(200).collect())

@@ -55,7 +55,8 @@ impl Inner {
         let profile = self.profile();
         let candidates = propose(&pairs, &req.hints, &profile.profile).map_err(invalid)?;
         let mut evaluated = Vec::new();
-        for candidate in candidates.result() {
+        let (proposed, _) = candidates.parts();
+        for candidate in proposed {
             let check = SpanRuleCheck {
                 profile_override: candidate.profile_override.clone(),
                 kind: candidate.kind.clone(),
@@ -67,7 +68,9 @@ impl Inner {
         }
         // The rule that pairs the most events cleanly first.
         evaluated.sort_by_key(|c| {
-            let e = c.evaluation.result();
+            let e = c
+                .evaluation
+                .without_cuts("it only orders the candidates; each is given with its cuts");
             std::cmp::Reverse(e.spans as i64 - (e.unmatched_starts + e.unmatched_ends) as i64)
         });
         Ok(SpanProposal {

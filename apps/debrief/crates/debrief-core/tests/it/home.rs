@@ -35,14 +35,14 @@ fn counts_agree_with_the_store_queries() {
     assert_eq!(home.sources, summary.sources.len());
     assert_eq!((home.from, home.to), (summary.from, summary.to));
     let all = QueryRequest { query: Query::default() };
-    let anomalies = s.anomalies(&all).unwrap().result.into_result();
+    let anomalies = s.anomalies(&all).unwrap().result.into_parts().0;
     assert_eq!(home.anomaly_count, anomalies.len());
     assert_eq!(home.anomalies.len(), anomalies.len().min(MAX_HOME_MARKS));
     assert!(
         home.anomalies.windows(2).all(|w| w[0].span.from() <= w[1].span.from()),
         "anomalies by start time"
     );
-    let groups = s.exception_groups(&all).unwrap().result.into_result();
+    let groups = s.exception_groups(&all).unwrap().result.into_parts().0;
     assert_eq!(home.exception_groups, groups.len());
     assert_eq!(home.exception_events, groups.iter().map(|g| g.count).sum::<usize>());
 }

@@ -834,7 +834,7 @@ mod tests {
         assert_eq!(p.after, "<email>");
         let s: RedactionSummaryRequest = serde_json::from_value(json!({})).unwrap();
         let sum = block(redaction_summary(st(), s)).unwrap();
-        assert!(sum.result().scanned > 0, "the summary reads the store's events");
+        assert!(sum.parts().0.scanned > 0, "the summary reads the store's events");
         let t: TileRequest = serde_json::from_value(json!({"tile": {"id": "t", "type": "stat", "query": "| stats count()"}})).unwrap();
         let data = serde_json::to_value(block(dashboard_tile(st(), t)).unwrap()).unwrap();
         assert_eq!(data["kind"], "stat");

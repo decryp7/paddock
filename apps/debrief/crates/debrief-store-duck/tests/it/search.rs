@@ -77,7 +77,7 @@ fn finds_words_across_punctuation_and_follows_the_data() {
             limit: 3,
         })
         .unwrap();
-    assert_eq!((counted(&r), r.result().len()), (500, 3));
+    assert_eq!((counted(&r), r.parts().0.len()), (500, 3));
     // A removed source leaves the index.
     let b = store.summary().unwrap().sources.into_iter().find(|s| s.name == "b.clef").unwrap();
     store.remove_source(debrief_core::batch::SourceId(b.id)).unwrap();
@@ -191,7 +191,7 @@ fn a_phrase_that_was_not_looked_for_in_every_event_says_so() {
     };
     assert_eq!(counted(&hits("disk full", 100)), 1_200);
     let phrase = hits("\"disk full\"", 5_000);
-    assert_eq!((phrase.result().len(), found(&phrase)), (500, Total::Unknown));
+    assert_eq!((phrase.parts().0.len(), found(&phrase)), (500, Total::Unknown));
 }
 
 /// Many segments are indexed in batches through the read / build / add pipeline: every event is found, and an index
@@ -232,7 +232,7 @@ fn indexing_many_segments_in_batches_is_complete_and_repeatable() {
             .unwrap();
         // Equal timestamps may come in either order: compare the sets.
         let total = counted(&r);
-        let mut ids = r.into_result();
+        let mut ids = r.into_parts().0;
         ids.sort();
         (total, ids)
     };

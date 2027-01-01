@@ -508,13 +508,13 @@ mod tests {
         before.add_summary("WEB01".into(), "Took".into(), 0, 999.0); // no samples: ignored
         let m = b.finish(before, vec![]);
         assert_eq!((m.total, m.levels[&Level::Error], m.levels[&Level::Warning]), (4, 1, 1));
-        let inst = &m.instances.result()[0];
+        let inst = &m.instances.parts().0[0];
         assert_eq!((inst.key.as_str(), inst.events, inst.warnings, inst.errors), ("WEB01", 4, 1, 2));
         assert_eq!(inst.first_error, Some(EventId::from(3)), "the first error, not the first fatal");
-        assert_eq!((m.users.result()[0].value.as_str(), m.users.result()[0].count), ("ann", 2));
-        assert_eq!(m.activity.result().len(), 2, "events with a user are activity");
+        assert_eq!((m.users.parts().0[0].value.as_str(), m.users.parts().0[0].count), ("ann", 2));
+        assert_eq!(m.activity.parts().0.len(), 2, "events with a user are activity");
         // Average 20 against 10 in the window before: +100%.
-        let took = m.metrics.result().iter().find(|w| w.metric == "Took").unwrap();
+        let took = m.metrics.parts().0.iter().find(|w| w.metric == "Took").unwrap();
         assert_eq!((took.samples, took.avg, took.previous_avg), (2, 20.0, Some(10.0)));
         assert_eq!(took.change_pct, Some(100.0));
     }
@@ -534,7 +534,7 @@ mod tests {
         before.add_summary("i".into(), "Took".into(), 3, 0.0);
         let m = b.finish(before, vec![]);
         assert_eq!(
-            (m.metrics.result()[0].previous_avg, m.metrics.result()[0].change_pct),
+            (m.metrics.parts().0[0].previous_avg, m.metrics.parts().0[0].change_pct),
             (Some(0.0), None)
         );
     }

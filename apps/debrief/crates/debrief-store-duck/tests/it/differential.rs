@@ -336,9 +336,9 @@ struct DrawnRow {
 
 fn drawn(reply: &BarsReply, paths: &HashMap<u32, String>) -> Vec<DrawnRow> {
     let row = |row: &debrief_core::ports::timeline::LaneBars| {
-        let mut sources: Vec<String> = row.sources.result().iter().map(|id| paths[&id.0].clone()).collect();
+        let mut sources: Vec<String> = row.sources.parts().0.iter().map(|id| paths[&id.0].clone()).collect();
         sources.sort();
-        let marks = row.marks.result().iter();
+        let marks = row.marks.parts().0.iter();
         DrawnRow {
             lane: row.lane.clone(),
             state: row.state.clone(),
@@ -358,11 +358,11 @@ fn same_timeline(p: &Pair, name: &str, q: &Filter, most: &[u64]) -> (LanesReply,
     let told = |r: &LanesReply| (r.lanes.clone(), r.all, r.span, r.rule.clone(), r.counted.clone());
     assert_eq!(told(&d), told(&w), "{name}: lanes");
     assert!(w.lanes.is_complete(), "{name}");
-    assert_eq!(w.span.is_none(), w.lanes.result().is_empty(), "{name}");
+    assert_eq!(w.span.is_none(), w.lanes.parts().0.is_empty(), "{name}");
     if w.span.is_none() {
         return (w, vec![]);
     }
-    let keys: Vec<LaneKey> = w.lanes.result().iter().map(|l| l.key.clone()).collect();
+    let keys: Vec<LaneKey> = w.lanes.parts().0.iter().map(|l| l.key.clone()).collect();
     let mut rows = Vec::new();
     for &most in most {
         for of in keys
@@ -410,12 +410,12 @@ fn check_lane_pages(p: &Pair, name: &str, query: Filter) {
         asked
     };
     let all = p.duck.timeline_lanes(&ask(0, MAX_LANES_PAGE)).unwrap();
-    let lanes = all.lanes.result();
+    let lanes = all.lanes.parts().0;
     assert!(lanes.len() > 3 && all.lanes.is_complete(), "{name}: {} lanes", lanes.len());
     for offset in [0, 2] {
         let asked = ask(offset as u64, 2);
         for page in [p.duck.timeline_lanes(&asked).unwrap(), p.ws.lanes(&asked).unwrap()] {
-            assert_eq!(page.lanes.result()[..], lanes[offset..lanes.len().min(offset + 2)], "{name}");
+            assert_eq!(page.lanes.parts().0[..], lanes[offset..lanes.len().min(offset + 2)], "{name}");
             assert_eq!((page.all, page.lanes.is_complete()), (lanes.len() as u64, false), "{name}");
         }
     }
@@ -497,7 +497,7 @@ fn check_facets(p: &Pair) {
             let w = p.ws.facet(&req).unwrap();
             let d = p.duck.facet(&req).unwrap();
             assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{name}: facet {field}");
-            let values = |f: &debrief_core::api::Facet| f.values.result().iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
+            let values = |f: &debrief_core::api::Facet| f.values.parts().0.iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
             assert_eq!(values(&d), values(&w), "{name}: facet {field}");
         }
     }
@@ -538,8 +538,8 @@ fn check_summary(p: &Pair) {
         d.default_group_by,
         d.marker_kinds.len()
     );
-    let names: Vec<(String, usize, usize)> = w.fields.result().iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
-    let duck_names: Vec<(String, usize, usize)> = d.fields.result().iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let names: Vec<(String, usize, usize)> = w.fields.parts().0.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let duck_names: Vec<(String, usize, usize)> = d.fields.parts().0.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
     assert_eq!(duck_names, names, "fields");
     assert_eq!(
         d.unrecognized.iter().map(|u| (&u.path, &u.reason)).collect::<Vec<_>>(),
@@ -629,7 +629,7 @@ fn check_operators(p: &Pair) {
     cases.push((
         "instance selection".into(),
         Filter {
-            groups: group.values.result().iter().take(2).map(|v| v.value.clone()).collect(),
+            groups: group.values.parts().0.iter().take(2).map(|v| v.value.clone()).collect(),
             ..Filter::default()
         },
     ));
@@ -818,7 +818,8 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
         .facet(&req)
         .unwrap()
         .values
-        .into_result()
+        .into_parts()
+        .0
         .into_iter()
         .map(|v| v.value)
         .collect();
@@ -834,7 +835,7 @@ fn reports_problems_refuses_what_is_not_built_yet_and_reopens() {
     // A second open of the same folders reads nothing new.
     let again = store.open(&paths).unwrap().wait().unwrap();
     assert_eq!(again.events, 0);
-    let problems = store.problems().unwrap().into_result();
+    let problems = store.problems().unwrap().into_parts().0;
     assert!(problems.iter().all(|p| p.count > 0 && p.sample_lines.len() <= 20));
     assert_eq!(store.active_profile().unwrap().name, Profile::default_profile().name);
     assert!(store.validate_profile(&Profile::default_profile()).is_ok());
@@ -883,20 +884,23 @@ fn the_redaction_summary_matches_the_workspace() {
         let w = p.ws.redaction_summary(&req).unwrap();
         let d = Redaction::redaction_summary(&p.duck, &req).unwrap();
         assert!(d.is_complete() && w.is_complete());
-        let (w, d) = (w.into_result(), d.into_result());
+        let (w, d) = (w.into_parts().0, d.into_parts().0);
         assert_eq!(
-            sorted(d.hits.result().clone()),
-            sorted(w.hits.result().clone()),
+            sorted(d.hits.parts().0.clone()),
+            sorted(w.hits.parts().0.clone()),
             "{name}: hits per rule"
         );
         assert_eq!(d.changed, w.changed, "{name}: events changed");
-        assert!(d.samples.result().len() <= 3 && w.samples.result().len() <= 3);
+        assert!(d.samples.parts().0.len() <= 3 && w.samples.parts().0.len() <= 3);
         assert!(
-            d.samples.result().iter().all(|s| s.before != s.after),
+            d.samples.parts().0.iter().all(|s| s.before != s.after),
             "{name}: a sample shows a change"
         );
         if name == "all" {
-            assert!(d.changed > 0 && !d.hits.result().is_empty(), "the samples hold emails or addresses");
+            assert!(
+                d.changed > 0 && !d.hits.parts().0.is_empty(),
+                "the samples hold emails or addresses"
+            );
         }
     }
     // Nothing to redact without rules: both refuse alike.
@@ -944,7 +948,7 @@ fn lane_10_001_is_on_the_second_page_of_both_stores() {
             asked.page.offset = offset;
             let (w, d) = (p.ws.lanes(&asked).unwrap(), p.duck.timeline_lanes(&asked).unwrap());
             assert_eq!(d.lanes, w.lanes, "{order:?} {search:?} {offset}");
-            assert_eq!((d.lanes.result().len(), d.all, w.all), (shown, 10_001, 10_001));
+            assert_eq!((d.lanes.parts().0.len(), d.all, w.all), (shown, 10_001, 10_001));
             assert_eq!(d.lanes.is_complete(), search.is_some());
         }
     }

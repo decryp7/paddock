@@ -121,6 +121,17 @@ fn request(opts: &IncidentOptions, ql: &str) -> QueryRequest {
 struct Unread(Vec<Block>);
 
 impl Unread {
+    /// The items of a list; what the store left out of it is named too.
+    fn list<T>(&mut self, what: &str, answer: StoreResult<Bounded<Vec<T>>>) -> Vec<T> {
+        let (items, cuts) = self.or_empty(what, answer.map(Bounded::into_parts));
+        self.0.extend(cuts.iter().map(|cut| Block::Finding {
+            severity: "info".into(),
+            title: format!("Only partly looked at: {what}"),
+            detail: cut.describe(),
+        }));
+        items
+    }
+
     fn or_empty<T: Default>(&mut self, what: &str, answer: StoreResult<T>) -> T {
         answer.unwrap_or_else(|why| {
             self.0.push(Block::Finding {
@@ -182,15 +193,9 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // One analysis that fails is named at the end, and never takes the whole report with it.
     let mut unread = Unread::default();
-    let anomalies: Vec<Anomaly> = unread.or_empty("anomalies", store.anomalies(&request(opts, "")).map(|a| a.result.into_result()));
-    let groups = unread.or_empty(
-        "exceptions",
-        store.exception_groups(&request(opts, "")).map(|a| a.result.into_result()),
-    );
-    let patterns = unread.or_empty(
-        "error patterns",
-        store.patterns(&request(opts, "level >= error")).map(|a| a.result.into_result()),
-    );
+    let anomalies: Vec<Anomaly> = unread.list("anomalies", store.anomalies(&request(opts, "")).map(|a| a.result));
+    let groups = unread.list("exceptions", store.exception_groups(&request(opts, "")).map(|a| a.result));
+    let patterns = unread.list("error patterns", store.patterns(&request(opts, "level >= error")).map(|a| a.result));
 
     // Key moments: anomaly windows and the first time each exception type appeared, in time order.
     let mut moments: Vec<AnnotationItem> = anomalies
@@ -311,12 +316,16 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
         "Sources with most errors",
         &format!("level >= error | stats count() as errors by @source | sort errors desc | head {top}"),
     ));
-    if let Some(f) = summary
-        .fields
-        .result()
-        .iter()
-        .find(|f| HOST_FIELDS.contains(&f.name.to_ascii_lowercase().as_str()))
-    {
+    let (fields, unlisted) = summary.fields.parts();
+    let host = fields.iter().find(|f| HOST_FIELDS.contains(&f.name.to_ascii_lowercase().as_str()));
+    if let (None, [cut, ..]) = (host, unlisted) {
+        unread.0.push(Block::Finding {
+            severity: "info".into(),
+            title: "Not known: the hosts with most errors".into(),
+            detail: format!("No field that names a host is among those listed. {}", cut.describe()),
+        });
+    }
+    if let Some(f) = host {
         blocks.extend(ranking(
             store,
             opts,
@@ -331,7 +340,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     b.section("Affected sources and hosts", blocks);
 
     // Import problems: what could not be read, so the reader knows what the data lacks.
-    let problems = unread.or_empty("import problems", store.problems().map(Bounded::into_result));
+    let problems = unread.list("import problems", store.problems());
     let blocks: Vec<Block> = problems
         .into_iter()
         .filter(|p| p.count > 0)

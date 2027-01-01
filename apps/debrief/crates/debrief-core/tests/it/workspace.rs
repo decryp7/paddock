@@ -119,7 +119,7 @@ fn open_reports_sources_and_unrecognized_files() {
     assert_eq!(s.marker_kinds[0].kind, "fatal");
     assert_eq!(s.charts[0].id, "events-by-level");
     assert_eq!(ws.profile().name, "Default (Serilog)");
-    let cpu = s.fields.result().iter().find(|f| f.name == "Cpu").unwrap();
+    let cpu = s.fields.parts().0.iter().find(|f| f.name == "Cpu").unwrap();
     assert!(cpu.numeric && !cpu.derived);
 
     // Opening the same folder again adds nothing; a missing path is an error.
@@ -344,8 +344,8 @@ fn facets() {
     assert_eq!(req.limit, 50);
     let f = ws.facet(&req).unwrap();
     assert_eq!((f.distinct(), f.total), (Total::Exact { n: 2 }, 6));
-    assert_eq!(f.values.result()[0].value, "WEB01");
-    assert_eq!(f.values.result()[0].count, 4);
+    assert_eq!(f.values.parts().0[0].value, "WEB01");
+    assert_eq!(f.values.parts().0[0].count, 4);
     let g = ws
         .facet(&FacetRequest {
             query: Query::default(),
@@ -354,7 +354,7 @@ fn facets() {
             search: String::new(),
         })
         .unwrap();
-    assert_eq!(g.values.result().len(), 1);
+    assert_eq!(g.values.parts().0.len(), 1);
     assert_eq!(g.distinct(), Total::Exact { n: 2 });
     let none = ws
         .facet(&FacetRequest {
@@ -392,12 +392,12 @@ fn charts() {
     assert_eq!(req.buckets, 400);
     let c = ws.chart(&req).unwrap();
     assert_eq!(c.bucket_ms, 60_000);
-    assert_eq!(c.series.result().len(), 8, "7 biggest + Other");
-    assert_eq!(c.series.result().last().unwrap().key, "Other");
+    assert_eq!(c.series.parts().0.len(), 8, "7 biggest + Other");
+    assert_eq!(c.series.parts().0.last().unwrap().key, "Other");
     assert!(!c.series.is_complete(), "the small ones are added up");
-    let m9 = c.series.result().iter().find(|s| s.key == "m9");
-    assert!(m9.is_none() || c.series.result().iter().any(|s| s.key == "Other"));
-    assert_eq!(c.series.result()[0].points.len(), 10);
+    let m9 = c.series.parts().0.iter().find(|s| s.key == "m9");
+    assert!(m9.is_none() || c.series.parts().0.iter().any(|s| s.key == "Other"));
+    assert_eq!(c.series.parts().0[0].points.len(), 10);
 
     assert_eq!(ws.summary().charts[1].id, "chart-2");
     assert!(ws
@@ -438,21 +438,21 @@ fn charts() {
 
     let by_level = adhoc("count()", &["@level"]);
     assert_eq!(
-        by_level.series.result().iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        by_level.series.parts().0.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
         vec!["Information", "Warning"]
     );
     let total = adhoc("count()", &[]);
-    assert_eq!(total.series.result()[0].key, "Ad hoc");
-    assert_eq!(total.series.result()[0].points.iter().filter_map(|p| p.1).sum::<f64>(), 110.0);
+    assert_eq!(total.series.parts().0[0].key, "Ad hoc");
+    assert_eq!(total.series.parts().0[0].points.iter().filter_map(|p| p.1).sum::<f64>(), 110.0);
     // Records without the field are skipped; empty buckets are null for non-count aggregates.
     let avg = adhoc("avg(V)", &[]);
-    assert!(avg.series.result()[0].points.iter().any(|p| p.1.is_some()));
+    assert!(avg.series.parts().0[0].points.iter().any(|p| p.1.is_some()));
     assert!(
-        avg.series.result()[0].points.iter().any(|p| p.1.is_none()),
+        avg.series.parts().0[0].points.iter().any(|p| p.1.is_none()),
         "warning-only buckets have no average"
     );
     let missing = adhoc("sum(Nope)", &[]);
-    assert!(missing.series.result().is_empty());
+    assert!(missing.series.parts().0.is_empty());
     assert!(ws
         .chart(&ChartRequest {
             query: Query::default(),
@@ -473,7 +473,7 @@ fn charts() {
             buckets: 20,
         })
         .unwrap();
-    assert!(c.series.result()[0].points.len() <= 5001);
+    assert!(c.series.parts().0[0].points.len() <= 5001);
 
     // Ranged query.
     let q = Query {
@@ -504,9 +504,9 @@ fn chart_lifecycle_events() {
             buckets: 50,
         })
         .unwrap();
-    let kinds: Vec<&str> = c.lifecycle.result().iter().map(|l| l.kind.as_str()).collect();
+    let kinds: Vec<&str> = c.lifecycle.parts().0.iter().map(|l| l.kind.as_str()).collect();
     assert_eq!(kinds, vec!["start", "start", "stop", "fatal"]);
-    assert_eq!(c.lifecycle.result()[3].group, "WEB02");
+    assert_eq!(c.lifecycle.parts().0[3].group, "WEB02");
 }
 
 #[test]
@@ -528,14 +528,14 @@ fn extractor_preview() {
     let p = ws.preview_extractor(&req);
     assert_eq!(p.error, None);
     assert_eq!((p.candidates, p.matches, p.failed), (3, 2, 1));
-    let s = &p.samples.result()[0];
+    let s = &p.samples.parts().0[0];
     assert_eq!(s.values["mem"], 3072.0);
     let cpu = s.spans.iter().find(|x| x.name == "cpu").unwrap();
     assert_eq!(&s.text[cpu.start..cpu.end], "12.5");
-    assert_eq!(p.samples.result().len(), 2);
+    assert_eq!(p.samples.parts().0.len(), 2);
 
     let limited = ws.preview_extractor(&ExtractPreviewRequest { limit: 1, ..req.clone() });
-    assert_eq!(limited.samples.result().len(), 1);
+    assert_eq!(limited.samples.parts().0.len(), 1);
     let [cut] = limited.samples.cuts() else { panic!("{limited:?}") };
     assert_eq!((cut.of().as_str(), cut.shown()), ("samples", 1), "one of two matches");
     assert!(p.samples.is_complete());
@@ -644,7 +644,7 @@ fn workspace_works_through_the_log_store_trait() {
     let facet: FacetRequest = serde_json::from_value(serde_json::json!({"field": "MachineName"})).unwrap();
     assert_eq!(store.facet(&facet).unwrap().distinct(), Total::Exact { n: 2 });
     let chart: ChartRequest = serde_json::from_value(serde_json::json!({"chartId": "events-by-level"})).unwrap();
-    assert!(!store.chart(&chart).unwrap().series.result().is_empty());
+    assert!(!store.chart(&chart).unwrap().series.parts().0.is_empty());
     let preview: ExtractPreviewRequest =
         serde_json::from_value(serde_json::json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
     assert!(store.preview_extractor(&preview).error.is_some());
@@ -685,7 +685,8 @@ fn moment_users_carry_the_field_they_were_read_from() {
         .unwrap();
     let users: Vec<(&str, &str, u64)> = m
         .users
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|u| (u.field.as_str(), u.value.as_str(), u.count))
         .collect();
@@ -693,7 +694,7 @@ fn moment_users_carry_the_field_they_were_read_from() {
         users,
         vec![("UserName", "alice", 2), ("ClientIp", "10.0.0.7", 1), ("UserName", "bob", 1)]
     );
-    let json = serde_json::to_value(&m.users.result()[0]).unwrap();
+    let json = serde_json::to_value(&m.users.parts().0[0]).unwrap();
     assert_eq!(json, serde_json::json!({"field": "UserName", "value": "alice", "count": 2}));
 }
 

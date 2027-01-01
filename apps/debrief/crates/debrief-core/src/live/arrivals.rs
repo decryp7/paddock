@@ -235,8 +235,8 @@ impl Arrivals {
             self.key.clone_from(key);
             self.programs.clear();
         }
-        let named = programs.result();
-        if let Some(cut) = programs.cuts().first() {
+        let (named, cuts) = programs.parts();
+        if let Some(cut) = cuts.first() {
             // Nobody knows whether a line of the others arrived.
             let all = match cut.total() {
                 Total::Exact { n } => usize::try_from(n).unwrap_or(usize::MAX),

@@ -129,6 +129,7 @@ fn events_naming(store: &(impl SearchSource + Sync + ?Sized), name: &str, range:
     };
     let page = store
         .read(&ReadQuery::first(query, MERGE_EVENTS).rows_only())
+        // conformance: dropped-error — the log says why, and the names then stay apart as they stand in the logs
         .inspect_err(|e| log::warn!("look-alike names are not joined; the events could not be read: {e}"))
         .ok()?;
     Some(
@@ -305,17 +306,14 @@ impl Names {
             self.built.store(false, Ordering::Relaxed);
             return Ok(RebuildEnd::NotBuilt);
         }
-        report(
-            RebuildPhase::Catalogue,
-            reply.candidates.result().len() as u64,
-            reply.candidates.result().len() as u64,
-        );
-        for cut in reply.candidates.cuts() {
+        let (names, cuts) = reply.candidates.parts();
+        report(RebuildPhase::Catalogue, names.len() as u64, names.len() as u64);
+        for cut in cuts {
             log::info!("the book of names is made from a part of the names: {}", cut.describe());
         }
         report(RebuildPhase::Grouping, 0, 1);
-        let vocab = vocabulary_from(reply.candidates.result());
-        let mut groups = group(reply.candidates.result(), &vocab);
+        let vocab = vocabulary_from(names);
+        let mut groups = group(names, &vocab);
         drop(reply);
         report(RebuildPhase::Grouping, 1, 1);
         if (ctl.cancelled)() {
@@ -453,7 +451,7 @@ mod tests {
         fn facet(&self, _: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+        fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn catalogue(&self, req: &CatalogueRequest) -> StoreResult<CatalogueReply> {
@@ -592,7 +590,7 @@ mod tests {
         fn facet(&self, _: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+        fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn catalogue(&self, _: &CatalogueRequest) -> StoreResult<CatalogueReply> {
@@ -643,7 +641,7 @@ mod tests {
         fn facet(&self, q: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             self.inner.facet(q)
         }
-        fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+        fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
             self.inner.exception_groups()
         }
         fn catalogue(&self, q: &CatalogueRequest) -> StoreResult<CatalogueReply> {
@@ -726,7 +724,7 @@ mod tests {
         fn facet(&self, q: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             self.inner.facet(q)
         }
-        fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+        fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
             self.inner.exception_groups()
         }
         fn catalogue(&self, q: &CatalogueRequest) -> StoreResult<CatalogueReply> {
@@ -928,7 +926,7 @@ mod tests {
         fn facet(&self, _: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+        fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn catalogue(&self, req: &CatalogueRequest) -> StoreResult<CatalogueReply> {

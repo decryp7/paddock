@@ -69,14 +69,16 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
 
     let suggestion = store.suggest_offsets(&SuggestRequest::default()).unwrap();
     let for_b = suggestion
-        .result()
+        .parts()
+        .0
         .suggestions
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|s| s.source == sb)
         .expect("a suggestion for B");
     assert_eq!(for_b.suggested_ms, 3_980);
-    assert_eq!(suggestion.result().reference, Some(sa));
+    assert_eq!(suggestion.parts().0.reference, Some(sa));
 
     let change = store
         .set_source_offset(&SetOffsetRequest {
@@ -108,9 +110,11 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
     let after = store.suggest_offsets(&SuggestRequest::default()).unwrap();
     assert_eq!(
         after
-            .result()
+            .parts()
+            .0
             .suggestions
-            .result()
+            .parts()
+            .0
             .iter()
             .find(|s| s.source == source(&store, "b.log"))
             .unwrap()
@@ -129,7 +133,7 @@ fn opening_at_the_end_follows_only_what_is_written_next() {
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
     assert_eq!(store.summary().unwrap().total, 0, "nothing before the end is read");
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Append);
     assert_eq!(files[0].size, std::fs::metadata(&path).unwrap().len());
@@ -160,7 +164,7 @@ fn a_file_that_cannot_be_followed_from_the_middle_is_listed_as_read_whole() {
     );
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Whole);
     assert_eq!(store.summary().unwrap().total, 2, "the file was read in full");
@@ -232,9 +236,9 @@ fn redaction_summaries_and_unsupported_operations_through_the_ports() {
         .collect();
     store.open(&[d.write("r.log", &text)]).unwrap().wait().unwrap();
     let req = serde_json::from_value(serde_json::json!({"samples": 3})).unwrap();
-    let s = store.redaction_summary(&req).unwrap().into_result();
+    let s = store.redaction_summary(&req).unwrap().into_parts().0;
     assert_eq!((s.scanned, s.changed), (2, 1));
-    assert_eq!(s.samples.result()[0].after, "mail <email>");
+    assert_eq!(s.samples.parts().0[0].after, "mail <email>");
 
     // What only a real store can do is Unsupported, with the feature named.
     let unsupported = |e: StoreError| assert!(matches!(e, StoreError::Unsupported { .. }), "{e}");
@@ -267,7 +271,7 @@ fn run_rule_drafts_are_previewed_through_the_profiles_port() {
         "draft": {"kind": "", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}
     }))
     .unwrap();
-    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_result();
+    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_parts().0;
     assert!(!preview.errors.is_empty(), "{preview:?}");
-    assert!(preview.runs.result().is_empty());
+    assert!(preview.runs.parts().0.is_empty());
 }

@@ -309,7 +309,7 @@ fn file_changes_become_states_and_the_status_lists_rates() {
     assert_eq!((st.totals.files, st.totals.tailing, st.totals.records), (1, 1, 6));
     let f = &st.files[0];
     assert_eq!((f.state.clone(), f.mode), (TailFileState::Tailing, WatchMode::Events));
-    assert_eq!(store.tail_files().unwrap().result().len(), 1);
+    assert_eq!(store.tail_files().unwrap().parts().0.len(), 1);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(
         session.status(&store, |_| WatchMode::Off).unwrap().files[0].state,
@@ -458,6 +458,23 @@ fn a_round_that_could_not_look_loses_no_silence() {
     append(&path, &line(60, "INF", "WEB01", "tick"));
     let next = refresh(&store, &mut session, &path);
     assert_eq!(of_kind(&next, "silence"), ["WEB02"]);
+}
+
+/// 2392: who switched the alarm for silence off is not told that it can't look.
+#[test]
+fn an_alarm_that_is_off_says_nothing_when_it_cannot_look() {
+    let dir = Dir::new("off");
+    let toml = "[live]\nsilence_after = \"20s\"\nalerts = [\"error_spike\"]\n";
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "tick"));
+    let mut session = Live::default();
+    session.start(&store).unwrap();
+    append(&path, &line(1, "INF", "WEB01", "tick"));
+    let mut appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+    appended.wrote = WhoWrote::NotKnown {
+        why: "the disk is full".into(),
+    };
+    session.now = 1_000;
+    assert_eq!(told(&session.after_refresh(&store, &appended, &options())), [""; 0]);
 }
 
 #[test]

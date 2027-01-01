@@ -90,7 +90,7 @@ fn found(store: &impl Search, text: &str) -> usize {
         })
         .unwrap();
     assert!(hits.is_complete());
-    hits.result().len()
+    hits.parts().0.len()
 }
 
 #[test]

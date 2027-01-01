@@ -44,8 +44,9 @@ impl Workspace {
                 lacking = true;
                 continue;
             };
-            lacking |= !facet.values.is_complete();
-            for v in facet.values.into_result() {
+            let (values, cuts) = facet.values.into_parts();
+            lacking |= !cuts.is_empty();
+            for v in values {
                 rows.push((
                     String::new(),
                     Entry {
@@ -68,7 +69,7 @@ impl Workspace {
             }
             names
         });
-        let shown = candidates.result().len();
+        let shown = candidates.parts().0.len();
         CatalogueReply {
             built: true,
             pending: 0,

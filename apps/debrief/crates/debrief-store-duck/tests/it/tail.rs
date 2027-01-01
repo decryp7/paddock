@@ -22,7 +22,7 @@ fn writers(r: &TailAppend) -> Vec<String> {
     match &r.wrote {
         WhoWrote::Programs { programs, .. } => {
             assert!(programs.is_complete());
-            let of = programs.result().iter().map(|w| format!("{} {} {}", w.who, w.new, w.read));
+            let of = programs.parts().0.iter().map(|w| format!("{} {} {}", w.who, w.new, w.read));
             of.collect()
         }
         WhoWrote::Nobody => vec![],
@@ -70,6 +70,39 @@ fn a_refresh_says_whom_its_events_are_from() {
     assert_eq!(refresh(&a).wrote, WhoWrote::Nobody);
 }
 
+/// 2393: a file that is read whole is not read again because a file beside it changed.
+#[test]
+fn a_file_read_whole_is_left_alone_while_only_its_neighbour_changes() {
+    let logs = TempDir::new("beside-logs");
+    let (a, doc) = (logs.0.join("a.log"), logs.0.join("doc.json"));
+    let document = |messages: &[&str]| {
+        let events = messages
+            .iter()
+            .map(|m| format!("{{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"{m}\"}}"));
+        format!("[{}]", events.collect::<Vec<_>>().join(","))
+    };
+    let write = |messages: &[&str], minutes_ago: u64| {
+        std::fs::write(&doc, document(messages)).unwrap();
+        let file = std::fs::File::options().write(true).open(&doc).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * minutes_ago))
+            .unwrap();
+    };
+    std::fs::write(&a, "2026-10-14 10:00:00 INFO first\n").unwrap();
+    write(&["one"], 9);
+    let dir = TempDir::new("beside-store");
+    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
+    let folder = || store.append_tail(std::slice::from_ref(&logs.0)).unwrap().reimported.len();
+    write(&["one", "two"], 8);
+    assert_eq!(folder(), 1, "it grew");
+    append(&a, "2026-10-14 10:00:01 INFO second\n");
+    assert_eq!(folder(), 0, "only its neighbour changed");
+    write(&["one", "six"], 7);
+    assert_eq!(folder(), 1, "as long as before, and written later");
+    // Whoever names the file itself has seen it change.
+    let named = store.append_tail(std::slice::from_ref(&doc)).unwrap();
+    assert_eq!(named.reimported.len(), 1);
+}
+
 #[test]
 fn appended_lines_new_files_and_truncation_are_followed() {
     let logs = TempDir::new("tail-logs");
@@ -110,10 +143,10 @@ fn appended_lines_new_files_and_truncation_are_followed() {
             limit: 5,
         })
         .unwrap();
-    assert_eq!(hits.result().len(), 1, "appended events are searchable");
+    assert_eq!(hits.parts().0.len(), 1, "appended events are searchable");
 
     // The file's tail state.
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(files.len(), 1);
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset == files[0].size),
@@ -191,7 +224,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     assert_eq!((report.events, report.sources.len()), (0, 1));
     let s = store.summary().unwrap();
     assert_eq!((s.total, s.sources.len()), (0, 1));
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset),
         (TailRead::Append, 2, std::fs::metadata(&a).unwrap().len())
@@ -215,7 +248,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     std::fs::write(&doc, "[{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"x\"}]").unwrap();
     let report = store.open_at_end(std::slice::from_ref(&doc)).unwrap().wait().unwrap();
     assert_eq!(report.events, 1);
-    let tracked = store.tail_files().unwrap().into_result();
+    let tracked = store.tail_files().unwrap().into_parts().0;
     let t = tracked.iter().find(|f| f.path.ends_with("doc.json")).unwrap();
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("JSON document"), "{t:?}");
@@ -247,7 +280,7 @@ fn a_file_whose_last_line_was_unfinished_when_opened_is_read_in_full_when_it_gro
         .map(|r| r.message.clone())
         .collect();
     assert_eq!(messages, ["one", "two"], "no duplicate of the half line");
-    let t = &store.tail_files().unwrap().into_result()[0];
+    let t = &store.tail_files().unwrap().into_parts().0[0];
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("not finished"), "{t:?}");
 }
@@ -315,7 +348,7 @@ fn a_store_written_before_live_tail_state_gains_its_tables_when_opened() {
         conn.execute_batch("DROP TABLE tail_offsets; DROP TABLE clock_offsets;").unwrap();
     }
     let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
-    assert_eq!(store.tail_files().unwrap().result().len(), 1);
+    assert_eq!(store.tail_files().unwrap().parts().0.len(), 1);
     assert!(debrief_core::ports::Skew::clock_offsets(&store).unwrap().is_empty());
     append(&a, &clef(2));
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();

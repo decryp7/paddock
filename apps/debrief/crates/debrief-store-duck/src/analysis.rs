@@ -1057,10 +1057,12 @@ impl Inner {
         let before = previous.map(|q| self.metric_averages(&q, &cfg.metrics)).transpose()?;
         // Detected over every event once per data version and query (cached), whatever the window.
         let anomalies = self.anomalies(&QueryRequest { query: all })?.result;
-        let overlapping = anomalies.result().iter().filter(|a| a.span.overlaps(req.span)).cloned().collect();
+        let (found, unseen) = anomalies.parts();
+        let overlapping = found.iter().filter(|a| a.span.overlaps(req.span)).cloned().collect();
         let before = before.unwrap_or_else(|| MetricCollector::new(&cfg.metrics));
         let cut = looked_at.cut(&limits::MOMENT_EVENTS, FieldPath::lit("events"));
-        Ok(Bounded::with(builder.finish(before, overlapping), cut))
+        let moment = Bounded::with(builder.finish(before, overlapping), cut);
+        Ok(unseen.iter().fold(moment, |m, cut| m.and(Some(cut.clone()))))
     }
 
     fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
@@ -1079,9 +1081,9 @@ impl Inner {
             unrecognized: &summary.unrecognized,
             quarantined,
         };
-        let found = Bounded::complete(findings(anomalies.result(), groups.result(), &inputs));
-        let cuts = anomalies.cuts().iter().chain(groups.cuts());
-        Ok(cuts.fold(found, |found, cut| found.and(Some(cut.clone()))))
+        let ((anomalies, cut), (groups, more)) = (anomalies.parts(), groups.parts());
+        let found = Bounded::complete(findings(anomalies, groups, &inputs));
+        Ok(cut.iter().chain(more).fold(found, |found, cut| found.and(Some(cut.clone()))))
     }
 
     /// Runs between lifecycle markers: every timed event, in time order, fed to the profile's span rules.
@@ -1536,7 +1538,7 @@ mod tests {
                             Ok(Bounded::complete(vec![1u32, 2, 3]))
                         })
                         .unwrap();
-                    assert_eq!(out.result.into_result(), vec![1, 2, 3]);
+                    assert_eq!(out.result.into_parts().0, vec![1, 2, 3]);
                 });
             }
         });
@@ -1628,7 +1630,10 @@ mod tests {
                 search: String::new(),
             })
             .unwrap();
-        assert_eq!((facet.total, facet.values.is_complete(), facet.values.result().len()), (n, true, 3));
+        assert_eq!(
+            (facet.total, facet.values.is_complete(), facet.values.parts().0.len()),
+            (n, true, 3)
+        );
         let select = rows_sql(&inner.schema);
         let schema = || inner.schema.clone();
         // Exact: the first `limit` events, across windows of 500 events (about four minutes); the rest

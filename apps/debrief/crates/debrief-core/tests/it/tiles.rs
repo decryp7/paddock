@@ -125,17 +125,17 @@ fn chart_top_and_alert_tiles_answer_from_the_store() {
     .unwrap()
     {
         TileData::Chart { data } => {
-            let points: f64 = data.series.result().iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).sum();
+            let points: f64 = data.series.parts().0.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).sum();
             assert_eq!(points, total() as f64, "the bars add up to the events");
-            assert!(data.series.result().len() > 1, "split by level");
+            assert!(data.series.parts().0.len() > 1, "split by level");
         }
         other => panic!("{other:?}"),
     }
     match eval(tile("type = \"top\"\nfield = \"@level\"\nlimit = 2"), Query::default()).unwrap() {
         TileData::Top { facet } => {
-            assert!(facet.values.result().len() <= 2 && !facet.values.result().is_empty());
+            assert!(facet.values.parts().0.len() <= 2 && !facet.values.parts().0.is_empty());
             assert!(
-                facet.values.result().windows(2).all(|w| w[0].count >= w[1].count),
+                facet.values.parts().0.windows(2).all(|w| w[0].count >= w[1].count),
                 "most frequent first"
             );
         }
@@ -229,7 +229,7 @@ fn a_chart_tile_can_point_at_a_profile_chart_or_carry_a_title() {
                 data.def.title, "Events per interval by level",
                 "the profile chart's own definition is used"
             );
-            assert!(!data.series.result().is_empty());
+            assert!(!data.series.parts().0.is_empty());
         }
         other => panic!("{other:?}"),
     }

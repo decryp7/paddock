@@ -283,10 +283,11 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
         let verb = if eb > ea { "rose" } else { "fell" };
         out.push(format!("Errors {verb} from {}/min to {}/min", fmt_num(ea), fmt_num(eb)));
     }
-    for f in cmp.changed_fields.result().iter().take(3) {
+    let ((fields, fields_cut), (numbers, numbers_cut)) = (cmp.changed_fields.parts(), cmp.numeric_changes.parts());
+    for f in fields.iter().take(3) {
         if let Some(t) = f
             .top
-            .result()
+            .without_cuts("the sentence names the one value that changed most")
             .iter()
             .max_by(|x, y| (x.share_b - x.share_a).abs().total_cmp(&(y.share_b - y.share_a).abs()))
         {
@@ -299,7 +300,7 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
             ));
         }
     }
-    for n in cmp.numeric_changes.result().iter().take(3) {
+    for n in numbers.iter().take(3) {
         let verb = if n.b.median > n.a.median || n.b.p95 > n.a.p95 {
             "rose"
         } else {
@@ -314,10 +315,7 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
             fmt_num(n.b.p95)
         ));
     }
-    for (what, cuts) in [
-        ("changed fields", cmp.changed_fields.cuts()),
-        ("changed number fields", cmp.numeric_changes.cuts()),
-    ] {
+    for (what, cuts) in [("changed fields", fields_cut), ("changed number fields", numbers_cut)] {
         for cut in cuts.iter().filter(|c| c.limit() == CHANGED_FIELDS.row().id) {
             if let Total::Exact { n } = cut.total() {
                 out.push(format!("{} of {n} {what} are listed, those that changed most", cut.shown()));
@@ -325,10 +323,14 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
         }
     }
     for (label, list) in [("New in B", &cmp.new_values), ("Only in A", &cmp.gone_values)] {
-        for v in list.result().iter().take(2) {
+        for v in list
+            .without_cuts("the sentences are examples; the lists stand beside them")
+            .iter()
+            .take(2)
+        {
             let names: Vec<String> = v
                 .values
-                .result()
+                .without_cuts("the sentence names at most three")
                 .iter()
                 .take(3)
                 .map(|c| format!("\"{}\" ({})", c.value, c.count))
@@ -400,7 +402,7 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
                 top(v, cfg.top_values, &COMPARED_VALUES, "values", "count")
             };
             for (target, values) in [(&mut new_values, only(vb, va)), (&mut gone_values, only(va, vb))] {
-                if !values.result().is_empty() {
+                if !values.parts().0.is_empty() {
                     target.push(ValueAppearance {
                         field: field.clone(),
                         values,

@@ -651,7 +651,7 @@ mod tests {
         assert_eq!((again.rows.len(), again.missing), (1, vec![EventId::from(u32::MAX)]));
         assert_eq!(again.rows[0].message, page.rows[2].message);
         let patterns = store.patterns(&QueryRequest { query: Filter::default() }).unwrap().result;
-        assert!(patterns.is_complete() && !patterns.result().is_empty());
+        assert!(patterns.is_complete() && !patterns.parts().0.is_empty());
         let first = page.rows[0].message.split_whitespace().next().unwrap_or_default().to_string();
         let hits = store
             .search(&SearchRequest {
@@ -659,7 +659,7 @@ mod tests {
                 limit: 1,
             })
             .unwrap();
-        assert_eq!(hits.result().len(), 1, "{first}: {hits:?}");
+        assert_eq!(hits.parts().0.len(), 1, "{first}: {hits:?}");
         assert!(matches!(crate::limits::found(&hits), Total::Exact { .. }), "{first}: {hits:?}");
         let words = Filter {
             text: first,

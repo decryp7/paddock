@@ -60,12 +60,12 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
     };
     let proposal = store.propose_span_rule(&req).unwrap();
     let kept = debrief_core::spans::infer::MAX_CANDIDATES;
-    let shown = (proposal.candidates.result().len(), proposal.candidates.is_complete());
+    let shown = (proposal.candidates.parts().0.len(), proposal.candidates.is_complete());
     assert_eq!(shown, (kept, false), "there are more ways to pair the examples than it lists");
-    let best = &proposal.candidates.result()[0];
+    let best = &proposal.candidates.parts().0[0];
     assert_eq!(best.candidate.example_keys, vec!["XXXX1"], "{proposal:#?}");
     assert!(best.evaluation.is_complete());
-    let e = best.evaluation.result();
+    let e = best.evaluation.parts().0;
     assert_eq!((e.spans, e.unmatched_ends, e.open, e.distinct_keys), (3, 1, 1, 4), "{e:#?}");
     assert_eq!(e.max_concurrent, 2);
     assert_eq!(e.longest_ms, Some(4 * 60_000)); // XXXX2
@@ -75,7 +75,7 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
         kind: "view".into(),
     };
     let again = store.evaluate_span_rule(&check).unwrap();
-    assert_eq!(again.result(), e);
+    assert_eq!(again.parts().0, e);
     assert!(again.is_complete());
     // 2366: of the events that can begin or end a run it reads three.
     store.set_analysed_at_most(3);
@@ -83,7 +83,7 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
     let [cut] = part.cuts() else { panic!("{:?}", part.cuts()) };
     assert_eq!((cut.of().as_str(), cut.shown()), ("events", 3));
     // The proposal says it of each rule that it tried.
-    let tried = store.propose_span_rule(&req).unwrap().candidates.into_result();
+    let tried = store.propose_span_rule(&req).unwrap().candidates.into_parts().0;
     assert!(tried.iter().all(|c| !c.evaluation.is_complete()), "{tried:#?}");
     let draft = serde_json::json!({"draft": {"kind": "v", "label": "V", "start": {"type": "pattern", "pattern": "loaded"}, "stop": {"type": "pattern", "pattern": "closed"}}});
     let preview = store.preview_spans(&serde_json::from_value(draft).unwrap()).unwrap();
@@ -106,6 +106,6 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
         .runs(&serde_json::from_value(serde_json::json!({"kind": "view"})).unwrap())
         .unwrap();
     assert!(runs.runs.is_complete());
-    assert_eq!(runs.runs.result().len(), 5, "{:#?}", runs.runs); // 3 closed, 1 without a start, 1 open
-    assert!(runs.summaries.result().iter().any(|s| s.kind == "view"));
+    assert_eq!(runs.runs.parts().0.len(), 5, "{:#?}", runs.runs); // 3 closed, 1 without a start, 1 open
+    assert!(runs.summaries.parts().0.iter().any(|s| s.kind == "view"));
 }

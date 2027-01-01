@@ -244,7 +244,7 @@ fn timeline_shows_the_crash_and_restart() {
 fn extracted_metrics_chart() {
     let ws = workspace(sample_profile());
     let s = ws.summary();
-    let cpu = s.fields.result().iter().find(|f| f.name == "CpuPercent").unwrap();
+    let cpu = s.fields.parts().0.iter().find(|f| f.name == "CpuPercent").unwrap();
     assert!(cpu.numeric && cpu.derived);
     let chart = ws
         .chart(&ChartRequest {
@@ -255,12 +255,12 @@ fn extracted_metrics_chart() {
         })
         .unwrap();
     assert_eq!(chart.bucket_ms, 60_000);
-    let keys: Vec<&str> = chart.series.result().iter().map(|s| s.key.as_str()).collect();
+    let keys: Vec<&str> = chart.series.parts().0.iter().map(|s| s.key.as_str()).collect();
     assert!(keys.contains(&"WORKER01 · 2208"), "{keys:?}");
-    let web02 = chart.series.result().iter().find(|s| s.key == "WEB02 · 4120").unwrap();
+    let web02 = chart.series.parts().0.iter().find(|s| s.key == "WEB02 · 4120").unwrap();
     let peak = web02.points.iter().filter_map(|p| p.1).fold(0.0, f64::max);
     assert!(peak > 90.0, "peak {peak}");
-    assert!(chart.lifecycle.result().iter().any(|l| l.kind == "fatal"));
+    assert!(chart.lifecycle.parts().0.iter().any(|l| l.kind == "fatal"));
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn paging_with_anchor_and_facets() {
             search: String::new(),
         })
         .unwrap();
-    let names: Vec<&str> = facet.values.result().iter().map(|v| v.value.as_str()).collect();
+    let names: Vec<&str> = facet.values.parts().0.iter().map(|v| v.value.as_str()).collect();
     for m in ["WEB01", "WEB02", "WORKER01", "GATEWAY"] {
         assert!(names.contains(&m), "{names:?}");
     }
@@ -309,7 +309,7 @@ fn process_monitor_output_has_dotnet_runtime_counters() {
         assert!(stats.iter().all(|r| r.fields.contains_key(field)), "{field}");
     }
     let s = ws.summary();
-    let gc = s.fields.result().iter().find(|f| f.name == "DotnetTimeInGcPercent").unwrap();
+    let gc = s.fields.parts().0.iter().find(|f| f.name == "DotnetTimeInGcPercent").unwrap();
     assert!(gc.numeric);
     // The app pool recycle: an exit (warning, RestartedAs) and the restart.
     let exit = ws
@@ -378,7 +378,7 @@ fn rotated_logs_are_read_from_the_zip_and_the_gzip() {
 fn clock_skew_suggestion_finds_web02s_offset() {
     let ws = open(&["clock-skew"]);
     let r = ws.suggest_offsets(&SuggestRequest::default());
-    let s = &r.result().suggestions.result()[0];
+    let s = &r.parts().0.suggestions.parts().0[0];
     let web02 = ws.summary().sources.iter().find(|x| x.name.contains("web02")).unwrap().id;
     // Aligning WEB02 on the gateway moves it forward by the skew (less the network hop); the other way round, back.
     let offset = if s.source == web02 { s.suggested_ms } else { -s.suggested_ms };

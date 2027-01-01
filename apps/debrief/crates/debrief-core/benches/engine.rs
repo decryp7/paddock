@@ -203,7 +203,7 @@ fn queries(c: &mut Criterion) {
             buckets: 400,
         };
         group.bench_function(name, |b| {
-            b.iter(|| black_box(ws.chart(black_box(&req)).expect("chart").series.result().len()))
+            b.iter(|| black_box(ws.chart(black_box(&req)).expect("chart").series.parts().0.len()))
         });
     }
     // Analyses whose per-event loops are maps keyed by log content.

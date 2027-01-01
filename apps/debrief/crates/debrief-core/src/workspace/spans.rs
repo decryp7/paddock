@@ -109,6 +109,6 @@ impl Workspace {
             ..Default::default()
         })
         .summaries
-        .into_result()
+        .into_without_cuts("a summary for each kind of run, and the kinds are never cut")
     }
 }

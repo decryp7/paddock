@@ -113,10 +113,10 @@ pub async fn video_list(win: CurrentWindow) -> CmdResult<VideoList> {
             .videos
             .into_iter()
             .map(|r| {
-                let id = super::source::frames_file(&w, &r).ok().and_then(|f| source_id(store.as_ref(), &f));
-                view_of(&folder, r, id)
+                let id = source_id(store.as_ref(), &super::source::frames_file(&w, &r)?)?;
+                Ok(view_of(&folder, r, id))
             })
-            .collect();
+            .collect::<CmdResult<_>>()?;
         let project_frames = videos.iter().map(|v| v.record.frames.len()).sum::<usize>();
         Ok::<_, CmdError>(VideoList {
             videos,
@@ -388,9 +388,7 @@ pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest
                 folder.save(&r).map_err(cmd)?;
                 Ok(r)
             })?;
-            let id = super::source::frames_file(&w, &r)
-                .ok()
-                .and_then(|f| w.engine.store().ok().and_then(|s| source_id(s.as_ref(), &f)));
+            let id = source_id(w.engine.store()?.as_ref(), &super::source::frames_file(&w, &r)?)?;
             Ok(Done::new(view_of(&folder, r, id)))
         },
     )

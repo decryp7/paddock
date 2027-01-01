@@ -187,7 +187,7 @@ impl SearchSource for Unbuilt {
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
-    fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<ExceptionGroup>>> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
     fn catalogue(&self, req: &CatalogueRequest) -> StoreResult<CatalogueReply> {

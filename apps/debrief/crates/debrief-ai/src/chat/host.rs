@@ -131,7 +131,13 @@ impl<'a, P: LlmProvider> ChatHost<'a, P> {
             .store
             .with(|s| s.source_context(&req))
             .map_err(|e| Box::new(ToolOutcome::err(format!("cannot read the file for event {id}: {e:#}"))))?;
-        let text = ctx.lines.result().iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        let text = ctx
+            .lines
+            .without_cuts("the sample is the lines around the event, as many as were asked for")
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         Ok((text, ctx.source_name))
     }
 

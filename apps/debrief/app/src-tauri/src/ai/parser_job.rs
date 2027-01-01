@@ -74,7 +74,10 @@ pub(crate) fn parser_input(
     sample: Option<String>,
     file_name: Option<String>,
 ) -> Ai<ParserInput> {
-    let sources = store.with(|s| s.summary()).map(|s| s.sources).unwrap_or_default();
+    let sources = store
+        .with(|s| s.summary())
+        .map_err(|e| AiCmdError::not_found(format!("the files of your logs can't be read: {e}")))?
+        .sources;
     let source = match (source_id, record_id) {
         (Some(id), _) => Some(
             sources
@@ -90,6 +93,7 @@ pub(crate) fn parser_input(
                     after: 0,
                 })
             })
+            .inspect_err(|e| log::warn!("the event's file can't be read, so its parser is made from the sample: {e}"))
             .ok()
             .and_then(|ctx| sources.iter().find(|s| s.name == ctx.source_name)),
         _ => None,

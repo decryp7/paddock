@@ -341,7 +341,12 @@ impl Engine {
     fn hand_parsers(&self, store: &dyn Store) {
         let setup = crate::sync::lock(&self.parsers).clone();
         match store.set_parsers(&setup) {
-            Ok(stale) => *crate::sync::lock(&self.stale_parsers) = stale.result().len(),
+            Ok(stale) => {
+                *crate::sync::lock(&self.stale_parsers) = match debrief_core::limits::found(&stale) {
+                    debrief_core::ports::Total::Exact { n } => usize::try_from(n).unwrap_or(usize::MAX),
+                    _ => stale.without_cuts("the number only asks to read again").len(),
+                }
+            }
             Err(e) => log::warn!("the parser library could not be handed to the store: {e}"),
         }
     }

@@ -184,6 +184,9 @@ fn clock_of(ts: i64, now: i64) -> String {
     debrief_plugin_api::time::utc_text(ts, false).unwrap_or_else(|| fmt_clock(ts))
 }
 
+/// Why nobody is told what a list of followed files leaves out.
+const ALL_FILES: &str = "a store names every file it follows";
+
 /// A look, or why there was none.
 fn or_not(look: Result<Look<LiveAlert>>) -> Look<LiveAlert> {
     look.unwrap_or_else(|why| Look::CouldNot(why.to_string()))
@@ -212,10 +215,11 @@ fn last_words(store: &(impl LivePorts + ?Sized), question: Question, groups: Vec
             ..Query::default()
         },
     })?;
-    for cut in found.result.cuts() {
+    let (ends, cuts) = found.result.into_parts();
+    for cut in cuts {
         log::warn!("live alerts: not every end of a program is looked at; {}", cut.describe());
     }
-    Ok(found.result.into_result())
+    Ok(ends)
 }
 
 fn add_older(alert: &mut LiveAlert, older: usize) {
@@ -361,8 +365,9 @@ impl LiveSession {
             }
         }
         if !appended.is_empty() {
-            if let Ok(files) = store.tail_files() {
-                self.observe(files.result(), Instant::now());
+            match store.tail_files() {
+                Ok(files) => self.observe(files.without_cuts(ALL_FILES), Instant::now()),
+                Err(why) => log::warn!("live tail: how fast the files grow isn't known: {why}"),
             }
         }
         // Before anything that can fail: who wrote is said only once.
@@ -384,7 +389,7 @@ impl LiveSession {
 
     /// Per-file live state (watched as `mode_of` says) and totals.
     pub fn status(&mut self, store: &(impl LivePorts + ?Sized), mode_of: impl Fn(&Path) -> WatchMode) -> StoreResult<TailStatus> {
-        let files = store.tail_files()?.into_result();
+        let files = store.tail_files()?.into_without_cuts(ALL_FILES);
         let now = Instant::now();
         self.observe(&files, now);
         let records = store.summary()?.total;
@@ -527,12 +532,13 @@ impl LiveSession {
         let silence_told = rules.kinds.contains(&AnomalyKind::Silence);
         let heard_all = !matches!(appended.wrote, WhoWrote::NotKnown { .. });
         let silent = match &appended.wrote {
-            WhoWrote::NotKnown { why } => Look::CouldNot(why.clone()),
-            _ if silence_told => Look::saw(self.silences(&rules, &summary.sources, moment)),
-            _ => {
+            // Nobody wants this alarm, so nothing is missing where it can't look.
+            _ if !silence_told => {
                 self.arrivals.watch_nobody();
                 Look::saw(vec![])
             }
+            WhoWrote::NotKnown { why } => Look::CouldNot(why.clone()),
+            WhoWrote::Nobody | WhoWrote::Programs { .. } => Look::saw(self.silences(&rules, &summary.sources, moment)),
         };
         let verdict = self.silence.judge(moment.steady, rules.cooldown, silent);
         self.tell(verdict, report);
@@ -783,7 +789,7 @@ impl LiveSession {
             let others = [AnomalyKind::Silence, AnomalyKind::Crash, AnomalyKind::PossibleCrash];
             let found = found
                 .result
-                .into_result()
+                .into_without_cuts("an alarm tells what was found; the first window page names what was not looked at")
                 .into_iter()
                 .filter(|a| !others.contains(&a.kind) && rules.kinds.contains(&a.kind));
             findings.extend(found.map(|a| self.finding(a, rules.cooldown)));

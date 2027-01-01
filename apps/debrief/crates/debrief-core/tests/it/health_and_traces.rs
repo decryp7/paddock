@@ -141,14 +141,15 @@ fn traces_are_listed_longest_first_and_expand_into_a_waterfall() {
             trace_id: String::new(),
         })
         .unwrap();
-    assert!(rows.result().is_empty());
+    assert!(rows.parts().0.is_empty());
     let summary: Vec<(&str, usize, u32, f64, &str)> = traces
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|t| (t.trace_id.as_str(), t.spans, t.errors, t.duration_ms, t.root.as_str()))
         .collect();
     assert_eq!(summary, vec![("t1", 2, 1, 1000.0, "/orders"), ("t2", 1, 0, 50.0, "orphan work")]);
-    assert_eq!(traces.result()[0].start, ms("2026-10-14T10:00:00Z"));
+    assert_eq!(traces.parts().0[0].start, ms("2026-10-14T10:00:00Z"));
 
     let TracesReply { traces: none, waterfall } = store
         .traces(&TraceRequest {
@@ -156,9 +157,10 @@ fn traces_are_listed_longest_first_and_expand_into_a_waterfall() {
             trace_id: "t1".into(),
         })
         .unwrap();
-    assert!(none.result().is_empty());
+    assert!(none.parts().0.is_empty());
     let rows: Vec<(&str, u32, i64, u32)> = waterfall
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|r| (r.span_id.as_str(), r.depth, r.start_offset_ms, r.errors))
         .collect();
@@ -191,7 +193,8 @@ fn perfmon_counters_are_series_per_machine_and_instance() {
         .unwrap();
     let series: Vec<(&str, &str, usize, f64, Option<f64>)> = m
         .metrics
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|w| (w.series.as_str(), w.metric.as_str(), w.samples, w.avg, w.change_pct))
         .collect();

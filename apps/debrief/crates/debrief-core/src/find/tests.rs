@@ -1,7 +1,8 @@
 use super::*;
+use crate::limits::{FieldPath, Selection, KEPT_FIELDS};
 use crate::workspace::{Workspace, WorkspaceStore};
 use crate::Profile;
-use paddock_limits::Bounded;
+use paddock_limits::{Bounded, Cut};
 
 /// A workspace over one invented CLEF log `host-agent.log` in a fresh folder.
 fn store_with(name: &str, events: &[(&str, &str)]) -> WorkspaceStore {
@@ -232,7 +233,7 @@ impl SearchSource for Unbuilt {
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
         SearchSource::facet(&self.0, req)
     }
-    fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
         SearchSource::exception_groups(&self.0)
     }
     fn catalogue(&self, _: &CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
@@ -259,6 +260,50 @@ fn until_the_catalogue_is_built_values_come_from_facets() {
     );
 }
 
+/// A store that still reads logs in and lists only some of their fields; nothing matches any text.
+struct Reading(WorkspaceStore);
+
+impl SearchSource for Reading {
+    fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
+        let mut s = SearchSource::summary(&self.0)?;
+        let first = Selection::First { from: 0 };
+        s.fields = s.fields.and(Some(Cut::maybe(&KEPT_FIELDS, FieldPath::lit("fields"), 1, first)));
+        Ok(s)
+    }
+    fn read(&self, _: &ReadQuery) -> StoreResult<crate::ports::ReadReply> {
+        Ok(crate::ports::ReadReply {
+            reading_in: true,
+            ..crate::ports::ReadReply::whole(Vec::new())
+        })
+    }
+    fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
+        SearchSource::facet(&self.0, req)
+    }
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
+        SearchSource::exception_groups(&self.0)
+    }
+}
+
+/// 2395: "no events contain it" is only said when everything was looked at.
+#[test]
+fn nothing_found_while_logs_are_read_in_says_what_was_not_searched() {
+    let s = Reading(store_with(
+        "reading",
+        &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe")],
+    ));
+    let unseen = " Logs are still being read in. Your logs have more fields than the 1 that were searched.";
+    let none = find(&s, "zebrafish", 0, 0).unwrap();
+    assert_eq!(none.note, format!("Nothing that was searched matches 'zebrafish'.{unseen}"));
+    assert_eq!(none.not_searched.len(), 2);
+    let like = find(&s, "render worker", 0, 0).unwrap();
+    assert!(
+        like.note.starts_with("No event so far contains 'render worker'. Did you mean Acme"),
+        "{}",
+        like.note
+    );
+    assert!(like.note.ends_with(unseen), "{}", like.note);
+}
+
 /// A store whose catalogue still lists a name whose events are gone: nothing matches any text, the catalogue knows the name.
 struct Stale(WorkspaceStore, Scope);
 
@@ -277,7 +322,7 @@ impl SearchSource for Stale {
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
         SearchSource::facet(&self.0, req)
     }
-    fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
         SearchSource::exception_groups(&self.0)
     }
     fn catalogue(&self, _: &CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {

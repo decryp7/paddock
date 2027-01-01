@@ -41,7 +41,10 @@ fn counted(r: &SqlResult) -> (u64, bool) {
     match r.found() {
         Total::Exact { n } => (n, false),
         Total::AtLeast { n } => (n, true),
-        Total::Unknown => (r.rows.result().len() as u64, true),
+        Total::Unknown => (
+            r.rows.without_cuts("the second half says that there can be more").len() as u64,
+            true,
+        ),
     }
 }
 
@@ -54,7 +57,8 @@ pub(super) fn result_json(r: &SqlResult, limit: usize) -> Value {
         None
     };
     let (total, more) = counted(r);
-    let rows: Vec<&Vec<Value>> = r.rows.result().iter().take(limit).collect();
+    let read = r.rows.without_cuts("`truncated` says it");
+    let rows: Vec<&Vec<Value>> = read.iter().take(limit).collect();
     let mut out = json!({
         "kind": "table",
         "columns": r.columns.iter().map(|c| json!({"name": c.name, "type": c.ty})).collect::<Vec<_>>(),
@@ -63,9 +67,7 @@ pub(super) fn result_json(r: &SqlResult, limit: usize) -> Value {
         "truncated": more,
     });
     if let Some(i) = id_col {
-        let ids: Vec<u64> = r
-            .rows
-            .result()
+        let ids: Vec<u64> = read
             .iter()
             .take(limit)
             .filter_map(|row| row.get(i).and_then(Value::as_u64))

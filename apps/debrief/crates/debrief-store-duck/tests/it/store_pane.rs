@@ -51,23 +51,23 @@ fn the_reports_describe_the_store() {
 
     let page = store.store_segments(&SegmentsRequest::default()).unwrap();
     assert!(page.is_complete());
-    assert_eq!(page.result().len() as u64, o.segments);
-    let rows: u64 = page.result().iter().map(|s| s.rows).sum();
+    assert_eq!(page.parts().0.len() as u64, o.segments);
+    let rows: u64 = page.parts().0.iter().map(|s| s.rows).sum();
     assert_eq!(rows, events, "every event is in a segment");
-    for s in page.result() {
-        assert!(s.size_bytes > 0 && s.indexed && !s.sources.result().is_empty(), "{s:?}");
+    for s in page.parts().0 {
+        assert!(s.size_bytes > 0 && s.indexed && !s.sources.parts().0.is_empty(), "{s:?}");
         assert!(s.compression.to_uppercase().contains("ZSTD"), "{s:?}");
         assert!(s.from.is_some() && s.from <= s.to, "{s:?}");
         assert_eq!(s.live, s.rows);
     }
     let past = store.store_segments(&SegmentsRequest { offset: 10_000, limit: 5 }).unwrap();
-    assert!(past.result().is_empty());
+    assert!(past.parts().0.is_empty());
     assert_eq!(past.cuts()[0].total(), Total::Exact { n: o.segments });
 
     let f = store.store_fields().unwrap();
     assert_eq!(f.events, events);
-    assert!(!f.fields.result().is_empty() && f.fields.is_complete());
-    for field in f.fields.result() {
+    assert!(!f.fields.parts().0.is_empty() && f.fields.is_complete());
+    for field in f.fields.parts().0 {
         assert!(field.events > 0 && field.fill_rate > 0.0 && field.fill_rate <= 1.0, "{field:?}");
         assert!(field.segments >= 1 && field.promoted_segments <= field.segments, "{field:?}");
         match field.storage {
@@ -78,7 +78,7 @@ fn the_reports_describe_the_store() {
         }
     }
     assert!(
-        f.fields.result().windows(2).all(|w| w[0].events >= w[1].events),
+        f.fields.parts().0.windows(2).all(|w| w[0].events >= w[1].events),
         "most common first"
     );
 
@@ -164,7 +164,7 @@ fn the_console_answers_from_the_documented_views() {
     let (_dir, store, events) = opened("pane-sql");
     let n = run(&store, "SELECT count(*) AS n FROM events").unwrap();
     assert_eq!(n.columns[0].name, "n");
-    assert_eq!(*n.rows.result(), vec![vec![serde_json::json!(events)]]);
+    assert_eq!(*n.rows.parts().0, vec![vec![serde_json::json!(events)]]);
     assert!(!n.event_ids && n.rows.is_complete() && n.plan.is_none());
 
     let first = store.read(&ReadQuery::first(Default::default(), 5)).unwrap();
@@ -174,7 +174,7 @@ fn the_console_answers_from_the_documented_views() {
         r.columns.iter().map(|c| c.ty.as_str()).collect::<Vec<_>>(),
         ["UBIGINT", "TIMESTAMP", "VARCHAR", "VARCHAR"]
     );
-    let ids: Vec<u64> = r.rows.result().iter().map(|row| row[0].as_u64().unwrap()).collect();
+    let ids: Vec<u64> = r.rows.parts().0.iter().map(|row| row[0].as_u64().unwrap()).collect();
     // The ids are the store's: the grid shows the same events (ties in time may come in another order).
     let views = store
         .events(&debrief_core::ports::EventsRequest {
@@ -185,36 +185,36 @@ fn the_console_answers_from_the_documented_views() {
         .rows;
     assert_eq!(
         views.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
-        r.rows.result().iter().map(|row| row[3].as_str().unwrap()).collect::<Vec<_>>()
+        r.rows.parts().0.iter().map(|row| row[3].as_str().unwrap()).collect::<Vec<_>>()
     );
     assert_eq!(views[0].ts, first.rows[0].ts, "the earliest event first");
     assert!(
-        r.rows.result()[0][1].as_str().unwrap().starts_with("20"),
+        r.rows.parts().0[0][1].as_str().unwrap().starts_with("20"),
         "timestamps as text: {:?}",
-        r.rows.result()[0][1]
+        r.rows.parts().0[0][1]
     );
 
     let fields = run(&store, "SELECT key, storage, type FROM fields ORDER BY events DESC").unwrap();
-    assert!(!fields.rows.result().is_empty());
-    let key = fields.rows.result()[0][0].as_str().unwrap().to_string();
+    assert!(!fields.rows.parts().0.is_empty());
+    let key = fields.rows.parts().0[0][0].as_str().unwrap().to_string();
     let with = run(&store, &format!("SELECT count(*) FROM events WHERE fields['{key}'] IS NOT NULL")).unwrap();
     assert!(
-        with.rows.result()[0][0].as_u64().unwrap() > 0,
+        with.rows.parts().0[0][0].as_u64().unwrap() > 0,
         "fields[...] reads the event's fields"
     );
     let sources = run(&store, "SELECT id, name, events FROM sources ORDER BY id").unwrap();
-    let total: u64 = sources.rows.result().iter().map(|r| r[2].as_u64().unwrap()).sum();
+    let total: u64 = sources.rows.parts().0.iter().map(|r| r[2].as_u64().unwrap()).sum();
     assert_eq!(total, events);
     let joined = run(
         &store,
         "SELECT s.name, count(*) FROM events e JOIN sources s ON s.id = e.source GROUP BY ALL ORDER BY 2 DESC",
     )
     .unwrap();
-    assert_eq!(joined.rows.result().len(), sources.rows.result().len());
+    assert_eq!(joined.rows.parts().0.len(), sources.rows.parts().0.len());
     // Lists and maps come as text.
     let nested = run(&store, "SELECT [1, 2] AS l, fields FROM events LIMIT 1").unwrap();
-    assert_eq!(nested.rows.result()[0][0], "[1, 2]");
-    assert!(nested.rows.result()[0][1].is_string());
+    assert_eq!(nested.rows.parts().0[0][0], "[1, 2]");
+    assert!(nested.rows.parts().0[0][1].is_string());
 
     // Notes come with the run.
     let note = SqlNote {
@@ -235,10 +235,10 @@ fn the_console_answers_from_the_documented_views() {
             notes: vec![note.clone()],
         })
         .unwrap();
-    assert_eq!(r.rows.result().len(), 1);
+    assert_eq!(r.rows.parts().0.len(), 1);
     let (id, path) = (
-        sources.rows.result()[0][0].as_u64().unwrap(),
-        run(&store, "SELECT path FROM sources ORDER BY id LIMIT 1").unwrap().rows.result()[0][0].clone(),
+        sources.rows.parts().0[0][0].as_u64().unwrap(),
+        run(&store, "SELECT path FROM sources ORDER BY id LIMIT 1").unwrap().rows.parts().0[0][0].clone(),
     );
     let on_source = SqlNote {
         id: "n2".into(),
@@ -253,12 +253,12 @@ fn the_console_answers_from_the_documented_views() {
             notes: vec![note, on_source],
         })
         .unwrap();
-    assert_eq!(s.rows.result()[1][1], id, "a source note names its source");
-    assert!(s.rows.result()[0][1].is_null());
-    assert_eq!(r.rows.result()[0][0], "Look here");
-    assert_eq!(r.rows.result()[0][1], "[db, slow]");
+    assert_eq!(s.rows.parts().0[1][1], id, "a source note names its source");
+    assert!(s.rows.parts().0[0][1].is_null());
+    assert_eq!(r.rows.parts().0[0][0], "Look here");
+    assert_eq!(r.rows.parts().0[0][1], "[db, slow]");
     assert_eq!(
-        run(&store, "SELECT count(*) FROM notes").unwrap().rows.result()[0][0],
+        run(&store, "SELECT count(*) FROM notes").unwrap().rows.parts().0[0][0],
         0,
         "the next run's notes replace them"
     );
@@ -270,7 +270,7 @@ fn the_console_answers_from_the_documented_views() {
     }
     // The views follow the store.
     store.clear().unwrap();
-    assert_eq!(run(&store, "SELECT count(*) FROM events").unwrap().rows.result()[0][0], 0);
+    assert_eq!(run(&store, "SELECT count(*) FROM events").unwrap().rows.parts().0[0][0], 0);
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn the_console_refuses_writes_files_settings_and_several_statements() {
     let long = format!("SELECT {}1", " ".repeat(debrief_core::ports::MAX_SQL_LEN));
     assert!(refused(&store, &long).message.contains("longer than"));
     // Allowed table functions run.
-    assert_eq!(run(&store, "SELECT count(*) FROM range(10)").unwrap().rows.result()[0][0], 10);
+    assert_eq!(run(&store, "SELECT count(*) FROM range(10)").unwrap().rows.parts().0[0][0], 10);
     assert_eq!(
         run(&store, "SELECT * FROM unnest([1, 2, 3])").unwrap().found(),
         Total::Exact { n: 3 }
@@ -340,7 +340,7 @@ fn the_console_keeps_ten_thousand_rows_in_pages() {
     let totals = [Total::AtLeast { n: kept + 1 }, Total::Exact { n: kept }];
     assert_eq!(r.rows.cuts().iter().map(Cut::total).collect::<Vec<_>>(), totals);
     assert_eq!(r.found(), totals[0]);
-    assert_eq!(r.rows.result().len(), SQL_PAGE_ROWS);
+    assert_eq!(r.rows.parts().0.len(), SQL_PAGE_ROWS);
     let last = store
         .sql_page(&SqlPageRequest {
             result: r.result,
@@ -348,15 +348,15 @@ fn the_console_keeps_ten_thousand_rows_in_pages() {
         })
         .unwrap();
     assert_eq!(last.cuts().iter().map(Cut::total).collect::<Vec<_>>(), totals);
-    assert_eq!(last.result().len(), SQL_PAGE_ROWS);
-    assert_eq!(last.result().last().unwrap()[0], (SQL_MAX_ROWS - 1) as u64);
+    assert_eq!(last.parts().0.len(), SQL_PAGE_ROWS);
+    assert_eq!(last.parts().0.last().unwrap()[0], (SQL_MAX_ROWS - 1) as u64);
     let beyond = store
         .sql_page(&SqlPageRequest {
             result: r.result,
             offset: SQL_MAX_ROWS,
         })
         .unwrap();
-    assert!(beyond.result().is_empty());
+    assert!(beyond.parts().0.is_empty());
     let small = run(&store, "SELECT 1").unwrap();
     assert_eq!((small.rows.is_complete(), small.found()), (true, Total::Exact { n: 1 }));
     // Old results are let go.
@@ -404,7 +404,7 @@ fn the_console_stops_at_its_time_and_memory_limits_and_when_cancelled() {
     control.cancel();
     assert!(matches!(control.scope(|| run(&store, "SELECT 1")), Err(StoreError::Cancelled)));
     // And it still works afterwards.
-    assert_eq!(run(&store, "SELECT 42").unwrap().rows.result()[0][0], 42);
+    assert_eq!(run(&store, "SELECT 42").unwrap().rows.parts().0[0][0], 42);
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn the_console_explains_and_lists_its_schema() {
         .unwrap();
     let text = plan.plan.expect("a plan");
     assert!(text.to_uppercase().contains("PARQUET") || text.contains("AGGREGATE"), "{text}");
-    assert!(plan.rows.result().is_empty() && plan.columns.is_empty());
+    assert!(plan.rows.parts().0.is_empty() && plan.columns.is_empty());
     assert!(
         run(&store, "explain select 1").unwrap().plan.is_some(),
         "a written EXPLAIN shows the plan too"
@@ -471,7 +471,7 @@ fn open_in_events_takes_every_id_of_a_result() {
     assert!(r.event_ids);
     let ids = store.sql_ids(&SqlIdsRequest { result: r.result }).unwrap();
     assert!(ids.is_complete());
-    let ids: Vec<u64> = ids.into_result().into_iter().map(|id| id.get()).collect();
+    let ids: Vec<u64> = ids.into_parts().0.into_iter().map(|id| id.get()).collect();
     assert_eq!(Total::Exact { n: 2 * ids.len() as u64 }, r.found(), "repeats are left out");
     // `@id in (...)` filters the grid to exactly those events, through SQL and through the scan.
     let ql = format!("@id in ({})", ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));

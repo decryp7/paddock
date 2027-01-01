@@ -54,7 +54,7 @@ pub use shutdown::{live_store_threads, main_thread_drain_armed, stop_store_threa
 use debrief_core::api::{UnrecognizedFile, WorkspaceState};
 use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
-use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_PHRASES};
+use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_INDEXED, SEARCH_PHRASES};
 use debrief_core::parser::{ParserSet, ParserSetup};
 use debrief_core::ports::{
     Bounded, Cut, ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchRequest, StoreError, StoreResult,
@@ -362,6 +362,8 @@ pub(crate) struct Inner {
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    /// How the files looked that live tail read whole, by path; only those that are still followed.
+    pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
     /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
     /// events.
     pub(crate) preaggregate_above: AtomicU64,
@@ -1103,6 +1105,7 @@ impl DuckStore {
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                read_whole: Mutex::default(),
                 answered_from_counts: AtomicU64::new(0),
                 analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
@@ -1463,7 +1466,7 @@ impl Search for DuckStore {
     /// punctuation and inside `camelCase`); the first `limit` hits (default 1,000, at most 10,000) in time
     /// order. A quoted phrase must also appear (ignoring case and separators: `"graphic builder"` finds `Graphic.Builder`) in the message, exception or
     /// template; up to 1,000 candidates are checked, beyond that the total is not exact. Only indexed
-    /// segments are searched ([`Search::index_status`] tells how far indexing is).
+    /// segments are searched; while some are not, the answer says so ([`Search::index_status`] tells how far indexing is).
     fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         let limit = if req.limit == 0 {
             fts::DEFAULT_HITS
@@ -1471,11 +1474,17 @@ impl Search for DuckStore {
             req.limit.min(fts::MAX_HITS)
         };
         let index = &self.fts()?.shared.fts;
+        // Asked first: what is indexed afterwards can only be missing from the words, never from this note.
+        let indexed = self.index_status()?.ready;
+        let all_indexed = |found: Bounded<Vec<EventId>>| {
+            let shown = found.parts().0.len() as u64;
+            found.and((!indexed).then(|| Cut::maybe(&SEARCH_INDEXED, FieldPath::root(), shown, Selection::First { from: 0 })))
+        };
         let words = debrief_core::words::WordQuery::parse(&req.text);
         let phrases = &words.phrases;
         if phrases.is_empty() {
             let (total, ids) = index.search(&words, limit).map_err(|e| engine(format!("{e:#}")))?;
-            return Ok(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root()));
+            return Ok(all_indexed(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root())));
         }
         // The index has no positions: its hits hold every word; the phrases are checked on the rows.
         let (candidates, ids) = index.search(&words, fts::MAX_VERIFY).map_err(|e| engine(format!("{e:#}")))?;
@@ -1499,7 +1508,7 @@ impl Search for DuckStore {
         let found = Bounded::counted(matched, verified, &SEARCH_HITS, FieldPath::root());
         let unread = candidates as usize > ids.len();
         let first = Selection::First { from: 0 };
-        Ok(found.and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
+        Ok(all_indexed(found).and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
     }
 
     /// Counts the events matching `filter` with its text as a substring but not as words: one SQL count when

@@ -63,7 +63,7 @@ fn workspace_answers_context_progress_and_tail_options_through_the_trait() {
         .unwrap();
     assert_eq!(ctx.source_name, "app.clef");
     assert_eq!(ctx.line, 3);
-    assert_eq!(ctx.lines.result().len(), 3);
+    assert_eq!(ctx.lines.parts().0.len(), 3);
 
     let progress = store.progress().snapshot();
     assert!(!progress.running);
@@ -258,7 +258,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
 
     assert_eq!(store.tail_status(), Default::default());
     assert!(store.annotations(&Default::default()).is_empty());
-    assert!(store.runs(&Default::default()).runs.result().is_empty());
+    assert!(store.runs(&Default::default()).runs.parts().0.is_empty());
     let draft = serde_json::from_str(
         r#"{"draft": {"kind": "run", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}}"#,
     )
@@ -272,7 +272,14 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
         .unwrap_err()
         .to_string()
         .contains("cannot correct clock skew"));
-    assert!(store.suggest_offsets(&Default::default()).result().suggestions.result().is_empty());
+    assert!(store
+        .suggest_offsets(&Default::default())
+        .parts()
+        .0
+        .suggestions
+        .parts()
+        .0
+        .is_empty());
     assert!(store.tool_host().is_none());
     store.shutdown_plugins();
     // Tail options are accepted; nothing is evicted.

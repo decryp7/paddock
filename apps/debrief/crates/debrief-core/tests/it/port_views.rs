@@ -289,16 +289,18 @@ fn suggestions_come_from_ids_shared_between_sources() {
     let store = skewed(0);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
     assert!(r.is_complete());
-    assert_eq!(r.result().fields, ["CorrelationId", "TraceId", "RequestId"]);
+    assert_eq!(r.parts().0.fields, ["CorrelationId", "TraceId", "RequestId"]);
     let s = r
-        .result()
+        .parts()
+        .0
         .suggestions
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|s| s.source == 1)
         .expect("a suggestion for the lagging source");
     assert_eq!((s.suggested_ms, s.current_ms), (2_500, 0));
-    assert!(r.result().insufficient.result().is_empty());
+    assert!(r.parts().0.insufficient.parts().0.is_empty());
 }
 
 #[test]
@@ -306,7 +308,7 @@ fn suggestions_are_relative_to_the_original_times_not_the_shown_ones() {
     // Source 1 was already shifted by +1 s: the stored times include it and are corrected for it.
     let store = skewed(1_000);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
-    let s = r.result().suggestions.result().iter().find(|s| s.source == 1).unwrap();
+    let s = r.parts().0.suggestions.parts().0.iter().find(|s| s.source == 1).unwrap();
     assert_eq!(
         (s.suggested_ms, s.current_ms),
         (2_500, 1_000),
@@ -322,8 +324,8 @@ fn only_the_named_fields_are_read_and_blank_names_ignored() {
         ..SuggestRequest::default()
     };
     let r = suggest_over(&store, &req).unwrap();
-    assert_eq!(r.result().fields, ["NoSuchField"]);
-    assert!(r.result().suggestions.result().is_empty());
+    assert_eq!(r.parts().0.fields, ["NoSuchField"]);
+    assert!(r.parts().0.suggestions.parts().0.is_empty());
 }
 
 #[test]
@@ -391,5 +393,5 @@ fn the_scan_stops_at_the_cap() {
         }
     }
     let r = suggest_over(&Endless(five()), &SuggestRequest::default()).unwrap();
-    assert!(r.result().suggestions.result().is_empty());
+    assert!(r.parts().0.suggestions.parts().0.is_empty());
 }

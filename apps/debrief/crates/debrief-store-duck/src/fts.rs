@@ -1276,7 +1276,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(r.is_complete());
-            r.into_result()
+            r.into_parts().0
         }
 
         fn ids_of(&self, source: u32) -> Vec<EventId> {

@@ -85,7 +85,8 @@ fn shared_file_runs_per_instance_lane() {
     let reply = ws.runs(&RunsRequest::default());
     let got: Vec<(String, RunStatus, i64)> = reply
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|a| {
             (
@@ -104,10 +105,10 @@ fn shared_file_runs_per_instance_lane() {
             ("2208".into(), RunStatus::Open, 5),
         ]
     );
-    let s = &reply.summaries.result()[0];
+    let s = &reply.summaries.parts().0[0];
     assert_eq!((s.kind.as_str(), s.runs, s.closed, s.open, s.lanes), ("run", 4, 2, 2, 2));
     assert_eq!(s.max_ms, 30 * MIN);
-    let first = &reply.runs.result()[0];
+    let first = &reply.runs.parts().0[0];
     let info = first.run.as_ref().unwrap();
     assert_eq!(info.start.as_ref().unwrap().message, "Application started");
     assert_eq!(info.stop.as_ref().unwrap().message, "Application stopping");
@@ -131,7 +132,7 @@ fn shared_file_runs_per_instance_lane() {
         })
         .unwrap();
     assert_eq!(page.total, 3, "start, batch and stop of 2208");
-    assert_eq!(reply.rules.result()[0].kind, "run");
+    assert_eq!(reply.rules.parts().0[0].kind, "run");
 }
 
 #[test]
@@ -156,7 +157,8 @@ fn the_runs_table_sorts_by_status_from_runs_without_a_start_to_closed_runs() {
             ..Default::default()
         })
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|a| a.run.as_ref().unwrap().status)
         .collect()
@@ -186,7 +188,8 @@ fn the_runs_table_sorts_filters_and_pages() {
     let durations = |req: RunsRequest| {
         ws.runs(&req)
             .runs
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|a| (a.span.last() - a.span.from()) / MIN)
             .collect::<Vec<_>>()
@@ -245,20 +248,20 @@ fn the_runs_table_sorts_filters_and_pages() {
         ..Default::default()
     });
     let [cut] = page.runs.cuts() else { panic!("{page:?}") };
-    assert_eq!((cut.total(), cut.shown(), page.runs.result().len()), (Total::Exact { n: 4 }, 2, 2));
+    assert_eq!((cut.total(), cut.shown(), page.runs.parts().0.len()), (Total::Exact { n: 4 }, 2, 2));
     assert_eq!(cut.selection(), &Selection::First { from: 1 });
     let late = ws.runs(&RunsRequest {
         offset: 99,
         ..Default::default()
     });
-    assert_eq!((total(&late), late.runs.result().len()), (4, 0));
+    assert_eq!((total(&late), late.runs.parts().0.len()), (4, 0));
     // A time range keeps the summaries to the runs overlapping it.
     let from = ws.records()[0].ts.unwrap();
     let early = ws.runs(&RunsRequest {
         time: Some(TimeSpan::holding(from, from + 3 * MIN)),
         ..Default::default()
     });
-    assert_eq!(early.summaries.result()[0].runs, 1);
+    assert_eq!(early.summaries.parts().0[0].runs, 1);
     assert_eq!(ws.span_summaries()[0].runs, 4);
 }
 
@@ -276,7 +279,8 @@ fn rules_per_field_and_switched_off_rules() {
     // One lane (the machine), runs paired per process id.
     let got: Vec<(String, String, RunStatus, bool)> = reply
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|a| {
             let r = a.run.as_ref().unwrap();
@@ -297,16 +301,16 @@ fn rules_per_field_and_switched_off_rules() {
             ("WORKER01".into(), "2208".into(), RunStatus::Open, false),
         ]
     );
-    assert_eq!(reply.summaries.result().len(), 2);
+    assert_eq!(reply.summaries.parts().0.len(), 2);
     assert_eq!(
-        (reply.summaries.result()[0].too_long, reply.summaries.result()[0].anomalies()),
+        (reply.summaries.parts().0[0].too_long, reply.summaries.parts().0[0].anomalies()),
         (1, 1)
     );
-    assert!(!reply.summaries.result()[1].enabled && reply.summaries.result()[1].runs == 0);
+    assert!(!reply.summaries.parts().0[1].enabled && reply.summaries.parts().0[1].runs == 0);
     // The evidence of a run on a shared lane is its process.
     let page = ws
         .page(&debrief_core::workspace::PageRequest {
-            query: reply.runs.result()[1].evidence_query.clone(),
+            query: reply.runs.parts().0[1].evidence_query.clone(),
             offset: 0,
             limit: 50,
             descending: false,
@@ -336,8 +340,8 @@ fn preview_of_a_draft_with_patterns() {
     let s = p.summary.unwrap();
     // 2208: batch, batch (restart → no stop), …; 2210: batch → stop, batch (open).
     assert_eq!((s.runs, s.closed, s.no_stop, s.open), (4, 1, 1, 2), "{s:?}");
-    assert_eq!(p.runs.result().len(), 4);
-    assert_eq!(p.anomalies.result().len(), 1);
+    assert_eq!(p.runs.parts().0.len(), 4);
+    assert_eq!(p.anomalies.parts().0.len(), 1);
     assert_eq!(p.plan.unwrap().markers.len(), 2);
     // Errors come back by field, without a summary.
     let bad: SpanPreviewRequest = serde_json::from_value(serde_json::json!({
@@ -378,7 +382,7 @@ fn live_tail_appends_equal_a_full_recompute() {
     let fresh = open(&dir);
     assert_eq!(incremental, runs_json(&fresh));
     let after = ws.runs(&RunsRequest::default());
-    let statuses: Vec<RunStatus> = after.runs.result().iter().map(|a| a.run.as_ref().unwrap().status).collect();
+    let statuses: Vec<RunStatus> = after.runs.parts().0.iter().map(|a| a.run.as_ref().unwrap().status).collect();
     assert_eq!(
         statuses,
         vec![
@@ -389,7 +393,7 @@ fn live_tail_appends_equal_a_full_recompute() {
             RunStatus::NoStart
         ]
     );
-    assert_eq!(after.summaries.result()[0].no_start, 1);
+    assert_eq!(after.summaries.parts().0[0].no_start, 1);
 }
 
 #[test]
@@ -432,7 +436,8 @@ fn samples_show_the_batch_run_and_the_crashed_instance() {
     let lane = |key: &str| -> Vec<RunStatus> {
         reply
             .runs
-            .result()
+            .parts()
+            .0
             .iter()
             .filter(|a| a.instance.as_deref() == Some(key))
             .map(|a| a.run.as_ref().unwrap().status)
@@ -444,7 +449,8 @@ fn samples_show_the_batch_run_and_the_crashed_instance() {
     assert_eq!(lane("WEB02 · 4120"), vec![RunStatus::Closed], "{:?}", lanes(&reply));
     let crashed = reply
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|a| a.instance.as_deref() == Some("WEB02 · 4120"))
         .unwrap();
@@ -455,18 +461,19 @@ fn samples_show_the_batch_run_and_the_crashed_instance() {
     assert_eq!(lane("GATEWAY · 1880"), vec![RunStatus::Open]);
     let closed = reply
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|a| a.instance.as_deref() == Some("WORKER01 · 2210"))
         .unwrap();
     assert_eq!(closed.run.as_ref().unwrap().duration_ms, 45 * MIN);
-    assert!(reply.summaries.result()[0].runs >= 5);
+    assert!(reply.summaries.parts().0[0].runs >= 5);
 }
 
 /// How many runs match the request, on all its pages.
 fn total(reply: &debrief_core::spans::RunsReply) -> u64 {
     match reply.runs.cuts() {
-        [] => reply.runs.result().len() as u64,
+        [] => reply.runs.parts().0.len() as u64,
         [cut] => match cut.total() {
             Total::Exact { n } => n,
             other => panic!("{other:?}"),
@@ -494,7 +501,8 @@ fn a_table_that_could_not_keep_all_runs_says_so() {
 fn lanes(reply: &debrief_core::spans::RunsReply) -> Vec<(Option<String>, RunStatus)> {
     reply
         .runs
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|a| (a.instance.clone(), a.run.as_ref().unwrap().status))
         .collect()

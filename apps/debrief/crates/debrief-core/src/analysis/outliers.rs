@@ -234,7 +234,7 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
     if subset_total == 0 || rest_total == 0 {
         return Ok(report);
     }
-    let (candidates, fields_cut) = candidate_fields(store, req)?;
+    let (candidates, fields_cuts) = candidate_fields(store, req)?;
     // The values of all those fields together: a cut names a list, and the report says which fields they are.
     let (mut values_shown, mut values_all) = (0, 0);
     report.fields_checked = candidates.len();
@@ -247,7 +247,8 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
             limit: SUBSET_VALUES,
             search: String::new(),
         })?;
-        if in_subset.values.result().is_empty() {
+        let (subset_values, subset_cut) = in_subset.values.parts();
+        if subset_values.is_empty() {
             continue;
         }
         let in_window = store.facet(&FacetRequest {
@@ -259,8 +260,9 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
         if matches!(in_window.distinct(), Total::Exact { n } if n > MAX_DISTINCT as u64) {
             continue;
         }
-        let window_counts: HashMap<&str, usize> = in_window.values.result().iter().map(|v| (v.value.as_str(), v.count)).collect();
-        for v in in_subset.values.result() {
+        let listed = in_window.values.without_cuts("a value that isn't among them is passed over below");
+        let window_counts: HashMap<&str, usize> = listed.iter().map(|v| (v.value.as_str(), v.count)).collect();
+        for v in subset_values {
             let a = v.count;
             // A value beyond the window facet's top values has an unknown rest count: it cannot be judged.
             let Some(&all) = window_counts.get(v.value.as_str()) else {
@@ -291,7 +293,7 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
                 samples_unread: None,
             });
         }
-        if let Some(cut) = in_subset.values.cuts().first() {
+        if let Some(cut) = subset_cut.first() {
             values_shown += cut.shown();
             values_all += match cut.total() {
                 Total::Exact { n } | Total::AtLeast { n } => n,
@@ -329,7 +331,8 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
         highest("count"),
         0,
     );
-    report.outliers = Bounded::with(found, cut).and(fields_cut).and(values_cut);
+    let outliers = Bounded::with(found, cut).and(values_cut);
+    report.outliers = fields_cuts.into_iter().fold(outliers, |o, cut| o.and(Some(cut)));
     Ok(report)
 }
 
@@ -339,14 +342,14 @@ fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> StoreResult<
     Ok(found.rows.iter().map(|r| r.id).collect())
 }
 
-/// The fields to examine, and the cut when there are more of them.
-fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<(Vec<String>, Option<Cut>)> {
-    let at_most = |mut fields: Vec<String>| {
+/// The fields to examine, and what was left out of them: more than may be examined, or more than the store lists.
+fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<(Vec<String>, Vec<Cut>)> {
+    let at_most = |mut fields: Vec<String>, unlisted: &[Cut]| {
         let all = fields.len() as u64;
         fields.truncate(MAX_FIELDS);
         let shown = fields.len() as u64;
         let cut = Cut::counted_top(&OUTLIER_FIELDS, FieldPath::lit("fields"), shown, all, highest("count"), 0);
-        (fields, cut)
+        (fields, cut.into_iter().chain(unlisted.iter().cloned()).collect())
     };
     if !req.fields.is_empty() {
         let mut fields: Vec<String> = Vec::new();
@@ -360,19 +363,18 @@ fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<
                 fields.push(f.clone());
             }
         }
-        return Ok(at_most(fields));
+        return Ok(at_most(fields, &[]));
     }
     let summary = store.summary()?;
-    let mut fields: Vec<_> = summary
-        .fields
-        .result()
+    let (listed, unlisted) = summary.fields.parts();
+    let mut fields: Vec<_> = listed
         .iter()
         .filter(|f| f.distinct >= 2 && f.distinct <= MAX_DISTINCT && f.count > 0 && addressable(&f.name))
         .collect();
     fields.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
     let mut names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     names.insert(0, "@source".into());
-    Ok(at_most(names))
+    Ok(at_most(names, unlisted))
 }
 
 #[cfg(test)]

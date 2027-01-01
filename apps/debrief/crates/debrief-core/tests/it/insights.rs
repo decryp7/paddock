@@ -136,7 +136,7 @@ fn patterns_exceptions_and_anomalies() {
         .find(|g| g.type_name.contains("TimeoutException"))
         .expect("timeout group");
     assert!(timeout.count > 1);
-    assert!(timeout.instances.result().iter().any(|(i, _)| i.contains("WEB02")));
+    assert!(timeout.instances.parts().0.iter().any(|(i, _)| i.contains("WEB02")));
 
     let anomalies = s.anomalies(&QueryRequest { query: Query::default() }).unwrap();
     let crash = anomalies.iter().find(|a| matches!(a.kind, AnomalyKind::Crash)).expect("crash");
@@ -185,7 +185,7 @@ fn compare_stats_correlate_traces_and_requests() {
         field: "CorrelationId".into(),
         value: id,
     });
-    assert!(!ids.result().is_empty());
+    assert!(!ids.parts().0.is_empty());
 
     let all = s
         .traces(&TraceRequest {
@@ -193,15 +193,15 @@ fn compare_stats_correlate_traces_and_requests() {
             trace_id: String::new(),
         })
         .unwrap();
-    assert!(all.waterfall.result().is_empty());
-    if let Some(t) = all.traces.result().first() {
+    assert!(all.waterfall.parts().0.is_empty());
+    if let Some(t) = all.traces.parts().0.first() {
         let one = s
             .traces(&TraceRequest {
                 query: Query::default(),
                 trace_id: t.trace_id.clone(),
             })
             .unwrap();
-        assert!(!one.waterfall.result().is_empty());
+        assert!(!one.waterfall.parts().0.is_empty());
     }
     let reqs = s
         .requests(&RequestsRequest {
@@ -209,7 +209,8 @@ fn compare_stats_correlate_traces_and_requests() {
             id_field: "CorrelationId".into(),
         })
         .unwrap()
-        .into_result();
+        .into_parts()
+        .0;
     assert!(!reqs.is_empty() && reqs.len() <= 500);
     let ordered = reqs.windows(2).all(|w| (w[0].last - w[0].first) >= (w[1].last - w[1].first));
     assert!(ordered);
@@ -227,20 +228,22 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     assert!(m.total > 0);
     let web02 = m
         .instances
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|i| i.key.contains("WEB02") && i.key.contains("4120"))
         .expect("web02 instance");
-    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.result().is_empty());
+    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.parts().0.is_empty());
     assert!(
-        m.instances.result().first().unwrap().errors >= m.instances.result().last().unwrap().errors,
+        m.instances.parts().0.first().unwrap().errors >= m.instances.parts().0.last().unwrap().errors,
         "busiest-with-errors first"
     );
 
     // Metrics: the monitor fields, compared with the preceding window.
     let cpu = m
         .metrics
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|x| x.metric == "CpuPercent" && x.series.contains("4120"))
         .expect("cpu of 4120");
@@ -249,19 +252,21 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     // PerfMon long-format counters from the CSV sample count too.
     assert!(
         m.metrics
-            .result()
+            .parts()
+            .0
             .iter()
             .any(|x| x.metric.contains("Processor") || x.metric.contains("Memory")),
         "{:?}",
-        m.metrics.result().iter().map(|x| &x.metric).collect::<Vec<_>>()
+        m.metrics.parts().0.iter().map(|x| &x.metric).collect::<Vec<_>>()
     );
 
     // Activity: RequestPath acts as the action, ClientIp/users absent in the samples.
-    assert!(!m.activity.result().is_empty());
-    assert!(m.activity.result().iter().any(|a| a.action.contains("/api/")));
+    assert!(!m.activity.parts().0.is_empty());
+    assert!(m.activity.parts().0.iter().any(|a| a.action.contains("/api/")));
     assert!(m
         .anomalies
-        .result()
+        .parts()
+        .0
         .iter()
         .any(|a| matches!(a.kind, AnomalyKind::Crash | AnomalyKind::ErrorSpike)));
 
@@ -290,12 +295,12 @@ fn parse_preview_uses_the_real_engine() {
         limit: 1,
     });
     assert_eq!(p.error, None);
-    assert_eq!((p.importer.as_deref(), p.total, p.records.result().len()), (Some("text"), 2, 1));
+    assert_eq!((p.importer.as_deref(), p.total, p.records.parts().0.len()), (Some("text"), 2, 1));
     let [cut] = p.records.cuts() else { panic!("{p:?}") };
     assert_eq!((cut.of().as_str(), cut.shown()), ("records", 1), "one of two events");
-    assert_eq!(p.records.result()[0].fields["MachineName"], "WEB09");
-    assert_eq!(p.records.result()[0].fields["Team"], "ops");
-    assert_eq!(p.records.result()[0].level, debrief_core::model::Level::Warning);
+    assert_eq!(p.records.parts().0[0].fields["MachineName"], "WEB09");
+    assert_eq!(p.records.parts().0[0].fields["Team"], "ops");
+    assert_eq!(p.records.parts().0[0].level, debrief_core::model::Level::Warning);
 
     let nothing = s.preview_parse(&ParsePreviewRequest {
         toml: String::new(),
@@ -320,7 +325,7 @@ fn parse_preview_uses_the_real_engine() {
         file_name: String::new(),
         limit: 5,
     });
-    assert_eq!(start.records.result()[0].markers, ["start"]);
+    assert_eq!(start.records.parts().0[0].markers, ["start"]);
 }
 
 #[test]

@@ -131,12 +131,12 @@ fn check_analyses(p: &Pair) {
         let r = QueryRequest { query: q.clone() };
         let d = p.duck.patterns(&r).unwrap();
         assert!(d.result.is_complete(), "{name}: {:?}", d.result.cuts());
-        assert!(!d.result.result().is_empty(), "{name}: patterns");
-        covered += d.result.result().iter().map(|p| p.count).sum::<usize>();
+        assert!(!d.result.parts().0.is_empty(), "{name}: patterns");
+        covered += d.result.parts().0.iter().map(|p| p.count).sum::<usize>();
         same(
             &format!("patterns {name}"),
             to(p.ws.patterns(&r).unwrap()),
-            to(d.result.result()),
+            to(d.result.parts().0),
             &ids,
         );
         // A second request is served from the cache.
@@ -144,26 +144,26 @@ fn check_analyses(p: &Pair) {
         same(
             &format!("exceptions {name}"),
             to(p.ws.exception_groups(&r).unwrap()),
-            to(p.duck.exception_groups(&r).unwrap().result.into_result()),
+            to(p.duck.exception_groups(&r).unwrap().result.into_parts().0),
             &ids,
         );
         same(
             &format!("anomalies {name}"),
             to(p.ws.anomalies(&r).unwrap()),
-            to(p.duck.anomalies(&r).unwrap().result.into_result()),
+            to(p.duck.anomalies(&r).unwrap().result.into_parts().0),
             &ids,
         );
-        let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result.into_result());
+        let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result.into_parts().0);
         let went_on = duck.iter().filter(|w| w.next.is_some()).count();
         assert!(
             went_on > 0 && went_on < duck.len(),
             "{name}: ends with lines after them, and without"
         );
-        same(&format!("ends {name}"), to(ws.into_result()), to(duck), &ids);
+        same(&format!("ends {name}"), to(ws.into_parts().0), to(duck), &ids);
         same(
             &format!("overview {name}"),
             to(p.ws.overview(&r).unwrap()),
-            to(p.duck.overview(&r).unwrap().into_result()),
+            to(p.duck.overview(&r).unwrap().into_parts().0),
             &ids,
         );
         same(
@@ -177,7 +177,7 @@ fn check_analyses(p: &Pair) {
             same(
                 &format!("field stats {field} {name}"),
                 to(p.ws.field_stats(&fr).unwrap()),
-                to(p.duck.field_stats(&fr).unwrap().into_result()),
+                to(p.duck.field_stats(&fr).unwrap().into_parts().0),
                 &ids,
             );
         }
@@ -207,9 +207,9 @@ fn check_analyses(p: &Pair) {
     assert!(covered > 10_000);
     let r = QueryRequest { query: all.clone() };
     let found = (
-        p.duck.exception_groups(&r).unwrap().result.result().len(),
-        p.duck.anomalies(&r).unwrap().result.result().len(),
-        p.duck.overview(&r).unwrap().result().len(),
+        p.duck.exception_groups(&r).unwrap().result.parts().0.len(),
+        p.duck.anomalies(&r).unwrap().result.parts().0.len(),
+        p.duck.overview(&r).unwrap().parts().0.len(),
     );
     assert!(found.0 > 0 && found.1 > 0 && found.2 > 0, "{found:?}");
     // Every detector (computed in SQL by the store) finds something in the samples, as in memory.
@@ -218,7 +218,8 @@ fn check_analyses(p: &Pair) {
         .anomalies(&r)
         .unwrap()
         .result
-        .result()
+        .parts()
+        .0
         .iter()
         .map(|a| format!("{:?}", a.kind))
         .collect();
@@ -243,11 +244,11 @@ fn check_analyses(p: &Pair) {
         same("runs", to(p.ws.runs(&rr)), to(p.duck.runs(&rr).unwrap()), &ids);
     }
     assert!(
-        !p.duck.runs(&req(json!({}))).unwrap().runs.result().is_empty(),
+        !p.duck.runs(&req(json!({}))).unwrap().runs.parts().0.is_empty(),
         "the samples have runs"
     );
     // A trace's waterfall.
-    let traces = p.ws.traces(&req(json!({"query": all}))).unwrap().traces.into_result();
+    let traces = p.ws.traces(&req(json!({"query": all}))).unwrap().traces.into_parts().0;
     if let Some(t) = traces.first() {
         let tr = req(json!({"query": all, "traceId": t.trace_id}));
         same(
@@ -264,13 +265,13 @@ fn check_analyses(p: &Pair) {
     }));
     let d = p.duck.compare(&cr).unwrap();
     assert!(d.is_complete());
-    same("compare", to(p.ws.compare(&cr).unwrap()), to(d.into_result()), &ids);
+    same("compare", to(p.ws.compare(&cr).unwrap()), to(d.into_parts().0), &ids);
     // The moment around the middle.
     let mr = req(json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}));
     same(
         "moment",
         to(p.ws.moment(&mr).unwrap()),
-        to(p.duck.moment(&mr).unwrap().into_result()),
+        to(p.duck.moment(&mr).unwrap().into_parts().0),
         &ids,
     );
     // Correlation across all events.
@@ -278,16 +279,17 @@ fn check_analyses(p: &Pair) {
         .duck
         .facet(&req(json!({"query": all, "field": "MachineName", "limit": 1})))
         .unwrap();
-    if let Some(v) = host.values.result().first() {
+    if let Some(v) = host.values.parts().0.first() {
         let cr = req(json!({"field": "MachineName", "value": v.value}));
         let w: Vec<String> =
             p.ws.correlate(&cr)
-                .result()
+                .parts()
+                .0
                 .iter()
                 .map(|i| ids.ws[&u64::from(*i)].clone())
                 .collect();
         let d = p.duck.correlate(&cr).unwrap();
-        let d: Vec<String> = d.result.result().iter().map(|i| ids.duck[&i.get()].clone()).collect();
+        let d: Vec<String> = d.result.parts().0.iter().map(|i| ids.duck[&i.get()].clone()).collect();
         assert_eq!(d, w, "correlate");
         assert!(!w.is_empty());
     }

@@ -509,9 +509,7 @@ impl StoreWorker {
             limits,
         };
         // Reopening after a restart uses the profile with the project's overrides merged in.
-        if let Ok(active) = store.active_profile() {
-            store.remember_profile(&active);
-        }
+        store.remember_profile(&store.active_profile()?);
         Ok((store, opened.manifest))
     }
 

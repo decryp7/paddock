@@ -83,7 +83,7 @@ impl Workspace {
             Err(e) => Some(e),
             Ok(program) => {
                 let fields: Vec<String> = self.fields.iter().map(|f| f.name.clone()).collect();
-                ql::unknown_field(&program, &fields)
+                ql::unknown_field(&program, &Bounded::complete(fields))
             }
         }
     }
