@@ -49,8 +49,9 @@ impl<K> Stood<K> {
             return near.map(|(_, now)| now).or_else(folds).map_or(Goes::Stays, Goes::To);
         };
         // A row that is sorted out of the view has to pass its neighbour. So these rows tell whether the list has another order, in which who
-        // follows a row would be led through the whole list. Without a neighbour nobody knows.
-        if above == Some(None) || below == Some(None) {
+        // follows a row would be led through the whole list. A neighbour
+        // without a place is gone in a whole list; in another one it may have gone anywhere, and nobody knows.
+        if !self.whole && (above == Some(None) || below == Some(None)) {
             return Goes::Stays;
         }
         let places = above.flatten().into_iter().chain(left).chain(below.flatten()).map(|(_, now)| now);
@@ -126,8 +127,8 @@ mod tests {
             ("the first row climbs, and another one comes", &between, "cxabdefg", Goes::Stays),
             ("the last row falls", &between, "abcdfge", Goes::Stays),
             ("one came above, and the order changed", &between, "xabdcefg", Goes::Stays),
-            ("no neighbour is left above", &between, "xcdefg", Goes::Stays),
-            ("no neighbour is left below", &between, "xabcde", Goes::Stays),
+            ("no neighbour is left above", &between, "xcdefg", Goes::With(12, 1)),
+            ("no neighbour is left below", &between, "xabcde", Goes::With(12, 3)),
             ("at the end, one came above", &at_the_end, "xabcde", Goes::With(12, 3)),
             ("at the end, one came below", &at_the_end, "abcdex", Goes::With(12, 2)),
             ("in the first rows, one came above", &at_the_start, "xcdefg", Goes::With(12, 1)),
@@ -147,5 +148,11 @@ mod tests {
             ..stood(Some(&above), Some(&below))
         };
         assert_eq!(not_whole.goes(place("ab")), Goes::Stays, "those in view may only not be loaded");
+        assert_eq!(
+            not_whole.goes(place("xabcde")),
+            Goes::Stays,
+            "nor is it known where those below it went"
+        );
+        assert_eq!(not_whole.goes(place("xcdefg")), Goes::Stays, "nor where those above it went");
     }
 }

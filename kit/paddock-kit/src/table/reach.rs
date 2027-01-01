@@ -39,6 +39,7 @@ pub struct To<K> {
 }
 
 /// How a way to a row begins.
+#[must_use = "the program says it when the row is not in the list"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
     /// The row is here, and is chosen.

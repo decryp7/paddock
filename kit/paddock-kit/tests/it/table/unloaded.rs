@@ -218,7 +218,7 @@ fn steps_add_up_while_a_row_is_on_its_way(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_place_that_somebody_types_stands_in_the_middle(cx: &mut TestAppContext) {
     let s = far(cx);
-    s.update(|t, cx| t.go(way(Origin::Place(40_000_123), 0), cx));
+    assert_eq!(s.update(|t, cx| t.go(way(Origin::Place(40_000_123), 0), cx)), Found::OnItsWay);
     s.arrives(40_000_123);
     let (row, rows) = (s.page.bounds("row-40000123").unwrap(), s.page.bounds("table-rows").unwrap());
     assert!((row.center().y - rows.center().y).abs() <= px(1.0), "{row:?} in {rows:?}");
@@ -260,7 +260,7 @@ fn it_says_why_a_row_could_not_be_had(cx: &mut TestAppContext) {
     assert!(s.page.shows("table-said") && !s.page.shows("table-cancel"));
     assert_eq!(s.selected(), Some(3));
     // What was brought for a place hasn't got it: it says so, and doesn't ask for ever.
-    s.update(|t, cx| t.go(way(Origin::Place(9_000), 0), cx));
+    assert_eq!(s.update(|t, cx| t.go(way(Origin::Place(9_000), 0), cx)), Found::OnItsWay);
     let asked = s.read(|t| t.rows().went.len());
     s.update(|t, cx| t.arrive(9_000, cx));
     assert!(s.page.shows("table-said"));
@@ -285,7 +285,7 @@ fn a_choice_covers_rows_that_are_not_loaded(cx: &mut TestAppContext) {
     s.page.click("row-3").press("shift-end");
     s.arrives(MANY - 1);
     assert_eq!(s.read(Table::choice).parts, [Part::Between(3, MANY - 1)]);
-    s.update(|t, cx| t.go(way(Origin::Place(25_000_000), 0), cx));
+    assert_eq!(s.update(|t, cx| t.go(way(Origin::Place(25_000_000), 0), cx)), Found::OnItsWay);
     s.arrives(25_000_000);
     s.page
         .press("secondary-a")
@@ -360,7 +360,7 @@ fn a_program_hears_that_a_loaded_row_took_the_place_of_the_awaited_one(cx: &mut 
     let s = far(cx);
     s.page.click("row-3").press("end");
     s.rows(|r| r.stopped = 0);
-    s.update(|t, cx| t.go(way(Origin::Row(5), 0), cx));
+    assert_eq!(s.update(|t, cx| t.go(way(Origin::Row(5), 0), cx)), Found::Here);
     assert_eq!((s.selected(), s.read(|t| t.rows().stopped)), (Some(5), 1));
 }
 
