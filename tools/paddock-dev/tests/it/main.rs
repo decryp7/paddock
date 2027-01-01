@@ -1,6 +1,8 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
 //! `inputs.txt` list, the slot commands with the real binary, the CI kit's `ci isolation` over it and the `./dev` wrapper.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod app_publish;
+mod app_release;
 mod append_merge;
 mod audit_address;
 mod audit_npm;
@@ -87,8 +89,6 @@ mod dev_toolchain_lock;
 mod doc_blocks;
 mod doctests_off;
 mod download_lint;
-mod dyno_publish;
-mod dyno_release;
 mod fixture_inputs_lint;
 mod folder_time_lint;
 mod front_repair;
