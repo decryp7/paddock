@@ -361,7 +361,7 @@ impl C155 {
                     out.push(growth_approval::at_severity(
                         finding(
                             format!(
-                                "[os-removal] {missing} `skip` or `only` entr{} not in {} at the merge base {short}: it takes an operating system away from code the derivation puts there",
+                                "[os-removal] {missing} `skip`, `only` or `fullRun` entr{} not in {} at the merge base {short}: it takes an operating system away from code the derivation puts there",
                                 if missing == 1 { "y is" } else { "ies are" },
                                 w.contract,
                             ),

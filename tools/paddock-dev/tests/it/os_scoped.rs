@@ -361,7 +361,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     assert!(
         findings
             .iter()
-            .any(|(f, m)| f == "crates/paddock.ci.json" && m.contains("[os-removal]") && m.contains("1 `skip` or `only` entry")),
+            .any(|(f, m)| f == "crates/paddock.ci.json" && m.contains("[os-removal]") && m.contains("1 `skip`, `only` or `fullRun` entry")),
         "{findings:#?}"
     );
     // The user's approval, recorded where the check reads it (docs/os-removals.toml): the entry is no finding any more, but the
@@ -405,7 +405,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     assert!(
         findings
             .iter()
-            .any(|(_, m)| m.contains("[os-removal]") && m.contains("1 `skip` or `only` entry")),
+            .any(|(_, m)| m.contains("[os-removal]") && m.contains("1 `skip`, `only` or `fullRun` entry")),
         "{findings:#?}"
     );
     // An approval that is not the user's approves nothing, and says so.
@@ -415,7 +415,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     assert!(
         findings
             .iter()
-            .any(|(_, m)| m.contains("[os-removal]") && m.contains("2 `skip` or `only` entries")),
+            .any(|(_, m)| m.contains("[os-removal]") && m.contains("2 `skip`, `only` or `fullRun` entries")),
         "{findings:#?}"
     );
     assert!(
@@ -464,7 +464,7 @@ fn tree_an_approval_the_merge_base_already_covers_is_stale_but_an_inherited_one_
     assert!(
         !findings
             .iter()
-            .any(|(_, m)| m.contains("grew") || m.contains("`skip` or `only` entr")),
+            .any(|(_, m)| m.contains("grew") || m.contains("`skip`, `only` or `fullRun` entr")),
         "{findings:#?}"
     );
     // Main's register is no text, or in a form that nobody knows: which approvals were there is not known, so the run is refused, and none is
@@ -558,6 +558,55 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
     assert!(!h.module_prefixes("windows-latest").iter().any(|l| l == "check_ids::"));
 }
 
+/// A full run by day that leaves tests out on one host takes that system away from them, so it needs the user as `skip` and `only` do, and
+/// an approval holds only for the groups it names (roadmap 2074).
+#[test]
+fn tree_a_full_run_that_leaves_tests_out_needs_the_user_for_exactly_the_groups_that_come_back() {
+    let d = scratch_of(&["tools/paddock-dev"]);
+    let root = d.path();
+    let contract = "tools/paddock-dev/paddock.ci.json";
+    let full_run = |add: &[&str]| {
+        edit_contract(root, contract, |v| {
+            v["hostTests"]["fullRun"] = serde_json::json!({"os": "windows-latest", "add": add, "reason": "a control for the full run"});
+        });
+    };
+    edit_contract(root, contract, |v| {
+        v["hostTests"].as_object_mut().unwrap().remove("fullRun");
+    });
+    git(root, &["init", "-q", "-b", "work"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "chore: base"]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(
+        root.join("docs/os-removals.toml"),
+        "version = 1\n[[approved]]\ncontract = \"tools/paddock-dev/paddock.ci.json\"\nby = \"user\"\ndate = \"2026-11-23\"\nwhy = \"a control\"\nentries = [\"full windows-latest, and also next:: runs::\"]\n",
+    )
+    .unwrap();
+    full_run(&["runs::", "next::"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "chore: the approved full run"]);
+    let of_contract = || -> Vec<String> {
+        let (findings, _) = run(root);
+        findings.into_iter().filter(|(f, _)| f == contract).map(|(_, m)| m).collect()
+    };
+    assert_eq!(of_contract(), Vec::<String>::new());
+    // One group less, and a name that no module has.
+    full_run(&["runs::", "no_such_module::"]);
+    git(root, &["commit", "-qam", "chore: another full run"]);
+    let found = of_contract();
+    assert!(
+        found
+            .iter()
+            .any(|m| m.contains("[os-removal]") && m.contains("1 `skip`, `only` or `fullRun` entry")),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|m| m.contains("[stale-entry]") && m.contains("no_such_module::")),
+        "{found:#?}"
+    );
+}
+
 /// The register's growth is approved by the user's line in docs/gates.toml (ER-46): count and digest of exactly the added approvals.
 /// No line, or a line that names other additions, leaves the finding; a matching line clears it. The digest is computed here by its
 /// definition (SHA-256 of the sorted keys joined by a newline), an oracle independent of the check's code.
@@ -629,7 +678,7 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     let removal = |stage| -> Vec<bool> {
         run_at(root, stage)
             .into_iter()
-            .filter(|(_, m, _)| m.contains("`skip` or `only` entry"))
+            .filter(|(_, m, _)| m.contains("`skip`, `only` or `fullRun` entry"))
             .map(|(_, _, error)| error)
             .collect()
     };
