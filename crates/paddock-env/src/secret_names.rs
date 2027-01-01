@@ -122,6 +122,8 @@ pub fn is_sign_in_header(name: &str) -> bool {
 ///
 /// The value goes up to its closing quotation mark, and without one to the end of the line: what stands in it depends on the scheme (`Negotiate`,
 /// `NTLM`, `Digest` with its list, one not known here), so no word of it is read. What follows it in the same line goes too.
+///
+/// The name and the value may also stand apart (`{"name": "Cookie", "value": "a=1"}`). Not seen: a value that stands before its name.
 pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
     let (mut out, mut count) = (String::with_capacity(text.len()), 0);
     for line in text.split_inclusive('\n') {
@@ -154,18 +156,32 @@ fn sign_in_value(line: &str) -> Option<(usize, usize)> {
         if !is_sign_in_header(&name[begins..]) {
             return None;
         }
-        let value = whole[at + 1..].trim_start();
-        let from = whole.len() - value.len();
-        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-        let (from, to) = match quote {
-            Some(quote) => (
-                from + 1,
-                closing(value, quote).map_or(whole.len(), |end| from + end),
-            ),
-            None => (from, whole.len()),
+        let (from, to) = value_at(whole, at + 1);
+        // `{"name": "Cookie", "value": "a=1"}`: what follows the comma is a name too, and the value stands behind it.
+        let behind = whole[to..].trim_start_matches(['"', '\'']).trim_start();
+        let (from, to) = match behind.strip_prefix(':') {
+            Some(rest) if mark == "," && whole[from..to].eq_ignore_ascii_case("value") => {
+                value_at(whole, whole.len() - rest.len())
+            }
+            // Some other field: where the value stands isn't known, so all of it goes.
+            Some(_) if mark == "," => (from, whole.len()),
+            _ => (from, to),
         };
         (from < to).then_some((from, to))
     })
+}
+
+/// Where the value that begins behind `at` begins and ends: inside its quotation marks, and without them it goes to the end.
+fn value_at(whole: &str, at: usize) -> (usize, usize) {
+    let value = whole[at..].trim_start();
+    let from = whole.len() - value.len();
+    match value.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        Some(quote) => (
+            from + 1,
+            closing(value, quote).map_or(whole.len(), |end| from + end),
+        ),
+        None => (from, whole.len()),
+    }
 }
 
 /// Where the `quote` that `value` begins with is closed: one behind a `\` belongs to the value.
@@ -239,7 +255,7 @@ mod tests {
             ),
             (
                 r#"{"name": "Authorization", "kind": "a", "value": "Digest a"}"#,
-                r#"{"name": "Authorization", "kind": ***"#,
+                r#"{"name": "Authorization", "***"#,
             ),
             ("proxy_authorization=NTLM abc", "proxy_authorization=***"),
             ("Authorization: \"cut off", "Authorization: \"***"),
