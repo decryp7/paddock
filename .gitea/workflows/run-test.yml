@@ -283,6 +283,17 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
 
+      # What the app's contract prepares, as its leg of ci.yml does and only where that does: on Linux. Without it a test that needs the packages
+      # of another system (Dyno's cargo_tree_finds_no_keychain_adapter_for_macos) is red or green by what the machine happens to have (roadmap 1982).
+      - name: Prepare the app
+        if: ${{ success() && runner.os == 'Linux' && startsWith(inputs.workspace, 'apps/') }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          app=${WORKSPACE#apps/}; app=${app%%/*}
+          declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; exit 1; }
+          if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
+
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
         id: tests
