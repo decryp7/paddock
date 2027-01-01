@@ -13,6 +13,7 @@ pub mod page;
 #[cfg(feature = "test-support")]
 pub mod prepared;
 pub mod rows;
+pub mod runs;
 pub mod source;
 pub mod step;
 pub mod tiles;
