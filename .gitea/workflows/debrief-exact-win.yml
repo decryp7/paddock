@@ -10,6 +10,7 @@
 # - Last come the two groups where something fails on purpose. .NET should write informations about them too. If it writes an error, the run ends.
 # - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So the event log
 #   gets at most one fault of ours. .NET and Windows may each write an entry about it.
+# - The tests take turns (guard.rs), however many nextest starts at once.
 # - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
 # - It also counts the entries about our library or our sample in the event log since the run began. An error among them, or more of them than
 #   starts, ends everything. It only reads, and nothing of the log's text is printed or kept. When it can't read the log, it says so and goes on.
@@ -65,7 +66,7 @@ env:
     export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES=150
     group() {
       echo "== $1"
-      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --test-threads 1 --success-output immediate $NEXTEST -E "$2"
+      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $NEXTEST -E "$2"
     }
     group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::a test of what guards the run is red or could not look, so no .NET was started"; exit 1; }
     red=0
@@ -169,17 +170,17 @@ jobs:
         env:
           TARGET: i686-pc-windows-msvc
         run: |
-          libs="$PADDOCK_JOB_TEMP/empty-libs"; log="$PADDOCK_JOB_TEMP/link.txt"; out="$PADDOCK_JOB_TEMP/link"
+          libs="$PADDOCK_JOB_TEMP/empty-libs"; log="$PADDOCK_JOB_TEMP/link.txt"
           mkdir "$libs"
           for l in kernel32 ntdll userenv ws2_32 dbghelp synchronization advapi32 ole32 bcrypt libcmt oldnames; do printf '!<arch>\n' > "$libs/$l.lib"; done
           ../../dev ci step --name "Link, 32-bit Windows, empty libraries" --kind compile -- cargo build --locked --release --target "$TARGET" -p debrief-exact --example exact_for_checks --features red-proof \
-            --config "build.target-dir='$out'" --config "target.$TARGET.linker='rust-lld'" \
+            --config "target.$TARGET.linker='rust-lld'" \
             --config "target.$TARGET.rustflags=['-Clink-arg=/LIBPATH:$libs','-Clink-arg=/FORCE:UNRESOLVED','-Wlinker-messages']" > "$log" 2>&1 || { tail -60 "$log"; exit 1; }
           open=$(grep -oE 'undefined symbol: .*' "$log" | sort -u)
           echo "$open"
           [ "$(echo "$open" | wc -l)" -gt 50 ] || { echo "::error::fewer than 50 open names: this step no longer sees what the linker says"; exit 1; }
           if echo "$open" | grep -v 'type_info::' | grep -E '::|debrief|exact|[Hh]ook|DllGet'; then echo "::error::a name of our own is not defined with 32 bits"; exit 1; fi
-          names=$(LC_ALL=C grep -aoE '[_A-Za-z0-9@]*DllGetClassObject[@0-9]*' "$out/$TARGET/release/examples/exact_for_checks.dll" | sort -u)
+          names=$(LC_ALL=C grep -aoE '[_A-Za-z0-9@]*DllGetClassObject[@0-9]*' "target/$TARGET/release/examples/exact_for_checks.dll" | sort -u)
           [ "$names" = DllGetClassObject ] || { echo "::error::.NET asks the library for DllGetClassObject, and it offers: $names"; exit 1; }
 
       # The pure modules, and the hooks for Linux go through the assembler too. The image has no .NET, so tests/it says "not measured" here.
@@ -190,9 +191,7 @@ jobs:
         env:
           LOOK: ''
           NEXTEST: --no-tests=pass
-        run: |
-          printf '%s\n' "$COUNT" > "$PADDOCK_JOB_TEMP/count.sh"
-          bash "$PADDOCK_JOB_TEMP/count.sh"
+        run: bash -c "$COUNT"
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
@@ -302,9 +301,7 @@ jobs:
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
           LOOK: --must-look
           NEXTEST: --release
-        run: |
-          printf '%s\n' "$COUNT" > "$PADDOCK_JOB_TEMP/count.sh"
-          bash "$PADDOCK_JOB_TEMP/count.sh"
+        run: bash -c "$COUNT"
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
