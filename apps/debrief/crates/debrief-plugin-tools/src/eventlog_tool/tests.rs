@@ -284,6 +284,13 @@ fn a_start_says_when_the_last_position_cannot_be_read() {
         "{note}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    let note = start(json!({ "backfill": "1h" }));
+    assert!(
+        note.as_str()
+            .unwrap()
+            .ends_with(". This run starts with the stored events of the time you chose."),
+        "{note}"
+    );
     // Who wants to start afresh misses nothing.
     assert_eq!(start(json!({ "resumeFromBookmark": false })), Value::Null);
     std::fs::remove_file(&file).unwrap();

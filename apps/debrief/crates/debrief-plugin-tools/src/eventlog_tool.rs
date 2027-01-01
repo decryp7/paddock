@@ -153,7 +153,7 @@ impl EventLogTool {
             _ => Vec::new(),
         };
         let resumed: Vec<String> = resumed.into_iter().map(str::to_string).collect();
-        let note = bookmarks.as_ref().filter(|_| config.resume).and_then(BookmarkStore::note);
+        let note = bookmarks.as_ref().filter(|_| config.resume).and_then(|b| b.note(config.backfill));
         let xpath = config.live_xpath();
         let sink = Arc::new(ClefFileSink::new(&dir, "eventlog", file_mb * 1024 * 1024, files)?);
         let done = ctx.clone();
