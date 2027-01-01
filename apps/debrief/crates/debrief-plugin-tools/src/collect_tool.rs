@@ -179,8 +179,14 @@ mod tests {
         assert!(tool.invoke("collect", json!({ "plan": "{ nope", "outDir": "/x" }), &ctx).is_err());
         let e = tool.invoke("collect", json!({ "plan": "{}", "outDir": " " }), &ctx).unwrap_err();
         assert_eq!(e.to_string(), "choose an output folder");
-        // A collection that fails still ends its background task.
+        // Without Debrief's data folder nothing begins.
         let file_scratch = tempfile::tempdir().unwrap();
+        let to = json!({ "plan": "{}", "outDir": file_scratch.path().join("out") });
+        let e = tool.invoke("collect", to, &ctx).unwrap_err();
+        assert!(e.to_string().contains("data folder is not known"), "{e}");
+        assert!(tasks.0.lock().unwrap().is_empty());
+        // A collection that fails still ends its background task.
+        let ctx = ToolCtx::new(Some(file_scratch.path().join("data")), tasks.clone());
         let file = file_scratch
             .path()
             .join(format!("debrief-tools-collect-file-{}", std::process::id()));

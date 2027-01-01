@@ -246,16 +246,21 @@ fn built_in_exporters_and_errors() {
         overwrite: false,
     };
     assert!(ws.export(&bad_format).unwrap_err().to_string().contains("unknown export format"));
-    let bad_path = ExportRequest {
-        query: Query::default(),
-        format: "csv".into(),
-        path: "/no/such/dir/out.csv".into(),
-        descending: false,
-        redact: false,
-        overwrite: false,
-    };
-    let e = ws.export(&bad_path).unwrap_err().to_string();
-    assert!(e.contains("could not create /no/such/dir/out.csv"), "{e}");
+    // A folder that isn't there is not made, and neither is the one above it.
+    for folder in ["none", "none/below"] {
+        let path = dir.join(folder).join("out.csv");
+        let bad_path = ExportRequest {
+            query: Query::default(),
+            format: "csv".into(),
+            path: path.to_string_lossy().into_owned(),
+            descending: false,
+            redact: false,
+            overwrite: false,
+        };
+        let e = ws.export(&bad_path).unwrap_err().to_string();
+        assert!(e.contains(&format!("could not create {}", path.display())), "{e}");
+        assert!(!dir.join("none").try_exists().unwrap(), "{folder}");
+    }
     // An existing file is never replaced unless the user confirmed it.
     let existing = dir.join(format!("debrief-export-exists-{}.csv", std::process::id()));
     std::fs::write(&existing, "keep me").unwrap();

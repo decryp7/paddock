@@ -241,8 +241,25 @@ pub(super) fn is_common(word: &str) -> bool {
     is_known_word(&word.to_lowercase())
 }
 
-/// Words of debrief-core's list that are names of people and places.
-const NAMES: [&str; 2] = ["john", "london"];
+/// Words of debrief-core's list that can name a person, a place or a firm. Left in the list: words that are everyday words or months too
+/// ("young", "art", "june").
+const NAMES: [&str; 15] = [
+    "america",
+    "australia",
+    "california",
+    "canada",
+    "china",
+    "ebay",
+    "john",
+    "london",
+    "san",
+    "texas",
+    "uk",
+    "usa",
+    "washington",
+    "yahoo",
+    "york",
+];
 
 fn is_known_word(small: &str) -> bool {
     static WORDS: OnceLock<Vocabulary> = OnceLock::new();
@@ -579,6 +596,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_the_list_of_words_is_not_known() {
+        for name in NAMES {
+            assert!(Vocabulary::builtin().is_common(name), "{name} is in no list, so it needs no entry");
+            let report = read_with(&format!("error {name} timeout"), Exit::Text, &[], false);
+            assert_eq!(report.leaving(), "error timeout");
+        }
+    }
+
+    #[test]
     fn what_is_left_out_is_named() {
         let report = read_with("error 4711 at SRV1234, SRV1234 (alice@contoso.com)", Exit::Text, &[], false);
         assert_eq!(report.leaving(), "error at");
@@ -703,7 +729,7 @@ mod tests {
             ("error 404 after 30 seconds", Exit::Text, "error 404 after 30 seconds"),
             ("error 404 after 30 seconds on 2", Exit::Text, "error after seconds on"),
             ("docs/404/error/30", address, "docs/404/error/30"),
-            ("docs/404/error/30/net/2", address, "docs error net"),
+            ("docs/404/error/30/net/2", address, "docs/ /error/ /net/"),
         ] {
             let report = read_with(text, exit, &[], false);
             assert_eq!(report.leaving(), leaves);

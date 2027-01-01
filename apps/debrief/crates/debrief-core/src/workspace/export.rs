@@ -51,11 +51,16 @@ impl Workspace {
                 group,
             }
         });
-        // In memory first, as this store is as a whole: so there is no unfinished file that somebody has to clean up.
+        // In memory first, as this store is as a whole. It is written in one step and without a note, so a kill inside `write_atomic` can
+        // leave that function's temporary file.
         let mut out = Vec::new();
         let events = exporter.export(&mut rows, &mut out)?;
         drop(rows);
         let path = std::path::Path::new(&req.path);
+        // A person chose the folder, and a mistyped one is not made.
+        if let Some(folder) = std::path::absolute(path)?.parent() {
+            folder.metadata().map_err(|e| anyhow!("could not create {}: {e}", path.display()))?;
+        }
         crate::overwrite::check_overwrite(path, req.overwrite)?;
         paddock_env::write_atomic(path, &out, false)?;
         Ok(ExportResult {

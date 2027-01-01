@@ -153,7 +153,7 @@ fn the_template_of_an_event_is_the_programs_own_text() {
 
 #[test]
 fn a_name_that_looks_like_an_error_code_is_still_a_name() {
-    for name in ["SRV1234", "ERROR_ACCESS_DENIED", "ECONNRESET"] {
+    for name in ["SRV1234", "ECONNRESET"] {
         let ws = memory(&[
             event(&format!("Login failed on {name}"), json!({"host": name})),
             format!(
@@ -168,6 +168,18 @@ fn a_name_that_looks_like_an_error_code_is_still_a_name() {
         }
         assert_eq!(search_for_event(&store, 0).unwrap().removed, ["1 names from your logs"]);
     }
+    // With its three words this line is a sentence of the logs: the user is asked, and the name stays all the same.
+    let name = "ERROR_ACCESS_DENIED";
+    let template = json!({"@t": "2026-10-14T08:00:00Z", "@mt": "Login failed on {Host}", "Host": name});
+    let ws = memory(&[
+        event(&format!("Login failed on {name}"), json!({"host": name})),
+        format!("{template}\n"),
+    ]);
+    let q = search_for_event(&ready(&ws), 0).unwrap();
+    assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("", Some("Login failed on")));
+    // The template is the program's own text and holds no name.
+    let q = search_for_event(&ready(&ws), 1).unwrap();
+    assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("Login failed on", None));
     // Not a name of the logs and in no list: it stays, and the user is told.
     let ws = memory(&[event("Login failed on SRV1234", json!({}))]);
     let q = search_for_event(&ready(&ws), 0).unwrap();
