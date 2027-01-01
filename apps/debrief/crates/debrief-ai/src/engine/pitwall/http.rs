@@ -290,7 +290,7 @@ fn connect_error(e: std::io::Error) -> HttpError {
 /// that ran out stays one: a server with a full queue is busy, not missing.
 fn connect_error_on(e: std::io::Error, windows: bool) -> HttpError {
     match e.kind() {
-        ErrorKind::TimedOut | ErrorKind::WouldBlock if !windows => HttpError::Timeout("connecting"),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => HttpError::Timeout("connecting"),
         _ => HttpError::Refused(e.to_string()),
     }
 }

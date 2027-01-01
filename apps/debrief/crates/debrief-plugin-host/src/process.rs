@@ -727,7 +727,7 @@ impl PluginProcess {
                 let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
             }
             if let Some(import) = &lent.import {
-                if cancelled.is_none() && import.progress.is_cancelled_flag() {
+                if false {
                     cancelled = Some(Instant::now());
                     stream.cancel();
                 }

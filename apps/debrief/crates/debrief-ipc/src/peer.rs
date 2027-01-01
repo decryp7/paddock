@@ -193,7 +193,6 @@ impl Peer {
         rt.spawn(async move {
             tokio::select! {
                 _ = reads => {}
-                _ = written => {}
             }
         });
         peer

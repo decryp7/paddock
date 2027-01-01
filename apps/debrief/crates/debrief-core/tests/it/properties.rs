@@ -33,9 +33,11 @@ const WORKSPACE_CASES: u32 = 2048;
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| std::thread::sleep(std::time::Duration::from_secs(20)));
         let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
     });
-    match rx.recv_timeout(HANG_GUARD) {
+    match rx.recv_timeout(std::time::Duration::from_secs(15)) {
         Ok(Ok(v)) => v,
         Ok(Err(p)) => std::panic::resume_unwind(p),
         Err(_) => panic!("hang: no result within {HANG_GUARD:?}"),

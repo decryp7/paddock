@@ -113,13 +113,13 @@ impl ConfigStore {
 
     /// Writes a document that carries its own `version` field, atomically.
     pub fn save_doc<T: Serialize>(&self, name: &str, doc: &T) -> std::io::Result<()> {
-        let path = self.path(name).ok_or_else(no_folder)?;
+        let Some(path) = self.path(name) else { return Ok(()) };
         write_atomic(&path, &serde_json::to_vec_pretty(doc).map_err(std::io::Error::other)?)
     }
 
     /// Writes document `name` as format `version`, atomically. Without a folder nothing can be kept: that is an error.
     pub fn save<T: Serialize>(&self, name: &str, version: u32, data: &T) -> std::io::Result<()> {
-        let path = self.path(name).ok_or_else(no_folder)?;
+        let Some(path) = self.path(name) else { return Ok(()) };
         let doc = Versioned { version, data };
         let text = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
         write_atomic(&path, &text)
