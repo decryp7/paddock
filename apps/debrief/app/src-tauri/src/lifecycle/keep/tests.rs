@@ -292,31 +292,40 @@ fn a_saved_window_answers_only_for_the_session_that_it_restored() {
     assert!(offered(&life, "work").is_some(), "not restored in full");
 }
 
-/// A session could not be copied to the recovered ones, and Debrief ends well (roadmap 1874): the next start still offers it. Also when
-/// the list could not be written that says so.
+/// A session could not be copied to the recovered ones, and Debrief ends well (roadmap 1874): the next start still offers it. Whether that
+/// start could list the recovered ones or not, and also when the list that says so could not be written.
 #[test]
 fn a_session_that_stayed_waits_after_a_clean_end() {
-    for list_written in [true, false] {
+    for (listed, list_written) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("the recovered ones were listed: {listed}, the list was written: {list_written}");
         let d = TempDir::new("keep-stayed");
         run(&d.0, 1).save_session("w-2", &session("the work", None), Holds::Work).unwrap();
-        // A file where the recovered sessions go, and a folder where the list is: writing fails on every system.
+        // A folder in the place of a file, or a file in the place of a folder: writing there fails on every system.
         let (recovered, list, away) = (d.0.join(RECOVERED_DIR), d.0.join(SESSIONS_DIR).join(MANIFEST), d.0.join("away"));
         std::fs::remove_dir_all(&recovered).unwrap();
-        std::fs::write(&recovered, "").unwrap();
+        if listed {
+            std::fs::create_dir_all(recovered.join(MANIFEST).join("in the way")).unwrap();
+        } else {
+            std::fs::write(&recovered, "").unwrap();
+        }
         if !list_written {
             std::fs::rename(&list, &away).unwrap();
             std::fs::create_dir_all(list.join("in the way")).unwrap();
         }
         let life = run(&d.0, 2);
-        assert!(life.waiting_folders().is_err(), "{list_written}: a file is no list of sessions");
+        assert_eq!(life.waiting_folders().is_ok(), listed, "{case}");
         life.end();
-        std::fs::remove_file(&recovered).unwrap();
+        if listed {
+            std::fs::remove_dir_all(&recovered).unwrap();
+        } else {
+            std::fs::remove_file(&recovered).unwrap();
+        }
         if !list_written {
             std::fs::remove_dir_all(&list).unwrap();
             std::fs::rename(&away, &list).unwrap();
         }
         let next = run(&d.0, 3);
-        assert!(offered(&next, "the work").is_some(), "the list was written: {list_written}");
+        assert!(offered(&next, "the work").is_some(), "{case}");
     }
 }
 
