@@ -182,8 +182,13 @@ pub fn check(draft: &SpanDraft, profile: &Profile, markers: &[Marker]) -> (Vec<S
             ),
         });
     }
-    if profile.span.iter().any(|s| s.kind == kind) {
-        warnings.push(format!("saving replaces the existing run rule \"{kind}\""));
+    if let Some(older) = older {
+        let off = if older.enabled {
+            ""
+        } else {
+            ", which is switched off; the new one will be switched off too"
+        };
+        warnings.push(format!("saving replaces the existing run rule \"{kind}\"{off}"));
     } else if profile.span.len() >= config::MAX_SPAN_RULES {
         errors.push(SpanIssue {
             field: SpanField::General,

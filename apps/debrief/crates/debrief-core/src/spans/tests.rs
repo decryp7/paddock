@@ -450,8 +450,10 @@ fn an_edit_keeps_what_the_form_does_not_show() {
         restart_on_start: None,
         ..draft(pattern("up"), markers(&["stop"]), "instance")
     };
-    let (errors, _, checked) = draft::check(&edit, &c.profile, &c.markers);
+    let (errors, warnings, checked) = draft::check(&edit, &c.profile, &c.markers);
     assert!(errors.is_empty(), "{errors:?}");
+    let same_name = "saving replaces the existing run rule \"svc\", which is switched off; the new one will be switched off too";
+    assert!(warnings.iter().any(|warning| warning == same_name), "{warnings:?}");
     let plan = checked.unwrap().plan;
     assert_eq!(
         plan.span,
