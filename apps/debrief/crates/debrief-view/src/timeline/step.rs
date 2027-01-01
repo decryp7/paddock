@@ -8,8 +8,8 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-/// The steps of the store. From a second on, each is a multiple of one for which it keeps counts (1 s, 10 s, 1 min, 10 min, 1 h).
-const STEPS: [i64; 32] = [
+/// The steps of the store (`debrief_core::ports::timeline::Step::ALL`). From a second on, each is a multiple of one for which it keeps counts (1 s, 10 s, 1 min, 10 min, 1 h).
+const STEPS: [i64; 38] = [
     MILLI,
     2 * MILLI,
     5 * MILLI,
@@ -42,6 +42,12 @@ const STEPS: [i64; 32] = [
     10 * DAY,
     20 * DAY,
     50 * DAY,
+    100 * DAY,
+    200 * DAY,
+    500 * DAY,
+    1_000 * DAY,
+    2_000 * DAY,
+    5_000 * DAY,
 ];
 
 /// The bars that a tile holds: the piece in which counts are asked for and kept.
@@ -52,14 +58,10 @@ pub const TILE: i64 = 256;
 pub struct Step(i64);
 
 impl Step {
-    /// The shortest one that is this long. Above 50 days each is twice the one before: for times longer than a store can hold, about 540 years.
+    /// The shortest one that is this long, or the longest that there is.
     pub fn at_least(micros: f64) -> Self {
         let listed = STEPS.into_iter().find(|s| *s as f64 >= micros);
-        let mut step = listed.unwrap_or(STEPS[STEPS.len() - 1]);
-        while (step as f64) < micros && step < i64::MAX / (TILE * 8) {
-            step *= 2;
-        }
-        Self(step)
+        Self(listed.unwrap_or(STEPS[STEPS.len() - 1]))
     }
 
     /// The one for a picture `width` points wide that shows `len` microseconds in so many lanes: at least a point for each bar, and never more
@@ -128,6 +130,23 @@ mod tests {
     }
 
     #[test]
+    fn every_step_is_one_that_the_store_has() {
+        let years = Span::new(-62_135_596_800 * SECOND, 253_402_300_800 * SECOND);
+        let longest = 5_000 * DAY;
+        for (micros, want) in [
+            (0.0, MILLI),
+            ((50 * DAY) as f64, 50 * DAY),
+            ((50 * DAY) as f64 + 1.0, 100 * DAY),
+            ((2_000 * DAY) as f64 + 1.0, longest),
+            (f64::MAX, longest),
+        ] {
+            assert_eq!(Step::at_least(micros).micros(), want, "{micros}");
+        }
+        // Programs write the year 1 for "no time", so a log can go from there to the year 9999.
+        assert_eq!(Step(longest).tiles(years).count(), 4);
+    }
+
+    #[test]
     fn bars_and_tiles_begin_at_whole_steps_also_before_1970() {
         let step = Step::at_least(1e6);
         assert_eq!(step.bar(-1), Span::new(-SECOND, 0));
@@ -138,9 +157,9 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_time_still_has_a_step() {
+    fn a_log_with_a_damaged_time_still_has_few_tiles() {
         let all = Span::new(i64::MIN, i64::MAX);
         let step = Step::for_picture(all.long() as f64, 1000.0, 50, 50_000);
-        assert!(step.tiles(all).count() <= 6, "{step:?}");
+        assert_eq!(step.tiles(all).count(), 42, "{step:?}");
     }
 }
