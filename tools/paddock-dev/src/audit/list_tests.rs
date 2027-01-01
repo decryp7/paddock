@@ -124,7 +124,7 @@ fn nine_lockfiles_are_one_fetch_and_each_cargo_deny_reads_that_copy() {
         Ok(a)
     };
     let deny = Deny::default();
-    let r = run(&deny, repo.path(), &npm(), true, &fetch, None).unwrap();
+    let r = run(&deny, repo.path(), &npm(), true, &fetch, None, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code(), "{}", r.text);
     assert_eq!(fetches.get(), 1, "one fetch for all lockfiles");
     let seen = deny.0.lock().unwrap();
@@ -149,7 +149,7 @@ fn nine_lockfiles_are_one_fetch_and_each_cargo_deny_reads_that_copy() {
 fn a_repository_without_a_cargo_lock_fetches_no_list() {
     let repo = repository(&[("scripts/npm-audit-allow.json", r#"{"allow":[]}"#), ("package-lock.json", "{}\n")]);
     let fetch = || panic!("the advisory list was asked for");
-    let r = run(&Deny::default(), repo.path(), &npm(), true, &fetch, None).unwrap();
+    let r = run(&Deny::default(), repo.path(), &npm(), true, &fetch, None, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code(), "{}", r.text);
     assert!(r.text.starts_with("audit: 1 lockfile(s)"), "{}", r.text);
 }
@@ -158,7 +158,16 @@ fn a_repository_without_a_cargo_lock_fetches_no_list() {
 fn without_a_list_no_cargo_deny_starts_and_each_cargo_lock_is_not_measured() {
     let repo = workspaces(2);
     let deny = Deny::default();
-    let r = run(&deny, repo.path(), &npm(), true, &|| Err("the list is not there".into()), None).unwrap();
+    let r = run(
+        &deny,
+        repo.path(),
+        &npm(),
+        true,
+        &|| Err("the list is not there".into()),
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(r.exit.code(), Exit::NotMeasured.code(), "{}", r.text);
     assert_eq!(r.text.matches("the list is not there").count(), 2, "{}", r.text);
     assert!(deny.0.lock().unwrap().is_empty());
@@ -183,13 +192,13 @@ impl Runner for NpmAway {
 fn a_run_ends_with_the_line_for_a_landing_only_when_the_list_was_not_reached() {
     let line = |r: Report| r.text.lines().any(|l| l.starts_with(&format!("::error::{NOT_REACHED}")));
     let cargo = workspaces(2);
-    let with = |why: Unmeasured| run(&Deny::default(), cargo.path(), &npm(), true, &|| Err(why.clone()), None).unwrap();
+    let with = |why: Unmeasured| run(&Deny::default(), cargo.path(), &npm(), true, &|| Err(why.clone()), None, None).unwrap();
     assert!(line(with(Unmeasured::not_reached("no answer"))));
     assert!(!line(with("the list is too old".into())));
     // The same for npm's registry.
     let one = repository(&[("scripts/npm-audit-allow.json", r#"{"allow":[]}"#), ("package-lock.json", "{}\n")]);
     assert!(line(
-        run(&NpmAway, one.path(), &npm(), true, &|| panic!("no list is needed"), None).unwrap()
+        run(&NpmAway, one.path(), &npm(), true, &|| panic!("no list is needed"), None, None).unwrap()
     ));
 }
 

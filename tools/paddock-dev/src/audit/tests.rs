@@ -1036,14 +1036,14 @@ fn report_only_a_broken_allow_file_and_an_unlistable_repository_do_not_turn_the_
         ran_in: Mutex::new(vec![]),
     };
     let gone = dir.path().join("no-such-folder");
-    let r = run(&none, &gone, &npm(), false, &no_fetch, None).unwrap();
+    let r = run(&none, &gone, &npm(), false, &no_fetch, None, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code());
     assert!(
         r.text.starts_with("::warning::report-only, would fail: audit did not run"),
         "{}",
         r.text
     );
-    assert!(run(&none, &gone, &npm(), true, &no_fetch, None).is_err());
+    assert!(run(&none, &gone, &npm(), true, &no_fetch, None, None).is_err());
 }
 
 #[test]
@@ -1102,5 +1102,86 @@ fn an_audit_that_was_heard_only_in_part_is_not_measured() {
             "{}",
             got.stderr
         );
+    }
+}
+
+/// A tree as tag.yml unpacks it: a repository without any tracked file.
+fn unpacked(files: &[&str]) -> tempfile::TempDir {
+    let dir = base_with(files);
+    let mut git = crate::git_env::git();
+    git.arg("-C").arg(dir.path()).args(["init", "-q"]);
+    assert!(run_bounded(git, Limits::hang_guarded()).unwrap().success());
+    dir
+}
+
+const TWO_APPS: [&str; 7] = [
+    "apps/dyno/Cargo.lock",
+    "apps/dyno/Cargo.toml",
+    "apps/dyno/deny.toml",
+    "apps/dyno-two/Cargo.lock",
+    "apps/dyno-two/Cargo.toml",
+    "apps/dyno-two/deny.toml",
+    "apps/bare/Cargo.lock",
+];
+
+/// Before a tag is made only its app is asked for, in a tree that git tracks nothing of (roadmap 2027).
+#[test]
+fn only_the_folder_that_is_named_is_asked_for() {
+    let dir = unpacked(&TWO_APPS);
+    let asked = |only: Option<&str>| {
+        let fake = Fake {
+            answers: vec![("dyno-two", deny_ran(Some("RUSTSEC-2020-0071"))), ("apps", deny_ran(None))],
+            ran_in: Mutex::new(vec![]),
+        };
+        let r = run(&fake, dir.path(), &npm(), true, &advisories, None, only);
+        (r, fake.ran_in.into_inner().unwrap().len())
+    };
+    let exit = |only: &str| {
+        let (r, ran) = asked(Some(only));
+        (r.unwrap().exit.code(), ran)
+    };
+    assert_eq!(exit("apps/dyno"), (Exit::Ok.code(), 1), "the other app's hole stops nobody");
+    assert_eq!(exit("apps/dyno-two"), (Exit::Findings.code(), 1));
+    assert_eq!(exit("apps"), (Exit::Findings.code(), 2), "every app below it");
+    for folder in ["apps/gone", "apps/bare"] {
+        let (r, ran) = asked(Some(folder));
+        let Err(e) = r else { panic!("{folder} was audited") };
+        assert!(e.message.contains(folder), "{}", e.message);
+        assert_eq!(ran, 0);
+    }
+    assert!(asked(None).0.is_err(), "the nightly asks for tracked files, and here are none");
+}
+
+/// An exception that no lockfile of this folder needs may be needed by another.
+#[test]
+fn one_folder_ends_no_exception() {
+    let dir = unpacked(&TWO_APPS);
+    std::fs::create_dir(dir.path().join("scripts")).unwrap();
+    let allow =
+        json!({"allow": [{"id": exception().id, "reason": "only a build uses it", "approvedBy": "user", "approved": "2026-12-01"}]});
+    std::fs::write(dir.path().join(ALLOW_FILE), allow.to_string()).unwrap();
+    let fake = Fake {
+        answers: vec![("apps", deny_ran(None))],
+        ran_in: Mutex::new(vec![]),
+    };
+    let r = run(&fake, dir.path(), &npm(), true, &advisories, None, Some("apps/dyno")).unwrap();
+    assert_eq!((r.exit.code(), &r.data["ended"]), (Exit::Ok.code(), &json!([])), "{}", r.text);
+}
+
+#[test]
+fn a_folder_is_named_inside_the_repository() {
+    assert_eq!(folder_inside("apps/dyno/"), Ok("apps/dyno".to_string()));
+    for wrong in [
+        "",
+        "/",
+        "/apps",
+        "..",
+        "apps/../crates",
+        "./apps",
+        "apps//dyno",
+        "C:/x",
+        "apps\\dyno",
+    ] {
+        assert!(folder_inside(wrong).is_err(), "{wrong:?}");
     }
 }

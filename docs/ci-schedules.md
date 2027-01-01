@@ -192,6 +192,8 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
   exception with a reason and no date (decision 526; `deny.toml` `ignore` for cargo; `scripts/npm-audit-allow.json` for npm, the family's list that
   `./dev audit npm` (the apps' plain audit) also reads, which `./dev audit` reads in the same format: an approved entry warns, and one that has ended counts as a finding
   again: a fixed version exists in the allowed range, or the advisory no longer applies), which needs the user's approval (ER-46), or a fix. The failed job is the nightly's failure path.
+- **Does what we are about to release have one?** tag.yml runs `./dev audit nightly --only apps/<app> --enforce` (`crates` for a `v*` tag) before the tag is
+  made, and asks GitHub's own list, as the tag's run will. A hole in another app doesn't stop it, and if the list can't be reached no tag is made (roadmap 2027).
 - **Does this change add one?** The audit step of ci.yml's `quick` job runs `./dev audit compare --base <merge base ref>` on every change. It audits the
   merge base's lockfiles with the same tools, only when the change has a finding. An advisory main has too is a `::warning::` ("already
   present on main, decided there"); only an advisory the change introduces fails. What is accepted stands in `ignore` of
