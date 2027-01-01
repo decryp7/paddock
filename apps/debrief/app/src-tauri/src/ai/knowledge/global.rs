@@ -255,32 +255,13 @@ impl Trouble {
             vec![]
         });
         found.retain(|f| listed.iter().all(|l| l.id != f.id));
-        found
-    }
-
-    /// The list with the files that it doesn't name, and whether there are any: passed over, they would be in the way of the next new one.
-    fn completed(&mut self, dir: &Path, mut listed: Vec<Entry>) -> (Vec<Entry>, bool) {
-        let added = self.unlisted(dir, &listed);
-        if added.is_empty() {
-            return (listed, false);
-        }
-        let ids: Vec<&str> = added.iter().map(|f| f.id.as_str()).collect();
-        self.warnings.push(format!(
-            "The list of knowledge files doesn't name every file in the folder. These were added, switched off: {}.",
-            ids.join(", ")
-        ));
-        listed.extend(added);
-        (listed, true)
-    }
-
-    /// The list, made again from the files of the folder.
-    fn rebuilt(&mut self, dir: &Path, was: &str) -> Vec<Entry> {
-        let found = self.unlisted(dir, &[]);
-        if !found.is_empty() {
+        if found.len() > MAX_FILES {
             self.warnings.push(format!(
-                "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they \
-                 are switched off: switch on those that the AI may read."
+                "{} more files in {} are not in the list of knowledge files and are not used.",
+                found.len() - MAX_FILES,
+                dir.display()
             ));
+            found.truncate(MAX_FILES);
         }
         found
     }
@@ -299,16 +280,33 @@ fn newer_list(path: &Path) -> Vec<Entry> {
     }
 }
 
+/// A file of the folder as it can be used. None: it is no longer there.
+fn usable(folder: &Folder, e: &Entry) -> std::result::Result<Option<KnowledgeFile>, String> {
+    let Some(text) = read_text(&folder.text(&e.id))? else {
+        return Ok(None);
+    };
+    KnowledgeFile::new(&e.id, &e.name, e.enabled, &text)
+        .map(Some)
+        .map_err(|why| why.to_string())
+}
+
 fn load(folder: &Folder) -> State {
     let dir = &folder.dir;
     let mut trouble = Trouble::default();
     let list = folder.list.load();
-    let (entries, made_again) = match (list.problem, list.value.files) {
-        (None, Some(files)) => trouble.completed(dir, files),
-        (None, None) => (trouble.rebuilt(dir, "missing"), true),
+    let mut changed = list.problem.is_some();
+    // What the list was, when there is none to use.
+    let mut was = None;
+    let listed = match (list.problem, list.value.files) {
+        (None, Some(files)) => files,
+        (None, None) => {
+            was = Some("missing");
+            vec![]
+        }
         (Some(Problem::Damaged { reason, .. }), None) => {
             log::warn!("AI knowledge: the list is damaged: {reason}");
-            (trouble.rebuilt(dir, "damaged"), true)
+            was = Some("damaged");
+            vec![]
         }
         (Some(Problem::Damaged { reason, .. }), Some(files)) => {
             log::warn!("AI knowledge: the list is damaged, the one before it is used: {reason}");
@@ -316,40 +314,66 @@ fn load(folder: &Folder) -> State {
                 "The list of knowledge files was damaged, so the one before your last change is used. Check which files are switched on."
                     .into(),
             );
-            (trouble.completed(dir, files).0, true)
+            files
         }
         (Some(Problem::Newer { .. } | Problem::MissingMigration { .. }), _) => {
             let why = "The knowledge files were saved by a newer Debrief: they are used but cannot be changed here. Update Debrief.";
             trouble.stays(why.into());
-            (newer_list(folder.list.path()), false)
+            newer_list(folder.list.path())
         }
         (Some(Problem::Unreadable { reason }), _) => {
             trouble.stays(until_repaired(&format!("The list {}", folder.list.path().display()), &reason));
-            (vec![], false)
+            vec![]
         }
     };
+    // Passed over, they would be in the way of the next new file.
+    let unlisted = if trouble.read_only.is_none() {
+        trouble.unlisted(dir, &listed)
+    } else {
+        vec![]
+    };
     let mut files = Vec::new();
-    for e in entries {
+    for e in listed {
         if check_id(&e.id).is_err() {
             continue;
         }
         let name = format!("The knowledge file \"{}\" ({}.md)", e.name, e.id);
-        let file = match read_text(&folder.text(&e.id)) {
-            Ok(Some(text)) => KnowledgeFile::new(&e.id, &e.name, e.enabled, &text).map_err(|why| why.to_string()),
-            Ok(None) => {
-                trouble.warnings.push(format!("{name} is no longer there."));
-                continue;
-            }
-            Err(why) => Err(why),
-        };
-        match file {
-            Ok(f) => files.push(f),
+        match usable(folder, &e) {
+            Ok(Some(f)) => files.push(f),
+            Ok(None) => trouble.warnings.push(format!("{name} is no longer there.")),
             Err(why) => trouble.stays(until_repaired(&name, &why)),
         }
     }
+    let mut added = Vec::new();
+    for e in unlisted {
+        // It was never used, so it keeps nobody from changing the others.
+        let left = |why: &str| format!("{}.md is not in the list of knowledge files and is not used ({why}).", e.id);
+        match usable(folder, &e) {
+            Ok(Some(_)) if files.len() >= MAX_FILES => trouble.warnings.push(left("the list is full")),
+            Ok(Some(f)) => {
+                files.push(f);
+                added.push(e.id);
+            }
+            Ok(None) => {}
+            Err(why) => trouble.warnings.push(left(&why)),
+        }
+    }
+    if !added.is_empty() {
+        changed = true;
+        trouble.warnings.push(match was {
+            Some(was) => format!(
+                "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they \
+                 are switched off: switch on those that the AI may read."
+            ),
+            None => format!(
+                "The list of knowledge files doesn't name every file in the folder. These were added, switched off: {}.",
+                added.join(", ")
+            ),
+        });
+    }
     let set = KnowledgeSet::from_files(files);
     // The next start finds it as it is now, and doesn't make it again with other answers.
-    if made_again && trouble.read_only.is_none() && !set.files().is_empty() {
+    if changed && trouble.read_only.is_none() && !set.files().is_empty() {
         if let Err(e) = folder.save_list(&set) {
             log::warn!("AI knowledge: {e}");
         }
@@ -381,7 +405,6 @@ fn found_in(dir: &Path) -> std::io::Result<Vec<Entry>> {
     ids.sort();
     Ok(ids
         .into_iter()
-        .take(MAX_FILES)
         .map(|(_, id)| Entry {
             name: id.clone(),
             id,
@@ -549,6 +572,42 @@ mod tests {
         let again = GlobalKnowledge::open(Some(d));
         assert_eq!((seen(&again), again.warnings().len()), (expected, 0));
         assert_eq!(again.add("New", "three").unwrap().id, "k3");
+    }
+
+    #[test]
+    fn a_file_that_no_list_names_and_that_cannot_be_used_is_only_named() {
+        let (_t, d) = dir("not-usable");
+        GlobalKnowledge::open(Some(d.clone())).add("Glossary", "one").unwrap();
+        std::fs::write(d.join("k8.md"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::create_dir(d.join("k9.md")).unwrap();
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        assert_eq!((g.read_only(), g.snapshot().files().len()), (None, 1));
+        let w = g.warnings().join("\n");
+        assert!(
+            w.contains("k8.md is not in the list") && w.contains("not UTF-8 text") && w.contains("k9.md is not in the list"),
+            "{w}"
+        );
+        g.add("New", "two").unwrap();
+        assert!(d.join("k8.md").is_file() && d.join("k9.md").is_dir());
+    }
+
+    #[test]
+    fn a_full_list_says_which_file_has_no_place() {
+        let (_t, d) = dir("full");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        for n in 1..=MAX_FILES {
+            g.add(&format!("File {n}"), "x").unwrap();
+        }
+        let more = format!("k{}", MAX_FILES + 1);
+        std::fs::write(d.join(format!("{more}.md")), "y").unwrap();
+        let g = GlobalKnowledge::open(Some(d));
+        assert_eq!(g.snapshot().files().len(), MAX_FILES);
+        assert_eq!(
+            g.warnings(),
+            [format!(
+                "{more}.md is not in the list of knowledge files and is not used (the list is full)."
+            )]
+        );
     }
 
     #[test]
