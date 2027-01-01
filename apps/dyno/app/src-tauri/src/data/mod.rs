@@ -605,7 +605,9 @@ pub fn beside<T: Send + 'static>(
     let under_way = background::in_test::UnderWay::begins();
     let runs = background::run("dyno-ask", move || {
         // Nobody listens when the page was closed meanwhile.
-        let _ = tell.send(work());
+        let done = work();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = tell.send(done);
         #[cfg(test)]
         drop(under_way);
     });
