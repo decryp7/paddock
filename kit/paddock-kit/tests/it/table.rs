@@ -1,3 +1,6 @@
+mod choice;
+mod unloaded;
+
 use crate::open;
 use gpui::menu;
 use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side};
@@ -296,7 +299,8 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     s.page.press("secondary-a").press("secondary-c");
     assert_eq!(s.read(Table::range), Some(0..=MANY - 1));
-    assert_eq!(s.said.borrow().last(), Some(&Event::Selected(MANY - 1)));
+    // The keyboard goes on from the row where it was.
+    assert_eq!((s.said.borrow().last(), s.selected()), (Some(&Event::Chosen), Some(7)));
     assert!(s.page.shows("table-said"), "it has to say that nothing was copied");
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     // It goes with the next thing the person does.
@@ -323,6 +327,23 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     s.page.press("home").press("secondary-a").press("secondary-c");
     assert_eq!(copied().unwrap().lines().count() as u64, COPY_MOST);
     assert!(!s.page.shows("table-said"));
+}
+
+#[gpui::test]
+fn keys_do_no_harm_in_a_small_or_an_empty_table(cx: &mut TestAppContext) {
+    let s = show(cx, 0, Table::ranges);
+    s.page.press("tab down end secondary-a secondary-c x");
+    assert_eq!((s.selected(), s.cx.read_from_clipboard().is_none()), (None, true));
+    s.update(|t, cx| t.change(cx, |r| r.count = 100));
+    s.page.click("row-5").press("x");
+    assert_eq!(s.selected(), Some(5));
+    // The row with the selection is gone: the keys begin at what is in view.
+    s.update(|t, cx| t.change(cx, |r| r.count = 3));
+    s.page.press("down");
+    assert_eq!(s.selected(), Some(0));
+    // A view that is lower than a row still moves by one.
+    s.page.resize(600.0, 28.0 + 20.0).press("pagedown");
+    assert_eq!(s.selected(), Some(1));
 }
 
 /// What a later press on a row does must not move the view.
