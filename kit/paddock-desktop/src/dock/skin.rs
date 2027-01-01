@@ -22,8 +22,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The height of the title of a tool, and of the tabs below it.
-const ROW: f32 = 30.0;
+/// The height of the title of a tool, and of the tabs below it: that of GPUI Kit's row of tabs, which stands beside it over a document.
+const ROW: f32 = 26.0;
 /// The width of what follows the pointer while a panel is dragged.
 const DRAGGED: f32 = 120.0;
 
