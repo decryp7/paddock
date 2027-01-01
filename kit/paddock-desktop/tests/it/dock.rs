@@ -1147,13 +1147,19 @@ fn a_panel_is_dragged_by_its_title_and_by_its_tab(cx: &mut TestAppContext) {
         let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
         b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
     };
-    drags("title-sample.files", "title-sample.log");
-    assert!(b.page.shows("title-sample.files") && b.page.shows("tab-sample.log"));
-    let (apart, _) = gap(&b.page, "tab-sample.log", "tab-sample.files");
-    assert!(apart >= 0.0, "it comes last: {apart}");
-    drags("tab-sample.files", "tab-sample.log");
-    let (apart, _) = gap(&b.page, "tab-sample.files", "tab-sample.log");
-    assert!(apart >= 0.0, "it takes the place of the other: {apart}");
+    b.show(TWO);
+    drags("title-sample.counter#two", "title-sample.files");
+    assert!(
+        b.page.shows("title-sample.counter") && b.page.shows("title-sample.counter#two"),
+        "the one left behind is there too"
+    );
+    let after = |one: &str, other: &str| gap(&b.page, one, other).0 >= 0.0;
+    assert!(after("tab-sample.files", "tab-sample.counter#two"), "it comes last");
+    drags("tab-sample.counter#two", "tab-sample.files");
+    assert!(
+        after("tab-sample.counter#two", "tab-sample.files"),
+        "it takes the place of the other"
+    );
 }
 
 /// A title may be as long as a path.

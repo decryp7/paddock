@@ -29,13 +29,17 @@ const DRAGGED: f32 = 120.0;
 
 /// An empty dock that looks like this.
 pub(super) fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
-    cx.new(|cx| {
-        let weak = cx.weak_entity();
-        let plain = DockSkin::new(cx);
-        // One document has a tab too.
-        plain.set_panel_style(PanelStyle::TabBar, cx);
-        DockArea::new("dock", None, window, cx).with_renderer(Rc::new(Skin { area: weak, plain }))
-    })
+    let mut skin = None;
+    let area = cx.new(|cx| {
+        let (area, plain) = (cx.weak_entity(), DockSkin::new(cx));
+        skin = Some(plain.clone());
+        DockArea::new("dock", None, window, cx).with_renderer(Rc::new(Skin { area, plain }))
+    });
+    // One document has a tab too. This tells the area, so the area has to be there.
+    if let Some(skin) = skin {
+        skin.set_panel_style(PanelStyle::TabBar, cx);
+    }
+    area
 }
 
 /// The row with the title of a tool, in the dock and beside it. What stands at its end is added to it.

@@ -52,10 +52,12 @@ fn on_this_display(file: &Path, cx: &App) {
     else {
         return;
     };
-    if let Some(name) = layouts.pointer_mut("/values/window:main/display") {
-        *name = json!(display(cx));
-        std::fs::write(file, layouts.to_string()).unwrap();
+    for window in ["window:main", "window:main-2"] {
+        if let Some(name) = layouts.pointer_mut(&format!("/values/{window}/display")) {
+            *name = json!(display(cx));
+        }
     }
+    std::fs::write(file, layouts.to_string()).unwrap();
 }
 
 /// One run of a program whose main window holds a dock.
