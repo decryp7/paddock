@@ -516,7 +516,7 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let beside = self.beside_the_checkout(args).map_err(&fail)?;
+        let beside = self.beside_the_checkout(&args[..0]).map_err(&fail)?;
         let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
             place.iter().map(String::as_str).chain(args.iter().copied()).collect()
         });
