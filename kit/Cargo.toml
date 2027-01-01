@@ -71,7 +71,7 @@ url = "2"
 # Look for a desktop before GPUI does. Both are the versions that GPUI uses.
 wayland-client = "0.31"
 x11rb = "0.13"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Reads the saved reports in the tests; `paddock-diag` writes them with the same one.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
