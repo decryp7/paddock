@@ -16,7 +16,7 @@ pub fn mask_emails(text: &str) -> (String, u32) {
     if !text.contains('@') {
         return (text.into(), 0);
     }
-    // conformance: dropped-error — the pattern is a constant, and every test of an address fails without it
+    // The pattern is a constant, and every test of an address fails without it.
     let Some(rule) = RULE.get_or_init(|| Regex::new(ADDRESS).ok()) else {
         return (crate::secrets::NOT_CHECKED.into(), 1);
     };
