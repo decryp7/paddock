@@ -93,6 +93,7 @@ mod dyno_release;
 mod fixture_inputs_lint;
 mod folder_time_lint;
 mod front_repair;
+mod fuzz_folders;
 mod gate_rows_in_ci;
 mod gates_planner;
 mod generators;
