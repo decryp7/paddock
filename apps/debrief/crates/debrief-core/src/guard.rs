@@ -398,7 +398,7 @@ impl Health {
                     return Err(anyhow!("plugin \"{plugin}\" is inactive: {reason}"));
                 }
             }
-            Ok(l.budgets.get(kind).filter(|_| !l.apart.contains(plugin)))
+            Ok(l.budgets.get(kind))
         })
     }
 }
@@ -482,7 +482,7 @@ impl Guard {
         f: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.health.admit(&self.owner, kind)?;
-        let budget = budget.filter(|_| kind == CallKind::Tool || !self.health.with(|l| l.apart.contains(&*self.owner)));
+        let budget = budget;
         self.detached(kind, budget, what, f)
     }
 
