@@ -16,6 +16,7 @@ pub mod dock;
 mod drag;
 mod ending;
 pub mod frame;
+mod group;
 pub mod health;
 pub mod instance;
 pub mod jobs;

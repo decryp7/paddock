@@ -1,5 +1,6 @@
 //! The list of past messages, for a place in the program's window.
 
+use crate::group::heading;
 use crate::pick::{Offer, Pick};
 
 use super::{Notices, act, cross, face, key_here, listed, settle, title};
@@ -290,21 +291,6 @@ impl List {
             .child(words)
             .child(remove)
     }
-}
-
-/// The words of a group, and how many stand in it.
-fn heading(words: &SharedString, count: usize, theme: &Theme) -> impl IntoElement + use<> {
-    let says = SharedString::from(format!("{words} ({count})"));
-    div()
-        .id(SharedString::from(format!("list-group-{words}")))
-        .debug_selector(|| says.to_string())
-        .role(Role::Heading)
-        .aria_level(3)
-        .aria_label(says.clone())
-        .flex_none()
-        .pt(theme.space.s3)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(says.clone())
 }
 
 impl Render for List {

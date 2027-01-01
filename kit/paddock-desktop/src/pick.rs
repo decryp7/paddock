@@ -35,7 +35,18 @@ impl Pick {
 
     /// Whether the list shows what stands for this.
     pub fn has(&self, value: &str) -> bool {
-        self.chosen.is_empty() || self.chosen.contains(value)
+        self.is_empty() || self.chosen.contains(value)
+    }
+
+    /// Whether nothing is chosen, so that the list shows all.
+    pub fn is_empty(&self) -> bool {
+        self.chosen.is_empty()
+    }
+
+    /// The same question, for whoever asks later.
+    pub fn filter(&self) -> impl Fn(&str) -> bool + 'static {
+        let chosen = self.chosen.clone();
+        move |value| chosen.is_empty() || chosen.contains(value)
     }
 
     /// All again.
