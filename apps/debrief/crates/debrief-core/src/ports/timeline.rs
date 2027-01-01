@@ -263,7 +263,7 @@ impl BarsRequest {
     /// [`MAX_BAR_LANES`] lanes.
     pub fn bars(&self) -> StoreResult<u32> {
         if let BarsOf::Each(lanes) = &self.of {
-            if false {
+            if lanes.len() > MAX_BAR_LANES {
                 return Err(StoreError::Invalid(format!(
                     "bars can be asked for at most {MAX_BAR_LANES} lanes at once, and these are {}; ask for the rest after that",
                     lanes.len()

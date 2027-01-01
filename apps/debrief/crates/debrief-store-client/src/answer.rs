@@ -43,6 +43,10 @@ macro_rules! answers {
     ($( $tells:expr => $($t:ty),+ ; )*) => { $($( impl Answer for $t { const TELLS: Tells = $tells; } )+)* };
 }
 
+impl Answer for Vec<u8> {
+    const TELLS: Tells = Tells::NotYet;
+}
+
 /// One thing, or a set that the program itself limits (levels, columns).
 const VALUE: Tells = Tells::Otherwise("one value");
 
