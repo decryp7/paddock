@@ -250,7 +250,7 @@ fn the_key_for_updates_goes_from_the_caller_to_the_release_and_nowhere_else() {
             "env of the job more names the key",
         ),
         (
-            changed(&all, caller, &handed, &format!("      BUILD_INPUTS_TOKEN: {key}\n")),
+            changed(&all, caller, &handed, &format!("      ANOTHER_NAME: {key}\n")),
             "secrets of the job release names the key",
         ),
         (
