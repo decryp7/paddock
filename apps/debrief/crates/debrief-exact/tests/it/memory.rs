@@ -88,7 +88,7 @@ fn pictures(cell: &Cell, what: &str, n: u64, broken: &[(&str, &str)], count: usi
     let refused = r
         .pictures
         .iter()
-        .filter(|p| p.record.answer < 0 || p.summary.missing > 0 || p.summary.types.len() as u64 != p.summary.types_in_all)
+        .filter(|p| !p.summary.whole() || p.summary.types.len() as u64 != p.summary.types_in_all)
         .count();
     if r.pictures.len() == count && refused == 0 {
         Ok(r)

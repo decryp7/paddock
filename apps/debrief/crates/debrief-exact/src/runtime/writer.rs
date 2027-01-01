@@ -54,7 +54,7 @@ fn run() {
     let Some(shared) = SHARED.get() else { return };
     let (mut last, mut pause) = (Instant::now(), PERIOD);
     // The request that was answered and could not be removed.
-    let mut stays: Option<String> = None;
+    let mut stays: Option<Vec<u8>> = None;
     loop {
         std::thread::sleep(LOOK);
         let asked = if shared.settings.memory.pictures {
@@ -125,15 +125,20 @@ fn remove(file: &Path, patience: Duration) -> io::Result<()> {
 /// Looks for a request that nobody has answered yet, and gives its text.
 ///
 /// `stays` is one that was answered and could not be removed. It isn't answered twice: each picture stops the program for a moment.
-fn look(asked: &Path, stays: &mut Option<String>) -> Option<String> {
-    let mut text = String::new();
-    // No file means no request, and that is how it is nearly always.
-    let Ok(file) = std::fs::File::open(asked) else {
-        *stays = None;
-        return None;
+fn look(asked: &Path, stays: &mut Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    let file = match std::fs::File::open(asked) {
+        Ok(file) => file,
+        // No file means no request, and that is how it is nearly always.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            *stays = None;
+            return None;
+        }
+        // Somebody holds it. It is still the same one, and the next look comes in a moment.
+        Err(_) => return None,
     };
     // Somebody is still writing it; the next look comes in a moment.
-    file.take(limits::REQUEST).read_to_string(&mut text).ok()?;
+    file.take(limits::REQUEST).read_to_end(&mut text).ok()?;
     if stays.as_ref() == Some(&text) {
         // It failed before and was shown then. A new request can't come while the old one is there.
         if remove(asked, Duration::ZERO).is_ok() {
@@ -145,7 +150,7 @@ fn look(asked: &Path, stays: &mut Option<String>) -> Option<String> {
 }
 
 /// Takes the picture that Debrief asks for. Gives the request's text when there was one.
-fn answer(shared: &Shared, stays: &mut Option<String>) -> Option<String> {
+fn answer(shared: &Shared, stays: &mut Option<Vec<u8>>) -> Option<Vec<u8>> {
     let text = look(&beside(&shared.settings.out, request::SUFFIX), stays)?;
     let request = match request::read(&text) {
         Ok(request) => request,
@@ -363,11 +368,32 @@ mod tests {
         }
         let mut stays = None;
         let first = look(&asked, &mut stays);
-        assert_eq!(first.as_deref(), Some("one\nend\n"));
+        assert_eq!(first.as_deref(), Some(&b"one\nend\n"[..]));
         stays = first;
         assert_eq!((look(&asked, &mut stays), stays.is_some()), (None, true), "the same one again");
+        // For a moment it can't even be opened. That is no reason to answer it again.
+        #[cfg(unix)]
+        {
+            rights(0o000);
+            assert_eq!(
+                (look(&asked, &mut stays), stays.is_some()),
+                (None, true),
+                "held so that nobody can open it"
+            );
+        }
         #[cfg(windows)]
         drop(held);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let alone = std::fs::OpenOptions::new().read(true).share_mode(0).open(&asked).unwrap();
+            assert_eq!(
+                (look(&asked, &mut stays), stays.is_some()),
+                (None, true),
+                "held so that nobody can open it"
+            );
+            drop(alone);
+        }
         #[cfg(unix)]
         rights(0o755);
         assert_eq!((look(&asked, &mut stays), stays.is_some()), (None, false), "now it can go");

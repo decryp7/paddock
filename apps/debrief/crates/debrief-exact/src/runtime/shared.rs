@@ -4,12 +4,14 @@ use super::com::Info;
 use super::memory::Memory;
 use super::{clock, metadata};
 use crate::counts::{Lost, ThreadCounts};
+use crate::heap::Size;
 use crate::limits;
 use crate::report::Record;
 use crate::settings::Settings;
 use crate::small::Melted;
 use crate::who::{self, ClassNumber, Method};
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::atomic::{
     AtomicU64,
     Ordering::{Relaxed, Release},
@@ -64,12 +66,12 @@ enum Look {
         modules: Vec<usize>,
     },
     NotChosen(Vec<usize>),
-    /// .NET didn't answer.
-    NotKnown,
+    /// .NET didn't say what it is, and these are the modules that the answer rests on, as far as it said that.
+    NotKnown(Vec<usize>),
 }
 
 /// What is known under .NET's numbers. .NET gives a number anew once the code behind it is gone, so each entry knows the modules that it rests on,
-/// and it goes with the first of them.
+/// and it goes with the first of them. An entry without a module goes with any: nobody knows which one it rests on.
 #[derive(Debug)]
 pub struct ById<T>(HashMap<usize, (T, Box<[usize]>)>);
 
@@ -89,7 +91,7 @@ impl<T: Copy> ById<T> {
     }
 
     fn forget(&mut self, module: usize) {
-        self.0.retain(|_, (_, modules)| !modules.contains(&module));
+        self.0.retain(|_, (_, modules)| !modules.is_empty() && !modules.contains(&module));
     }
 }
 
@@ -99,6 +101,17 @@ pub struct Methods {
     by_id: ById<Option<Method>>,
     /// The first method stands first.
     pub names: Vec<(String, Arc<Module>)>,
+}
+
+impl Methods {
+    /// Remembers a method that isn't counted. `true`: it is new here, or there is no room to remember it.
+    fn leaves_out(&mut self, id: usize, modules: Vec<usize>) -> bool {
+        let new = self.by_id.get(id).is_none();
+        if new && self.by_id.0.len() < self.names.len() + limits::LEFT_OUT {
+            self.by_id.insert(id, None, modules);
+        }
+        new
+    }
 }
 
 /// The types that were met.
@@ -174,8 +187,11 @@ impl Shared {
         let (name, modules) = match self.look_up(id) {
             Look::Counted { name, module, modules } => (Some((name, module)), modules),
             Look::NotChosen(modules) => (None, modules),
-            Look::NotKnown => {
-                self.methods_not_known.fetch_add(1, Relaxed);
+            Look::NotKnown(modules) => {
+                // .NET asks about one method once for each place that calls it. It is one method all the same.
+                if lock(&self.methods).leaves_out(id, modules) {
+                    self.methods_not_known.fetch_add(1, Relaxed);
+                }
                 return None;
             }
         };
@@ -185,9 +201,7 @@ impl Shared {
             return known;
         }
         let Some(name) = name else {
-            if methods.by_id.0.len() < methods.names.len() + limits::LEFT_OUT {
-                methods.by_id.insert(id, None, modules);
-            }
+            methods.leaves_out(id, modules);
             return None;
         };
         let method = Some(methods.names.len() + 1)
@@ -219,7 +233,7 @@ impl Shared {
     /// Whether a method is counted, and its name.
     fn look_up(&self, id: usize) -> Look {
         let Some(function) = self.info.function(id) else {
-            return Look::NotKnown;
+            return Look::NotKnown(Vec::new());
         };
         let known = lock(&self.modules).get(&function.module).cloned();
         let module = match known {
@@ -238,7 +252,7 @@ impl Shared {
             Some(false) => return Look::NotChosen(vec![function.module]),
             // Without a name nobody can say whether it was chosen. When all are, it is.
             None if self.settings.modules.is_empty() => {}
-            None => return Look::NotKnown,
+            None => return Look::NotKnown(vec![function.module]),
         }
         let found = metadata::method_name(self.info, &function);
         if self.settings.counts_type(&found.of) {
@@ -283,12 +297,18 @@ impl Shared {
         self.class(id).map_or(who::Class::Unknown, |c| who::Class::Known(c.number))
     }
 
-    /// An object's size. One that .NET doesn't say counts as 0 bytes, and the results tell how often that was.
-    pub fn bytes(&self, object: usize) -> u32 {
-        self.info.object_bytes(object).unwrap_or_else(|| {
+    /// Whether .NET's number still stands for this type.
+    pub fn still(&self, class: ClassNumber, id: usize) -> bool {
+        lock(&self.classes).by_id.get(id).is_some_and(|c| c.number == class)
+    }
+
+    /// An object's size. The results tell how often .NET didn't say one.
+    pub fn bytes(&self, object: usize) -> Size {
+        let size = self.info.object_bytes(object).and_then(NonZeroU32::new);
+        if size.is_none() {
             self.sizes_not_known.fetch_add(1, Relaxed);
-            0
-        })
+        }
+        size
     }
 
     /// Sums for a new thread. `None`: there are too many threads at once.
@@ -366,6 +386,20 @@ mod tests {
         known.insert(8, "List<a type of 1>", vec![2, 1]);
         known.insert(9, "a method of 2", vec![2]);
         known.forget(1);
+        known.insert(10, "nobody knows whose", vec![]);
         assert_eq!((known.get(7), known.get(8), known.get(9)), (None, None, Some("a method of 2")));
+        known.forget(3);
+        assert_eq!((known.get(9), known.get(10)), (Some("a method of 2"), None));
+    }
+
+    /// .NET asks about method 7 at each place that calls it.
+    #[test]
+    fn an_unknown_method_counts_once() {
+        let mut methods = Methods::default();
+        assert!(methods.leaves_out(7, vec![1]));
+        assert!(!methods.leaves_out(7, vec![1]) && !methods.leaves_out(7, vec![1]));
+        assert!(methods.leaves_out(8, vec![]), "another one");
+        methods.by_id.forget(1);
+        assert!(methods.leaves_out(7, vec![2]), "the number stands for another method now");
     }
 }
