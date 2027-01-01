@@ -36,6 +36,9 @@ pub struct Cell {
 impl Drop for Cell {
     fn drop(&mut self) {
         println!("STARTS {:?}: {} with the library", self.runtime, self.starts.get());
+        if let Some(guard) = Guard::of_this_run() {
+            println!("EVENT LOG: {}", guard.closing());
+        }
     }
 }
 
@@ -87,7 +90,7 @@ impl Ran {
     clippy::disallowed_methods,
     reason = "a test starts .NET and its sample directly; `run_bounded` opens no window and ends a hung one"
 )]
-fn command(program: &Path) -> Command {
+pub fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
     // What the machine or another profiler sets for .NET would change what is measured.
     for (name, _) in std::env::vars_os() {
@@ -102,7 +105,7 @@ fn command(program: &Path) -> Command {
     c
 }
 
-fn output(c: Command) -> Result<Output, String> {
+pub fn output(c: Command) -> Result<Output, String> {
     run_bounded(c, Limits::hang_guarded()).map_err(|e| e.to_string())
 }
 
