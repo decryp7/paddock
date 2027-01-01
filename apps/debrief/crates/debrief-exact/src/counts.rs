@@ -165,6 +165,8 @@ pub struct Lost {
     pub methods_not_known: u64,
     /// Objects whose size .NET didn't say. They are counted, and their bytes are missing.
     pub sizes: u64,
+    /// Methods and types in the results whose whole name .NET didn't say. They are counted.
+    pub names: u64,
 }
 
 impl Lost {
@@ -201,6 +203,10 @@ impl Lost {
             (
                 self.sizes,
                 "objects are counted without their bytes: .NET didn't say how large they are",
+            ),
+            (
+                self.names,
+                "methods and types have no whole name: .NET didn't say it, so a search by name may miss them",
             ),
         ];
         all.iter().filter(|(n, _)| *n > 0).map(|(n, text)| format!("{n} {text}")).collect()

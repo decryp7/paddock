@@ -6,6 +6,7 @@ use super::shared::{lock, Shared, SHARED};
 use super::{clock, guard, memory, CAUGHT};
 use crate::counts::ThreadCounts;
 use crate::limits;
+use crate::names::Name;
 use crate::report::{self, End, MethodRecord, Record, Start};
 use crate::request::{self, Request, RequestError};
 use crate::settings::Calls;
@@ -240,8 +241,8 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
     all.extend(sums.methods.iter().map(|(&method, &sum)| {
         Record::Method(MethodRecord {
             method,
-            name: "?".to_string(),
-            module: "?".to_string(),
+            name: Name::Unknown,
+            module: None,
             sum,
             at_least: false,
         })
@@ -263,7 +264,7 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
         .collect();
     {
         let classes = lock(&shared.classes);
-        let name = |class: ClassNumber| classes.names.get(class.place()).map_or("?", |c| c.0.as_str()).to_string();
+        let name = |class: ClassNumber| classes.names.get(class.place()).map_or(Name::Unknown, |c| c.0.clone());
         all.extend(used.into_iter().map(|class| Record::Class { class, name: name(class) }));
     }
     all.extend(
@@ -278,6 +279,7 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
     lost.callers = own.callers;
     lost.allocations += own.allocations;
     lost.mismatches = own.mismatches;
+    lost.names = all.iter().filter(|r| without_whole_name(r)).count() as u64;
     all.push(Record::Lost(lost));
     let (writes_failed, write_error) = lock(&FAILED).clone();
     all.push(Record::End(End {
@@ -293,6 +295,14 @@ fn records(shared: &Shared, last: bool) -> Vec<Record> {
         modules_unloaded: shared.unloaded.load(Relaxed),
     }));
     all
+}
+
+/// A method or type whose name .NET didn't say, or only in part.
+fn without_whole_name(record: &Record) -> bool {
+    match record {
+        Record::Method(MethodRecord { name, .. }) | Record::Class { name, .. } => !name.whole(),
+        _ => false,
+    }
 }
 
 fn begin(shared: &Shared) -> Start {

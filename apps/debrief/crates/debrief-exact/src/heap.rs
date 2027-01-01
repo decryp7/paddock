@@ -1,7 +1,7 @@
 //! What is alive: a picture of all objects, how types grow from one picture to the next, what holds an object, and objects that .NET moved.
 
 use crate::limits;
-use crate::who::{Class, Place};
+use crate::who::{Class, ClassNumber, Place};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 
@@ -121,12 +121,12 @@ pub struct Summary {
     pub roots: u64,
     /// Objects, references and roots that had no room. Not 0: the counts are too low, and a chain may be missing.
     pub missing: u64,
-    /// Objects whose type isn't known. Not 0: a type without a line may be among them.
+    /// Objects of a type that isn't known, or whose name isn't. Not 0: a type without a line may be among them.
     pub of_unknown_type: u64,
 }
 
 impl Summary {
-    /// Whether the picture holds every object with its type. Only then does "not in it" mean "none is alive".
+    /// Whether the picture holds every object with its type and that type's name. Only then does "not in it" mean "none is alive".
     pub fn whole(&self) -> bool {
         self.answer >= 0 && self.missing == 0 && self.of_unknown_type == 0
     }
@@ -236,8 +236,8 @@ impl Picture {
         }
     }
 
-    /// The picture's sums. `answer` is .NET's to the request for it.
-    pub fn summary(&self, answer: i32) -> Summary {
+    /// The picture's sums. `answer` is .NET's to the request for it, and `unnamed` are the types whose whole name isn't known.
+    pub fn summary(&self, answer: i32, unnamed: &BTreeSet<ClassNumber>) -> Summary {
         let mut by_class: BTreeMap<Class, Alive> = BTreeMap::new();
         for o in &self.objects {
             let alive = by_class.entry(o.class).or_insert(Alive {
@@ -249,7 +249,11 @@ impl Picture {
             alive.bytes += adds(o.bytes);
         }
         let types_in_all = by_class.len() as u64;
-        let of_unknown_type = by_class.get(&Class::Unknown).map_or(0, |t| t.objects);
+        let of_unknown_type = by_class.values().filter(|t| match t.class {
+            Class::Known(number) => unnamed.contains(&number),
+            Class::Unknown => true,
+        });
+        let of_unknown_type = of_unknown_type.map(|t| t.objects).sum();
         let mut types: Vec<Alive> = by_class.into_values().collect();
         types.sort_by_key(|t| (std::cmp::Reverse(t.bytes), t.class));
         types.truncate(limits::PICTURE_TYPES);
@@ -511,7 +515,7 @@ mod tests {
     }
     /// What holds them in a picture that .NET took.
     fn holders(mut p: Picture, wanted: &[Class]) -> Vec<Holding<Chain>> {
-        let summary = p.summary(0);
+        let summary = p.summary(0, &BTreeSet::new());
         p.holders(&summary, wanted)
     }
     fn at(bytes: usize) -> Place {
@@ -533,14 +537,14 @@ mod tests {
 
     #[test]
     fn sums_by_type_the_largest_first() {
-        let s = picture().summary(0);
+        let s = picture().summary(0, &BTreeSet::new());
         let line = |class, objects, bytes| Alive { class, objects, bytes };
         assert_eq!(
             s.types,
             [line(LOST, 1, 100), line(ITEM, 2, 48), line(ARRAY, 1, 40), line(LIST, 1, 32)]
         );
         assert_eq!((s.types_in_all, s.objects, s.bytes, s.roots, s.missing), (4, 5, 220, 1, 0));
-        assert_eq!(Picture::default().summary(0), Summary::default());
+        assert_eq!(Picture::default().summary(0, &BTreeSet::new()), Summary::default());
     }
 
     #[test]
@@ -669,7 +673,7 @@ mod tests {
         let mut p = picture();
         p.root(30, RootKind::Handle, 2);
         p.root(40, RootKind::Handle, 2);
-        assert_eq!(p.summary(0).roots, 1);
+        assert_eq!(p.summary(0, &BTreeSet::new()).roots, 1);
         assert_eq!(holders(p, &[ITEM, LOST]), holders(picture(), &[ITEM, LOST]));
         assert!(holds(0) && holds(1) && holds(4) && holds(8) && !holds(2) && !holds(3));
     }
@@ -703,7 +707,7 @@ mod tests {
         }
         // Three objects, one reference of the second one, and four roots.
         assert_eq!((p.objects.len(), p.references.len(), p.places.len(), p.roots.len()), (2, 3, 3, 1));
-        assert_eq!(p.summary(0).missing, 3 + 1 + 4);
+        assert_eq!(p.summary(0, &BTreeSet::new()).missing, 3 + 1 + 4);
         assert_eq!(holders(p, &[ITEM]), [Holding::Unknown], "it may be among the missing ones");
         let mut full: Vec<u64> = Vec::new();
         assert!(
@@ -715,13 +719,25 @@ mod tests {
     /// "None" is said only by a picture that holds everything.
     #[test]
     fn a_picture_that_is_not_whole_never_says_none() {
-        let refused = Picture::default().summary(-1);
-        let good = picture().summary(0);
+        let named = BTreeSet::new();
+        let refused = Picture::default().summary(-1, &named);
+        let good = picture().summary(0, &named);
         let mut p = picture();
         p.object(50, Class::Unknown, size(24), [].into_iter());
-        let unnamed = p.summary(0);
+        let unnamed = p.summary(0, &named);
         let whole = [&good, &refused, &unnamed].map(Summary::whole);
         assert_eq!((whole, unnamed.of_unknown_type), ([true, false, false], 1));
+        // The two items have a number, and .NET didn't say what it stands for.
+        let Class::Known(item) = ITEM else { panic!("it has a number") };
+        let without_name = picture().summary(0, &BTreeSet::from([item]));
+        assert_eq!(
+            (
+                without_name.of_unknown_type,
+                without_name.alive(None),
+                without_name.alive(Some(ITEM))
+            ),
+            (2, None, Some(2))
+        );
         // A type without a name in the results, and one that has a line.
         assert_eq!([&good, &refused, &unnamed].map(|s| s.alive(None)), [Some(0), None, None]);
         assert_eq!([&good, &refused, &unnamed].map(|s| s.alive(Some(ITEM))), [Some(2), None, Some(2)]);

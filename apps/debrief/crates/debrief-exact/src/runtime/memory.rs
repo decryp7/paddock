@@ -6,6 +6,7 @@ use super::guard;
 use super::shared::{lock, Shared, SHARED};
 use crate::heap::{adds, Cleared, Followed, Holding, Link, Picture, RootKind};
 use crate::limits;
+use crate::names::Name;
 use crate::report::{After, Collection, NamedChain, PictureRecord, Record};
 use crate::request::Request;
 use crate::who::{self, ClassNumber, Place};
@@ -283,10 +284,11 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
     *lock(&shared.memory.picture) = Some(Picture::new(!request.types.is_empty()));
     let answer = shared.info.collect();
     let mut picture = lock(&shared.memory.picture).take().unwrap_or_default();
-    let mut summary = picture.summary(answer);
-    let types = std::mem::take(&mut summary.types);
     // A copy, because .NET is asked below and no lock may be held then.
-    let names: Vec<(String, usize)> = lock(&shared.classes).names.clone();
+    let names: Vec<(Name, usize)> = lock(&shared.classes).names.clone();
+    let unnamed = names.iter().zip(1..).filter(|((name, _), _)| !name.whole());
+    let mut summary = picture.summary(answer, &unnamed.filter_map(|(_, n)| ClassNumber::new(n)).collect());
+    let types = std::mem::take(&mut summary.types);
     let mut records = vec![Record::Picture(PictureRecord {
         label: request.label.clone(),
         taken: shared.now(),
@@ -303,7 +305,7 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
             names
                 .iter()
                 .zip(1..)
-                .filter(move |((n, _), _)| n == t)
+                .filter(move |((n, _), _)| n.is(t) == Some(true))
                 .filter_map(move |(_, n)| Some((i, who::Class::Known(ClassNumber::new(n)?))))
         })
         .collect();
@@ -326,20 +328,20 @@ pub fn take_picture(shared: &Shared, request: &Request) -> Vec<Record> {
 }
 
 /// The names of a link: its type, and the field or the place in the list that holds the next one.
-fn named(shared: &Shared, names: &[(String, usize)], link: &Link) -> (Option<String>, Option<String>) {
+fn named(shared: &Shared, names: &[(Name, usize)], link: &Link) -> (Name, Option<String>) {
     let who::Class::Known(class) = link.class else {
-        return (None, None);
+        return (Name::Unknown, None);
     };
     let Some((name, id)) = names.get(class.place()) else {
-        return (None, None);
+        return (Name::Unknown, None);
     };
     let field = match link.place {
         Place::Unknown => None,
         // Before the first entry stand the type and the length, a word each.
-        Place::At(bytes) if name.ends_with(']') => Some(format!("[{}]", (bytes.get() as usize / WORD).saturating_sub(2))),
+        Place::At(bytes) if name.text().ends_with(']') => Some(format!("[{}]", (bytes.get() as usize / WORD).saturating_sub(2))),
         // Its module may be gone since the picture, and the number with it. That can still happen after this look, a moment before the question.
         Place::At(_) if !shared.still(class, *id) => None,
         Place::At(bytes) => super::metadata::field_name(shared.info, *id, bytes.get()),
     };
-    (Some(name.clone()), field)
+    (name.clone(), field)
 }

@@ -1,7 +1,7 @@
 //! Calls: how often, how they ended, who made them, how long they took. The numbers are those that `tests/samples/Calls.cs` plants.
 
 use crate::judge::{exactly, row, Row};
-use crate::runtimes::{group, Broken, Cell, Runtime};
+use crate::runtimes::{group, group_then, Broken, Cell, Runtime};
 use debrief_exact::counts::MethodSum;
 use debrief_exact::settings::{CALLS, FAULT, MODULES, OUT, PARENT, SMALL, TYPES};
 
@@ -135,11 +135,13 @@ fn many_threads(cell: &Cell) {
 }
 
 fn tail_calls(cell: &Cell) {
+    let seen = std::cell::Cell::new(false);
     let look = |_, broken: &[(&str, &str)]| {
         // The two methods stand in a module that the sample makes in memory, so all modules are looked at.
         let all: Vec<_> = [(MODULES, ""), (TYPES, "DynTail")].iter().chain(broken).copied().collect();
         let r = cell.run("tail", 0, &all).whole()?;
         let (entered, left, tail) = (r.sum(|m| m.entered), r.sum(|m| m.left), r.sum(|m| m.tail));
+        seen.set(tail > 0);
         // .NET decides itself whether a tail call stays one; .NET Framework does it otherwise. Each call must have an end in any case.
         let ended = if cell.runtime == Runtime::Modern {
             (left, tail) == (100, 100_000)
@@ -157,15 +159,41 @@ fn tail_calls(cell: &Cell) {
             exactly("the open calls fit to the ends", 0, r.lost.mismatches + u64::from(entered == 0)),
         ])
     };
-    group(
-        "tail calls",
-        0,
-        look,
-        &[
+    group_then("tail calls", 0, look, || {
+        ways_to_break(
+            seen.get(),
             ("tail calls are not followed", 0, &[(FAULT, "tail-calls")]),
             ("no type fits", 0, &[(TYPES, "NoSuchType")]),
-        ],
-    );
+        )
+    });
+}
+
+/// `only_then` breaks what .NET decides itself. Where it didn't happen, nothing would change, so it proves nothing there.
+fn ways_to_break<'a>(seen: bool, only_then: Broken<'a>, always: Broken<'a>) -> Vec<Broken<'a>> {
+    if seen {
+        return vec![only_then, always];
+    }
+    println!("  \"{}\" is not tried: .NET did nothing of that kind here", only_then.0);
+    vec![always]
+}
+
+/// Whether the count of a small method shows that .NET melted some of its calls.
+fn melted(count: u64, marked: bool, planted: u64) -> bool {
+    marked || count < planted
+}
+
+#[test]
+fn a_fault_is_planted_only_where_it_can_show() {
+    let (then, always): (Broken<'_>, Broken<'_>) = (("a", 1, &[]), ("b", 2, &[]));
+    for (count, marked, names) in [
+        (10, false, vec!["b"]),
+        (10, true, vec!["a", "b"]),
+        (9, false, vec!["a", "b"]),
+        (0, true, vec!["a", "b"]),
+    ] {
+        let ways = ways_to_break(melted(count, marked, 10), then, always);
+        assert_eq!(ways.iter().map(|w| w.0).collect::<Vec<_>>(), names, "{count} {marked}");
+    }
 }
 
 fn names(cell: &Cell) {
@@ -321,6 +349,7 @@ fn small_methods(cell: &Cell) {
     const N: u64 = 1_000_000;
     const TINY: &str = "Workload.Tiny(System.Int32)";
     const KEPT: &str = "Workload.TinyKept(System.Int32)";
+    let seen = std::cell::Cell::new(false);
     let look = |n, broken: &[(&str, &str)]| {
         let run = |small: &str, optimised: bool| -> Result<_, String> {
             let all: Vec<_> = [(SMALL, small)].iter().chain(broken).copied().collect();
@@ -336,6 +365,7 @@ fn small_methods(cell: &Cell) {
         };
         let as_always = run("as-always", true)?;
         let (tiny, marked) = (as_always.method(TINY).entered, as_always.at_least(TINY));
+        seen.set(melted(tiny, marked, N));
         let count = |small, optimised| Ok::<_, String>(run(small, optimised)?.method(TINY).entered);
         Ok(vec![
             row(
@@ -354,11 +384,13 @@ fn small_methods(cell: &Cell) {
             exactly("\"keep all\"", N, count("keep-all", true)?),
         ])
     };
-    let broken: &[Broken<'_>] = &[
-        ("nobody writes down what melts", N, &[(FAULT, "small")]),
-        ("no module fits", N, NOTHING),
-    ];
-    group("small methods", N, look, broken);
+    group_then("small methods", N, look, || {
+        ways_to_break(
+            seen.get(),
+            ("nobody writes down what melts", N, &[(FAULT, "small")]),
+            ("no module fits", N, NOTHING),
+        )
+    });
 }
 
 /// What the library doesn't count runs on as if nothing were there, and the reason stands beside the results.

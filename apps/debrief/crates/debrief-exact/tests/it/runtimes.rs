@@ -1,5 +1,6 @@
 //! Finds a runtime, compiles the sample for it and runs it, with the library inside or without.
 
+use crate::guard::{is_a_fault, Guard};
 use crate::judge::{faults, Control, Row};
 use crate::results::{self, Results};
 use debrief_exact::settings;
@@ -51,13 +52,30 @@ pub struct Ran {
 }
 
 impl Ran {
-    /// The results of a program that came to its end. Everything else is a text for the report.
+    /// The results of a program that should have been counted. Where the library stayed silent, the whole run ends.
     pub fn whole(self) -> Result<Results, String> {
-        if self.well {
-            self.results
-        } else {
-            Err(self.how)
+        if self.was_not_counted() {
+            if let Some(guard) = Guard::of_this_run() {
+                guard.stop(&format!("the library gave neither results nor a reason; {}", self.how));
+            }
         }
+        self.results_or_why()
+    }
+    /// The results of a program that came to its end. Everything else is a text with the whole reason.
+    fn results_or_why(self) -> Result<Results, String> {
+        let refused = match &self.refused {
+            Some(why) => format!("the library refused: {}", why.trim_end()),
+            None => "the library gave no reason".to_string(),
+        };
+        match self.results {
+            Ok(results) if self.well => Ok(results),
+            Ok(_) => Err(format!("{}; {refused}", self.how)),
+            Err(why) => Err(format!("{why}; {}; {refused}", self.how)),
+        }
+    }
+    /// The program ran on and the library was silent: most likely .NET could not load it.
+    fn was_not_counted(&self) -> bool {
+        self.well && self.results.is_err() && self.refused.is_none()
     }
     /// What the sample printed behind a word at the start of a line.
     pub fn said(&self, word: &str) -> Option<&str> {
@@ -223,6 +241,9 @@ impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
         paddock_testkit::build_cost::charge("the C# compiler");
+        if let Some(guard) = Guard::of_this_run() {
+            guard.may_start().map_err(|why| format!("not started: {why}"))?;
+        }
         no_windows_of_the_system();
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -288,6 +309,16 @@ impl Cell {
     }
 
     fn run_this(&self, start: &[PathBuf], library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
+        let guard = Guard::of_this_run();
+        if let Some(guard) = &guard {
+            let leaves_an_entry = self.runtime != Runtime::Modern;
+            let allowed = guard
+                .may_start()
+                .and_then(|()| if leaves_an_entry { guard.entry(what) } else { Ok(()) });
+            if let Err(why) = allowed {
+                panic!("NOT STARTED: {why}");
+            }
+        }
         self.starts.set(self.starts.get() + 1);
         // A folder of its own for each run, as Debrief makes one.
         let folder = tempfile::tempdir_in(self.work.path()).unwrap();
@@ -312,6 +343,13 @@ impl Cell {
             },
             Ok(o) => {
                 let stdout = o.stdout().shown();
+                let fault = match &o.outcome {
+                    Outcome::Exited(status) => is_a_fault(status.code(), signal(status)),
+                    _ => true,
+                };
+                if let (true, Some(guard)) = (fault, &guard) {
+                    guard.stop(&format!("the sample \"{what}\" ended in a fault: {:?}", o.outcome));
+                }
                 Ran {
                     well: o.success() && stdout.contains(&format!("done {what}")),
                     how: match o.outcome {
@@ -330,18 +368,63 @@ impl Cell {
     }
 }
 
+/// The signal that ended a program. Windows has none.
+fn signal(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(status)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+#[test]
+fn a_program_that_was_not_counted_says_why() {
+    let ran = |well, results, refused: Option<&str>| Ran {
+        stdout: String::new(),
+        well,
+        how: "ended with 0".to_string(),
+        results,
+        refused: refused.map(str::to_string),
+    };
+    let none = || Err("no file".to_string());
+    let refused = ran(true, none(), Some("DEBRIEF_EXACT_CALLS says \"many\"\n"));
+    assert!(!refused.was_not_counted());
+    let text = refused.results_or_why().err().unwrap();
+    assert!(
+        ["no file", "ended with 0", "\"many\""].iter().all(|part| text.contains(part)),
+        "{text}"
+    );
+    let silent = ran(true, none(), None);
+    assert!(silent.was_not_counted());
+    assert!(silent.results_or_why().err().unwrap().contains("gave no reason"));
+}
+
 /// A way to break the counting: what is broken, the sample's number and the variables that do it.
 pub type Broken<'a> = (&'static str, u64, &'a [(&'a str, &'a str)]);
 
 /// Runs a group once as it should be and once for each broken way. `look` gives the checks, or why it could not look.
 pub fn group(name: &str, n: u64, look: impl Fn(u64, &[(&str, &str)]) -> Result<Vec<Row>, String>, broken: &[Broken<'_>]) {
+    group_then(name, n, look, || broken.to_vec());
+}
+
+/// The same, but `broken` is asked after the first look: what .NET didn't do can't be broken.
+pub fn group_then<'a>(
+    name: &str,
+    n: u64,
+    look: impl Fn(u64, &[(&str, &str)]) -> Result<Vec<Row>, String>,
+    broken: impl FnOnce() -> Vec<Broken<'a>>,
+) {
     let rows = match look(n, &[]) {
         Ok(rows) => rows,
         Err(why) => panic!("{name}: WRONG: {why}"),
     };
-    let controls: Vec<Control> = broken
-        .iter()
-        .map(|&(what, n, variables)| Control {
+    let controls: Vec<Control> = broken()
+        .into_iter()
+        .map(|(what, n, variables)| Control {
             broken: what,
             rows: look(n, variables),
         })

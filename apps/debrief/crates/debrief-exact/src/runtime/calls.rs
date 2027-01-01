@@ -18,7 +18,7 @@ const REMEMBERED: usize = 1024;
 /// What one thread has.
 pub struct Thread {
     pub recorder: Recorder<Arc<ThreadCounts>>,
-    /// .NET's number of a type, the type, and the size of its objects when they all have the same (0: ask).
+    /// .NET's number of a type, the type, and the size of its objects when they all have the same (0: not known here, so each object is asked).
     pub classes: Vec<(usize, Option<Class>, Size)>,
     /// How many modules were unloaded when they were written down.
     pub unloaded: u64,
