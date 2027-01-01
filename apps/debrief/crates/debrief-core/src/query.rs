@@ -42,10 +42,12 @@ pub struct Query {
 }
 
 impl Query {
-    /// Only the events of this range from now on. [`Query::to`] is a last time that counts; nobody has to work it out.
+    /// Only the events of this range from now on; "the last 5 minutes" ends with it. [`Query::to`] is a last time that counts;
+    /// nobody has to work it out.
     pub fn during(&mut self, span: TimeSpan) {
         self.from = Some(span.from());
         self.to = Some(span.last());
+        self.window = None;
     }
 }
 
@@ -500,6 +502,20 @@ mod tests {
             &[]
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_range_that_is_chosen_ends_the_live_window() {
+        let hour = 3_600_000;
+        let mut q = Query {
+            window: Some(TimeWindow::Live { last_ms: 300_000 }),
+            ..Query::default()
+        };
+        // A bar of an hour ago.
+        q.during(TimeSpan::new(0, 60_000).unwrap());
+        let asked = resolve_live_window(&q, hour);
+        assert!(in_range(asked.from, asked.to, Some(30_000)), "{asked:?}");
+        assert!(!in_range(asked.from, asked.to, Some(hour)));
     }
 
     #[test]
