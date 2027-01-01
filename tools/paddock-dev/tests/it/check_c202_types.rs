@@ -292,6 +292,7 @@ fn build_the_look_finds_its_places_in_a_folder_that_clippy_has_used() {
     paddock_testkit::build_cost::charge("cargo clippy");
     let dir = tempfile::tempdir().unwrap();
     let root = workspace(dir.path(), LIB);
+    // conformance: test-env — the look starts cargo with this environment too; with another one cargo could build anew, and the test would show nothing
     let mut c = paddock_proc::command("cargo");
     c.args([
         "clippy",
