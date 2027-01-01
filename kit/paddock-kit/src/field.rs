@@ -176,6 +176,7 @@ pub struct Field {
     grows: bool,
     end: Option<AnyElement>,
     about: Option<SharedString>,
+    also: Option<SharedString>,
     wrong: Option<SharedString>,
     on: Option<Hsla>,
 }
@@ -197,6 +198,7 @@ impl Field {
             grows: false,
             end: None,
             about: None,
+            also: None,
             wrong: None,
             on: None,
         }
@@ -251,11 +253,23 @@ impl Field {
         self
     }
 
+    /// What is said in any case, above what is wrong: the reason of a button at its end.
+    pub(crate) fn also(mut self, text: impl Into<SharedString>) -> Self {
+        self.also = Some(text.into());
+        self
+    }
+
     /// The colour of the surface it stands on, when that isn't a card's.
     pub fn on(mut self, surface: Hsla) -> Self {
         self.on = Some(surface);
         self
     }
+}
+
+/// A sentence below a field. A test finds it by its words.
+pub(crate) fn sentence(text: SharedString) -> gpui::Div {
+    let words = text.clone();
+    div().debug_selector(move || words.into()).child(text)
 }
 
 impl RenderOnce for Field {
@@ -328,6 +342,7 @@ impl RenderOnce for Field {
                 .line_height(line)
                 .text_color(c.text_muted)
         };
+        let also = self.also.map(|text| below().child(sentence(text)));
         let below = match self.wrong {
             Some(wrong) => Some(
                 below()
@@ -336,9 +351,9 @@ impl RenderOnce for Field {
                     .gap(t.space.s1)
                     .text_color(c.danger)
                     .child(Icon::new(IconName::CircleX).size(px(14.0)).flex_none())
-                    .child(div().min_w(px(0.0)).child(wrong)),
+                    .child(sentence(wrong).min_w(px(0.0))),
             ),
-            None => self.about.map(|text| below().child(text)),
+            None => self.about.map(|text| below().child(sentence(text))),
         };
         div()
             .w_full()
@@ -354,6 +369,7 @@ impl RenderOnce for Field {
                     .children(self.end)
                     .children(has_label.then_some(label)),
             )
+            .children(also)
             .children(below)
     }
 }
