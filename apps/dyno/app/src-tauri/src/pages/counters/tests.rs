@@ -192,6 +192,17 @@ fn a_value_that_is_not_read_any_more_says_so(cx: &mut TestAppContext) {
     main.click("chart \\Memory\\Free");
     stage.until("its value came", || main.shows("5\u{a0}B"));
     assert!(!main.shows("counters-values-above"));
+    if std::env::var("NEXTEST_STRESS_CURRENT").as_deref() == Ok("3") {
+        stage.rests();
+        let reads = stage.agent.fake.counters.reads();
+        stage.cx.executor().advance_clock(Duration::from_secs(2));
+        stage.cx.run_until_parked();
+        stage.until_elsewhere("it is read again", || stage.agent.fake.counters.reads() > reads);
+        stage.link().quit();
+        stage.cx.executor().advance_clock(Duration::from_secs(1));
+        stage.cx.run_until_parked();
+        stage.until("PLANT: one step of the clock while it asks", || main.shows("counters-values-above"));
+    }
     stage.link().quit();
     stage.later(Duration::from_secs(3));
     stage.until("the page says that the value is old", || main.shows("counters-values-above"));

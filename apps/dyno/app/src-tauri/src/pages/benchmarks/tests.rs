@@ -1247,6 +1247,21 @@ fn another_agent_is_asked_for_the_adapters_too(cx: &mut TestAppContext) {
         let heard = stage.cx.update(|cx| cx.global::<Heard>().asked.clone());
         heard.iter().filter(|one| **one == std::any::type_name::<Adapters>()).count()
     };
+    if std::env::var("NEXTEST_STRESS_CURRENT").as_deref() == Ok("2") {
+        // The windows stand still: the new agent is there and they have not heard of it.
+        let before = stage.link().connection().unwrap().number;
+        stage.agent.finish(Duration::ZERO);
+        stage.until_elsewhere("another agent answers", || {
+            stage.link().connection().is_some_and(|now| now.number > before)
+        });
+        stage.cx.update(|cx| cx.refresh_windows());
+        stage.cx.run_until_parked();
+        assert_eq!(
+            (main.shows("adapters-again"), main.shows(unknown), asked()),
+            (false, false, 9),
+            "PLANT: the offer before the question"
+        );
+    }
     another_agent(&stage);
     // The page offers it also before it asks: as long as no agent answers, and until it hears of the new one. Only the answer to that one
     // question leaves the button there.

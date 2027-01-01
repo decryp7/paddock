@@ -690,7 +690,7 @@ impl Dock {
         let current = self.panels(cx).find(|p| p.focus_handle(cx).contains_focused(window, cx));
         let id = current.map(|p| p.read(cx).id.clone());
         if let Some(id) = &id {
-            go(&cx.weak_entity(), id, Place::Closed, window, cx);
+            self.close(std::slice::from_ref(id), window, cx);
         }
         id.is_some()
     }

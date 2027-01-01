@@ -321,6 +321,15 @@ impl Link {
         let another = matches!((&self.known, &now), (Some(before), Some(now)) if before.agent != now.agent);
         self.known = now;
         self.news.update(cx, |_, cx| cx.emit(Anew { another }));
+        if std::env::var("NEXTEST_STRESS_CURRENT").as_deref() == Ok("1") {
+            let news = self.news.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(1)).await;
+                news.update(cx, |_, cx| cx.emit(Anew { another }));
+            })
+            .detach();
+            self.news.update(cx, |_, cx| cx.emit(Anew { another }));
+        }
     }
 
     fn watch(&mut self, detail: LiveDetail) -> Watched {
