@@ -249,7 +249,7 @@ impl PluginHandler {
                 }
                 // The host validated the arguments (and the paths); check the shape again.
                 spec.args.validate(&args).map_err(|e| invalid(e.to_string()))?;
-                let tctx = self.tool_ctx(ctx.peer(), &tool, data_dir);
+                let tctx = self.tool_ctx(ctx, &tool, data_dir);
                 let result = t
                     .invoke(&op, args.into_inner(), &tctx)
                     .map(debrief_ipc::Json)
@@ -261,7 +261,7 @@ impl PluginHandler {
             }
             PluginRequest::StopTask { tool, task, data_dir } => {
                 let (_, t) = self.tool(&tool)?;
-                let tctx = self.tool_ctx(ctx.peer(), &tool, data_dir);
+                let tctx = self.tool_ctx(ctx, &tool, data_dir);
                 let result = t.stop(&task, &tctx).map_err(|e| ToolFail {
                     reason: failure_reason(&e),
                     message: format!("{e:#}"),
@@ -361,7 +361,8 @@ impl PluginHandler {
             .ok_or_else(|| invalid(format!("no tool \"{id}\"")))
     }
 
-    fn tool_ctx(&self, peer: &Peer, tool: &str, data_dir: Option<String>) -> ToolCtx {
+    fn tool_ctx(&self, call: &CallCtx, tool: &str, data_dir: Option<String>) -> ToolCtx {
+        let peer = call.peer();
         let ctx = ToolCtx::new(data_dir.map(PathBuf::from), Arc::new(HostTasks(peer.clone()))).with_paths(Arc::new(CheckedByHost));
         // The elevated process runs elevated operations itself; it never asks for another one. It never writes at
         // a path either: its output files are streamed to the host.
@@ -371,7 +372,10 @@ impl PluginHandler {
                 tool: tool.to_string(),
             }))
         } else {
-            ctx.with_elevated(Arc::new(HostElevated(peer.clone())))
+            ctx.with_elevated(Arc::new(HostElevated {
+                peer: peer.clone(),
+                call: call.id(),
+            }))
         };
         ctx.for_tool(tool)
     }
@@ -428,19 +432,24 @@ impl TaskSink for HostTasks {
 }
 
 /// The plugin's elevated operations, run by the host in the plugin's elevated process.
-struct HostElevated(Peer);
+struct HostElevated {
+    peer: Peer,
+    /// The host's call that the tool answers.
+    call: u64,
+}
 
 impl ElevatedOps for HostElevated {
     fn invoke(&self, tool: &str, op: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let req = HostRequest::InvokeElevated {
+            call: self.call,
             tool: tool.into(),
             op: op.into(),
             args: debrief_ipc::Json(args),
         };
-        // The host may first show the administrator prompt, and looks itself whether the elevated process still works. When it gives the
-        // call up, it answers; when it ends, the connection closes.
+        // The host may first show the administrator prompt, and looks itself whether the elevated process still works and whether
+        // the call was cancelled. When it gives the call up, it answers; when it ends, the connection closes.
         let reply: Result<debrief_ipc::Json, ToolFail> = self
-            .0
+            .peer
             .request(&req, None)
             .map_err(|e| anyhow::anyhow!("{tool} {op} (elevated): {e}"))?;
         reply.map(debrief_ipc::Json::into_inner).map_err(|f| match f.reason {

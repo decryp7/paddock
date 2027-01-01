@@ -6,7 +6,6 @@ use crate::Runner;
 use anyhow::{bail, Result};
 use debrief_plugin_api::tools::{OpSpec, Platform, Tool, ToolCtx, ToolInfo};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 pub(crate) struct ElevationTool {
     #[cfg(not(windows))]
@@ -27,7 +26,7 @@ impl ElevationTool {
     #[cfg(not(windows))]
     fn is_elevated(&self) -> bool {
         self.runner
-            .run("id", &["-u".to_string()], Duration::from_secs(5))
+            .run("id", &["-u".to_string()], std::time::Duration::from_secs(5))
             .map(|o| o.exit_code == Some(0) && String::from_utf8_lossy(&o.stdout).trim() == "0")
             .unwrap_or(false)
     }

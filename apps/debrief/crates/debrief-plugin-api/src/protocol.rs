@@ -382,6 +382,9 @@ pub enum HostRequest {
     /// → `Result<Json, ToolFail>`: runs one of the plugin's own elevated tool operations in its elevated process
     /// (ADR 0017 §7); the host refuses any other operation. Only the plugin's normal process may send it.
     InvokeElevated {
+        /// The call of the host that the plugin runs it for, by its number on the connection ([`debrief_ipc::CallCtx::id`]). A Cancel of
+        /// that call ends this one, and while this one runs the other only waits.
+        call: u64,
         /// Tool id.
         tool: String,
         /// The elevated operation.

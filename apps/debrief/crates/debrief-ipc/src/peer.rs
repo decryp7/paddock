@@ -336,6 +336,11 @@ impl Peer {
             .unwrap_or_else(|| IpcError::Died(format!("the connection to {} is gone", self.label())))
     }
 
+    /// Whether both are the same connection.
+    pub fn is(&self, other: &Peer) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// [`Peer::call`] with typed request and reply (postcard).
     pub fn request<Req: Serialize, Rep: DeserializeOwned>(&self, req: &Req, timeout: Option<Duration>) -> Result<Rep, IpcError> {
         let body = crate::wire::encode(req).map_err(IpcError::Protocol)?;
@@ -550,6 +555,16 @@ pub struct CallStream {
 }
 
 impl CallStream {
+    /// The call's number on its connection: the callee sees the same one ([`CallCtx::id`]).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Who answers it.
+    pub fn label(&self) -> String {
+        self.peer.label().to_string()
+    }
+
     /// The next item or the answer, waiting at most `timeout` (`None`: as long as the connection lives).
     pub fn next(&mut self, timeout: Option<Duration>) -> Result<StreamEvent, IpcError> {
         if self.done {
@@ -635,6 +650,11 @@ pub struct CallCtx {
 }
 
 impl CallCtx {
+    /// The call's number on its connection ([`CallStream::id`] of the caller).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The connection, to call back into the caller's side (e.g. to read a host file).
     pub fn peer(&self) -> &Peer {
         &self.peer

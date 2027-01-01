@@ -144,6 +144,9 @@ impl Tool for FakeTool {
             .op(OpSpec::new("write", "Write a file").args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Write))))
             .op(OpSpec::new("admin", "Needs administrator rights").elevated())
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
+            .op(OpSpec::new("background", "Reports background work that goes on"))
+            .op(OpSpec::new("admin-hang", "Stands still in the elevated process").elevated())
+            .op(OpSpec::new("admin-computes", "Computes for three seconds in the elevated process").elevated())
             .op(OpSpec::new("via-admin", "Runs an operation in the elevated process").args(Schema::object().open()))
             .op(OpSpec::new("admin-save", "Streams an output file to the host")
                 .elevated()
@@ -175,6 +178,27 @@ impl Tool for FakeTool {
                 "dataDir": ctx.data_dir().map(|d| d.to_string_lossy().into_owned()),
                 "canElevate": ctx.elevated().is_some(),
             })),
+            "background" => {
+                ctx.task_started(ToolTask {
+                    id: "recording".into(),
+                    label: "Recording".into(),
+                    kind: "fake".into(),
+                    stoppable: true,
+                });
+                Ok(json!("started"))
+            }
+            "admin-hang" => {
+                // Tells that it runs.
+                ctx.task_progress("hang", Some(0.5));
+                hang()
+            }
+            "admin-computes" => {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while std::time::Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+                Ok(json!("computed"))
+            }
             "admin-steps" => {
                 // Progress while it works, then a pause before the answer: the host must see it before the reply.
                 ctx.task_started(ToolTask {

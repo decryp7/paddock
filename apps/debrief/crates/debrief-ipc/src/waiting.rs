@@ -1,7 +1,10 @@
-//! Whether a plugin process still works on a call. How long a call takes says nothing: a large file or a busy computer makes every
+//! The one wait for an answer of a child, a plugin's process as well as the store's worker. It ends with the answer, with a Cancel, or
+//! when the child no longer works on the call. How long a call takes says nothing: a large file or a busy computer makes every
 //! call slow. So what counts is whether anything moves, by the hang detector and the limits of every outside program
 //! ([`paddock_proc::hang`], [`paddock_proc::STALL`], [`paddock_proc::SPIN`]).
 
+use crate::peer::{CallStream, StreamEvent, CANCEL_GRACE};
+use crate::IpcError;
 use paddock_proc::hang::{HangWatch, Verdict};
 use paddock_proc::{ProcessId, Progress, SPIN, STALL};
 use std::time::{Duration, Instant};
@@ -31,7 +34,7 @@ impl Default for Patience {
 
 /// Why a call was given up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stuck {
+pub enum Stuck {
     Still(Duration),
     Spins(Duration),
 }
@@ -46,11 +49,92 @@ impl std::fmt::Display for Stuck {
 }
 
 fn said(time: Duration) -> String {
-    debrief_plugin_api::units::duration_ms(u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
+    match time.as_secs() {
+        s if s >= 60 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// Whoever waits for an answer.
+pub trait Caller {
+    /// Nobody wants the answer any more.
+    fn cancelled(&self) -> bool;
+
+    /// A piece of a streamed answer. An error ends the call with it.
+    fn item(&mut self, bytes: Vec<u8>) -> Result<(), IpcError>;
+
+    /// What the caller does for the child meanwhile. `quiet` is how long nothing has come from it, `None` once the call was cancelled.
+    fn meanwhile(&mut self, _quiet: Option<Duration>) -> Meanwhile {
+        Meanwhile::default()
+    }
+}
+
+/// What happened between two looks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Meanwhile {
+    /// The child asked for something and got it.
+    pub asked: bool,
+    /// The child waits for something that Debrief does for it: it is not still, and it can answer a cancel only afterwards.
+    pub waits_for_us: bool,
+}
+
+/// Why there is no answer.
+#[derive(Debug)]
+pub enum NoAnswer {
+    /// Cancelled, and the child has ended the call.
+    Cancelled,
+    /// Cancelled, and the child still works on it: who supervises the child decides what becomes of it.
+    StillRuns,
+    /// The child ended after a cancel.
+    EndedAfterCancel(IpcError),
+    Failed(IpcError),
+}
+
+/// Waits for the answer of `stream`, looking at the caller `every` so often.
+pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, caller: &mut dyn Caller) -> Result<Vec<u8>, NoAnswer> {
+    let mut cancelled: Option<Instant> = None;
+    loop {
+        if cancelled.is_none() && caller.cancelled() {
+            cancelled = Some(Instant::now());
+            stream.cancel();
+        }
+        let quiet = cancelled.is_none().then(|| working.quiet());
+        let now = caller.meanwhile(quiet);
+        if now.asked {
+            working.something_came();
+        }
+        if now.waits_for_us {
+            working.waits_for_debrief();
+            cancelled = cancelled.map(|_| Instant::now());
+        }
+        if let Some(since) = cancelled {
+            match stream.next(Some(every)) {
+                Ok(StreamEvent::Done(_)) | Err(IpcError::Remote(_)) => return Err(NoAnswer::Cancelled),
+                Ok(StreamEvent::Idle | StreamEvent::Item(_)) if since.elapsed() >= CANCEL_GRACE => return Err(NoAnswer::StillRuns),
+                Ok(StreamEvent::Idle | StreamEvent::Item(_)) => continue,
+                Err(e) => return Err(NoAnswer::EndedAfterCancel(e)),
+            }
+        }
+        if let Some(why) = working.stuck() {
+            log::warn!(Child = stream.label().as_str(); "A call is given up, because the process no longer works on it: {why}");
+            if let Err(e) = stream.cancel_and_wait() {
+                log::info!(Child = stream.label().as_str(); "It did not answer the cancel either: {e}");
+            }
+            return Err(NoAnswer::Failed(IpcError::Stuck(why.to_string())));
+        }
+        match stream.next(Some(every)).map_err(NoAnswer::Failed)? {
+            StreamEvent::Idle => {}
+            StreamEvent::Item(b) => {
+                working.something_came();
+                caller.item(b).map_err(NoAnswer::Failed)?;
+            }
+            StreamEvent::Done(b) => return Ok(b),
+        }
+    }
 }
 
 /// The watch over one call.
-pub(crate) struct Working {
+pub struct Working {
     watch: HangWatch,
     process: Option<ProcessId>,
     looked: Instant,
@@ -61,7 +145,7 @@ pub(crate) struct Working {
 
 impl Working {
     /// `pid` is a child that the caller holds, so the number means that process.
-    pub(crate) fn on(pid: u32, patience: Patience) -> Working {
+    pub fn on(pid: u32, patience: Patience) -> Working {
         Working {
             watch: HangWatch::new(patience.stall, 0).spinning_processor(patience.spin),
             process: ProcessId::of(pid),
@@ -71,23 +155,23 @@ impl Working {
         }
     }
 
-    pub(crate) fn something_came(&mut self) {
+    pub fn something_came(&mut self) {
         self.came += 1;
         self.last = Instant::now();
     }
 
     /// The process waits for something that Debrief does for it: no stillness of its own.
-    pub(crate) fn waits_for_debrief(&mut self) {
+    pub fn waits_for_debrief(&mut self) {
         self.came += 1;
     }
 
     /// How long ago something came, or the call began.
-    pub(crate) fn quiet(&self) -> Duration {
+    pub fn quiet(&self) -> Duration {
         self.last.elapsed()
     }
 
     /// Looks at the process when it is time to, and says why the call should be given up.
-    pub(crate) fn stuck(&mut self) -> Option<Stuck> {
+    pub fn stuck(&mut self) -> Option<Stuck> {
         let (passed, gap) = (self.looked.elapsed(), self.watch.sample_interval());
         if passed < gap {
             return None;

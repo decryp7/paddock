@@ -9,23 +9,23 @@
 
 use crate::output::{save_output, ForwardedLog, OutputRequest};
 use crate::sandbox::{sandbox_for, sandbox_for_third_party, PluginHome};
-use crate::working::{Patience, Working};
 use debrief_core::plugin::annotate::{AnnotationView, ViewFilter};
 use debrief_core::plugin::tools::{ToolCtx, Waiter};
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
 use debrief_ipc::launch::{launch_until, Child, ChildSpec};
-use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler, StreamEvent, CANCEL_GRACE};
+use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, CallStream, Handler, StreamEvent};
 use debrief_ipc::process::SpawnSpec;
 use debrief_ipc::supervisor::{ChildStatus, Lease, Stop, Supervisor, SupervisorConfig};
+use debrief_ipc::waiting::{self, Caller, Meanwhile, NoAnswer, Patience, Working};
 use debrief_ipc::{IpcError, Json, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, READ_CHUNK};
 use debrief_plugin_api::serve::ELEVATED_ROLE;
 use debrief_plugin_api::tools::FailureReason;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -38,6 +38,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 const PUMP_WAIT: Duration = Duration::from_secs(120);
 /// How often the calling thread looks for callbacks while it waits for items.
 const PUMP_POLL: Duration = Duration::from_millis(5);
+/// Background work remembered for one process.
+const MAX_BACKGROUND: usize = 1024;
 /// Items a streamed call may have in flight.
 const CREDIT: u32 = 4;
 
@@ -181,8 +183,10 @@ pub(crate) struct HostServices {
     tasks: Mutex<HashMap<String, ToolCtx>>,
     /// The plugin's elevated operations (set once the process exists).
     elevated: OnceLock<ElevatedRunner>,
-    /// The elevated operations that run now for the normal process, which only waits meanwhile.
-    elevated_runs: AtomicUsize,
+    /// The calls that run now.
+    calls: Mutex<Vec<Arc<Running>>>,
+    /// Background work that the plugin reported and that goes on, as (tool, task): in its normal process, and in its elevated one.
+    background: [Mutex<HashSet<(String, String)>>; 2],
     /// A third-party plugin's private data folder (its tools' data folder instead of the app's).
     own_data: Option<PathBuf>,
     /// Output streams of the elevated process being saved now.
@@ -264,6 +268,12 @@ impl HostServices {
                 self.pump(ticket, req)
             }
             HostRequest::TaskStarted { tool, task } => {
+                let mut background = lock(&self.background[usize::from(elevated)]);
+                // A plugin that reports without end fills nothing: that it works is known by then.
+                if background.len() < MAX_BACKGROUND {
+                    background.insert((tool.clone(), task.id.clone()));
+                }
+                drop(background);
                 if let Some(ctx) = lock(&self.tasks).get(&tool) {
                     ctx.sink().started(&tool, &task);
                 }
@@ -276,6 +286,7 @@ impl HostServices {
                 encode_reply(&())
             }
             HostRequest::TaskFinished { tool, task } => {
+                lock(&self.background[usize::from(elevated)]).remove(&(tool.clone(), task.clone()));
                 if let Some(ctx) = lock(&self.tasks).get(&tool) {
                     ctx.sink().finished(&tool, &task);
                 }
@@ -284,13 +295,19 @@ impl HostServices {
             HostRequest::InvokeElevated { .. } if elevated => {
                 Err(RemoteError::new(code::INVALID, "the elevated process runs its operations itself"))
             }
-            HostRequest::InvokeElevated { tool, op, args } => {
+            HostRequest::InvokeElevated { call, tool, op, args } => {
                 let run = self
                     .elevated
                     .get()
                     .ok_or_else(|| RemoteError::new(code::INVALID, "this process cannot run elevated operations"))?;
-                let _runs = Counted::one_more(&self.elevated_runs);
-                encode_reply(&run(&tool, &op, args, &|| ctx.is_cancelled()))
+                // None when the plugin goes on with it after its call is over.
+                let call = lock(&self.calls).iter().find(|c| c.id == call && c.peer.is(ctx.peer())).cloned();
+                let _runs = call.as_ref().map(|c| Counted::one_more(&c.elevated));
+                let unwanted = || ctx.is_cancelled() || call.as_ref().is_some_and(|c| c.cancelled.load(Ordering::SeqCst));
+                if unwanted() {
+                    return Err(CallCtx::cancelled_error());
+                }
+                encode_reply(&run(&tool, &op, args, &unwanted))
             }
         }
     }
@@ -306,6 +323,27 @@ impl Handler for HostServices {
 struct Held<'a> {
     sup: &'a Supervisor<Child>,
     lease: Lease<Child>,
+}
+
+/// A call that runs, for what the plugin asks on its behalf.
+struct Running {
+    peer: debrief_ipc::Peer,
+    id: u64,
+    cancelled: AtomicBool,
+    /// The elevated operations that run for it: meanwhile the plugin's normal process only waits.
+    elevated: AtomicUsize,
+}
+
+/// A call is among those that run until this is dropped.
+struct Listed<'a> {
+    services: &'a HostServices,
+    call: Arc<Running>,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        lock(&self.services.calls).retain(|c| !Arc::ptr_eq(c, &self.call));
+    }
 }
 
 /// One more in a count, until it is dropped.
@@ -515,8 +553,10 @@ impl PluginProcess {
         let reported: Arc<Mutex<Vec<debrief_ipc::sandbox::Note>>> = Arc::default();
         let limits: Arc<Mutex<PluginLimits>> = Arc::default();
         let (m, s, g, r, l) = (manifest.clone(), spec.clone(), granted.clone(), reported.clone(), limits.clone());
+        let started = services.clone();
         let start = move |stop: &Stop| {
             verify_program(&m, &s)?;
+            lock(&started.background[0]).clear();
             let mut child_spec = child_spec(&m, &s, &lock(&g), false);
             lock(&l).apply(&m, &mut child_spec.spawn);
             let child = launch_until(&child_spec, handler.clone(), stop)?;
@@ -654,7 +694,9 @@ impl PluginProcess {
                 let handler: Arc<dyn Handler> = Arc::new(ElevatedServices(services.clone()));
                 let mut cfg = self.spec.supervisor.clone();
                 cfg.label = format!("{} (elevated)", cfg.label);
+                cfg.start_while_wanted = true;
                 Arc::new(Supervisor::new(cfg, move |stop| {
+                    lock(&services.background[1]).clear();
                     if let Some(log) = services.elevated_log.get() {
                         log.restart();
                     }
@@ -764,7 +806,7 @@ impl PluginProcess {
         answer
     }
 
-    /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`](crate::working::Patience) whoever
+    /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`] whoever
     /// waits hears for what.
     fn held<'s>(&self, sup: &'s Supervisor<Child>, lent: &Lent) -> Result<Held<'s>, IpcError> {
         let (since, mut shown) = (Instant::now(), None);
@@ -777,9 +819,9 @@ impl PluginProcess {
         Ok(Held { sup, lease })
     }
 
-    /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
-    /// still works, and listens for a Cancel. A plugin that is asked to stop and does not within [`CANCEL_GRACE`] is
-    /// taken out of use: its process ends with the last call on it, so an import of somebody else goes on.
+    /// Waits for the answer ([`waiting::answer`]), and serves what the plugin asks meanwhile. A process that is asked to stop a call and
+    /// does not in time is taken out of use: it ends with the last call on it, so an import of somebody else goes on. Background work
+    /// keeps it.
     fn answer<Rep: serde::de::DeserializeOwned>(
         &self,
         held: &Held,
@@ -790,64 +832,89 @@ impl PluginProcess {
         on_item: &mut dyn FnMut(Vec<u8>) -> Result<(), IpcError>,
     ) -> Result<Rep, IpcError> {
         let c = &held.lease.conn;
-        let mut working = Working::on(c.pid(), self.spec.patience);
-        let mut stream = c.peer().stream_request(req, CREDIT)?;
-        let mut cancelled: Option<Instant> = None;
-        let mut shown = None;
-        loop {
-            while let Ok(p) = asks.try_recv() {
-                working.something_came();
-                let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
-            }
-            if cancelled.is_none() && lent.asked_to_stop() {
-                cancelled = Some(Instant::now());
-                stream.cancel();
-            }
-            if !lent.elevated && self.services.elevated_runs.load(Ordering::SeqCst) > 0 {
-                working.waits_for_debrief();
-            }
-            let waits = cancelled.is_none() && working.quiet() >= self.spec.patience.tell;
-            if waits != shown.is_some() {
-                shown = waits.then(|| lent.told(&self.manifest.name));
-            }
-            if let Some(since) = cancelled {
-                let out_of_use = match stream.next(Some(PUMP_POLL)) {
-                    Ok(StreamEvent::Done(_)) | Err(IpcError::Remote(_)) => return Err(IpcError::Cancelled),
-                    Ok(StreamEvent::Idle | StreamEvent::Item(_)) => {
-                        (since.elapsed() >= CANCEL_GRACE).then_some("did not stop after a cancel")
-                    }
-                    Err(_) => Some("ended after a cancel"),
-                };
-                if let Some(why) = out_of_use {
-                    log::info!(Plugin = self.id(); "The process of a plugin {why}, so the next call gets a fresh one");
-                    held.sup.retire(&held.lease);
-                    return Err(IpcError::Cancelled);
-                }
-                continue;
-            }
-            if let Some(why) = working.stuck() {
-                log::warn!(Plugin = self.id(); "A call of a plugin is given up, because its process no longer works on it: {why:?}");
-                if let Err(e) = stream.cancel_and_wait() {
-                    log::info!(Plugin = self.id(); "It did not answer the cancel either: {e}");
-                }
-                return Err(IpcError::Stuck(why.to_string()));
-            }
-            match stream.next(Some(PUMP_POLL))? {
-                StreamEvent::Idle => {}
-                StreamEvent::Item(b) => {
-                    working.something_came();
-                    on_item(b)?;
-                }
-                StreamEvent::Done(b) => {
-                    return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", c.peer().label())));
-                }
-            }
+        let (mut stream, listed) = self.sent(c, req)?;
+        let mut caller = PluginCaller {
+            process: self,
+            lent,
+            asks,
+            file_ids,
+            call: &listed.call,
+            on_item,
+            shown: None,
+        };
+        let (out_of_use, ended) = match waiting::answer(&mut stream, Working::on(c.pid(), self.spec.patience), PUMP_POLL, &mut caller) {
+            Ok(b) => return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", c.peer().label()))),
+            Err(NoAnswer::Failed(e)) => return Err(e),
+            Err(NoAnswer::Cancelled) => return Err(IpcError::Cancelled),
+            Err(NoAnswer::StillRuns) => ("did not stop after a cancel", false),
+            Err(NoAnswer::EndedAfterCancel(_)) => ("ended after a cancel", true),
+        };
+        // A Cancel ends its own call only. Other calls finish on the process that is taken out of use; background work would be lost.
+        if ended || lock(&self.services.background[usize::from(lent.elevated)]).is_empty() {
+            log::info!(Plugin = self.id(); "The process of a plugin {out_of_use}, so the next call gets a fresh one");
+            held.sup.retire(&held.lease);
+        } else {
+            log::info!(Plugin = self.id(); "The process of a plugin {out_of_use}, and stays, because background work runs in it");
         }
+        Err(IpcError::Cancelled)
+    }
+
+    /// Sends the call and lists it, in one step: what the plugin asks on its behalf finds it.
+    fn sent(&self, c: &Child, req: &PluginRequest) -> Result<(CallStream, Listed<'_>), IpcError> {
+        let mut calls = lock(&self.services.calls);
+        let stream = c.peer().stream_request(req, CREDIT)?;
+        let call = Arc::new(Running {
+            peer: c.peer().clone(),
+            id: stream.id(),
+            cancelled: AtomicBool::new(false),
+            elevated: AtomicUsize::new(0),
+        });
+        calls.push(call.clone());
+        let services = &*self.services;
+        Ok((stream, Listed { services, call }))
+    }
+}
+
+/// Who waits for a plugin's answer: serves what the plugin asks, and tells the person when nothing is heard from it.
+struct PluginCaller<'a> {
+    process: &'a PluginProcess,
+    lent: &'a Lent<'a>,
+    asks: &'a mpsc::Receiver<Pumped>,
+    file_ids: &'a [u64],
+    call: &'a Running,
+    on_item: &'a mut dyn FnMut(Vec<u8>) -> Result<(), IpcError>,
+    shown: Option<Told<'a>>,
+}
+
+impl Caller for PluginCaller<'_> {
+    fn cancelled(&self) -> bool {
+        self.lent.asked_to_stop()
+    }
+
+    fn item(&mut self, bytes: Vec<u8>) -> Result<(), IpcError> {
+        (self.on_item)(bytes)
+    }
+
+    fn meanwhile(&mut self, quiet: Option<Duration>) -> Meanwhile {
+        let mut now = Meanwhile::default();
+        while let Ok(p) = self.asks.try_recv() {
+            now.asked = true;
+            let _ = p.reply.send(serve_pumped(&p, self.lent, self.file_ids));
+        }
+        if quiet.is_none() {
+            self.call.cancelled.store(true, Ordering::SeqCst);
+        }
+        now.waits_for_us = self.call.elevated.load(Ordering::SeqCst) > 0;
+        let waits = !now.asked && quiet.is_some_and(|q| q >= self.process.spec.patience.tell);
+        if waits != self.shown.is_some() {
+            self.shown = waits.then(|| self.lent.told(&self.process.manifest.name));
+        }
+        now
     }
 }
 
 /// Gives a process that was started again its settings. It waits as every other call does.
-fn settings_applied(c: &Child, values: serde_json::Value, patience: crate::working::Patience, stop: &Stop) -> Result<(), IpcError> {
+fn settings_applied(c: &Child, values: serde_json::Value, patience: Patience, stop: &Stop) -> Result<(), IpcError> {
     let mut working = Working::on(c.pid(), patience);
     let mut stream = c
         .peer()
