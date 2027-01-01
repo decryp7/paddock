@@ -1,0 +1,44 @@
+# Runs the nightly's job `generators` once in version 5 of the image (roadmap 1967). Never lands. Nothing is published or signed.
+# The steps are those of nightly.yml, without the keys of the compile cache. ./dev is main's tool, as on every measure/ branch.
+name: image-gen-check-try
+on:
+  push:
+    branches: [measure/image-gen-check]
+permissions:
+  contents: read
+jobs:
+  generators:
+    name: generators (every registry check)
+    timeout-minutes: 150
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
+    env:
+      PADDOCK_DEV_TARGET_DIR: /var/tmp/paddock-gen-builds
+      PADDOCK_DEV_EXACT_HASH: c44fcee639b983ff8c3bc42cae21ed9bd25b259b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      - uses: ./.gitea/actions/node-caches
+      - name: Install
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev ci step --name "Install" --kind setup -- npm ci
+      - name: libduckdb
+        working-directory: apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash scripts/ci/libduckdb-env.sh
+      - name: cargo-about
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev ci step --name "Install cargo-about" --kind setup -- cargo install cargo-about --version 0.9.2 --locked --features cli
+      - name: ./dev gen check --all
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev gen check --all
