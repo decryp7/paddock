@@ -369,7 +369,7 @@ fn load(folder: &Folder) -> State {
             added.join(", ")
         ));
     }
-    // Nothing is written here: until the user changes something, each start finds the same and says it again.
+    // The list made here is not saved: the user's next change does that.
     State {
         set: Arc::new(KnowledgeSet::from_files(files)),
         warnings: trouble.warnings,
@@ -636,6 +636,23 @@ mod tests {
         std::fs::remove_dir(d.join("k1.md")).unwrap();
         g.remove("k1").unwrap();
         assert!(g.snapshot().files().is_empty());
+    }
+
+    /// Only Windows refuses this; elsewhere an open file can be deleted.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_has_open_is_not_removed_until_it_is_closed() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let (_t, d) = dir("delete-open");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        g.add("Glossary", "one").unwrap();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("k1.md")).unwrap();
+        let why = g.remove("k1").unwrap_err().to_string();
+        assert!(why.contains("Close other programs that have it open"), "{why}");
+        assert_eq!(g.snapshot().files().len(), 1);
+        drop(open);
+        g.remove("k1").unwrap();
+        assert!(held(&d).iter().all(|(name, _)| name != "k1.md") && g.snapshot().files().is_empty());
     }
 
     #[test]
