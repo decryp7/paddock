@@ -8,7 +8,7 @@ use crate::port_table::ty::*;
 use debrief_core::analysis::run::{AnalysisRun, GroupsReply, TracesReply};
 use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
-use debrief_core::ports::{Bounded, ImportReport};
+use debrief_core::ports::{Bounded, ImportReport, OpenedFiles};
 use debrief_core::workspace::ProgressSnapshot;
 
 /// How the one who reads an answer learns that something is missing in it.
@@ -54,6 +54,7 @@ answers! {
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
     Tells::Otherwise("nothing, or the handle of an import") => (), ImportSession;
+    Tells::Otherwise("everything that was opened and removed: a store that is opened again needs all of it") => OpenedFiles;
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
@@ -82,6 +83,9 @@ macro_rules! session_answer {
     };
     (SessionWait) => {
         session_answer!(@ "SessionWait", ImportReport)
+    };
+    (OpenedFiles) => {
+        session_answer!(@ "OpenedFiles", OpenedFiles)
     };
     (@ $op:literal, $t:ty) => {
         RowAnswer { operation: $op, answer: stringify!($t), tells: <$t as Answer>::TELLS }

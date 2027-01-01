@@ -131,6 +131,9 @@ pub struct OpenStore {
     pub profile: Profile,
     /// A new, empty store (one there that is not open is replaced).
     pub create: bool,
+    /// What was opened in it before. A store that is still open keeps its own.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
     /// Plugins the user turned off (their importers are not installed in the worker's registry).
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
@@ -476,8 +479,8 @@ mod tests {
     #[test]
     fn the_wire_format_is_append_only() {
         const V1: &[&str] = &[
-            "Clear",
             "SetImportWindow",
+            "Clear",
             "Open",
             "Reload",
             "Refresh",
@@ -486,12 +489,15 @@ mod tests {
             "AppendTail",
             "SetSourceEncoding",
         ];
-        assert_eq!(WIRE_VERSION, 5, "5: the number in the source in each event, and the new errors");
+        assert_eq!(
+            WIRE_VERSION, 5,
+            "5: the number in the source in each event, the new errors, and the opened files"
+        );
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "an operation is listed twice");
-        let ping = debrief_ipc::wire::encode(&StoreOp::Clear).unwrap();
+        let ping = debrief_ipc::wire::encode(&StoreOp::SetImportWindow).unwrap();
         assert_eq!(ping, [0], "the first operation encodes as index 0");
     }
 

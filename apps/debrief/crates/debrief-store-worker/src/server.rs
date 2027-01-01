@@ -200,6 +200,7 @@ impl Worker {
         if let Some(setup) = &req.parsers {
             debrief_core::ports::Profiles::set_parsers(&store, setup)?;
         }
+        store.give_back_files(req.files);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.stores).insert(h, (dir, store));
         Ok(Handle {

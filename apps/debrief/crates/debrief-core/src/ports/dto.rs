@@ -10,6 +10,7 @@ use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Most rows of one page.
 pub const MAX_PAGE_ROWS: usize = 5000;
@@ -83,6 +84,17 @@ pub struct ParserChange {
     pub sections: Vec<String>,
     /// The sources that would be re-derived or re-read.
     pub sources: Vec<SourceId>,
+}
+
+/// Which files a store holds, so that one that is opened again finds new files and leaves the removed ones out. The store
+/// forgets both when it is closed or its worker ends; who opened it gives them back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenedFiles {
+    /// The files and folders that were opened.
+    pub roots: Vec<PathBuf>,
+    /// Files below them that a person removed: they are not read again.
+    pub removed: Vec<PathBuf>,
 }
 
 /// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`]; ids that do not

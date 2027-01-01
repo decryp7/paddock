@@ -78,40 +78,43 @@ impl RemoteStore {
         )
     }
 
+    fn remote_clear(&self) -> StoreResult<()> {
+        self.files_changed(self.call(StoreOp::Clear, &()))
+    }
     fn remote_open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::Open, &Paths { paths: paths.to_vec() })?;
+        let s = self.files_changed(self.call(StoreOp::Open, &Paths { paths: paths.to_vec() }))?;
         self.session(s)
     }
     fn remote_reload(&self) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::Reload, &())?;
+        let s = self.files_changed(self.call(StoreOp::Reload, &()))?;
         self.session(s)
     }
     fn remote_refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::Refresh, &Paths { paths: changed.to_vec() })?;
+        let s = self.files_changed(self.call(StoreOp::Refresh, &Paths { paths: changed.to_vec() }))?;
         self.session(s)
     }
     fn remote_remove_source(&self, id: SourceId) -> StoreResult<()> {
-        self.call(StoreOp::RemoveSource, &Source { id })
+        self.files_changed(self.call(StoreOp::RemoveSource, &Source { id }))
     }
     fn remote_set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
-        let s = self.call(
+        let s = self.files_changed(self.call(
             StoreOp::SetSourceEncoding,
             &crate::protocol::SetSourceEncoding {
                 source,
                 encoding: encoding.map(str::to_string),
             },
-        )?;
+        ))?;
         self.session(s)
     }
     fn remote_restore(&self, state: &WorkspaceState) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::Restore, state)?;
+        let s = self.files_changed(self.call(StoreOp::Restore, state))?;
         self.session(s)
     }
     fn remote_append_tail(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
         self.long(StoreOp::AppendTail, &Paths { paths: changed.to_vec() })
     }
     fn remote_open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::OpenAtEnd, &Paths { paths: paths.to_vec() })?;
+        let s = self.files_changed(self.call(StoreOp::OpenAtEnd, &Paths { paths: paths.to_vec() }))?;
         self.session(s)
     }
 
@@ -123,7 +126,7 @@ impl RemoteStore {
     }
 
     fn remote_set_profile(&self, profile: Profile) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::SetProfile, &profile)?;
+        let s = self.files_changed(self.call(StoreOp::SetProfile, &profile))?;
         self.remember_profile(&profile);
         self.session(s)
     }
@@ -133,17 +136,17 @@ impl RemoteStore {
         Ok(stale)
     }
     fn remote_reread_parsers(&self) -> StoreResult<ImportSession> {
-        let s = self.call(StoreOp::RereadParsers, &())?;
+        let s = self.files_changed(self.call(StoreOp::RereadParsers, &()))?;
         self.session(s)
     }
     fn remote_assign_parser(&self, source: SourceId, parser: Option<&str>) -> StoreResult<ImportSession> {
-        let s = self.call(
+        let s = self.files_changed(self.call(
             StoreOp::AssignParser,
             &AssignParser {
                 source,
                 parser: parser.map(str::to_string),
             },
-        )?;
+        ))?;
         self.session(s)
     }
 

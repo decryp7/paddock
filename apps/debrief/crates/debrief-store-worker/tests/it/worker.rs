@@ -567,6 +567,92 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     w.shutdown();
 }
 
+/// Waits for the import, also of a store whose worker has just been ended: then the first call says so, and the next one starts it.
+fn reads_again(store: &debrief_store_worker::RemoteStore) {
+    let session = match store.reload() {
+        Ok(s) => s,
+        Err(e) => {
+            assert!(e.is_retryable(), "{e}");
+            store.reload().unwrap()
+        }
+    };
+    session.wait().unwrap();
+}
+
+/// The files of the store, by name.
+fn names(store: &debrief_store_worker::RemoteStore) -> Vec<String> {
+    let sources = store.summary().unwrap().sources;
+    let mut names: Vec<String> = sources
+        .iter()
+        .map(|s| Path::new(&s.path).file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A folder with `a.log` and `b.log`, opened, and `b.log` removed from it.
+fn one_of_two_removed(w: &StoreWorker, dir: &Path, logs: &Path) -> debrief_store_worker::RemoteStore {
+    for name in ["a.log", "b.log"] {
+        std::fs::write(logs.join(name), format!("2026-10-14 10:00:00 INFO {name}\n")).unwrap();
+    }
+    let store = w.open_store(dir, Profile::default_profile(), true, None).unwrap();
+    store.open(&[logs.to_path_buf()]).unwrap().wait().unwrap();
+    assert_eq!(names(&store), ["a.log", "b.log"]);
+    let sources = store.summary().unwrap().sources;
+    let b = sources.iter().find(|s| s.path.ends_with("b.log")).unwrap().id;
+    store.remove_source(SourceId(b)).unwrap();
+    store
+}
+
+#[test]
+fn a_store_whose_worker_broke_off_still_knows_its_folder_and_what_was_removed_from_it() {
+    let (dir, logs) = (TempDir::new("broke-off"), TempDir::new("broke-off-logs"));
+    let w = worker();
+    let store = one_of_two_removed(&w, &dir.0, &logs.0);
+    kill_and_wait(&w);
+    std::fs::write(logs.0.join("c.log"), "2026-10-14 10:00:01 INFO c.log\n").unwrap();
+    reads_again(&store);
+    assert_eq!(names(&store), ["a.log", "c.log"], "the new file, and not the removed one");
+    w.shutdown();
+}
+
+#[test]
+fn a_store_that_is_opened_again_gets_its_lists_back() {
+    use debrief_core::ports::OpenedFiles;
+    let (dir, logs) = (TempDir::new("again"), TempDir::new("again-logs"));
+    let first = worker();
+    drop(one_of_two_removed(&first, &dir.0, &logs.0));
+    first.shutdown();
+    std::fs::write(logs.0.join("c.log"), "2026-10-14 10:00:01 INFO c.log\n").unwrap();
+    let folder = std::fs::canonicalize(&logs.0).unwrap();
+    let files = OpenedFiles {
+        removed: vec![folder.join("b.log")],
+        roots: vec![folder],
+    };
+    let second = worker();
+    let store = second.reopen_store(&dir.0, Profile::default_profile(), None, files).unwrap();
+    reads_again(&store);
+    assert_eq!(names(&store), ["a.log", "c.log"]);
+    // And it still has them when this worker breaks off.
+    kill_and_wait(&second);
+    std::fs::write(logs.0.join("d.log"), "2026-10-14 10:00:02 INFO d.log\n").unwrap();
+    reads_again(&store);
+    assert_eq!(names(&store), ["a.log", "c.log", "d.log"]);
+    second.shutdown();
+}
+
+#[test]
+fn a_store_that_was_cleared_does_not_get_its_old_files_back() {
+    let (dir, logs) = (TempDir::new("cleared"), TempDir::new("cleared-logs"));
+    let w = worker();
+    let store = one_of_two_removed(&w, &dir.0, &logs.0);
+    store.clear().unwrap();
+    kill_and_wait(&w);
+    reads_again(&store);
+    assert_eq!(names(&store), [] as [&str; 0]);
+    w.shutdown();
+}
+
 #[test]
 fn a_store_open_in_another_worker_is_locked_with_a_typed_error() {
     let dir = TempDir::new("locked-store");

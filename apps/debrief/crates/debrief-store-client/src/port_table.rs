@@ -64,10 +64,10 @@ macro_rules! store_port_table {
         $cb! { [$($ctx)*]
             Ingest {
                 plain {
-                    call Clear: fn clear() -> ();
                     call SetImportWindow: fn set_import_window(window: &ImportWindow) -> ();
                 }
                 custom {
+                    Clear: fn clear() -> () = client remote_clear, server serve_clear;
                     Open: fn open(paths: &[PathBuf]) -> ImportSession = client remote_open, server serve_open;
                     Reload: fn reload() -> ImportSession = client remote_reload, server serve_reload;
                     Refresh: fn refresh(changed: &[PathBuf]) -> ImportSession = client remote_refresh, server serve_refresh;
@@ -217,11 +217,12 @@ macro_rules! store_port_table {
                 }
             }
             ;
-            // Operations without a port method (the import session's handle); the worker serves them by hand.
+            // Operations without a port method (the import session's handle, and what a reopened store has to be told); the worker serves them by hand.
             wire_only {
                 SessionProgress = server serve_session_progress;
                 SessionCancel = server serve_session_cancel;
                 SessionWait = server serve_session_wait;
+                OpenedFiles = server serve_opened_files;
             }
         }
     };

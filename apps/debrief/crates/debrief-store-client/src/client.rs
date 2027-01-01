@@ -25,10 +25,10 @@ use debrief_core::package::ProjectManifest;
 use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
     Analysis, Analyzed, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession, IndexStatus,
-    Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix,
-    Search, SearchReply, SearchRequest, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage,
-    SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    SummaryReply,
+    Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, OpenedFiles, PageQuery, PageReply, Positions, Profiles, Projects,
+    Query, QuickFix, Search, SearchReply, SearchRequest, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIds,
+    SqlIdsRequest, SqlPage, SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory,
+    StoreOverview, StoreResult, SummaryReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::spans::infer::{SpanEvaluation, SpanProposal, SpanRuleCheck, SpanRuleRequest};
@@ -431,16 +431,38 @@ impl StoreWorker {
 
     /// Opens the store in `dir` (or creates it, replacing a store there that is not open).
     pub fn open_store(&self, dir: &Path, profile: Profile, create: bool, limits: Option<Limits>) -> StoreResult<RemoteStore> {
+        self.open_with_files(dir, profile, create, limits, OpenedFiles::default())
+    }
+
+    /// Opens the store in `dir` again and gives it back `files`, what was opened in it and removed from it before: without them it
+    /// finds no new file, and reads the removed ones again.
+    pub fn reopen_store(&self, dir: &Path, profile: Profile, limits: Option<Limits>, files: OpenedFiles) -> StoreResult<RemoteStore> {
+        self.open_with_files(dir, profile, false, limits, files)
+    }
+
+    fn open_with_files(
+        &self,
+        dir: &Path,
+        profile: Profile,
+        create: bool,
+        limits: Option<Limits>,
+        files: OpenedFiles,
+    ) -> StoreResult<RemoteStore> {
         self.check_available()?;
         let store = RemoteStore {
             worker: self.clone(),
             dir: dir.to_path_buf(),
             profile: Arc::new(Mutex::new(profile)),
             parsers: Arc::new(Mutex::new(None)),
+            files: Arc::new(Files::new(files)),
             limits,
         };
         let lease = self.inner.sup.lease().map_err(ipc_error)?;
         store.ensure_open(&lease.conn, create).inspect_err(|e| self.report(&lease, e))?;
+        if !create {
+            // One that was still open has lists of its own.
+            store.learn_files();
+        }
         Ok(store)
     }
 
@@ -475,8 +497,10 @@ impl StoreWorker {
             dir: opened.dir,
             profile: Arc::new(Mutex::new(req.profile)),
             parsers: Arc::new(Mutex::new(None)),
+            files: Arc::new(Files::new(OpenedFiles::default())),
             limits,
         };
+        store.learn_files();
         // Reopening after a restart uses the profile with the project's overrides merged in.
         if let Ok(active) = store.active_profile() {
             store.remember_profile(&active);
@@ -541,7 +565,25 @@ pub struct RemoteStore {
     profile: Arc<Mutex<Profile>>,
     /// The parser library last set (sent again when the worker reopens the store after a restart).
     parsers: Arc<Mutex<Option<debrief_core::parser::ParserSetup>>>,
+    /// What is opened in it (sent again when the worker reopens the store after a restart).
+    files: Arc<Files>,
     limits: Option<Limits>,
+}
+
+/// What the worker last said about a store's files.
+struct Files {
+    known: Mutex<OpenedFiles>,
+    /// Held while the worker is asked, so that an older answer never replaces a newer one.
+    asking: Mutex<()>,
+}
+
+impl Files {
+    fn new(known: OpenedFiles) -> Files {
+        Files {
+            known: Mutex::new(known),
+            asking: Mutex::new(()),
+        }
+    }
 }
 
 impl RemoteStore {
@@ -556,6 +598,7 @@ impl RemoteStore {
             dir: self.dir.clone(),
             profile: lock(&self.profile).clone(),
             create,
+            files: lock(&self.files.known).clone(),
             disabled_plugins: self.worker.inner.disabled.clone(),
             safe_mode: self.worker.inner.safe_mode,
             third_party: self.worker.third_party(),
@@ -687,6 +730,25 @@ impl RemoteStore {
     /// The store folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Asks the worker which files the store holds now, and remembers it for reopening after a restart. Every operation that can
+    /// change them ends with this, also one that failed: part of it may have happened.
+    fn learn_files(&self) {
+        let _asking = lock(&self.files.asking);
+        match self.call(StoreOp::OpenedFiles, &()) {
+            Ok(files) => *lock(&self.files.known) = files,
+            Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
+        }
+    }
+
+    /// Passes on the result of an operation that can change which files are opened or removed.
+    fn files_changed<T>(&self, result: StoreResult<T>) -> StoreResult<T> {
+        // A worker that broke off knows nothing any more; what it said before is still right.
+        if !matches!(&result, Err(StoreError::Engine(m)) if m.starts_with(CRASHED)) {
+            self.learn_files();
+        }
+        result
     }
 
     /// Remembers the profile for reopening after a restart (the worker's store has it already).
