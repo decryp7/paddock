@@ -30,7 +30,7 @@ pub use tail::{
     BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail, OpenOptions,
     RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus, TailTotals, TimeWindow,
     WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS, MAX_MUTES,
-    MAX_MUTE_MS,
+    MAX_MUTE_MS, UNWATCHED,
 };
 
 use crate::chart::ChartDef;

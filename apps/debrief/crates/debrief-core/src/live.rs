@@ -23,7 +23,7 @@ use crate::ports::{Analysis, Ingest, PageQuery, Profiles, Query as QueryPort, St
 use crate::query::Query;
 use crate::workspace::{
     group_of, AlertMutes, AlertTarget, DeletedFiles, LiveAlert, LiveRules, TailFileChange, TailFileState, TailFileStatus, TailOptions,
-    TailReport, TailStatus, TailTotals, WatchMode,
+    TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
@@ -86,6 +86,8 @@ pub struct LiveSession {
     prev_detect: Option<i64>,
     last_detect_at: Option<Instant>,
     files: HashMap<u32, FileSeen>,
+    /// Whether it was said that there are more instances than the silence alarm can watch.
+    unwatched_told: bool,
 }
 
 impl Default for LiveSession {
@@ -120,6 +122,7 @@ impl LiveSession {
             prev_detect: None,
             last_detect_at: None,
             files: HashMap::new(),
+            unwatched_told: false,
         }
     }
 
@@ -129,6 +132,7 @@ impl LiveSession {
         self.prev_now = None;
         self.prev_detect = None;
         self.last_detect_at = None;
+        self.unwatched_told = false;
         Ok(())
     }
 
@@ -397,10 +401,14 @@ impl LiveSession {
             always_show_lifecycle: false,
             lanes: MAX_LANES,
         })?;
-        if timeline.truncated_lanes > 0 && self.cooled("silence", None, now, rules.cooldown) {
+        // Said once, and again only after the instances were few enough in between.
+        if timeline.truncated_lanes == 0 {
+            self.unwatched_told = false;
+        } else if !self.unwatched_told && self.cooled(UNWATCHED, None, now, rules.cooldown) {
+            self.unwatched_told = true;
             out.push(LiveAlert {
                 id: String::new(),
-                kind: "silence".into(),
+                kind: UNWATCHED.into(),
                 rule: None,
                 instance: None,
                 severity: kind_severity(AnomalyKind::Silence),

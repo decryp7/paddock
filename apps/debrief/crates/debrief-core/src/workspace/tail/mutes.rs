@@ -5,7 +5,7 @@
 //! timed on the wall clock, which is injectable for tests.
 
 use super::alerts::kind_name;
-use super::types::AlertTarget;
+use super::types::{AlertTarget, UNWATCHED};
 use super::Workspace;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
@@ -97,6 +97,7 @@ impl AlertMutes {
                 && match t {
                     AlertTarget::Kind(k) => kind != "rule" && kind_name(*k) == kind,
                     AlertTarget::Rule(name) => kind == "rule" && who == Some(name.as_str()),
+                    AlertTarget::Unwatched => kind == UNWATCHED,
                 }
         })
     }
@@ -180,6 +181,8 @@ mod tests {
         assert_eq!(k, AlertTarget::Kind(AnomalyKind::ErrorSpike));
         let r: AlertTarget = serde_json::from_str(r#"{"rule":"payments"}"#).unwrap();
         assert_eq!(r, AlertTarget::Rule("payments".into()));
+        let u: AlertTarget = serde_json::from_str(r#""unwatched""#).unwrap();
+        assert_eq!(u, AlertTarget::Unwatched);
         for bad in [
             r#"{}"#,
             r#"{"kind":"errorSpike","rule":"x"}"#,

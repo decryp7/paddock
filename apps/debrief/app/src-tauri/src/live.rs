@@ -255,6 +255,7 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
     let what = match alert.kind.as_str() {
         "errorSpike" => "Error spike".to_string(),
         "silence" => "Silence".into(),
+        debrief_core::workspace::UNWATCHED => "Not all instances are watched".into(),
         "crash" => "Crash".into(),
         "slowOutlier" => "Slow outlier".into(),
         "rateChange" => "Rate change".into(),
@@ -1117,6 +1118,7 @@ mod tests {
         assert_eq!(n.severity, crate::notification_centre::centre::NoticeSeverity::Error);
         let r = alert_notice(&alert("rule", None, Some("payment errors")));
         assert_eq!((r.title.as_str(), r.cause.as_str()), ("payment errors", "live:rule:payment errors"));
+        assert_eq!(alert_notice(&alert("unwatched", None, None)).title, "Not all instances are watched");
         for k in ["silence", "crash", "slowOutlier", "rateChange", "memoryGrowth", "other"] {
             assert!(!alert_notice(&alert(k, None, None)).title.is_empty());
         }

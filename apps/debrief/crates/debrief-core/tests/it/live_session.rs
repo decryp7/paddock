@@ -240,31 +240,38 @@ fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
 }
 
-/// The silence alerts of a store where `instances` instances fall silent in the same refresh, the one named `late` being
-/// the newest of them, while one more goes on logging.
-fn silences_of(tag: &str, instances: usize) -> Vec<LiveAlert> {
-    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n";
+/// The silence alerts of each refresh, and the notice that not all are watched, in a store where `instances` instances fall silent at the first one, `late` being the
+/// newest of them, while one more goes on logging at the seconds `later`.
+fn silences_of(tag: &str, instances: usize, cooldown: &str, later: &[u32], mute: Option<AlertTarget>) -> Vec<Vec<LiveAlert>> {
+    let toml = format!("[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"{cooldown}\"\n");
     let dir = Dir::new(tag);
     let mut base = line(0, "INF", "alive", "tick");
     for i in 1..instances {
         base += &line(1, "INF", &format!("M{i:04}"), "tick").repeat(3);
     }
     base += &line(5, "INF", "late", "tick").repeat(3);
-    let (store, path) = open_store(toml, &dir, &base);
+    let (store, path) = open_store(&toml, &dir, &base);
     let mut session = LiveSession::default();
     session.start(&store).unwrap();
+    if let Some(target) = mute {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        session.mute(target, now.as_millis() as i64 + 3_600_000).unwrap();
+    }
     append(&path, &line(10, "INF", "alive", "tick"));
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
-    append(&path, &line(30, "INF", "alive", "tick"));
-    let mut alerts = refresh(&store, &mut session, &path).alerts;
-    alerts.retain(|a| a.kind == "silence");
-    alerts
+    let mut round = |second: &u32| {
+        append(&path, &line(*second, "INF", "alive", "tick"));
+        let mut alerts = refresh(&store, &mut session, &path).alerts;
+        alerts.retain(|a| a.kind == "silence" || a.kind == "unwatched");
+        alerts
+    };
+    later.iter().map(&mut round).collect()
 }
 
 #[test]
 fn the_501st_instance_that_falls_silent_raises_its_alert() {
     // With `alive` that is 501 lanes: the newest one was cut off by the timeline's limit of 500, and nobody said so.
-    let alerts = silences_of("silence-501", 500);
+    let alerts = silences_of("silence-501", 500, "1h", &[30], None).remove(0);
     assert!(
         alerts.iter().any(|a| a.instance.as_deref() == Some("late")),
         "{} silence alerts, none of `late`",
@@ -276,11 +283,25 @@ fn the_501st_instance_that_falls_silent_raises_its_alert() {
 #[test]
 fn above_its_limit_the_silence_alarm_says_how_many_instances_it_does_not_watch() {
     // With `alive` that is 2,002 lanes, two more than one timeline answers with; `alive` is among the 2,000.
-    let alerts = silences_of("silence-2002", 2_001);
-    let (named, unnamed): (Vec<_>, Vec<_>) = alerts.iter().partition(|a| a.instance.is_some());
+    let alerts = silences_of("silence-2002", 2_001, "1h", &[30], None).remove(0);
+    let (named, unnamed): (Vec<_>, Vec<_>) = alerts.iter().partition(|a| a.kind == "silence");
     assert_eq!(named.len(), 1_999);
     let messages: Vec<&str> = unnamed.iter().map(|a| a.message.as_str()).collect();
     assert_eq!(messages, ["Too many instances to watch for silence: 2000 are watched, 2 are not"]);
+}
+
+#[test]
+fn that_too_many_instances_are_there_to_watch_is_said_once() {
+    let rounds = silences_of("silence-once", 2_001, "10s", &[30, 50, 70], None);
+    let said: Vec<usize> = rounds.iter().map(|r| r.iter().filter(|a| a.kind == "unwatched").count()).collect();
+    assert_eq!(said, [1, 0, 0]);
+}
+
+#[test]
+fn the_notice_is_muted_alone_and_the_silence_alerts_go_on() {
+    let alerts = silences_of("silence-muted", 2_001, "1h", &[30], Some(AlertTarget::Unwatched)).remove(0);
+    assert_eq!(alerts.len(), 1_999);
+    assert!(alerts.iter().all(|a| a.kind == "silence"));
 }
 
 #[test]

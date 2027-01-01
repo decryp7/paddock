@@ -214,7 +214,7 @@ pub struct LiveAlert {
     /// cooldown the same kind and instance (or rule) is raised at most once.
     pub id: String,
     /// An anomaly kind (`errorSpike`, `silence`, `crash`, `slowOutlier`,
-    /// `rateChange`, `memoryGrowth`) or `rule`.
+    /// `rateChange`, `memoryGrowth`), `rule` or [`UNWATCHED`].
     pub kind: String,
     /// The alert rule's name for `rule`.
     pub rule: Option<String>,
@@ -227,12 +227,18 @@ pub struct LiveAlert {
     pub evidence_query: Query,
 }
 
-/// What a mute applies to: one anomaly kind (`{ "kind": "errorSpike" }`) or
-/// one alert rule by name (`{ "rule": "payment errors" }`). Exactly one of
-/// the two, so a mute can never name both or neither.
+/// The [`LiveAlert::kind`] of the notice that there are more instances than the silence alarm can watch.
+pub const UNWATCHED: &str = "unwatched";
+
+/// What a mute applies to: one anomaly kind (`{ "kind": "errorSpike" }`),
+/// one alert rule by name (`{ "rule": "payment errors" }`) or the notice
+/// [`UNWATCHED`] (`"unwatched"`). Exactly one of them, so a mute can never
+/// name two or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum AlertTarget {
     Kind(AnomalyKind),
     Rule(String),
+    /// Only the notice. The silence alerts go on.
+    Unwatched,
 }
