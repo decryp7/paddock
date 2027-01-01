@@ -52,7 +52,7 @@ pub struct PluginSpec {
     pub args: Vec<String>,
     /// Permissions the user granted (the built-ins': what they ask for).
     pub granted: Vec<Permission>,
-    /// How long it may take to connect.
+    /// How long it may do nothing while it starts.
     pub connect_window: Duration,
     /// When a call is given up.
     #[doc(hidden)]

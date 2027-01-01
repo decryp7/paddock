@@ -97,7 +97,7 @@ pub struct WorkerConfig {
     /// Extra environment for the worker (and the plugin processes it starts). Tests that kill a worker on purpose point
     /// `TMPDIR` at a folder they own, since a killed host cannot remove the private folders it made.
     pub env: Vec<(String, String)>,
-    /// How long a worker that is alive may take to connect ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
+    /// How long a worker that starts may do nothing ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
     /// wait at once). Tests that start a freshly built worker use [`WorkerConfig::for_tests`].
     pub connect_window: Duration,
 }

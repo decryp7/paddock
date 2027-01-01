@@ -229,18 +229,9 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
             (Process::Elevated(p), pid)
         }
     };
-    let exited: Box<dyn FnMut() -> Option<String> + Send> = match &process {
-        Process::Spawned(p) => {
-            let (p, label) = (p.clone(), spec.spawn.label.clone());
-            Box::new(move || p.try_exit().map(|s| format!("{label} exited while starting ({s})")))
-        }
-        Process::Elevated(p) => {
-            let (probe, label) = (p.probe(), spec.spawn.label.clone());
-            Box::new(move || probe().map(|s| format!("{label} exited while starting ({s})")))
-        }
-    };
-    let (window, opts) = (spec.spawn.connect_window, spec.peer.clone());
-    let accepted = crate::runtime::run(async move { listener.accept(Some(pid), window, exited, handler, opts).await })
+    let look = crate::start_look::look_at(&process, &spec.spawn.label, spec.spawn.connect_window);
+    let opts = spec.peer.clone();
+    let accepted = crate::runtime::run(async move { listener.accept(Some(pid), look, handler, opts).await })
         .map_err(IpcError::Spawn)
         .and_then(|r| r);
     match accepted {
