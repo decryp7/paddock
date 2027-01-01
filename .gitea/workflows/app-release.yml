@@ -3,7 +3,8 @@
 #
 #   a tag <app>-v*    the gates (ci.yml, the app's legs) beside the packages, then the signatures, the last look and the release page. A whole
 #                     version also becomes what installed copies update to; a version like 1.2.0-rc.1 gets its page and nothing more.
-#   by hand           a rehearsal: the same way with a throw-away key, and nothing is published. `gates` runs the app's legs of ci.yml too.
+#   by hand           a rehearsal with a throw-away key: nothing is published. `gates` runs the app's legs of ci.yml too. It builds with the
+#                     folders and the compile cache that other jobs use as well; with `as_tag` in new, empty ones and without a cache, as a tag does.
 #
 # Each job has one thing the others lack, and no job has two of them (docs/adr/0085):
 #   bundle    builds, so foreign code runs there; on the Mac it seals with our identity. It never sees the key for updates.
@@ -26,6 +27,10 @@ on:
         required: true
       gates:
         description: "Also run what a tag runs first: the app's gates (its legs of ci.yml, macOS too) and the Windows tests of paddock-setup"
+        type: boolean
+        default: false
+      as_tag:
+        description: "For a rehearsal: build as a run for a tag does (rule 78). On a tag it changes nothing"
         type: boolean
         default: false
     secrets:
@@ -216,9 +221,10 @@ jobs:
       windows: ${{ matrix.os == 'windows-latest' && steps.sums.outputs.sums || '' }}
       macos: ${{ matrix.os == 'macos-latest' && steps.sums.outputs.sums || '' }}
     env:
-      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); a rehearsal may download it.
+      # A run for a tag, and a rehearsal `as_tag`, builds the tool from source (ADR 0022: release and tag jobs bypass every cache).
       APP: ${{ inputs.app }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_TAG_REHEARSAL: ${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the whole tree. Hosts: only the bootstrap folders; the kept-clone step below brings the slot's own clone to this commit.
@@ -259,16 +265,16 @@ jobs:
         with:
           name: paddock-checkout-${{ runner.os }}
           profile: lean
-          fresh: ${{ startsWith(github.ref, 'refs/tags/') }}
+          fresh: ${{ startsWith(github.ref, 'refs/tags/') || env.PADDOCK_TAG_REHEARSAL == '1' }}
 
-      # In a run for a tag this is an empty folder of this job, and the step stops when something is in it. The runner deletes it with the job.
+      # In a run for a tag and a rehearsal `as_tag` this is an empty folder of this job, and the step stops when something is in it. The runner deletes it with the job.
       # Otherwise it is the kept folder, which other jobs write to as well.
       - uses: ./.gitea/actions/build-folder
         with:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/${{ inputs.app }}
           name: ${{ inputs.app }}-bundle
 
-      # In a run for a tag `./dev` sets up no compile cache, neither the shared one nor the one of this computer: what a release is made of
+      # In such a run `./dev` sets up no compile cache, neither the shared one nor the one of this computer: what a release is made of
       # comes from no other job (rule 78, ADR 0085).
       - uses: ./.gitea/actions/setup-rust
         env:
@@ -531,6 +537,7 @@ jobs:
     env:
       APP: ${{ inputs.app }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_TAG_REHEARSAL: ${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}
       CARGO_TERM_COLOR: always
       VERSION: ${{ needs.plan.outputs.version }}
       PADDOCK_UPDATE_PUBKEY: ${{ startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) && secrets.PADDOCK_TAURI_UPDATER_PUBKEY || needs.plan.outputs.public }}

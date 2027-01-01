@@ -171,7 +171,7 @@ The app reads untrusted, possibly huge files and renders their content:
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 <!-- /paddock:block working-practices -->
 
-<!-- paddock:block rules rev=9c4030ee -->
+<!-- paddock:block rules rev=76a7f0a4 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -644,10 +644,13 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
     (d) `./dev ci setup-rust`: a release has no compile cache, neither the shared one nor the one of its computer.
+    (e) `dev` (`release_folders`): on a host runner a release builds `./dev` in new folders of its own job and takes no finished one.
+    A rehearsal of an app goes this way only with `as_tag`: once before the first tag after a change to it.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
     reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
-    Not yet enforced: `CARGO_HOME`, the kept clone of a host runner and cargo build
+    Not yet enforced: `CARGO_HOME`, the toolchains and tools that a host runner keeps, its kept clone in the jobs that test a tag (the packages come
+    from a new one) and cargo build
     scripts that still run with the key inside the command that packs and signs the app; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`

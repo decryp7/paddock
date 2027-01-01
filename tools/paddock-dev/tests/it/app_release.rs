@@ -393,6 +393,45 @@ fn the_signing_job_names_its_image_by_hash() {
     }
 }
 
+/// What keeps a rehearsal `as_tag` from building as a tag does (rule 78): each job that builds something has to know of it.
+fn way_problems(release: &str, caller: &str) -> Vec<String> {
+    let release = parse(release);
+    let caller = parse(caller);
+    let mut out = Vec::new();
+    for job in ["bundle", "check"] {
+        let env = &release["jobs"][job]["env"];
+        if env["PADDOCK_TAG_REHEARSAL"].as_str() != Some("${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}") {
+            out.push(format!("{job} doesn't know that it builds as a tag does"));
+        }
+        if env["PADDOCK_DEV_DOWNLOAD"].as_str() != Some("${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}") {
+            out.push(format!("{job} may download its tool on a tag"));
+        }
+    }
+    let on = |doc: &Yaml, by: &str| doc["on"][by]["inputs"]["as_tag"]["default"].as_bool();
+    if on(&caller, "workflow_dispatch") != Some(false) || on(&release, "workflow_call") != Some(false) {
+        out.push("as_tag is missing or on by itself".into());
+    }
+    if caller["jobs"]["release"]["with"]["as_tag"].as_str() != Some("${{ github.event.inputs.as_tag == 'true' }}") {
+        out.push("the choice isn't handed on".into());
+    }
+    out
+}
+
+#[test]
+fn a_rehearsal_can_build_as_a_tag_does() {
+    let all = workflows();
+    let (_, caller) = all.iter().find(|(name, _)| name == "dyno-release.yml").unwrap();
+    assert_eq!(way_problems(&text(), caller), Vec::<String>::new());
+    let blind = text().replacen("PADDOCK_TAG_REHEARSAL:", "REHEARSAL:", 1);
+    assert_eq!(way_problems(&blind, caller), ["bundle doesn't know that it builds as a tag does"]);
+    let lost = with(
+        caller,
+        "      as_tag: ${{ github.event.inputs.as_tag == 'true' }}",
+        "      other: 1",
+    );
+    assert_eq!(way_problems(&text(), &lost), ["the choice isn't handed on"]);
+}
+
 /// `./dev bundle make` and `finish` build the bundler. In a job's own checkout they know no folder for it, unless the job made one
 /// (run 15038: packed and signed, and then the last look could not start).
 #[test]

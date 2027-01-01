@@ -21,6 +21,10 @@ on:
         description: "Also run what a tag runs first: Dyno's gates (its legs of ci.yml, macOS too) and the Windows tests of paddock-setup"
         type: boolean
         default: false
+      as_tag:
+        description: "Build as a run for a tag does: in new, empty folders, without a compile cache, with a ./dev made in the same job. It takes longer. Once before the first tag after a change to that way"
+        type: boolean
+        default: false
 
 # The job token only reads. What a job of app-release.yml needs more, `release` below hands on.
 permissions:
@@ -55,6 +59,7 @@ jobs:
     with:
       app: dyno
       gates: ${{ github.event.inputs.gates == 'true' }}
+      as_tag: ${{ github.event.inputs.as_tag == 'true' }}
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}

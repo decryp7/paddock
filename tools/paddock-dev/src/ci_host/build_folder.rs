@@ -9,8 +9,8 @@
 //! tests, `tauri build`, cargo metadata) uses it with no flag and no variable. `PADDOCK_BUILD_FOLDER` (the folder, for the steps
 //! that collect from it) goes to `$GITHUB_ENV`.
 //!
-//! A release builds in a folder of its own on every system (rule 78): on a host `build-<name>` in `$RUNNER_TEMP`, which the runner deletes
-//! with the job, and in a container `target/`. The step stops when something is in it, and says that nothing was ([`made_empty`]).
+//! A release builds the same way on every system (rule 78): in `build-<name>` in `$RUNNER_TEMP`, which the runner deletes with the job. The
+//! step stops when something is in it, and says that nothing was ([`made_empty`]).
 //!
 //! **The path remap (user decision 142).** A build script's `OUT_DIR` is inside the build folder, and a crate that `include!`s a
 //! generated file (serde_core) embeds that path in its rlib, so the bytes differed by slot and every dependent's sccache key
@@ -65,7 +65,7 @@ pub fn includes_ci_toml(config: &str) -> bool {
     regex::Regex::new(r#"(?m)^include = \[.*\{ *path *= *"ci\.toml", *optional *= *true *\}"#).is_ok_and(|re| re.is_match(config))
 }
 
-/// Makes `dir`, or takes it as it is when nothing is in it: what a release is made of comes from this job alone.
+/// Makes `dir`, or takes it as it is when nothing is in it: a release's packages are built from nothing that another job left.
 fn made_empty(dir: &Path) -> Result<(), String> {
     match std::fs::create_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -198,11 +198,7 @@ pub fn run_with(
     }
     let ci_toml = ws.join(".cargo").join("ci.toml");
     let release = release_run(&EnvMap(env));
-    let (dir, text) = if os == "Linux" {
-        let dir = format!("{ws_text}/target");
-        let text = ci_toml_text(None, &dir);
-        (dir, text)
-    } else if release.is_some() {
+    let (dir, text) = if release.is_some() {
         let Some(temp) = step.var("RUNNER_TEMP").map(PathBuf::from) else {
             return step.fail("RUNNER_TEMP is not set.", "run this step in a runner job.");
         };
@@ -220,6 +216,10 @@ pub fn run_with(
             }
         };
         let text = ci_toml_text(Some(&dir), &dir);
+        (dir, text)
+    } else if os == "Linux" {
+        let dir = format!("{ws_text}/target");
+        let text = ci_toml_text(None, &dir);
         (dir, text)
     } else {
         let kept = match step.isolation(&["path", "target", &args.name]) {
@@ -446,16 +446,18 @@ mod tests {
     /// Rule 78: not in the slot's kept folder, which every branch writes to. And a plain stable cargo builds it.
     #[test]
     fn a_release_builds_in_an_empty_folder_of_its_own_job() {
-        for release in RELEASES {
+        for (os, release) in ["macOS", "Linux"].iter().flat_map(|os| RELEASES.map(|release| (*os, release))) {
             let (d, ws) = fixture(true);
+            // `./dev` has built itself there before this step (run-test.yml, a rehearsal of this tool's own tests).
+            std::fs::create_dir_all(ws.join("target/rustc-1")).unwrap();
             let temp = winpath::real_for_tools(d.path()).unwrap();
-            let (code, out, env, ci) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release, ("RUNNER_TEMP", &temp)]);
+            let (code, out, env, ci) = go_with(d.path(), &ws, os, "dyno", "s1", &[release, ("RUNNER_TEMP", &temp)]);
             assert_eq!(code, 0, "{out}");
             let own = format!("{temp}/build-dyno");
             assert_eq!(
                 env,
                 format!("PADDOCK_BUILD_FOLDER={own}\n"),
-                "{release:?}: nothing says that it is kept"
+                "{os}, {release:?}: nothing says that it is kept"
             );
             assert!(ci.unwrap().contains(&format!("target-dir = '{own}'")));
             assert!(out.contains(&format!("{own}, made by this job and empty at the start")), "{out}");
@@ -470,10 +472,10 @@ mod tests {
     /// On every system: one file that somebody left there is enough.
     #[test]
     fn a_release_does_not_build_in_a_folder_that_holds_something() {
-        for (os, folder) in [("macOS", "build-dyno"), ("Linux", "ws/target")] {
+        for os in ["macOS", "Linux"] {
             let started = |prepare: &dyn Fn(&Path)| {
                 let (d, ws) = fixture(true);
-                prepare(&d.path().join(folder));
+                prepare(&d.path().join("build-dyno"));
                 let temp = d.path().display().to_string();
                 let (code, out, env, _) = go_with(d.path(), &ws, os, "dyno", "s1", &[RELEASES[0], ("RUNNER_TEMP", &temp)]);
                 (code, env, format!("{os}: {out}"))

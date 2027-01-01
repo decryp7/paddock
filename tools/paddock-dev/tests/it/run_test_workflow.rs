@@ -1050,32 +1050,33 @@ fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
 fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let step = "The release path was taken";
     let source = "/h/bin-source/ab/paddock-dev";
-    let linux = [("RUNNER_OS", "Linux"), ("RUNNER_TEMP", "/t"), ("SCCACHE_DIR", "/t/sccache")];
+    let linux = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_STATE", "off:release"),
+        ("PADDOCK_BUILD_FOLDER", "/t/build-run-test"),
+    ];
     let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
     let (ok, said) = run_step(step, source, &linux);
     assert!(ok && said.contains("release path taken on Linux"), "{said}");
-    let windows = [
-        ("RUNNER_OS", "Windows"),
-        ("SCCACHE_DIR", "D:\\ci\\sccache-s1"),
-        ("PADDOCK_DEV", "D:\\ci\\bin-source\\ab\\paddock-dev.exe"),
-    ];
-    assert!(run_step(step, "unused", &windows).0, "a host's kept folder is its slot's");
-    let (ok, said) = run_step(step, "unused", &[&windows[..], &[("PADDOCK_CI_SLOT", "s1")]].concat());
-    assert!(ok && said.contains("sccache-s1, kept by slot s1 for every job"), "{said}");
+    let host = |tool| with(&[("RUNNER_OS", "Windows"), ("PADDOCK_DEV", tool)]);
+    let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-source\\ab\\paddock-dev.exe");
+    assert!(run_step(step, "unused", &own).0);
+    let shared = host("D:\\ci\\tools\\paddock-dev\\bin-source\\ab\\paddock-dev.exe");
     for (tool, env, want) in [
-        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one that this job built"),
         (
             source,
             with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
-            "not one built from source",
+            "not one that this job built",
         ),
-        (source, with(&[("PADDOCK_S3_GUARD_PORT", "4711")]), "shared S3 store"),
-        (source, with(&[("SCCACHE_DIR", "/sccache/sccache-s1")]), "not a folder of this job"),
-        (source, with(&[("SCCACHE_DIR", "")]), "cannot be told"),
+        ("unused", shared, "not one that this job built"),
+        (source, with(&[("PADDOCK_SCCACHE_STATE", "s3")]), "it has a compile cache"),
+        (source, with(&[("PADDOCK_SCCACHE_STATE", "")]), "is not known"),
+        (source, with(&[("RUSTC_WRAPPER", "sccache")]), "runs through sccache"),
         (
             source,
-            with(&[("PADDOCK_CI_LANE_ROOT", "/sccache/lanes")]),
-            "a lane of the shared mount",
+            with(&[("PADDOCK_BUILD_FOLDER", "/ci/target-run-test-s1")]),
+            "not build-run-test",
         ),
     ] {
         let (ok, said) = run_step(step, tool, &env);
