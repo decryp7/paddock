@@ -48,6 +48,20 @@ fn the_latest_actions_are_in_the_report_without_values() {
         .collect();
     assert_eq!(ops, ["saveSettings", "startJob"], "{v}");
     assert_eq!(v[1]["params"]["Code"], "AccessDenied");
+    let steps = c.files().iter().find(|f| f.name == "steps.txt").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&steps.data),
+        "1. Ran saveSettings\n2. Ran startJob → error AccessDenied\n"
+    );
+    // An app's own sentences.
+    let says = |crumb: &paddock_log::Breadcrumb| {
+        (crumb.operation == "startJob").then(|| "Turned the helper on".into())
+    };
+    let sections: Vec<Arc<dyn Section>> = vec![Arc::new(builtin::Trail::new(handle).says(says))];
+    let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+    let c = Collected::collect(&app, &dirs, &sections, &paddock_diag::Redactor::new(), now);
+    let steps = String::from_utf8_lossy(&c.files()[0].data).into_owned();
+    assert!(steps.contains("2. Turned the helper on"), "{steps}");
 }
 
 /// Volume of the action trail: an hour of busy use (one action every ten seconds) is a few hundred lines of about 250 bytes. The
