@@ -35,8 +35,10 @@ enum Behind {
     Space,
 }
 
-/// A name, its quotation mark, and then a sign, or a comma or spaces.
-pub(super) const NAME: &str = r#"([A-Za-z](?:[\w.-]*\w)?)(\\*["'])?(?:(\s*[:=]\s*)|(\s*,\s*|\s+))"#;
+/// A name, its quotation mark, and then a sign, the end of a tag, or a comma or spaces. The sign may be `=>` or `:=`, stand behind the bracket
+/// of `a["password"]`, or be written for an address (`%3D`).
+pub(super) const NAME: &str =
+    r#"([A-Za-z](?:[\w.-]*\w)?)(\\*["'])?(?:(\]?\s*(?:[:=]+>?|%3[DdAa])\s*)|(>)|(\s*,\s*|\s+))"#;
 
 /// Whether the value behind `name` goes.
 fn goes(name: &str, behind: Behind, goes_to: Use) -> bool {
@@ -67,18 +69,28 @@ pub(super) fn mask(names: &Regex, text: &str, goes_to: Use) -> (String, u32) {
             break;
         };
         at = name.end();
-        let behind = match found.get(3) {
+        // `<password>x</password>`. What only looks like a tag, such as `Vec<Token>`, is never closed.
+        let tag = found
+            .get(4)
+            .map(|_| closing_tag(text, name.start(), name.as_str(), all.end()));
+        if tag == Some(None) {
+            continue;
+        }
+        let behind = match found.get(3).or(found.get(4)) {
             Some(_) => Behind::Sign,
             None if is_flag(&text[..name.start()]) => Behind::Flag,
             None => Behind::Space,
         };
         // A comma leads to a value only in a list: `["--token", "x"]`.
-        let comma = found.get(4).is_some_and(|m| m.as_str().contains(','));
+        let comma = found.get(5).is_some_and(|m| m.as_str().contains(','));
         let in_a_list = behind == Behind::Flag && found.get(2).is_some();
         if comma && !in_a_list || !goes(name.as_str(), behind, goes_to) {
             continue;
         }
-        let (from, to) = value(&text[all.end()..]);
+        let (from, to) = match tag.flatten() {
+            Some(length) => (0, length),
+            None => value(&text[all.end()..]),
+        };
         let (from, to) = (all.end() + from, all.end() + to);
         let value = &text[from..to];
         // How many tokens a model read is no secret.
@@ -102,13 +114,22 @@ fn is_flag(before: &str) -> bool {
     word.len() < before.len() && !word.ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
+/// How long the value of a tag is whose name begins at `name_at` and which ends at `from`. `None`: it isn't a tag.
+fn closing_tag(text: &str, name_at: usize, name: &str, from: usize) -> Option<usize> {
+    let is_open = text[..name_at].ends_with('<');
+    // Only the next end is looked at: a value has no tags in it.
+    let length = is_open.then(|| text[from..].find("</")).flatten()?;
+    text[from + length + 2..]
+        .starts_with(name)
+        .then_some(length)
+}
+
 /// Where the value that `text` begins with begins and ends: without its quotation marks, and up to the end of the line when they aren't closed.
 fn value(text: &str) -> (usize, usize) {
     if let Some((from, to, _)) = quoted(text) {
         return (from, to);
     }
-    let stops = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '&');
-    let word = |from: usize| from + text[from..].find(stops).unwrap_or(text.len() - from);
+    let word = |from: usize| from + end_of_word(&text[from..]);
     let mut to = word(0);
     // `Bearer abc`: the first word only says how the second one is meant.
     let schemes = ["bearer", "token", "basic"];
@@ -128,8 +149,31 @@ fn value(text: &str) -> (usize, usize) {
     (0, to)
 }
 
+/// Where a value without quotation marks ends: at a space, or at a sign behind which something new begins. `ab,cd` is one value, and of
+/// `ab, cd` and `ab&page=2` it is the first part.
+fn end_of_word(text: &str) -> usize {
+    let ends = |at: usize, sign: char| {
+        let rest = &text[at + sign.len_utf8()..];
+        let word =
+            rest.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let another = word.len() < rest.len()
+            && (word.starts_with('=') || sign == ',' && word.starts_with(':'));
+        another || !rest.starts_with(|c: char| c.is_alphanumeric())
+    };
+    let mut signs = text.char_indices();
+    signs
+        .find(|(at, c)| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '&') && ends(*at, *c)
+        })
+        .map_or(text.len(), |(at, _)| at)
+}
+
+/// So far behind the end of its line the closing mark of a value is looked for.
+const LONG_VALUE: usize = 16 * 1024;
+
 /// A value in quotation marks: where it begins, where it ends, and where the text goes on. In a text inside another one the marks have
-/// backslashes before them, and a mark that belongs to the value has more of them.
+/// backslashes before them, and a mark that belongs to the value has more of them, or stands there twice. When no mark closes it, it ends with
+/// its line.
 fn quoted(text: &str) -> Option<(usize, usize, usize)> {
     let slashes = text.len() - text.trim_start_matches('\\').len();
     let mark = text[slashes..]
@@ -138,11 +182,19 @@ fn quoted(text: &str) -> Option<(usize, usize, usize)> {
         .filter(|c| matches!(c, '"' | '\''))?;
     let from = slashes + 1;
     let line = from + text[from..].find(['\n', '\r']).unwrap_or(text.len() - from);
-    let mut run = 0;
-    for (at, c) in text[from..line].char_indices() {
-        if c == mark && run % (2 * (slashes + 1)) == slashes {
-            return Some((from, from + at - slashes, from + at + 1));
+    let (mut run, mut twice) = (0, false);
+    for (at, c) in text[from..].char_indices() {
+        if from + at > line + LONG_VALUE {
+            break;
         }
+        if c == mark && !twice && run % (2 * (slashes + 1)) == slashes {
+            twice = slashes == 0 && text[from + at + 1..].starts_with(mark);
+            if !twice {
+                return Some((from, from + at - slashes, from + at + 1));
+            }
+            continue;
+        }
+        twice = false;
         run = if c == '\\' { run + 1 } else { 0 };
     }
     Some((from, line, line))
