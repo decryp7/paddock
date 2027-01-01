@@ -33,16 +33,14 @@ pub trait Content: Render + Focusable {
         Value::Null
     }
 
-    /// What the person typed here that isn't saved anywhere else. Whoever takes text from the person says so here, tools and documents
-    /// alike: without it that text counts as little as the place of a scroll bar, and is forgotten with it one day. [`Content::save`] has
-    /// the text.
+    /// What the person typed here that isn't saved anywhere else. Every panel answers this, tools and documents alike; one in which nobody
+    /// can type says [`Typed::Nothing`]. What is in [`Content::save`] and isn't named here counts as little as the place of a scroll bar, and
+    /// is forgotten with it one day.
     ///
     /// With [`Typed::Unsaved`] the person is asked before the panel closes, once for all panels that close, and again about what changes
     /// while they answer. With [`Typed::OnlyHere`] it closes without a question and opens with its text. Only when there is no room left to
     /// keep that, or no file, the person is asked too.
-    fn typed(&self, _: &App) -> Typed {
-        Typed::Nothing
-    }
+    fn typed(&self, cx: &App) -> Typed;
 
     /// The person wants to save that before the panel closes. Whoever has [`Typed::Unsaved`] has this too. False: it couldn't be saved, and
     /// the panel stays and comes to the front. The person must hear why from the panel itself.

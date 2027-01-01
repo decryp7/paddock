@@ -28,7 +28,11 @@ impl Focusable for Text {
     }
 }
 
-impl Content for Text {}
+impl Content for Text {
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+}
 
 const SIZES: layout::Sizes = layout::Sizes {
     default: (900.0, 600.0),
@@ -376,6 +380,11 @@ impl Focusable for Counter {
 impl Content for Counter {
     fn save(&self, _: &App) -> Value {
         json!({ "clicks": self.1 })
+    }
+
+    /// Clicks are no text.
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
     }
 }
 

@@ -50,6 +50,11 @@ impl Content for Counter {
         json!({ "clicks": self.clicks })
     }
 
+    /// Clicks are no text.
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+
     fn title(&self, _: &App) -> Option<gpui::SharedString> {
         self.name.clone().map(Into::into)
     }
@@ -70,7 +75,11 @@ impl Focusable for Text {
     }
 }
 
-impl Content for Text {}
+impl Content for Text {
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+}
 
 /// What the drafts of a test know: whether they can be saved, whether that takes [`A_WHILE`], and the names of those that were.
 #[derive(Default)]
