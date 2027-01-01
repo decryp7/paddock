@@ -1455,6 +1455,10 @@ report.save(&path_the_user_chose, &cancel, &progress)?;                   // zip
   `paddock-log`'s field rules (secret keys masked, file contents replaced by a size). A CLEF log line is parsed and each string
   property redacted, so a replacement never breaks a line. Apps add `with_pattern` (limited like user regexes: 500 characters,
   256 KiB compiled, 32 patterns) and `with_field_rules` (the same rules as in their log).
+- Names of files and folders become codes (`name-77b0e3d5a41f.xlsx`, `codes.rs`): the same name has the same code in every report from
+  one computer. The key (`report-key` in the data folder) and the list of what the codes stand for (`<id>-names.txt` in the log folder)
+  never go into a report, and only their owner can read them. Who removes the list: its limit of 50,000 names, where the oldest go for new ones,
+  and the person, who can delete it in the log folder (the report's page opens that folder).
 - `Section`s are the app's contributions; they return `Content` (text, JSON or log lines), never bytes, so every file is redacted.
   Built-ins: `SystemInfo`, `Settings` (the settings file, secrets masked), `Crash` (the marker), `Logs` (the newest part, read from the
   end of each file: a 1 GB log costs a seek). A section that panics, a bad or repeated name, too many files or bytes

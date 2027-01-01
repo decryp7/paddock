@@ -9,12 +9,13 @@ pub const MAX_STEPS: usize = 30;
 
 /// `crumbs` (oldest first) as numbered steps. The same step several times in a row stands once, with its number.
 ///
-/// - `says` is the app's own sentence for an action it knows, such as "Opened app.log". `None`: the title of what was clicked, else the
-///   name of the operation.
+/// - `says` is the app's own sentence for an action it knows, such as `Opened "/srv/app.log"`. A file stands there with its whole
+///   path in quotes, because a report finds its name only so and leaves it out. `None`: the title of what was clicked, else the name of the
+///   operation.
 /// - `failure` stands last: what went wrong.
 ///
 /// ```text
-/// 1. Opened app.log (3 files) by drag and drop
+/// 1. Opened "/srv/app.log" and 2 more by drag and drop
 /// 2. Selected event 42 (×2)
 /// 3. Clicked 'Export CSV' from the menu → error E_IO
 /// 4. Error E_IO: disk full
