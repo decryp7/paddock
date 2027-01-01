@@ -360,7 +360,7 @@ fn a_block_is_read_as_gitea_reads_it() {
 }
 
 /// Every job that may write, and the one that puts out the developer tool, has a name that `ci cancel --force` knows: it ends no run whose
-/// release may be out (roadmap 2039).
+/// release may be out (roadmap 2039). A job that only calls another workflow of ours hands its rights on; the jobs of that one are looked at.
 #[test]
 fn a_job_that_writes_is_known_as_a_publishing_one() {
     let unknown = |all: &BTreeMap<String, String>| {
@@ -371,6 +371,10 @@ fn a_job_that_writes_is_known_as_a_publishing_one() {
                 let id = id.as_str().unwrap();
                 let rights = job["permissions"].as_hash().into_iter().flatten();
                 let writes = rights.into_iter().any(|(_, right)| right.as_str() == Some("write"));
+                let calls = job["uses"].as_str().and_then(|u| u.strip_prefix("./.gitea/workflows/"));
+                if calls.is_some_and(|called| all.contains_key(called)) {
+                    continue;
+                }
                 if writes || (file == "dev-tool.yml" && id == "publish") {
                     let name = job["name"].as_str().unwrap_or(id);
                     seen.push(format!("{file} {id}"));
@@ -385,10 +389,13 @@ fn a_job_that_writes_is_known_as_a_publishing_one() {
     let mut all = real();
     let (seen, out) = unknown(&all);
     assert!(out.is_empty(), "{out:?}");
-    for known in ["dev-tool.yml publish", "dyno-release.yml publish", "publish.yml publish"] {
+    for known in ["dev-tool.yml publish", "app-release.yml publish", "publish.yml publish"] {
         assert!(seen.iter().any(|s| s == known), "{known}: {seen:?}");
     }
-    let text = all.get_mut("dyno-release.yml").unwrap();
+    let text = all.get_mut("app-release.yml").unwrap();
     *text = text.replace("name: publish", "name: put it out");
-    assert_eq!(unknown(&all).1, ["dyno-release.yml publish: put it out"]);
+    assert_eq!(unknown(&all).1, ["app-release.yml publish: put it out"]);
+    // A called workflow that is not there is no excuse for the job that calls it.
+    all.remove("app-release.yml");
+    assert_eq!(unknown(&all).1, ["dyno-release.yml release: release"]);
 }
