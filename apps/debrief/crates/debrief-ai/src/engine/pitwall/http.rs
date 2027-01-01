@@ -282,8 +282,15 @@ impl Conn {
 
 /// What a failed connect to the server means: a wait that ran out, or nothing answering.
 fn connect_error(e: std::io::Error) -> HttpError {
+    connect_error_on(e, cfg!(windows))
+}
+
+/// [`connect_error`] for a given OS, as `paddock_pitwall::loopback` has it. Windows tries a closed port again for about two seconds
+/// before it says "refused", so a connect to this computer that runs out of time means that nothing listens there. Elsewhere a wait
+/// that ran out stays one: a server with a full queue is busy, not missing.
+fn connect_error_on(e: std::io::Error, windows: bool) -> HttpError {
     match e.kind() {
-        ErrorKind::TimedOut | ErrorKind::WouldBlock => HttpError::Timeout("connecting"),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock if !windows => HttpError::Timeout("connecting"),
         _ => HttpError::Refused(e.to_string()),
     }
 }
@@ -469,14 +476,14 @@ mod tests {
     #[test]
     fn refused_garbage_and_header_injection() {
         // A refusal cannot be provoked portably (a freed port may belong to another test's server): the mapping is tested.
-        assert!(matches!(
-            connect_error(std::io::Error::from(ErrorKind::ConnectionRefused)),
-            HttpError::Refused(_)
-        ));
-        assert_eq!(
-            connect_error(std::io::Error::from(ErrorKind::TimedOut)),
-            HttpError::Timeout("connecting")
-        );
+        let on = |kind: ErrorKind, windows| connect_error_on(std::io::Error::from(kind), windows);
+        for windows in [false, true] {
+            assert!(matches!(on(ErrorKind::ConnectionRefused, windows), HttpError::Refused(_)));
+        }
+        for ran_out in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            assert_eq!(on(ran_out, false), HttpError::Timeout("connecting"));
+            assert!(matches!(on(ran_out, true), HttpError::Refused(_)), "a closed port on Windows");
+        }
         let (port, _h) = serve(vec![b"SSH-2.0-nope\r\n\r\n".to_vec()], Duration::ZERO);
         assert!(matches!(
             send(port, &Request::get("/"), Timeouts::QUICK, None),
