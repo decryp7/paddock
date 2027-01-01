@@ -122,7 +122,7 @@ pub fn driver_exe() -> Option<String> {
     crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
 }
 
-/// What `git merge-tree --write-tree` printed for two commits: the tree and the conflicted paths (empty: a clean merge).
+/// What `git merge-tree --write-tree` printed for two commits: whether it is clean, the tree and the conflicted paths.
 #[derive(Debug, Default)]
 pub struct MergeProbe {
     /// Git made it without a conflict. Ask this, never whether [`MergeProbe::conflicted`] is empty: git names no file for some conflicts, such as
@@ -1426,6 +1426,9 @@ mod tests {
         let merged = Git::new(d.path()).merge_probe(&split, &added).unwrap();
         assert!(merged.conflicted.is_empty(), "the control: {merged:?}");
         assert!(!merged.clean, "{merged:?}");
+        // The landing's look ahead, which once took the empty list for a clean merge.
+        let ahead = crate::land::preflight::git_merge(&Git::new(d.path()), &split, &added);
+        assert!(matches!(ahead, Ok(crate::land::preflight::Probe::Conflict(_))), "{ahead:?}");
     }
 
     /// The trial's clone has no configuration: the tool names its driver for the attribute itself.

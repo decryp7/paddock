@@ -11,10 +11,10 @@
 //! - `merge-base`, `symbolic-ref` or `check-ignore`, and outside `git.rs` `merge-tree`;
 //! - `rev-parse` with `--verify` or `--is-shallow-repository`, `config` with a `--get..`, and `cat-file` with `-e`.
 //!
-//! Options with a value before the command (`-C <dir>`, `-c <setting>`, `--attr-source <tree>`) are passed over, and `.arg(..).arg(..)` is read as one command.
+//! Options with a value before the command (`-C <dir>`, `-c <setting>`, `--attr-source <tree>`, `--git-dir <dir>`) are passed over, and `.arg(..).arg(..)` is read as one command.
 //!
 //! **Not seen, by design:** `.arg(..)` in a macro whose arguments are no list of expressions (`matches!` with a guard, `json!`; an array there is
-//! seen); a command put together from variables, or with its option in another array or behind an `.args(..)`; other
+//! seen); a command behind another option of git; a command put together from variables, or with its option in another array or behind an `.args(..)`; other
 //! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (C202 sees the forms that drop it, in the
 //! modules of the tool that are held; elsewhere a review looks); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
 //!
@@ -86,7 +86,7 @@ impl Walk {
         let words: Vec<_> = words.map(literal).collect();
         let mut from = 0;
         while let Some(Some((option, _))) = words.get(from)
-            && matches!(option.as_str(), "-C" | "-c" | "--attr-source")
+            && matches!(option.as_str(), "-C" | "-c" | "--attr-source" | "--git-dir")
         {
             from += 2;
         }

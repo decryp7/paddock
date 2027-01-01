@@ -2120,6 +2120,8 @@ fn a_shallow_clone_is_not_measured() {
         text.contains("::error::merged-revert-intake NOT MEASURED") && text.contains("shallow"),
         "{text}"
     );
+    assert!(text.contains("git could not merge origin/member into origin/main"), "{text}");
+    assert!(!text.contains("does not merge cleanly"), "{text}");
 }
 
 /// The scratch files a test writes beside its repository are its own: never a name in the temp parent every test shares.

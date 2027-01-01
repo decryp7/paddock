@@ -58,20 +58,20 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
         (None, Some(b), Some(t)) => {
             let first = git.known_commit(t).map_err(gap)?;
             let second = git.known_commit(b).map_err(gap)?;
+            let unclean = format!("{b} does not merge cleanly into {t}, so there is no result to check");
             let tree = match git.merge_probe(&first, &second) {
                 Ok(m) if m.clean => Ok(m.tree),
-                Ok(m) if m.conflicted.is_empty() => Err("git found a conflict and names no file".to_string()),
+                Ok(m) if m.conflicted.is_empty() => Err(format!("{unclean}: git found a conflict and names no file")),
                 Ok(m) => {
                     let mut files: Vec<String> = m.conflicted.into_iter().collect();
                     files.sort();
-                    Err(format!("in conflict: {}", files.join(", ")))
+                    Err(format!("{unclean}: in conflict: {}", files.join(", ")))
                 }
-                Err(why) => Err(why),
+                // Nobody knows whether it merges.
+                Err(why) => Err(format!("git could not merge {b} into {t}, so there is no result to check: {why}")),
             };
             let tree = tree.map_err(|why| {
-                let mut err = gap(format!(
-                    "{b} does not merge cleanly into {t}, so there is no result to check: {why}"
-                ));
+                let mut err = gap(why);
                 // The usual cause is a branch that holds a merge which the target undid, or a clone without the whole history: say so.
                 let merge = Merge::new(vec![first.clone(), second.clone()], "", format!("{b} into {t}"));
                 for line in merged_intake::lines(&merged_intake::of_merge(git, &merge.asked(&[]))) {

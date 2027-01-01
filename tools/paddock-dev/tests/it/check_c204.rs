@@ -41,6 +41,7 @@ fn c204_finds_a_second_place_that_starts_gits_merge() {
         r#"self.git("merge-tree", &root, &["merge-tree", "--write-tree", a, b], limits)"#,
         r#"args.extend(["--attr-source", a, "merge-tree"].map(String::from))"#,
         r#"cmd.arg("-C").arg(dir).arg("merge-tree").arg(a).arg(b)"#,
+        r#"git(&["--git-dir", copy, "merge-tree", a, b])"#,
     ] {
         assert_eq!(asked(command), [2], "{command}");
     }
