@@ -86,13 +86,17 @@ impl EventSink for Collect<'_> {
 #[test]
 fn real_dotnet_framework_processes_get_runtime_fields() {
     let Some(csc) = csc() else {
-        eprintln!("skipped: .NET Framework csc.exe not found");
-        return;
+        paddock_testkit::not_measured!(
+            "the .NET Framework compiler csc.exe was not found",
+            "turn on the Windows feature .NET Framework 4.8"
+        );
     };
     let problems = crate::dotnet::open().unwrap().problems;
     if !problems.is_empty() {
-        eprintln!("skipped: .NET CLR performance counters unavailable: {problems:?}");
-        return;
+        paddock_testkit::not_measured!(
+            &format!("the .NET counters cannot be read: {problems:?}"),
+            "repair them with lodctr /R"
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let exe = compile(&csc, dir.path());
@@ -175,15 +179,22 @@ fn real_dotnet_framework_processes_get_runtime_fields() {
 }
 
 #[test]
-fn module_probe_detects_the_framework_and_native_processes() {
+fn module_probe_finds_no_runtime_in_native_and_missing_processes() {
     let mut opened = crate::dotnet::open().unwrap();
     // This test binary is native Rust.
     assert_eq!(opened.source.runtime(std::process::id()), None);
     // A PID that does not exist cannot be read.
     assert_eq!(opened.source.runtime(4_000_000), None);
+}
+
+#[test]
+fn module_probe_detects_the_framework() {
+    let mut opened = crate::dotnet::open().unwrap();
     let Some(csc) = csc() else {
-        eprintln!("skipped: .NET Framework csc.exe not found");
-        return;
+        paddock_testkit::not_measured!(
+            "the .NET Framework compiler csc.exe was not found",
+            "turn on the Windows feature .NET Framework 4.8"
+        );
     };
     let dir = tempfile::tempdir().unwrap();
     let exe = compile(&csc, dir.path());

@@ -1,10 +1,10 @@
 //! Time from "import folder" until search is ready, on a folder of logs (performance.md, "Import of a 7–8 GB folder"):
 //!
-//! `DEBRIEF_READY_CORPUS=<folder> DEBRIEF_READY_STORE=<new folder> cargo test --release --test import_ready -- --nocapture`
+//! `DEBRIEF_READY_CORPUS=<folder> DEBRIEF_READY_STORE=<new folder> cargo test --release --test import_ready -- --ignored --nocapture`
 //!
 //! Imports the folder into a new store and prints, from the start: the import (events, events/s, peak RSS), the full-text
-//! index covering every segment and the catalogue built, and the store's size. Without `DEBRIEF_READY_CORPUS` it does
-//! nothing. The store folder is removed afterwards unless `DEBRIEF_READY_KEEP` is set. With `DEBRIEF_READY_REINDEX=1` it
+//! index covering every segment and the catalogue built, and the store's size. Ignored by default.
+//! The store folder is removed afterwards unless `DEBRIEF_READY_KEEP` is set. With `DEBRIEF_READY_REINDEX=1` it
 //! times only the index phase on a kept store (`DEBRIEF_READY_STORE`), built again from its segments.
 
 mod common;
@@ -57,12 +57,10 @@ fn dir_mb(p: &Path) -> f64 {
 }
 
 #[test]
+#[ignore = "a measurement, by hand"]
 fn import_until_search_is_ready() {
     debrief_alloc::tune();
-    let Some(corpus) = std::env::var_os("DEBRIEF_READY_CORPUS").map(PathBuf::from) else {
-        eprintln!("skipped: set DEBRIEF_READY_CORPUS (a folder of logs) and DEBRIEF_READY_STORE (a new folder)");
-        return;
-    };
+    let corpus = PathBuf::from(std::env::var_os("DEBRIEF_READY_CORPUS").expect("DEBRIEF_READY_CORPUS: a folder of logs"));
     let store_dir = PathBuf::from(std::env::var_os("DEBRIEF_READY_STORE").expect("DEBRIEF_READY_STORE: a new store folder"));
     let reindex = std::env::var_os("DEBRIEF_READY_REINDEX").is_some();
     assert!(
