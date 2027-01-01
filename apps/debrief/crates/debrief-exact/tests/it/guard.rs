@@ -1,18 +1,33 @@
 //! For a run on a machine where each start with .NET Framework leaves an entry in the event log: how many starts there may be, and when to stop.
 //!
-//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited. With it the tests take
-//! turns: a start is counted and its end is looked at before another test starts anything.
+//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited.
+//!
+//! The tests take turns through the nextest group [`GROUP`]: a start is counted and its end is looked at before another test starts anything. The
+//! file `running` shows that they do, and it stays behind when a test is ended hard.
 
 use debrief_exact::settings;
-use paddock_env::held_lock::{is_held, HeldLock, Mode};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Names an existing folder. It holds `since`, when the run began (UTC, as the event log writes it), `entries`, a line for each start that leaves an
-/// entry, and `stopped.txt` with the reason.
+/// entry, `starts`, a line for each start, `running` while a test has its turn, and `stopped.txt` with the reason.
 pub const FOLDER: &str = "DEBRIEF_EXACT_RUN";
 /// How many entries there may be in all.
 pub const LIMIT: &str = "DEBRIEF_EXACT_ENTRIES";
+
+/// The nextest group of the tests that start .NET (apps/debrief/.config/nextest.toml).
+pub const GROUP: &str = "counted-dotnet";
+
+/// Whether a test may start .NET, given the group that nextest tells it. Outside nextest there is none.
+pub fn takes_turns(group: Option<&str>) -> Result<(), String> {
+    if group == Some(GROUP) {
+        return Ok(());
+    }
+    Err(format!(
+        "this test starts .NET and is in nextest's group {group:?}, not in {GROUP:?}. Next: start it with `cargo nextest run` in apps/debrief. If \
+         that says the same, its name isn't in the filter of that group in .config/nextest.toml"
+    ))
+}
 
 /// What the event log holds of ours. Only numbers: nobody prints or keeps its texts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,18 +103,24 @@ impl Guard {
         self.folder.join("stopped.txt")
     }
 
-    /// Waits until no other test has its turn. It ends with the file, also when the test crashes.
-    pub fn turn(&self) -> Result<HeldLock, String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.folder.join("turn"))
-            .map_err(|e| format!("no turn can be taken: {e}"))?;
-        HeldLock::lock(file, Mode::Exclusive).map_err(|e| format!("no turn can be taken: {e}"))
+    fn running(&self) -> PathBuf {
+        self.folder.join("running")
+    }
+
+    /// Begins a test's turn. A test that was ended hard couldn't look at what its last start left behind, so the run ends with it.
+    pub fn begin(self) -> Result<Turn, String> {
+        self.may_start()?;
+        // Windows may name another reason than "it exists", so each one ends the run.
+        if let Err(e) = std::fs::OpenOptions::new().create_new(true).write(true).open(self.running()) {
+            let why = format!("the test before this one was ended hard, or it still runs ({e})");
+            self.stop(&why);
+            return Err(why);
+        }
+        Ok(Turn { guard: self })
     }
 
     /// Whether .NET may be started once more. What can't be read is a no.
-    pub fn may_start(&self) -> Result<(), String> {
+    fn may_start(&self) -> Result<(), String> {
         if !self.folder.is_dir() {
             return Err(format!("{} is no folder", self.folder.display()));
         }
@@ -133,7 +154,7 @@ impl Guard {
     }
 
     /// Looks at the event log after a test's last start, and says what it holds.
-    pub fn closing(&self) -> String {
+    fn closing(&self) -> String {
         match (self.seen(), self.starts()) {
             (Ok(seen), Ok(starts)) => {
                 if let Err(why) = explained(seen, starts) {
@@ -153,12 +174,9 @@ impl Guard {
         }
     }
 
-    /// Takes down one start that leaves an entry. Before the start, so that none is missing.
-    pub fn entry(&self, what: &str) -> Result<(), String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.folder.join("entries"));
+    /// Adds a line to one of the lists.
+    fn add(&self, list: &str, what: &str) -> Result<(), String> {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(self.folder.join(list));
         file.and_then(|mut f| writeln!(f, "{what}"))
             .map_err(|e| format!("a start can't be written down: {e}"))
     }
@@ -170,6 +188,36 @@ impl Guard {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("the run can't be stopped ({e}), and it should be: {why}"),
+        }
+    }
+}
+
+/// A test's turn. Only it allows a start.
+pub struct Turn {
+    guard: Guard,
+}
+
+impl Turn {
+    /// Asks for one start and takes it down. Before the start, so that none is missing.
+    pub fn start(&self, what: &str, leaves_an_entry: bool) -> Result<(), String> {
+        self.guard.may_start()?;
+        if leaves_an_entry {
+            self.guard.add("entries", what)?;
+        }
+        self.guard.add("starts", what)
+    }
+
+    pub fn stop(&self, why: &str) {
+        self.guard.stop(why);
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        println!("EVENT LOG: {}", self.guard.closing());
+        // If it stays, the next test ends the run.
+        if let Err(e) = std::fs::remove_file(self.guard.running()) {
+            println!("the turn can't be given back: {e}");
         }
     }
 }
@@ -238,22 +286,17 @@ fn a_run_ends_at_its_limit_or_at_the_first_fault() {
         limit: 2,
     };
     let limit = tempfile::tempdir().unwrap();
-    let g = guard(limit.path());
+    let turn = guard(limit.path()).begin().unwrap();
     for n in 0..2 {
-        assert_eq!(g.may_start(), Ok(()), "{n}");
-        g.entry("basic").unwrap();
+        assert_eq!(turn.start("without an entry", false), Ok(()), "{n}");
+        assert_eq!(turn.start("basic", true), Ok(()), "{n}");
     }
-    assert!(g.may_start().unwrap_err().contains("limit of 2"));
-    assert!(g.may_start().unwrap_err().contains("stopped earlier"), "and it stays so");
-
-    let first = g.turn().unwrap();
-    let taken = || {
-        let file = std::fs::OpenOptions::new().append(true).open(limit.path().join("turn"));
-        is_held(file.unwrap(), Mode::Exclusive).unwrap()
-    };
-    assert!(taken(), "another test waits");
-    drop(first);
-    assert!(!taken(), "and then it has its turn");
+    assert!(turn.start("basic", true).unwrap_err().contains("limit of 2"));
+    assert!(
+        turn.start("basic", true).unwrap_err().contains("stopped earlier"),
+        "and it stays so"
+    );
+    assert_eq!(read(&limit.path().join("starts")).unwrap().unwrap().lines().count(), 4);
 
     let fault = tempfile::tempdir().unwrap();
     let g = guard(fault.path());
@@ -269,4 +312,30 @@ fn a_run_ends_at_its_limit_or_at_the_first_fault() {
     let odd = tempfile::tempdir().unwrap();
     std::fs::create_dir(odd.path().join("entries")).unwrap();
     assert!(guard(odd.path()).may_start().is_err(), "a list that can't be read");
+}
+
+#[test]
+fn a_test_that_was_ended_hard_ends_the_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let begin = || {
+        Guard {
+            folder: folder.path().to_path_buf(),
+            limit: 2,
+        }
+        .begin()
+    };
+    drop(begin().unwrap());
+    let turn = begin().expect("the test before gave its turn back");
+    // What ends a test from outside runs none of its clean-up.
+    std::mem::forget(turn);
+    assert!(begin().err().unwrap().contains("ended hard"));
+    std::fs::remove_file(folder.path().join("running")).unwrap();
+    assert!(begin().err().unwrap().contains("stopped earlier"), "and it stays so");
+}
+
+#[test]
+fn only_a_test_in_the_group_starts_dotnet() {
+    assert_eq!(takes_turns(Some(GROUP)), Ok(()));
+    // Outside nextest, and a test that no group's filter names.
+    assert!(takes_turns(None).is_err() && takes_turns(Some("@global")).is_err());
 }
