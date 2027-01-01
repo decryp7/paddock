@@ -502,8 +502,7 @@ fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
         .map(|d| d.join("ffmpeg"))
         .find(|p| p.is_file() && p.with_file_name("ffprobe").is_file())
     else {
-        eprintln!("no ffmpeg on the PATH: skipping the end-to-end video test");
-        return;
+        paddock_testkit::not_measured!("no ffmpeg on the PATH", "install ffmpeg and ffprobe");
     };
     let dir = TempDir::new("video-e2e");
     let app = test_app_with(Some(dir.0.join("profiles")), |p| p.context.data = Some(dir.0.clone()));
@@ -525,8 +524,7 @@ fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
         .arg(&clip)
         .status();
     if !made.is_ok_and(|s| s.success()) {
-        eprintln!("this ffmpeg cannot generate the test clip: skipping");
-        return;
+        paddock_testkit::not_measured!("this ffmpeg cannot make the test clip", "install an ffmpeg with lavfi");
     }
     let h = app.handle().clone();
     let v = finished(
@@ -592,4 +590,27 @@ fn a_window_plays_only_its_own_projects_videos() {
     }
     std::fs::remove_file(&file).unwrap();
     assert!(of("main", &r.key).is_none(), "the file is gone");
+}
+
+/// A second Debrief starts while the first one works on a video: the first one's folder stays, only an ended one's goes.
+#[test]
+fn a_start_removes_only_the_scratch_of_a_debrief_that_is_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let scratch = d.path().join("scratch");
+    let names = ["scan-10-0", "self-test-20-1", "scan-30-0", "scan-40-0", "keep", "scan-x-1"];
+    for name in names {
+        std::fs::create_dir_all(scratch.join(name).join("frames")).unwrap();
+    }
+    let look = |pid| match pid {
+        20 => crate::lifecycle::Look::Gone,
+        30 => crate::lifecycle::Look::Unknown,
+        _ => crate::lifecycle::Look::Started(1),
+    };
+    super::sweep_scratch(&scratch, 40, &look);
+    let mut left: Vec<String> = std::fs::read_dir(&scratch)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["keep", "scan-10-0", "scan-30-0", "scan-x-1"]);
 }
