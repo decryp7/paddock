@@ -84,6 +84,8 @@ jobs:
     env:
       # setup-rust fetches ./dev (its step has the key).
       FUZZ_TOOLCHAIN: ${{ inputs.toolchain }}
+      # Main's published tool: a measure/ branch starts no other (`dev`).
+      PADDOCK_DEV_EXACT_HASH: c44fcee639b983ff8c3bc42cae21ed9bd25b259b
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

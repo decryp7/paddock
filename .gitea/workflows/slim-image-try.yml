@@ -1,0 +1,64 @@
+# Tries garage's slim image once (roadmap 1967). Never lands. Nothing is published or signed.
+name: slim-image-try
+on:
+  push:
+    branches: [measure/slim-image]
+permissions:
+  contents: read
+jobs:
+  # As nightly.yml calls it, for the crate with one fuzz target, and for 10 seconds.
+  fuzz:
+    name: fuzz (paddock-view)
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: crates/paddock-view/fuzz
+      shards: '[{"shard":1,"targets":"decode"}]'
+      seconds: "10"
+      timeout-minutes: 45
+
+  programs:
+    name: programs
+    runs-on: ubuntu-latest
+    container: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: What is in the image
+        run: cat /etc/garage-release; rustup toolchain list; rustup component list --installed
+      # What publish.yml, debrief-bench, -corpus and -fuzz call: their steps, the scripts they start, and the tests of crates/.
+      - name: Each program is there
+        run: |
+          lacks=()
+          for p in git bash sh curl tar gzip zstd unzip sha256sum shasum base64 awk sed grep find tr wc tail mktemp mkfifo ps kill env python3 \
+            node npm cc c++ make cmake ld readelf ldconfig dpkg dpkg-deb dpkg-query rustup rustc cargo cargo-clippy cargo-fmt cargo-nextest cargo-deny cargo-fuzz; do
+            if at=$(command -v "$p"); then echo "$p: $at"; else lacks+=("$p"); fi
+          done
+          for c in "git --version" "node --version" "npm --version" "python3 --version" "cc --version" "cmake --version" "zstd --version" \
+            "cargo --version" "cargo clippy --version" "cargo fmt --version" "cargo nextest --version" "cargo deny --version" "cargo fuzz --version"; do
+            echo "== $c"; $c || lacks+=("$c")
+          done
+          [ "${#lacks[@]}" = 0 ] || { printf '::error::the slim image lacks: %s\n' "${lacks[*]}"; exit 1; }
+      # Without RUSTUP_TOOLCHAIN the compiler is the one of rust-toolchain.toml, which the image has: nothing is downloaded.
+      - name: Clippy, and no other Rust than the image's
+        run: |
+          before=$(rustup toolchain list)
+          cd crates || exit 1
+          cargo fmt --all --check
+          cargo clippy -p paddock-limits --all-targets --all-features --locked -- -D warnings
+          cargo nextest run -p paddock-limits --all-features --locked --profile ci
+          cargo deny check
+          [ "$(rustup toolchain list)" = "$before" ] || { echo "::error::rustup fetched another Rust: $(rustup toolchain list)"; exit 1; }
+      # The control: with the name that five jobs still set, this step says what would have happened there.
+      - name: With RUSTUP_TOOLCHAIN=stable, as before
+        run: |
+          cd crates || exit 1
+          if RUSTUP_TOOLCHAIN=stable cargo clippy --version; then echo "::notice::with stable: works"; else echo "::notice::with stable: Clippy is not there"; fi
+          rustup toolchain list
