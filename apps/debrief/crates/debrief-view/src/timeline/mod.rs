@@ -7,6 +7,7 @@ pub mod ask;
 pub mod counts;
 pub mod draw;
 pub mod frames;
+pub mod hold;
 pub mod known;
 pub mod lanes;
 pub mod notes;
