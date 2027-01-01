@@ -8,7 +8,7 @@ use gpui::menu::{self, At, Entry};
 use gpui::text::t;
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, WeakEntity, Window, canvas, div,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, canvas, div,
 };
 use paddock_panels::Panel as Id;
 use serde_json::{Value, json};
@@ -24,13 +24,25 @@ pub trait Content: Render + Focusable {
         Value::Null
     }
 
+    /// Whether something in it would be lost when it closes, such as what the person typed into a file. They are asked then, once for all panels
+    /// that close. What [`Content::save`] gives doesn't count: it is stored without a question.
+    fn unsaved(&self, _: &App) -> bool {
+        false
+    }
+
+    /// The person wants to save that before the panel closes. Whoever has [`Content::unsaved`] has this too. False: it couldn't be saved, and the panel stays. The person must hear why from
+    /// the panel itself.
+    fn write(&mut self, _: &mut Context<Self>) -> Task<bool> {
+        Task::ready(false)
+    }
+
     /// Its title when that isn't the one of its kind, such as the name of a file.
     fn title(&self, _: &App) -> Option<SharedString> {
         None
     }
 }
 
-type Open = Rc<dyn Fn(Option<&str>, &Value, &mut Window, &mut App) -> Box<dyn Body>>;
+type Open = Rc<dyn Fn(Option<&str>, &Value, &mut Window, &mut App) -> Rc<dyn Body>>;
 
 /// A kind of panel that the program offers.
 #[derive(Clone)]
@@ -54,15 +66,17 @@ impl Kind {
             id,
             title: title.into(),
             icon,
-            open: Rc::new(move |key, state, window, cx| Box::new(open(key, state, window, cx))),
+            open: Rc::new(move |key, state, window, cx| Rc::new(open(key, state, window, cx))),
         }
     }
 }
 
 /// A [`Content`] of any type.
-trait Body {
+pub(super) trait Body {
     fn view(&self) -> AnyView;
     fn save(&self, cx: &App) -> Value;
+    fn unsaved(&self, cx: &App) -> bool;
+    fn write(&self, cx: &mut App) -> Task<bool>;
     fn title(&self, cx: &App) -> Option<SharedString>;
     fn focus(&self, cx: &App) -> FocusHandle;
     fn observe(&self, cx: &mut Context<DockPanel>) -> Subscription;
@@ -75,6 +89,14 @@ impl<V: Content> Body for Entity<V> {
 
     fn save(&self, cx: &App) -> Value {
         self.read(cx).save(cx)
+    }
+
+    fn unsaved(&self, cx: &App) -> bool {
+        self.read(cx).unsaved(cx)
+    }
+
+    fn write(&self, cx: &mut App) -> Task<bool> {
+        self.update(cx, |content, cx| content.write(cx))
     }
 
     fn title(&self, cx: &App) -> Option<SharedString> {
@@ -141,7 +163,7 @@ pub(super) fn is_known(id: &str, cx: &App) -> bool {
 pub(super) struct DockPanel {
     pub(super) id: SharedString,
     pub(super) kind: Kind,
-    body: Box<dyn Body>,
+    body: Rc<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
     menu: menu::Open,
     /// Where the button of its menu stands.
@@ -172,6 +194,15 @@ impl DockPanel {
 
     pub(super) fn icon(&self) -> IconName {
         self.kind.icon.clone()
+    }
+
+    pub(super) fn is_unsaved(&self, cx: &App) -> bool {
+        self.body.unsaved(cx)
+    }
+
+    /// What saves what is unsaved in it. It is called on its own: what is in the panel may ask the panel.
+    pub(super) fn body(&self) -> Rc<dyn Body> {
+        self.body.clone()
     }
 
     /// Its part of a saved layout.
