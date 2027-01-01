@@ -21,6 +21,8 @@ pub struct Expected {
     pub leg: BTreeMap<String, String>,
     /// The projects the job runs for (the job model's `projects`), so a reader maps a job to its projects without a table of its own.
     pub projects: BTreeSet<String>,
+    /// Whether the job says at its end if it did all its steps ([`crate::job_end`]): each job of ci.yml does. Without its word how it ended is not known.
+    pub says_end: bool,
 }
 
 /// The expected jobs of a run by display name.
@@ -144,6 +146,7 @@ pub fn app_expected(workflow_text: &str, planned: &BTreeMap<String, Vec<Value>>)
                 leg: kept,
                 // an app workflow has no project model: the job is the app's own
                 projects: BTreeSet::new(),
+                says_end: false,
             };
             if out.insert(name.clone(), entry).is_some() {
                 return Err(format!(
@@ -236,6 +239,8 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
                 job: job.id.clone(),
                 leg: kept,
                 projects: job.projects.clone(),
+                // Its last step is its record (`ci_job_model`).
+                says_end: true,
             };
             if out.insert(name.clone(), entry).is_some() {
                 return Err(format!(
@@ -487,6 +492,17 @@ mod tests {
         };
         let err = expected_of(&model(), &test_outputs(&ran(&["crates", "crate@windows-latest"])), &planned).unwrap_err();
         assert!(err.contains("crate (windows-latest)") && err.contains("twice"), "{err}");
+    }
+
+    /// The grade of a red run asks each job of ci.yml for this word (`ci_runs::green`); an app's own workflow promises none.
+    #[test]
+    fn each_job_of_ci_yml_says_how_it_ended_and_the_run_s_line_keeps_that() {
+        let map = expected_of(&model(), &test_outputs(&ran(&["conformance"])), &PlannedLegs::default()).unwrap();
+        assert!(!map.is_empty() && map.values().all(|e| e.says_end), "{map:?}");
+        assert!(app_expected(APP_WF, &BTreeMap::new()).unwrap().values().all(|e| !e.says_end));
+        let scope = || crate::run_scope::ci_scope(Default::default(), false, Default::default(), false).with_expected(map.clone());
+        let read = crate::run_scope::read(&format!("{}\n", scope().line())).unwrap().unwrap();
+        assert_eq!(read.expected, map);
     }
 
     #[test]

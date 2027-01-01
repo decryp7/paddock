@@ -24,6 +24,7 @@
 //! The pure core is here ([`nextest_failures`], [`classify`], [`SincePlan`]); [`GiteaRuns`] reads a run through the Gitea API.
 
 use crate::http::Http;
+use crate::job_end::{self, End};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_gitea::workflow_jobs;
@@ -39,6 +40,9 @@ fn re(pattern: &str) -> Regex {
     #[allow(clippy::expect_used)]
     Regex::new(pattern).expect("a valid pattern")
 }
+
+/// The step of ci.yml that runs the tests that failed last, before the rest of the leg (`./dev ci failed-first`).
+pub const FIRST_STEP: &str = "Failed last time";
 
 /// The steps of a workflow's job that run nextest, as `(workflow, job, steps, composite, filter)`: the one table of test steps, read
 /// by the graders (`ci verdict`, through [`failure_is_tests`]) and by the narrowed rerun. `filter` says whether the steps take a
@@ -56,12 +60,12 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
     (
         "ci.yml",
         "crate",
-        &["Tests (workspace, every feature)"],
+        &["Tests (workspace, every feature)", FIRST_STEP],
         false,
         StepFilter::Filterset,
     ),
-    ("ci.yml", "kit", &["Tests"], false, StepFilter::Filterset),
-    ("ci.yml", "paddock-dev", &["Tests"], false, StepFilter::Filterset),
+    ("ci.yml", "kit", &["Tests", FIRST_STEP], false, StepFilter::Filterset),
+    ("ci.yml", "paddock-dev", &["Tests", FIRST_STEP], false, StepFilter::Filterset),
     ("ci.yml", "app", &["Run ./.gitea/actions/app-gates"], true, StepFilter::Filterset),
     (
         "ci.yml",
@@ -278,6 +282,9 @@ pub fn nextest_failures(log: &str) -> Result<Vec<FailedTest>, String> {
 
 static PLAIN_TEST: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9_:]+$"));
 static PLAIN_BINARY: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9_:/.-]+$"));
+
+/// The longest filterset that a command gets. It reaches nextest in one command line, and Windows takes 32,767 characters for the whole of that.
+pub const MAX_FILTER: usize = 24_000;
 
 /// The nextest filterset that selects exactly `tests` (`(binary_id(=b) & (test(=x) | test(=y))) | ...`), the whole binary for
 /// one whose test names a filterset would have to escape, or `None` when a binary id itself cannot be written plainly.
@@ -617,8 +624,8 @@ fn narrow(job: &RunJob, log: Result<&str, &str>, workflow: &str, key: Option<&st
         return Err(format!("step \"{s}\" runs tests but takes no test filter"));
     }
     if *composite {
-        // The step that failed inside the composite and the composite itself; a third (notices.sh, the cargo-about install,
-        // which print no ::error:: line) or a missing one means another step failed too.
+        // The steps that failed inside the composite and the composite itself; one that names no command (notices.sh, the cargo-about
+        // install) means that something else failed too.
         let errs = composite_annotations(log)?;
         static NEXTEST_ERROR: LazyLock<Regex> = LazyLock::new(|| re(r"^failed \(exit \d+\): (?:\S+ )*?cargo nextest run "));
         if let Some(e) = errs.iter().find(|e| !NEXTEST_ERROR.is_match(e)) {
@@ -632,17 +639,24 @@ fn narrow(job: &RunJob, log: Result<&str, &str>, workflow: &str, key: Option<&st
 }
 
 /// The `::error::failed (exit N): <command>` annotations of a failed composite step (app-gates), or why the failure cannot be read: the
-/// log must show exactly the failed command and the composite itself (two `##[error]Process completed` lines) and name the command.
+/// log must show each step that failed and the composite itself (`##[error]Process completed` lines), and name the command of each step.
 /// The one reader of a composite step's failures, for the narrowed rerun ([`classify`]) and the green definition
 /// (`ci_runs::green`).
 pub fn composite_annotations(log: &str) -> Result<Vec<String>, String> {
-    let failed = log
-        .lines()
-        .filter(|l| plain(l).starts_with("##[error]Process completed with exit code"))
-        .count();
-    if failed != 2 {
+    // How many commands each failed step named; the last line is the composite's own.
+    let mut named = vec![0];
+    for l in log.lines().map(plain) {
+        if l.starts_with("##[error]Process completed with exit code") {
+            named.push(0);
+        } else if l.starts_with("::error::") {
+            named.last_mut().into_iter().for_each(|n| *n += 1);
+        }
+    }
+    let failed = named.len() - 1;
+    // Two steps run tests: "Failed last time" and "Rust". Of more than one that failed, each has to name its command.
+    if failed < 2 || (failed > 2 && named[..failed - 1].contains(&0)) {
         return Err(format!(
-            "{failed} failed steps in the log: app-gates is narrowed only when its Rust step alone failed"
+            "{failed} failed steps in the log, and not each of them names its command: app-gates is narrowed only when its tests alone failed"
         ));
     }
     let errs = errors(log);
@@ -675,6 +689,13 @@ pub fn failure_is_tests(workflow: &str, key: &str, failed_steps: &[String], log:
     }
 }
 
+/// Whether a job's own tests were left out: only [`FIRST_STEP`] of its test steps failed, and each of the others is among `skipped`.
+pub fn only_first_tests_ran(workflow: &str, key: &str, failed_steps: &[String], skipped: &[String]) -> bool {
+    let mut of_job = TEST_STEPS.iter().filter(|t| t.0 == workflow && t.1 == key).flat_map(|t| t.2);
+    let first = |s: &str| s == FIRST_STEP;
+    !failed_steps.is_empty() && failed_steps.iter().all(|s| first(s)) && of_job.all(|s| first(s) || skipped.iter().any(|k| k == s))
+}
+
 /// Whether a failed job's failure is its test step's alone (ADR 0117 WP-4, ER-33): the one reader of which steps of a workflow's job
 /// run tests is [`TEST_STEPS`] (the same table the narrowed rerun reads). `Err(Step::Other)` names a failed step
 /// that is no test step (a lint, a build, a setup step: the job is red whatever its log shows); `Err(Step::Unknown)` is a job this
@@ -700,7 +721,7 @@ pub fn failed_steps_are_tests(workflow: &str, key: &str, failed_steps: &[String]
 }
 
 /// Why [`failed_steps_are_tests`] refuses.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepProblem {
     /// A failed step that is not a test step.
     Other(String),
@@ -1123,6 +1144,15 @@ impl<'a> GiteaRuns<'a> {
 /// (`ci_runs::client::rerun_jobs`).
 pub type AllJobs = fn(&mut GiteaRuns<'_>, u64) -> Result<Vec<RunJob>, String>;
 
+/// The failed tests of a run by job, also of one that still goes or was stopped: only its failed jobs are read. For the tests that go first in the
+/// next run ([`crate::plan_first`]), which then runs everything, so a job that is not red yet is no gap.
+pub fn failed_tests(runs: &mut GiteaRuns, all_jobs: AllJobs, id: u64) -> Result<SincePlan, String> {
+    let run = runs.run(id).map_err(|e| format!("run {id} could not be read: {e}"))?;
+    let mut jobs = all_jobs(runs, id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;
+    jobs.retain(|j| j.outcome == JobOutcome::Failed || is_plan_name(&j.name));
+    Ok(SincePlan::new(&run, &jobs, &[], &mut |job| runs.log(job)))
+}
+
 /// Reads the run, decides per failed job, and logs each phase (`log`). An unfinished run is an error: a rerun of a run still
 /// going would miss what has not failed yet.
 pub fn since_run(
@@ -1136,7 +1166,7 @@ pub fn since_run(
     let status = run["status"].as_str().unwrap_or("unknown");
     if !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
         return Err(format!(
-            "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --max 2h`), then plan its rerun"
+            "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --to-end --max 2h`), then plan its rerun"
         ));
     }
     let jobs = all_jobs(runs, id).map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?;
@@ -1150,12 +1180,23 @@ pub fn since_run(
     let ended = run["conclusion"].as_str().unwrap_or(status);
     if failed == 0 && matches!(ended, "failure" | "cancelled") {
         return Err(format!(
-            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full one with `./dev ci dispatch {file} --ref <branch> --max 2h --full-anyway \"<reason>\"`"
+            "run {id} ended with {ended}, and its list of {all} jobs names none that failed, so what to rerun is not known. Next step: look at the run on the server, and start a full one with `./dev ci dispatch {file} --ref <branch> --max 2h`"
         ));
     }
     let started = std::time::Instant::now();
-    let plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
+    // The jobs that did not do all their steps: only their first tests ran, or something ended them early.
+    let mut cut = BTreeSet::new();
+    let mut plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
         let text = runs.log(job);
+        // A log that can't be read makes the whole job run again, as the lines below say.
+        let first = || jobs.iter().any(|j| j.id == job && j.failed_steps.iter().any(|s| s == FIRST_STEP));
+        if text.as_deref().is_ok_and(|t| match job_end::read(t) {
+            End::Whole => false,
+            End::Early => true,
+            End::NotSaid => first(),
+        }) {
+            cut.insert(job);
+        }
         match &text {
             Ok(t) => log(&format!("job {job}: log read ({} bytes)", t.len())),
             Err(e) => log(&format!(
@@ -1168,7 +1209,9 @@ pub fn since_run(
         "{failed} job logs read and decided in {:.1} s",
         started.elapsed().as_secs_f64()
     ));
-    let mut plan = plan;
+    for rerun in plan.reruns.iter_mut().filter(|r| cut.contains(&r.id)) {
+        rerun.scope = Scope::Job("it did not do all its steps".into());
+    }
     let needs = match text.as_deref() {
         // No job was skipped, or none failed: nobody asks what a job needs.
         _ if plan.reruns.is_empty() || !jobs.iter().any(|j| j.outcome == JobOutcome::Skipped) => Ok(Vec::new()),
@@ -1442,6 +1485,7 @@ mod tests {
                 .find(|j| j.id == job)
                 .map(|j| j.projects.clone())
                 .unwrap_or_default(),
+            says_end: false,
         };
         let inside = |n: &str| n.split_once('(').and_then(|(_, r)| r.strip_suffix(')')).unwrap_or("").to_string();
         jobs()
@@ -1609,7 +1653,7 @@ mod tests {
     #[test]
     fn a_round_that_failed_because_a_named_test_was_gone_reruns_its_job_whole_next_time() {
         // `./dev ci rerun-check` failed the test step before nextest ran: the log names the missing test and holds no nextest run, so the
-        // next failed-only round of this run cannot narrow the job to tests and reruns it whole (the renamed test is then run).
+        // next run with `since_run` of this one cannot narrow the job to tests and reruns it whole (the renamed test is then run).
         let log = "2026-11-24T07:30:27.2207850Z ::group::Run cargo nextest list --workspace --all-features --message-format json\n\
                    2026-11-24T07:31:00.0000000Z ::error::rerun-check: the failed test paddock-service per_machine::tests::gone matches no test at this commit (renamed or removed since the run that failed)\n\
                    2026-11-24T07:31:00.1000000Z ##[error]Process completed with exit code 1.\n";
@@ -1901,10 +1945,32 @@ mod tests {
         assert!(
             matches!(classify(&job(33275), Ok(&one), "ci.yml", &fixture_expected()).scope, Scope::Job(ref w) if w.contains("1 failed steps"))
         );
+        // Last time's tests and the leg's own both failed, and each names its command.
+        let at = "2026-11-09T07:44:00.0000000Z ";
+        let first = "::error::failed (exit 100): cargo nextest run --profile ci -E test(x)";
+        let both = format!("{at}{first}\n{at}##[error]Process completed with exit code 5.\n{APP_DYNO}");
+        assert_eq!(composite_annotations(&both).unwrap().len(), 2);
+        assert!(
+            composite_annotations(&both.replace(first, ""))
+                .unwrap_err()
+                .contains("3 failed steps")
+        );
         assert!(matches!(
             classify(&job(33275), Ok(APP_DYNO), "ci.yml", &fixture_expected()).scope,
             Scope::Tests { .. }
         ));
+    }
+
+    #[test]
+    fn a_job_whose_own_tests_were_left_out_is_no_job_that_ran_only_a_flaky_test() {
+        let of = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let only = |key: &str, failed: &[&str], skipped: &[&str]| only_first_tests_ran("ci.yml", key, &of(failed), &of(skipped));
+        let own = "Tests (workspace, every feature)";
+        assert!(only("crate", &[FIRST_STEP], &["Clippy", own]));
+        assert!(!only("crate", &[FIRST_STEP], &["Clippy"]), "its own tests ran");
+        assert!(!only("crate", &[FIRST_STEP, own], &[]));
+        assert!(!only("crate", &[], &[own]), "nothing failed");
+        assert!(!only("no-job", &[own], &[]));
     }
 
     #[test]
@@ -2426,6 +2492,43 @@ mod tests {
         assert_eq!(needs("").unwrap()[1].1, [""; 0]);
         assert!(needs("    needs:\n      - a\n").unwrap_err().contains("its job b"));
         assert!(job_needs("on: push\n").is_err());
+    }
+
+    /// A job that ended after last time's tests shows nothing of its other steps: a run that repeats only failed tests takes it whole.
+    #[test]
+    fn a_job_that_did_not_do_all_its_steps_runs_again_whole() {
+        let end = |early| format!("{CRATE_MACOS}\n::group::{}\n{}", job_end::RECORD_STEP, job_end::line(early));
+        let scope = |log: &str, first: bool| {
+            let step = |name: &str| json!({"name": name, "conclusion": "failure"});
+            let list: Vec<Value> = jobs()
+                .iter()
+                .map(|j| {
+                    let mut steps: Vec<Value> = j.failed_steps.iter().map(|s| step(s)).collect();
+                    if first && j.id == 33271 {
+                        steps.push(step(FIRST_STEP));
+                    }
+                    json!({"id": j.id, "name": j.name, "conclusion": j.outcome.as_api(), "steps": steps})
+                })
+                .collect();
+            let mut http = Fake {
+                answers: vec![
+                    ("/runs/7821".into(), Ok(run_7821())),
+                    (
+                        "/runs/7821/jobs?limit=50&page=1".into(),
+                        Ok(json!({"total_count": list.len(), "jobs": list})),
+                    ),
+                ],
+                texts: vec![("/jobs/33271/logs".into(), Ok(log.into()))],
+                urls: vec![],
+            };
+            let mut runs = GiteaRuns::new(&mut http, "https://example.invalid/", "o/r", "secret".into());
+            let plan = since_run(&mut runs, rerun_jobs, 7821, &|_| None, &mut |_| {}).unwrap();
+            plan.reruns.into_iter().find(|r| r.id == 33271).unwrap().scope
+        };
+        assert!(matches!(scope(&end(false), false), Scope::Tests { .. }), "control");
+        for (log, first) in [(end(true), false), (CRATE_MACOS.to_string(), true)] {
+            assert!(matches!(scope(&log, first), Scope::Job(why) if why.contains("all its steps")));
+        }
     }
 
     #[test]

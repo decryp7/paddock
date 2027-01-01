@@ -519,7 +519,7 @@ fn tree_every_declared_scope_is_unscoped_on_linux_and_scoped_on_the_hosts() {
 
 /// Decision 114 (user, 2026-11-27; ER-52): paddock-dev's Windows and macOS legs run only the OS-specific tests; the OS-independent areas
 /// (pure logic: the merge check, the CI run readers, the planner's model and readers) run on Linux only, which stays unscoped. A module
-/// of those areas that holds OS code itself (`merge_check::git` spawns git, `ci_runs::dispatch_guards` spawns a process) stays on every
+/// of those areas that holds OS code itself (`merge_check::git` spawns git) stays on every
 /// host (a test module touching OS-specific code stays on all OSes).
 #[test]
 fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_runs_everything() {
@@ -544,7 +544,7 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
         "repo_model::hash::",
     ];
     // Code that holds OS behaviour itself, or that only a Mac runs, stays where it is.
-    let os_specific = ["git::", "ci_runs::dispatch_guards::", "local_sccache::", "pre_push::exec::"];
+    let os_specific = ["git::", "local_sccache::", "pre_push::exec::"];
     for os in ["windows-latest", "macos-latest"] {
         let on = h.module_prefixes(os);
         for m in independent {

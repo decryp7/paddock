@@ -16,18 +16,10 @@ pub type Versions = Result<BTreeMap<String, Result<String, String>>, String>;
 /// The message of the commit that a run tested; `Ok(None)` when the server has no such commit.
 type Message<'a> = Result<Option<&'a str>, &'a str>;
 
-/// How to do `run` again. `red` says whether a job failed that counts, and `tools` are the machine and the versions of each job that ran.
-pub(super) fn of(
-    run: &RunInfo,
-    red: Result<bool, &str>,
-    message: Message<'_>,
-    tools: Result<Vec<(&str, Versions)>, &str>,
-    secrets: &Secrets,
-) -> Repeat {
+/// How to do `run` again. `tools` are the machine and the versions of each job that ran.
+pub(super) fn of(run: &RunInfo, message: Message<'_>, tools: Result<Vec<(&str, Versions)>, &str>, secrets: &Secrets) -> Repeat {
     Repeat {
-        command: command(run, red, message)
-            .map(|c| safe(secrets, &c))
-            .map_err(|why| safe(secrets, &why)),
+        command: command(run, message).map(|c| safe(secrets, &c)).map_err(|why| safe(secrets, &why)),
         tools: tools.map(|t| machines(t, secrets)).map_err(|why| safe(secrets, why)),
     }
 }
@@ -48,7 +40,7 @@ pub(super) fn ran_whole(run: &RunInfo) -> bool {
 }
 
 /// The command that does the same work on the branch as it is then. It has to be one that `./dev` takes: otherwise the reason why there is none.
-fn command(run: &RunInfo, red: Result<bool, &str>, message: Message<'_>) -> Result<String, String> {
+fn command(run: &RunInfo, message: Message<'_>) -> Result<String, String> {
     let Some(tag) = DispatchTag::of_title(&run.title) else {
         return Err(match run.event.as_str() {
             "schedule" => "it was started by the clock, not by a command".into(),
@@ -70,7 +62,7 @@ fn command(run: &RunInfo, red: Result<bool, &str>, message: Message<'_>) -> Resu
         return Err("it ran a branch that is only for a measurement: ./dev ci dispatch takes none, ./dev ci run-test does".into());
     }
     if of_trial.is_some() {
-        // It merges the newest main itself, and after a red trial it runs only what failed.
+        // It merges the newest main itself.
         let apps = switched_on(message)?;
         return Ok(format!("./dev ci dispatch {file} --trial {own} --onto origin/main{apps} --max 2h"));
     }
@@ -78,8 +70,6 @@ fn command(run: &RunInfo, red: Result<bool, &str>, message: Message<'_>) -> Resu
         return Ok(format!("./dev land {own}"));
     }
     let input = match tag.kind {
-        // The dispatcher refuses another full run before one of the failed jobs alone is green.
-        RunKind::Full if red? => format!(" --input since_run={}", run.id),
         RunKind::Full => String::new(),
         RunKind::Since(first) => format!(" --input since_run={first}"),
         RunKind::Member => return Err("it was compared with a commit that it does not name".into()),
@@ -180,45 +170,43 @@ mod tests {
     /// 33 of the recorded runs say `member`, and all of these are trials.
     #[test]
     fn a_dispatched_run_has_a_command_that_is_not_refused() {
-        let of = |kind: &(RunKind, bool), branch: &str, red| {
+        let of = |kind: &(RunKind, bool), branch: &str| {
             let run = RunInfo {
                 id: 14,
                 ..run(&title(kind), branch)
             };
-            command(&run, red, Ok(Some("Merge feat/a")))
+            command(&run, Ok(Some("Merge feat/a")))
         };
         let (full, member, since) = ((RunKind::Full, false), (RunKind::Member, false), (RunKind::Since(13), false));
         let line = |input: &str| Ok(format!("./dev ci dispatch ci.yml --ref feat/a{input} --max 2h"));
         let trial = Ok("./dev ci dispatch ci.yml --trial feat/a --onto origin/main --max 2h".to_string());
-        assert_eq!(of(&full, "feat/a", Ok(false)), line(""));
-        assert_eq!(of(&full, "feat/a", Ok(true)), line(" --input since_run=14"));
-        assert_eq!(of(&full, "feat/a", Err("no answer")), Err("no answer".into()));
-        assert_eq!(of(&since, "feat/a", Ok(true)), line(" --input since_run=13"));
+        assert_eq!(of(&full, "feat/a"), line(""));
+        assert_eq!(of(&since, "feat/a"), line(" --input since_run=13"));
         for kind in [&member, &since, &full] {
-            assert_eq!(of(kind, "trial/feat/a", Ok(true)), trial, "{kind:?}");
+            assert_eq!(of(kind, "trial/feat/a"), trial, "{kind:?}");
         }
-        assert_eq!(of(&(RunKind::Full, true), "feat/a", Ok(true)), Ok("./dev land feat/a".into()));
+        assert_eq!(of(&(RunKind::Full, true), "feat/a"), Ok("./dev land feat/a".into()));
         for (kind, branch, says) in [
             (&(RunKind::Part, false), "feat/a", "one part only"),
             (&member, "feat/a", "does not name"),
             (&full, "measure/a", "only for a measurement"),
             (&member, "trial/measure/a", "only for a measurement"),
         ] {
-            let why = of(kind, branch, Ok(false)).unwrap_err();
+            let why = of(kind, branch).unwrap_err();
             assert!(why.contains(says), "{branch}: {why}");
         }
         let release = RunInfo {
             path: "dyno-release.yml@refs/heads/feat/a".into(),
             ..run(&title(&full), "feat/a")
         };
-        let why = command(&release, Ok(false), Ok(None)).unwrap_err();
+        let why = command(&release, Ok(None)).unwrap_err();
         assert!(why.contains("dyno-release.yml") && why.contains("inputs"), "{why}");
     }
 
     #[test]
     fn a_trials_command_switches_on_the_same_apps_or_there_is_none() {
         let trial = run(&title(&(RunKind::Member, false)), "trial/feat/a");
-        let of = |message: Message<'_>| command(&trial, Ok(true), message);
+        let of = |message: Message<'_>| command(&trial, message);
         let apps = |apps: &str| format!("Merge feat/a\n\n{}: {apps}", trailers::TRIAL_ACTIVATE);
         let line = "./dev ci dispatch ci.yml --trial feat/a --onto origin/main --activate debrief,dyno --max 2h";
         assert_eq!(of(Ok(Some(&apps("debrief,dyno")))), Ok(line.into()));
@@ -243,7 +231,7 @@ mod tests {
                 event: event.into(),
                 ..run("a commit", "main")
             };
-            assert!(command(&run, Ok(false), Ok(None)).unwrap_err().contains(says), "{event}");
+            assert!(command(&run, Ok(None)).unwrap_err().contains(says), "{event}");
         }
     }
 
@@ -251,7 +239,7 @@ mod tests {
     fn a_name_that_a_shell_would_read_as_more_gives_no_command() {
         for branch in ["a;rm", "a$(id)", "a`id`", "a'b", "a b", "a&b", "a|b", "-a", ""] {
             let title = title(&(RunKind::Full, false));
-            assert!(command(&run(&title, branch), Ok(false), Ok(None)).is_err(), "{branch}");
+            assert!(command(&run(&title, branch), Ok(None)).is_err(), "{branch}");
         }
     }
 

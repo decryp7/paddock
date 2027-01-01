@@ -1,0 +1,94 @@
+2026-12-31T00:12:47.4763943Z ::group::Runner Information
+2026-12-31T00:12:47.4764037Z Job: crate
+2026-12-31T00:12:47.4764075Z ::group::Inputs
+2026-12-31T00:12:47.4764150Z ::group::Operating System
+2026-12-31T00:12:47.4986510Z ::group::Starting job container
+2026-12-31T00:12:48.4918900Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:12:48.7364898Z ::group::Getting Git version info
+2026-12-31T00:12:48.7536249Z ::group::Initializing the repository
+2026-12-31T00:12:48.7734067Z ::group::Disabling automatic garbage collection
+2026-12-31T00:12:48.7794953Z ::group::Setting up auth
+2026-12-31T00:12:48.9400980Z ::group::Fetching the repository
+2026-12-31T00:12:49.1582468Z ::group::Determining the checkout info
+2026-12-31T00:12:49.1586335Z ::group::Setting up sparse checkout
+2026-12-31T00:12:49.1704219Z ::group::Checking out the ref
+2026-12-31T00:12:59.3897300Z ::group::Removing auth
+2026-12-31T00:12:59.6087285Z ::group::Run ./.gitea/actions/git-private
+2026-12-31T00:12:59.6679903Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-31T00:12:59.6838341Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:12:59.6986437Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-31T00:12:59.8343227Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-31T00:13:00.7729552Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:13:01.0454695Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:13:01.5716528Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:13:01.7205026Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-31T00:13:02.0087685Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-31T00:13:02.0293572Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-31T00:13:02.1889669Z ::group::Run ./.gitea/actions/build-folder
+2026-12-31T00:13:02.2057519Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2026-12-31T00:13:02.4625752Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-31T00:13:02.8046640Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-31T00:13:02.8198615Z ::group::Run set -euo pipefail
+2026-12-31T00:13:03.0296919Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:13:03.0830936Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-31T00:13:03.3086507Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-31T00:13:03.5538177Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-31T00:13:04.0378702Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-31T00:13:06.7252827Z ::group::Run rustc --version && cargo --version
+2026-12-31T00:13:07.1495381Z ::group::Run ./.gitea/actions/host-tools
+2026-12-31T00:13:07.1686732Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../dev" ci host-tools
+2026-12-31T00:13:07.8848659Z ::group::Run ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-31T00:13:11.6069729Z run: Clippy (workspace, every feature) waits for room: every processor is in use (0 % idle); it starts after 596 s at the latest. Running now: no step of this folder
+2026-12-31T00:14:05.6685355Z run: Clippy (workspace, every feature) waited 57 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-31T00:14:07.1636891Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-31T00:14:23.4635807Z ::group::Run ../dev check dropped-errors
+2026-12-31T00:14:40.1827366Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-31T00:14:40.6166909Z nextest-args: crates: --all-features
+2026-12-31T00:14:42.1817593Z [1m[92m   Compiling[0m libc v0.2.191
+2026-12-31T00:15:34.6680376Z [32;1m    Starting[0m [1m1334[0m tests across [1m34[0m binaries
+2026-12-31T00:16:25.6648853Z [35;1m  TRY 1 FAIL[0m [  46.957s] (─────────) [35;1mpaddock-bundle::it[0m [36mpackages[0m[36m::[0m[34;1ma_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them[0m
+2026-12-31T00:16:25.6650320Z     [0m[31;1mthread 'packages::a_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them' (20785) panicked at paddock-bundle/tests/it/packages.rs:89:5:[0m
+2026-12-31T00:16:25.6650363Z     [31;1m["Try App_1.2.0_amd64.deb", "deb"][0m
+2026-12-31T00:16:48.9626539Z [31;1m  TRY 2 FAIL[0m [  23.293s] (1329/1334) [35;1mpaddock-bundle::it[0m [36mpackages[0m[36m::[0m[34;1ma_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them[0m
+2026-12-31T00:16:48.9627605Z     [0m[31;1mthread 'packages::a_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them' (29969) panicked at paddock-bundle/tests/it/packages.rs:89:5:[0m
+2026-12-31T00:16:48.9627655Z     [31;1m["Try App_1.2.0_amd64.deb", "deb"][0m
+2026-12-31T00:19:11.0838388Z [31;1m     Summary[0m [ 216.416s] [1m1334[0m tests run: [1m1333[0m [32;1mpassed[0m ([1m7[0m [33;1mslow[0m), [1m1[0m [31;1mfailed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-31T00:19:11.0838482Z [31;1m  TRY 2 FAIL[0m [  23.293s] (1329/1334) [35;1mpaddock-bundle::it[0m [36mpackages[0m[36m::[0m[34;1ma_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them[0m
+2026-12-31T00:19:11.0839113Z     [0m[31;1mthread 'packages::a_deb_and_an_appimage_get_their_names_only_when_nothing_is_wrong_with_them' (29969) panicked at paddock-bundle/tests/it/packages.rs:89:5:[0m
+2026-12-31T00:19:11.0839168Z     [31;1m["Try App_1.2.0_amd64.deb", "deb"][0m
+2026-12-31T00:19:11.1089390Z could not look: paddock-bundle appimage::an_appimage_that_we_make_has_no_fault_and_one_that_was_broken_is_found: PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928). Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1090663Z could not look: paddock-bundle appimage::a_program_that_fails_only_inside_the_appimage_is_found: PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928). Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1090804Z could not look: paddock-bundle appimage::a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_started: PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928). Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1090871Z could not look: paddock-bundle appimage::several_are_made_and_looked_at_at_the_same_time: PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928). Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1090931Z could not look: paddock-bundle appimage::an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it: PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928). Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1090988Z could not look: paddock-bundle packages::an_appimage_gets_its_name_after_its_sources: PADDOCK_APPIMAGE_TOOLS names no folder with the tools that make an AppImage. Next: give the test what it needs, then run it again
+2026-12-31T00:19:11.1091151Z ::warning::not measured: 6 tests (paddock-bundle appimage::an_appimage_that_we_make_has_no_fault_and_one_that_was_broken_is_found, paddock-bundle appimage::a_program_that_fails_only_inside_the_appimage_is_found, paddock-bundle appimage::a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_started, paddock-bundle appimage::several_are_made_and_looked_at_at_the_same_time, paddock-bundle appimage::an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it, paddock-bundle packages::an_appimage_gets_its_name_after_its_sources); such a test counts as passed here
+2026-12-31T00:19:11.1941227Z ##[error]Process completed with exit code 100.
+2026-12-31T00:19:11.2209451Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-31T00:19:11.8538032Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-31T00:19:14.7441772Z ::group::Run dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+2026-12-31T00:19:15.1462742Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-all-features.xml
+2026-12-31T00:19:16.7339408Z [1m[92m   Compiling[0m url v2.5.9
+2026-12-31T00:19:18.1318912Z [32;1m    Starting[0m [1m64[0m tests across [1m2[0m binaries
+2026-12-31T00:19:25.4120785Z [32;1m     Summary[0m [   7.279s] [1m64[0m tests run: [1m64[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-31T00:19:26.1026220Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-off-secrets.xml
+2026-12-31T00:19:27.2387972Z [1m[92m   Compiling[0m paddock-download v0.2.0 (/workspace/***/paddock/crates/paddock-download)
+2026-12-31T00:19:31.0156226Z [32;1m    Starting[0m [1m133[0m tests across [1m2[0m binaries
+2026-12-31T00:19:33.0848066Z [32;1m     Summary[0m [   2.068s] [1m133[0m tests run: [1m133[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-31T00:19:33.3961391Z test-results: kept /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /workspace/***/paddock/crates/target/nextest/ci/junit-off-download.xml
+2026-12-31T00:19:34.3087762Z [1m[92m   Compiling[0m paddock-repo-graph v0.1.0 (/workspace/***/paddock/crates/paddock-repo-graph)
+2026-12-31T00:19:39.5283766Z [32;1m    Starting[0m [1m139[0m tests across [1m2[0m binaries
+2026-12-31T00:19:39.7984205Z [32;1m     Summary[0m [   0.267s] [1m139[0m tests run: [1m139[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-31T00:19:39.9992579Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-31T00:19:40.0189537Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-31T00:19:40.4790613Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-31T00:19:41.0385256Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-31T00:19:41.0693512Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-31T00:19:41.3828386Z ::group::Run ./.gitea/actions/job-record
+2026-12-31T00:19:41.4218146Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-31T00:19:41.9252481Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-31T00:19:44.9786284Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-31T00:19:45.5314252Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-31T00:19:47.7453519Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:19:47.7455132Z Cleaning up container for job crate (ubuntu-latest, 1/3)
+2026-12-31T00:19:52.3347025Z Job failed

@@ -9,6 +9,7 @@
 
 use crate::ci_runs::client::{Client, RunInfo, encode_path};
 use crate::ci_runs::dispatch_guards::passed_over;
+use crate::ci_runs::first_red;
 use crate::ci_runs::nightly_hold::Hold;
 use crate::http::Http;
 use crate::land::records;
@@ -22,7 +23,7 @@ use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -131,6 +132,14 @@ impl Place<'_> {
         self.lost(reason, why)
     }
 
+    /// Whether a job of the stopped `run` had shown a real red.
+    fn red_before_its_stop(&self, run: &RunInfo) -> Result<bool, String> {
+        let token = self.server.token.as_ref().map_err(String::clone)?;
+        let mut http = self.server.http.borrow_mut();
+        let mut client = Client::new(&mut **http, &self.server.address, &self.server.repo, token);
+        Ok(first_red::shown(&mut client, run)?.red.is_some())
+    }
+
     fn ask_runs(&self, branch: &str) -> Result<Vec<RunInfo>, String> {
         let token = self.server.token.as_ref().map_err(String::clone)?;
         let mut http = self.server.http.borrow_mut();
@@ -230,7 +239,10 @@ impl Eyes for Place<'_> {
             Fact::NotKnown(why) => return Fact::NotKnown(why),
             Fact::HasNone => return Fact::HasNone,
         };
-        match self.runs_of(branch).and_then(|runs| red_at(&runs, &head)) {
+        match self
+            .runs_of(branch)
+            .and_then(|runs| red_at(&runs, &head, &mut |run| self.red_before_its_stop(run)))
+        {
             Ok(red) => Fact::Is(red),
             Err(why) => self.no_runs(&why),
         }
@@ -343,14 +355,22 @@ fn runs_in(here: &Here, root: &Path) -> Result<bool, (&'static str, String)> {
 }
 
 /// The oldest red run at the commit `head` that is the newest of its workflow. A newer run that goes on, or one of another commit, says that
-/// the red one is not the last word. A cancelled or skipped run says nothing.
-fn red_at(runs: &[RunInfo], head: &str) -> Result<Option<RedRun>, String> {
-    let runs = || runs.iter().filter(|r| !passed_over(&r.conclusion));
+/// the red one is not the last word. A skipped run says nothing, and neither does a cancelled one unless `shown` finds a real red in it.
+fn red_at(runs: &[RunInfo], head: &str, shown: &mut dyn FnMut(&RunInfo) -> Result<bool, String>) -> Result<Option<RedRun>, String> {
+    let mut stopped = BTreeSet::new();
+    // Only a stopped run that is newer than each run with a word of its own can change the answer.
+    for run in runs.iter().filter(|r| r.conclusion == "cancelled" && r.head_sha == head) {
+        let later = |o: &RunInfo| o.workflow() == run.workflow() && o.id > run.id;
+        if !runs.iter().any(|o| later(o) && !passed_over(&o.conclusion)) && shown(run)? {
+            stopped.insert(run.id);
+        }
+    }
+    let runs = || runs.iter().filter(|r| !passed_over(&r.conclusion) || stopped.contains(&r.id));
     let newest = |r: &&RunInfo| !runs().any(|o| o.workflow() == r.workflow() && o.id > r.id);
     let mut red: Option<RedRun> = None;
     for run in runs().filter(newest).filter(|r| r.finished() && r.head_sha == head) {
         match run.conclusion.as_str() {
-            "failure" | "timed_out" => {}
+            "failure" | "timed_out" | "cancelled" => {}
             "success" | "neutral" => continue,
             other => return Err(format!("run {} ended as {other:?}", run.id)),
         }

@@ -194,7 +194,7 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
             out.push(finding(Part::Conventions,
                 Some(&job.id),
                 format!(
-                    "job {}'s `if:` must run it when `rerun_jobs` names it and not when `rerun_jobs` names only another job: a failed-only round would run it whole or never (copy the `contains(fromJSON(needs.plan.outputs.rerun_jobs ...), '{}')` clause of a sibling job)",
+                    "job {}'s `if:` must run it when `rerun_jobs` names it and not when `rerun_jobs` names only another job: a run with `since_run` would run it whole or never (copy the `contains(fromJSON(needs.plan.outputs.rerun_jobs ...), '{}')` clause of a sibling job)",
                     job.id, job.id
                 ),
             ));

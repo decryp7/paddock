@@ -1039,7 +1039,10 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         };
         write_for(&args, None, &env).unwrap().text
     };
-    assert_eq!(said("failure").lines().count(), 1, "its record is uploaded");
+    let uploaded = said("failure");
+    let uploaded: Vec<&str> = uploaded.lines().collect();
+    assert_eq!(uploaded.len(), 2, "its record is uploaded, so no step is printed: {uploaded:?}");
+    assert!(uploaded[1].starts_with("job end: whole"), "{uploaded:?}");
     let printed = said("cancelled");
     let steps = StepsArgs {
         dir: d.path().to_path_buf(),

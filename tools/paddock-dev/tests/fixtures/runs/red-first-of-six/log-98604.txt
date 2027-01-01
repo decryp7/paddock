@@ -1,0 +1,45 @@
+2026-12-31T00:10:13.6335167Z ::group::Runner Information
+2026-12-31T00:10:13.6335218Z Job: tools
+2026-12-31T00:10:13.6335246Z ::group::Inputs
+2026-12-31T00:10:13.6335290Z ::group::Operating System
+2026-12-31T00:10:13.6432393Z ::group::Starting job container
+2026-12-31T00:10:14.4190618Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:10:14.5505206Z ::group::Getting Git version info
+2026-12-31T00:10:14.5641340Z ::group::Initializing the repository
+2026-12-31T00:10:14.5705295Z ::group::Disabling automatic garbage collection
+2026-12-31T00:10:14.5729879Z ::group::Setting up auth
+2026-12-31T00:10:14.6394806Z ::group::Fetching the repository
+2026-12-31T00:10:18.9702886Z ::group::Determining the checkout info
+2026-12-31T00:10:18.9763377Z ::group::Checking out the ref
+2026-12-31T00:10:46.8480336Z ::group::Removing auth
+2026-12-31T00:10:46.9825958Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-31T00:10:46.9911685Z ::group::Run set -euo pipefail
+2026-12-31T00:10:47.1201908Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-31T00:10:47.1297275Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-31T00:10:47.2014810Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-31T00:10:47.9029818Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:10:48.0325459Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:10:48.3017034Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-8f097eef6f44b2f752e847f6fa1d57734646ca86"
+2026-12-31T00:10:48.3954087Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-31T00:10:48.5434372Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-31T00:10:48.8534335Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-31T00:10:49.0135199Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-31T00:10:50.3352734Z ::group::Run ./.gitea/actions/old-versions
+2026-12-31T00:10:50.3428359Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-31T00:11:08.5548606Z ::group::Run ./dev ci run tools tests --kind test
+2026-12-31T00:11:08.7267712Z ::group::node --test tools/test/*.test.mjs
+2026-12-31T00:11:09.2461066Z ::group::Run ./dev ci run tools hooks --kind test
+2026-12-31T00:11:09.4678711Z ::group::bash .claude/hooks/run-tests.sh
+2026-12-31T00:11:18.8210965Z ::group::Run # The image from v3 on has it (system packages belong to the image, not to a job). Until then: the same pinned package, checked
+2026-12-31T00:11:18.8817948Z ::group::Run ./dev ci run tools svg-drift --kind check
+2026-12-31T00:11:18.9932295Z ::group::./dev svg-drift
+2026-12-31T00:12:37.8309140Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-31T00:12:37.8451123Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-31T00:12:38.8595986Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-31T00:12:39.2215112Z ::group::Run ./.gitea/actions/job-record
+2026-12-31T00:12:39.2361125Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-31T00:12:39.7975939Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-31T00:12:41.7683652Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-31T00:12:42.5384604Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-31T00:12:42.5386605Z Cleaning up container for job tools and shared scripts
+2026-12-31T00:12:43.0201966Z Job succeeded

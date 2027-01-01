@@ -441,6 +441,59 @@ pub fn seen(log: &str) -> Option<Seen> {
     })
 }
 
+/// What each test of a log said as it panicked, by the test with its program; by its name alone where the log has no line of nextest above it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Panics(pub BTreeMap<String, Vec<String>>);
+
+impl Panics {
+    /// Reads them from a log: the place and the first lines of the message, of the test's first try, and how many lines of it are left out.
+    pub fn of(log: &str) -> Panics {
+        const MESSAGE: usize = 3;
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let over = |l: &String| {
+            let l = l.trim_start();
+            l.is_empty() || ["note: run with", "thread '"].iter().any(|s| l.starts_with(s)) || is_own_line(l)
+        };
+        let mut lines = log.lines().map(plain).peekable();
+        // The test that nextest named last.
+        let mut named: Option<String> = None;
+        while let Some(l) = lines.next() {
+            named = test_of(&l).or(named);
+            // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
+            let Some((test, at)) = l
+                .trim_start()
+                .strip_prefix("thread '")
+                .and_then(|r| r.split_once('\''))
+                .and_then(|(test, r)| Some((test, r.split_once(" panicked at ")?.1)))
+            else {
+                continue;
+            };
+            let mut said = vec![at.to_string()];
+            while said.len() <= MESSAGE
+                && let Some(l) = lines.next_if(|l| !over(l))
+            {
+                said.push(l.trim().to_string());
+            }
+            let mut more = 0;
+            while lines.next_if(|l| !over(l)).is_some() {
+                more += 1;
+            }
+            if more > 0 {
+                said.push(format!("(and {more} more line{} of its message)", if more == 1 { "" } else { "s" }));
+            }
+            let whole = named.as_ref().filter(|n| n.rsplit(' ').next() == Some(test));
+            out.entry(whole.map_or(test, |n| n).into()).or_insert(said);
+        }
+        Panics(out)
+    }
+
+    /// What `test` (`binary test`) said: the place first, then its message. Empty when the log shows no panic of it.
+    pub fn of_test(&self, test: &str) -> &[String] {
+        let name = test.rsplit(' ').next().unwrap_or(test);
+        self.0.get(test).or_else(|| self.0.get(name)).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// The binaries a log ran, by how their tests ended.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ran {

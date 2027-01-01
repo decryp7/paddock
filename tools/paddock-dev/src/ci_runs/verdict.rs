@@ -694,6 +694,13 @@ fn declared_scope_of_trial(client: &mut Client, run: &RunInfo, needs: &[String])
     if d.expected.is_empty() {
         return not_measured("its scope line expects no job, so nothing was measured".into());
     }
+    // The landing verdict's own reading of a job the server calls green.
+    match green::all_finished(client, run, &jobs) {
+        Ok(()) => {}
+        Err(GradedResult::Red(reason)) => return Trial::Red { run: run.id, reason },
+        Err(GradedResult::NotMeasured(why)) => return Trial::NotMeasured(format!("run {}: {why}", run.id)),
+        Err(other) => return Trial::NotMeasured(format!("run {}: its jobs cannot be graded: {other:?}", run.id)),
+    }
     let pairs: Vec<(String, JobOutcome)> = jobs.iter().map(|j| (j.name.clone(), j.outcome.clone())).collect();
     match run_scope::check_ran(&d, &pairs) {
         Ok(()) => match apps_in_scope(&d, needs) {
@@ -800,10 +807,24 @@ fn state_of(
             Ok(()) => green_trial(client, run, needs),
             Err(t) => t,
         },
-        other => Trial::NotMeasured(format!(
-            "run {} ended {:?}: a cancelled or skipped run proves nothing",
-            run.id, other
-        )),
+        // A cancelled run is never a pass. A red that one of its jobs had shown before stays a red (the next push of a trial cancels the old run).
+        "cancelled" => match super::first_red::shown(client, run) {
+            Ok(look) => match look.red {
+                Some(red) => Trial::Red {
+                    run: run.id,
+                    reason: red.line(),
+                },
+                None => Trial::NotMeasured(format!(
+                    "run {} was cancelled, and none of its jobs had shown a real red: it proves nothing",
+                    run.id
+                )),
+            },
+            Err(why) => Trial::NotMeasured(format!(
+                "run {} was cancelled; whether it had shown a red is not known: {why}",
+                run.id
+            )),
+        },
+        other => Trial::NotMeasured(format!("run {} ended {:?}: such a run proves nothing", run.id, other)),
     }
 }
 
@@ -1110,7 +1131,7 @@ fn verdict_decide(
             let going = mine.iter().any(|r| r.id == id && !r.finished());
             if going {
                 Verdict::NotMeasured(format!(
-                    "the newest full {workflow} run ({id}) for {} is not finished ({why}): wait for it (`./dev wait --ci-run {id} --max 2h`), then ask again",
+                    "the newest full {workflow} run ({id}) for {} is not finished ({why}): wait for it (`./dev wait --ci-run {id} --to-end --max 2h`), then ask again",
                     short(sha)
                 ))
             } else {
@@ -1909,6 +1930,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            ended_early: None,
             metrics: None,
         }
     }
@@ -2612,6 +2634,34 @@ mod tests {
         f
     }
 
+    /// A cancelled run keeps the red that it had shown (11278). A test that passed its second try is no real red (10276), and neither is a job
+    /// that failed because the run was stopped (12992).
+    #[test]
+    fn a_cancelled_trial_with_a_real_red_job_is_red() {
+        let state = |shape: &str, run: u64| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/runs")
+                .join(shape);
+            let of: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join(format!("run-{run}.json"))).unwrap()).unwrap();
+            let mut f = Fake::from_dir(&dir, "example/paddock");
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+            state_of(&mut c, &RunInfo::from_json(&of), &[], &mut |_, _| None)
+        };
+        let red = state("landing-stopped-on-a-red", 11278);
+        assert!(
+            matches!(&red, Trial::Red { run: 11278, reason } if reason.contains("first real red")),
+            "{red:?}"
+        );
+        for (shape, run) in [("trial-stopped-after-a-flaky-test", 10276), ("stopped-without-a-red", 12992)] {
+            let none = state(shape, run);
+            assert!(
+                matches!(&none, Trial::NotMeasured(why) if why.contains("proves nothing")),
+                "{none:?}"
+            );
+        }
+    }
+
     fn ask_trial(f: &mut Fake) -> Trial {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
         trial(&mut c, "ci.yml", "feat/x", MEMBER)
@@ -2637,7 +2687,15 @@ mod tests {
             &format!("{API}/runs/9/jobs?limit=50&page=1"),
             serde_json::from_str(JOBS_8610).unwrap(),
         );
-        f.log(44709, &run_scope::test_complete_8610());
+        // Each job that the server calls green has a log that ends.
+        let jobs: serde_json::Value = serde_json::from_str(JOBS_8610).unwrap();
+        for job in jobs["jobs"].as_array().unwrap().iter().filter(|j| j["conclusion"] == "success") {
+            f.log(job["id"].as_u64().unwrap(), "Job: x\nCleaning up container for job x\n");
+        }
+        f.log(
+            44709,
+            &format!("{}\nCleaning up container for job x\n", run_scope::test_complete_8610()),
+        );
         f.log(44761, CRATE_FLAKY);
         f.log(44768, include_str!("../../tests/ci-runs/nextest-run8610-app-gates-flaky-only.log"));
         f
@@ -2658,6 +2716,32 @@ mod tests {
             Trial::Green { run: 9 },
             "an untouched flaky test must not make the trial red: {t:?}"
         );
+        // A job that left out its later steps shows nothing of them (roadmap 1994, review 960).
+        let mut f = flaky_only_trial();
+        let end = format!(
+            "{}\n::group::{}\n{}",
+            CRATE_FLAKY.trim_end(),
+            crate::job_end::RECORD_STEP,
+            crate::job_end::line(true)
+        );
+        f.log(44761, &end);
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(w) if w.contains("ended early")), "{t:?}");
+        // Nor does a job that the server calls green (the landing verdict's own reading, `job_record::finished`).
+        let mut f = flaky_only_trial();
+        let jobs: serde_json::Value = serde_json::from_str(JOBS_8610).unwrap();
+        let mut all = jobs["jobs"].as_array().unwrap().iter();
+        let green = all.find(|j| j["conclusion"] == "success" && j["id"] != 44709).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let end = format!(
+            "Job: x\n::group::{}\n{}Cleaning up container for job x\n",
+            crate::job_end::RECORD_STEP,
+            crate::job_end::line(true)
+        );
+        f.log(green, &end);
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(w) if w.contains("ended early")), "{t:?}");
         // The same failures in a project the plan reached are the change's own: red.
         let reached = Touched {
             flags: ["crates", "ui"].iter().map(|a| a.to_string()).collect(),
@@ -2818,6 +2902,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            ended_early: None,
             metrics: None,
         }
     }

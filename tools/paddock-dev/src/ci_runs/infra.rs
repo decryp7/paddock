@@ -134,6 +134,8 @@ pub enum Fault {
     /// The job was cut short and its runner may have gone away, but the server's list of runners could not be read. Holds why. It counts as
     /// [`Fault::Real`] does: red and never rerun.
     RunnerNotKnown(String),
+    /// The job has no log that can be read, so nothing shows what was at fault. It is never rerun, and it is no proof against the code.
+    LogNotRead,
     /// Anything else, or nothing recognised: a real red.
     Real,
 }
@@ -176,7 +178,7 @@ impl Fault {
     /// What to do about it, without what it was.
     pub fn way_out(&self) -> Option<&'static str> {
         Some(match self {
-            Fault::Real | Fault::RunnerNotKnown(_) => return None,
+            Fault::Real | Fault::LogNotRead | Fault::RunnerNotKnown(_) => return None,
             Fault::Infra(STATE_MISMATCH_WHAT) => {
                 "rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
             }
@@ -202,7 +204,7 @@ impl Classifier {
     /// The fault of the failed `job` from its `log` (`None`: the server has none).
     pub fn classify(&mut self, client: &mut super::client::Client, job: &TimedJob, log: Option<&str>) -> Fault {
         match classify(job, log) {
-            Fault::Real if runner_lost_shape(job, log) => {
+            Fault::Real | Fault::LogNotRead if runner_lost_shape(job, log) => {
                 let ask = || client.runners()?.ok_or_else(|| "the server does not list its runners".to_string());
                 let list = self.runners.get_or_insert_with(ask);
                 classify_with(job, log, list.as_deref().map_err(String::as_str))
@@ -220,6 +222,7 @@ impl std::fmt::Display for Fault {
             Fault::Infra(what) => write!(f, "infra: {what}"),
             Fault::RunnerLost(runner) => write!(f, "infra: runner {runner} lost"),
             Fault::RunnerNotKnown(why) => write!(f, "whether its runner was lost is not known: {why}"),
+            Fault::LogNotRead => f.write_str("whether the code was at fault is not known: the job has no log that can be read"),
             Fault::Real => f.write_str("real"),
         }
     }
@@ -241,6 +244,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(CHECKOUT_LOST_WHAT)
     } else if audit_not_reached(job, log) {
         Fault::Infra(AUDIT_NOT_REACHED_WHAT)
+    } else if log.is_none() {
+        Fault::LogNotRead
     } else {
         Fault::Real
     }
@@ -250,8 +255,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
 /// is the server's list, or why it could not be read: then nothing is taken as lost, and the fault says so.
 pub fn classify_with(job: &TimedJob, log: Option<&str>, runners: Result<&[RunnerInfo], &str>) -> Fault {
     match (classify(job, log), runners) {
-        (Fault::Real, Err(why)) if runner_lost_shape(job, log) => Fault::RunnerNotKnown(why.into()),
-        (Fault::Real, Ok(runners)) => runner_lost(job, log, runners).map_or(Fault::Real, Fault::RunnerLost),
+        (Fault::Real | Fault::LogNotRead, Err(why)) if runner_lost_shape(job, log) => Fault::RunnerNotKnown(why.into()),
+        (open @ (Fault::Real | Fault::LogNotRead), Ok(runners)) => runner_lost(job, log, runners).map_or(open, Fault::RunnerLost),
         (other, _) => other,
     }
 }
@@ -310,6 +315,18 @@ pub fn checkout_lost_server(job: &TimedJob, log: Option<&str>) -> bool {
     });
     let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
     !steps_of_ours && has("from promisor remote") && (has("RPC failed") || has("early EOF"))
+}
+
+/// Whether the first thing that went wrong in `job` is that the runner could not get an action from the server (run 13801, the server was
+/// restarted): its first failed step is an action's, and the first error of its log is the runner's own failed clone of one. The steps after
+/// it run without what that action sets up, so their failures say nothing about the code.
+pub fn action_not_fetched_first(job: &TimedJob, log: Option<&str>) -> bool {
+    let action = |name: &String| name.starts_with("Run ./.gitea/actions/") || (name.starts_with("Run ") && name.contains('@'));
+    let first_error = |log: &str| log.lines().map(plain).find_map(|l| l.strip_prefix("##[error]").map(str::to_string));
+    job.failed_steps.first().is_some_and(action)
+        && log
+            .and_then(first_error)
+            .is_some_and(|e| e.starts_with("git clone --no-checkout -- ") && e.contains("exit status 128"))
 }
 
 /// Whether `line` (plain text) is one [`checkout_lost_server`] reads: a step's group line, and the promisor and transfer errors. The
@@ -585,7 +602,7 @@ mod tests {
             assert!(!teardown_stall(&j, Some(log)), "{log:?}");
             assert_eq!(classify(&j, Some(log)), Fault::Real, "{log:?}");
         }
-        assert_eq!(classify(&j, None), Fault::Real, "no log, no classification");
+        assert_eq!(classify(&j, None), Fault::LogNotRead, "no log, no classification");
     }
 
     fn succeeded() -> String {
@@ -635,7 +652,7 @@ mod tests {
         let mut ran = job(&["Checkout", "Test"], &["Test"]);
         ran.steps = vec![("Checkout".into(), Some(0.0)), ("Test".into(), Some(42.0))];
         assert!(!state_mismatch(&ran, None));
-        assert_eq!(classify(&ran, None), Fault::Real);
+        assert_eq!(classify(&ran, None), Fault::LogNotRead);
         // No log and steps the server gave no times for: unknown, not "nothing ran".
         assert!(!state_mismatch(&job(&["Checkout", "Test"], &["Test"]), None));
         // No log and no steps at all (a reusable workflow's caller, a job never given a runner): not this shape.
@@ -830,7 +847,8 @@ mod tests {
             ("two failed", &job(&steps, &["C99", AUDIT_STEP]), Some(log.as_str())),
             ("another step", &job(&steps, &["C99"]), Some(log.as_str())),
         ] {
-            assert_eq!(classify(job, log), Fault::Real, "{what}");
+            let want = if log.is_some() { Fault::Real } else { Fault::LogNotRead };
+            assert_eq!(classify(job, log), want, "{what}");
         }
     }
 
@@ -851,7 +869,7 @@ mod tests {
         let printed = format!("{BODY}{START_VERDICT_LINE}\n");
         assert_eq!(classify(&job(&["Run tests"], &[]), Some(&printed)), Fault::Real);
         assert_eq!(classify(&job(&["Start check"], &["Start check"]), Some(BODY)), Fault::Real);
-        assert_eq!(classify(&job(&["Start check"], &["Start check"]), None), Fault::Real);
+        assert_eq!(classify(&job(&["Start check"], &["Start check"]), None), Fault::LogNotRead);
         let inside = format!("{BODY}2026-12-18T03:10:01.5Z test output: ::error::infra: start check failed: x\n");
         assert_eq!(classify(&job(&["Run tests"], &["Run tests"]), Some(&inside)), Fault::Real);
         // The check was only warned about (not measured): no verdict line, and a later step failed.
@@ -946,6 +964,6 @@ mod tests {
         // A checkout that failed for another reason (authentication), and no log at all.
         let auth = "2026-12-20T18:22:30.3Z ::group::Run actions/checkout@11d5960a\n2026-12-20T18:22:31.0Z fatal: Authentication failed\n";
         assert_eq!(classify(&j, Some(auth)), Fault::Real);
-        assert_eq!(classify(&j, None), Fault::Real);
+        assert_eq!(classify(&j, None), Fault::LogNotRead);
     }
 }

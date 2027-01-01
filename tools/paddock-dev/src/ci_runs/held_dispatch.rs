@@ -1,7 +1,7 @@
-//! A dispatch whose run is held by its token (ER-51), the same path as `./dev ci dispatch`: the guards, the wait for a
+//! A dispatch whose run is held by its token (ER-51), the same path as `./dev ci dispatch`: the wait for a
 //! runner, the send, and the search for the run that carries the token. `ci run-test`, `ci rule54` and the trials start their runs here.
 
-use crate::ci_runs::{dispatch, dispatch_guards};
+use crate::ci_runs::dispatch;
 use crate::http::Http;
 use std::path::Path;
 
@@ -15,18 +15,18 @@ pub enum Sent {
     },
     /// A shared runner stayed busy: nothing was dispatched (`./dev ci dispatch`'s wait).
     Busy(String),
-    /// A blocking dispatch guard stopped it before anything was sent (`measured: false`: the guard could not look).
+    /// Something stood against it before anything was sent (`measured: false`: that could not be looked at).
     Refused {
-        /// The guard's message, with the next step.
+        /// What stands against it, with the next step.
         why: String,
-        /// Whether the guard looked.
+        /// Whether it is known.
         measured: bool,
     },
     /// Dispatched, but no run showed its token: it must never be sent again blindly, nor its run guessed.
     Lost(String),
 }
 
-/// Where and how a held dispatch is sent: the server, its checkout (the workflow files and the guards' register) and the bounds.
+/// Where and how a held dispatch is sent: the server, its checkout (the workflow files) and the bounds.
 pub struct HeldDispatch<'a> {
     /// Gitea, the repository and the token.
     pub target: dispatch::Target<'a>,
@@ -54,8 +54,7 @@ pub enum Posted {
     },
 }
 
-/// The dispatch, the same path as `./dev ci dispatch` of a run that is no landing: the dispatch guards ([`dispatch_guards::check`],
-/// with no override), a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
+/// The dispatch, the same path as `./dev ci dispatch` of a run that is no landing: a `dispatch_id` token, the wait for a free runner, the send ([`post_held`]), and the run that carries the token
 /// ([`dispatch::find_run`]): the handle the caller holds. A service that stays down or a busy runner is a busy answer (nothing sent).
 pub fn dispatch_held(
     http: &mut dyn Http,
@@ -99,12 +98,6 @@ pub fn post_held(
     )?;
     let root = d.root.to_path_buf();
     let read = move |name: &str| dispatch::workflow_text(&root, name);
-    if let Err(stop) = dispatch_guards::check(http, &d.target, d.root, &read, &req, Default::default(), log) {
-        return Ok(Posted::Refused {
-            why: stop.message,
-            measured: !stop.not_measured,
-        });
-    }
     let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), false)?;
     req.inputs = with_id;
     let Some(id) = id else {

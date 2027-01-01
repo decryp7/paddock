@@ -778,11 +778,6 @@ impl<'a> Facts<'a> {
     }
 
     fn repeat(&self) -> Repeat {
-        let counts = |id: u64| {
-            let i = self.raw.jobs.iter().position(|j| j.times.id == id);
-            i.is_none_or(|i| self.said[i].optional != Ok(true))
-        };
-        let red = self.raw.red.as_ref().map(|red| red.red.iter().any(|j| counts(j.id)));
         let tools = self.raw.records.as_ref().map(|records| {
             let of = |j: &'a WholeJob| {
                 let machine = j.times.runner.as_deref()?;
@@ -793,7 +788,6 @@ impl<'a> Facts<'a> {
         });
         repeat::of(
             &self.raw.run,
-            red.map_err(String::as_str),
             self.raw.message.as_ref().map(Option::as_deref).map_err(String::as_str),
             tools.map_err(String::as_str),
             &self.raw.secrets,

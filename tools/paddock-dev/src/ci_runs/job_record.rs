@@ -17,6 +17,7 @@ use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
 use crate::ci_host::node_caches::CACHES_FILE;
 use crate::ci_runs::artifact::unzip_one;
+use crate::job_end::{self, End};
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
@@ -63,6 +64,8 @@ pub struct JobRecord {
     pub steps: Vec<StepResult>,
     /// When the record was written, RFC 3339 UTC.
     pub ended: String,
+    /// Whether the job was ended early, so that its later steps did nothing ([`job_end`]); `None` in a record from before it was written.
+    pub ended_early: Option<bool>,
     /// The numbers the job kept (`sccache-stats`: memory peak, `oom_kill`, cache hits), when it kept any.
     pub metrics: Option<Value>,
 }
@@ -110,6 +113,9 @@ impl JobRecord {
             "steps": self.steps.iter().map(|s| json!({"name": s.name, "outcome": s.outcome})).collect::<Vec<_>>(),
             "ended": self.ended,
         });
+        if let Some(early) = self.ended_early {
+            v["ended_early"] = early.into();
+        }
         if let Some(m) = &self.metrics {
             v["metrics"] = m.clone();
         }
@@ -155,6 +161,10 @@ impl JobRecord {
             status: string("status")?,
             steps,
             ended: string("ended")?,
+            ended_early: match v.get("ended_early") {
+                None => None,
+                Some(early) => Some(early.as_bool().ok_or("`ended_early` is not true or false")?),
+            },
             metrics: v.get("metrics").filter(|m| m.is_object()).cloned(),
         })
     }
@@ -168,6 +178,7 @@ impl JobRecord {
         // A skipped step ran nothing and hides no failure; anything else but success does not count.
         match self.steps.iter().find(|s| !matches!(s.outcome.as_str(), "success" | "skipped")) {
             Some(s) => Proof::Failing(format!("step {:?} ended {:?}", s.name, s.outcome)),
+            None if self.ended_early == Some(true) => Proof::Failing("the job was ended early: its later steps did not run".into()),
             None => Proof::AllPassed,
         }
     }
@@ -369,6 +380,9 @@ pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob) -> 
         Some(l) if l.trim().is_empty() => "its log is empty".to_string(),
         Some(l) => match (log_shows(Some(l)), logfind::read(l).broken) {
             (LogShows::Failure(m), _) => return Finish::Failing(format!("job {name:?}: its log has a failure line ({m})")),
+            _ if job_end::read(l) == End::Early => {
+                return Finish::Cut(format!("job {name:?} was ended early: its later steps did not run"));
+            }
             (_, None) => return Finish::Finished(None),
             (_, Some(w)) => w,
         },
@@ -479,8 +493,7 @@ fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String
         .collect()
 }
 
-/// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
-pub const RECORD_STEP: &str = "Run ./.gitea/actions/job-record";
+pub use crate::job_end::RECORD_STEP;
 /// What [`write_for`] says first; the artifact's name follows.
 const WRITTEN: &str = "job result record written: ";
 
@@ -684,6 +697,7 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         ended: jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
             .to_string(),
+        ended_early: Some(job_end::is_early(get)),
         metrics,
     };
     let file = a.dir.join(RECORD_FILE);
@@ -726,6 +740,7 @@ pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) 
         record.status,
         record.steps.len()
     );
+    text.push_str(&job_end::line(record.ended_early == Some(true)));
     if a.status == CANCELLED {
         text.push_str(&steps_for_the_log(&a.dir, get));
     }
@@ -757,6 +772,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            ended_early: None,
             metrics: None,
         }
     }
@@ -842,7 +858,12 @@ mod tests {
     fn a_record_round_trips_and_a_partial_one_is_refused() {
         let r = record("success", &[("tests", "success"), ("lint", "skipped")]);
         assert_eq!(JobRecord::parse(&serde_json::to_string(&r.to_json()).unwrap()), Ok(r.clone()));
+        for ended_early in [Some(true), Some(false)] {
+            let r = JobRecord { ended_early, ..r.clone() };
+            assert_eq!(JobRecord::parse(&serde_json::to_string(&r.to_json()).unwrap()), Ok(r));
+        }
         for bad in [
+            r#"{"version":1,"job":"a","run":1,"attempt":1,"status":"success","steps":[],"ended":"x","ended_early":"no"}"#,
             "",
             "{}",
             "[]",
@@ -895,6 +916,12 @@ mod tests {
         ] {
             assert!(matches!(record(status, steps).proof(), Proof::Failing(_)), "{status} {steps:?}");
         }
+        let early = |ended_early| JobRecord {
+            ended_early,
+            ..record("success", &[("a", "success")])
+        };
+        assert!(matches!(early(Some(true)).proof(), Proof::Failing(w) if w.contains("ended early")));
+        assert_eq!(early(Some(false)).proof(), Proof::AllPassed);
         let Proof::Failing(why) = record("success", &[("tests", "failure")]).proof() else {
             panic!()
         };
@@ -1060,6 +1087,10 @@ mod tests {
             ask(Some("Job: x\nFailure - Main t\nCleaning up container for job x\n"), Some(&ok)),
             Finish::Failing(_)
         ));
+        // It left out its later steps: no finished green job for any reader of one, whatever its record says.
+        let end = |early| format!("::group::{RECORD_STEP}\n{}{PASSED_LOG}", job_end::line(early));
+        assert!(matches!(ask(Some(&end(true)), Some(&ok)), Finish::Cut(w) if w.contains("ended early")));
+        assert_eq!(ask(Some(&end(false)), None), Finish::Finished(None));
         // An unreadable log is not measured, and asks no record.
         let mut f = server_with(&ok);
         f.fail(1, "curl exited with 28: timed out");
@@ -1156,6 +1187,21 @@ mod tests {
         };
         // Not `write`: in a recorded job that adds the versions of the tools.
         write_for(&args(d.path()), None, &|_| None).unwrap();
+        // The job's word about its end stands in its log and in its record, as the later steps read it.
+        for (set, end) in [(None, End::Whole), (Some("1"), End::Early)] {
+            let get = |name: &str| {
+                if name == "PADDOCK_JOB_ABORTED" {
+                    set.map(String::from)
+                } else {
+                    None
+                }
+            };
+            let d = tempfile::tempdir().unwrap();
+            let said = write_for(&args(d.path()), None, &get).unwrap().text;
+            assert_eq!(job_end::read(&format!("::group::{RECORD_STEP}\n{said}")), end, "{said}");
+            let kept = JobRecord::parse(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+            assert_eq!(kept.ended_early, Some(end == End::Early));
+        }
         let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
         assert!(bare.get("metrics").is_none(), "{bare}");
         std::fs::write(

@@ -1,0 +1,38 @@
+2026-12-20T19:16:22.4425290Z ::group::Runner Information
+2026-12-20T19:16:22.4425320Z Job: bundle
+2026-12-20T19:16:22.4425340Z ::group::Inputs
+2026-12-20T19:16:22.4425390Z ::group::Operating System
+2026-12-20T19:16:22.4903700Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:16:22.6089340Z ::group::Getting Git version info
+2026-12-20T19:16:22.6434170Z ::group::Initializing the repository
+2026-12-20T19:16:22.6796290Z ::group::Disabling automatic garbage collection
+2026-12-20T19:16:22.6931880Z ::group::Setting up auth
+2026-12-20T19:16:23.2479700Z ::group::Fetching the repository
+2026-12-20T19:17:15.0665370Z ::group::Determining the checkout info
+2026-12-20T19:17:15.1056270Z ::group::Checking out the ref
+2026-12-20T19:17:20.6489190Z ::group::Removing auth
+2026-12-20T19:17:21.5559460Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-20T19:17:21.5562430Z ::group::Run echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+2026-12-20T19:17:21.5616140Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-20T19:17:21.5657300Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-20T19:17:21.5662880Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/ead1a40c68170351/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-20T19:17:21.9594010Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T19:17:22.0240490Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/ead1a40c68170351/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-20T19:17:22.8917770Z dev: another run is building paddock-dev 3a6682050146d54019eb4e3a4663d9849e8670b1 on this host; waiting for its build (lock /Volumes/disk/ci/home/tools/paddock-dev/locks/build-bin-3a6682050146d54019eb4e3a4663d9849e8670b1.lock, at most 60 min).
+2026-12-20T19:17:27.7112450Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T19:17:27.7118880Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/ead1a40c68170351/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T19:17:29.5277720Z ::group::Run ./.gitea/actions/build-env
+2026-12-20T19:17:29.5280730Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/ead1a40c68170351/hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-20T19:17:31.4429150Z ::group::Run rustc --version && cargo --version && node --version
+2026-12-20T19:17:31.5600130Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-20T19:17:54.9428850Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-20T19:22:50.4734090Z ::group::Run bash scripts/demo/verify-macos.sh "$APP"
+2026-12-20T19:23:20.6297370Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T19:23:20.6300320Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/ead1a40c68170351/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T19:23:21.7825070Z ::group::Run ./.gitea/actions/job-record
+2026-12-20T19:23:21.7828390Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-20T19:23:22.6254560Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-20T19:23:23.5215310Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-20T19:23:26.8987930Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T19:23:26.8988590Z Cleaning up container for job bundle workbench-demo (macos-latest)
+2026-12-20T19:23:34.3318410Z Job succeeded

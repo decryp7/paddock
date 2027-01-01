@@ -252,6 +252,8 @@ impl Ports for HttpPorts<'_> {
             Outcome::Done { .. } | Outcome::Failed { .. } => Waited::Finished,
             Outcome::TimedOut { last, max } => Waited::Unfinished(format!("{last} after {} (--max)", crate::wait::fmt_duration(max))),
             Outcome::Broken { error, .. } => Waited::Unfinished(error),
+            // This wait is for the run's end and asks to be told of nothing before; if it were, the run still goes on.
+            Outcome::Told { detail, .. } => Waited::Unfinished(detail),
         }
     }
 
@@ -309,7 +311,7 @@ pub fn rerun_failed_jobs(
     };
     match wait_for(&mut probe, clock, until.on_clock(), dispatch::FIND_INTERVAL, &mut std::io::stderr()) {
         Outcome::Done { .. } => Ok(()),
-        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
         Outcome::TimedOut { last, .. } => Err(format!(
             "whether the rerun started is not known, the server did not show it within {}: {last}{}",
             crate::wait::fmt_duration(clock.elapsed().saturating_sub(begun)),

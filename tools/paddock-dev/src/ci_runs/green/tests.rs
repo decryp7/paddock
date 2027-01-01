@@ -70,6 +70,7 @@ fn fixture_expected() -> run_scope::ExpectedMap {
                 job: job.into(),
                 leg: app.map(|a| ("app".to_string(), a.to_string())).into_iter().collect(),
                 projects: projects.iter().map(|p| p.to_string()).collect(),
+                says_end: false,
             },
         )
     };
@@ -327,6 +328,66 @@ fn a_landing_run_with_flaky_only_failures_in_untouched_targets_is_complete_green
     );
     assert!(items[0].url.ends_with("/actions/runs/8610/jobs/861004"), "{items:?}");
     assert!(b.outcome.is_base() && !b.outcome.is_tag_green(), "a tag needs plain green");
+}
+
+/// Roadmap 1994, review 960: a flaky test among last time's failures ended the job, Clippy and the job's own tests never ran, and the run was
+/// green with a fix item. A flaky test is forgiven only in a job that did all its steps, whatever left them out.
+#[test]
+fn a_job_that_left_steps_out_is_never_green_although_only_a_flaky_test_failed() {
+    let c = sha(2);
+    let graded = |says_end: bool, end: Option<bool>, edit: &dyn Fn(&mut Value)| {
+        let said = end.map_or_else(String::new, |early| {
+            format!("\n::group::{}\n{}", job_end::RECORD_STEP, job_end::line(early))
+        });
+        let mut run = Run::landing(8610, &c, "failure")
+            .failing(CRATE, &format!("{}{said}", CRATE_FLAKY.trim_end()))
+            .edit(CRATE, |j| edit(j));
+        if says_end {
+            let whole = run
+                .plan
+                .replace("\"projects\":[\"crates\"]", "\"projects\":[\"crates\"],\"says_end\":true");
+            assert_ne!(whole, run.plan);
+            run.plan = whole;
+        }
+        let mut f = server_by_sha(&[run]);
+        verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &c, None, &mut |_, _| Some(touched(&["debrief"]))).0
+    };
+    let as_it_was = |_: &mut Value| {};
+    // A plan from before jobs said how they ended, and a job that did all its steps.
+    for (says_end, end) in [(false, None), (false, Some(false)), (true, Some(false))] {
+        take_notices();
+        let v = graded(says_end, end, &as_it_was);
+        assert!(
+            matches!(&v, verdict::Verdict::GreenWithFixItems { items, .. } if items.len() == 1),
+            "{v:?}"
+        );
+        // What rests on a job that could not say it is told.
+        let told = take_notices().iter().any(|n| n.contains("its log does not tell"));
+        assert_eq!(told, end.is_none());
+    }
+    for (says_end, end, why) in [
+        (true, Some(true), "was ended early"),
+        (false, Some(true), "was ended early"),
+        (true, None, "does not say whether it did all its steps"),
+    ] {
+        let v = graded(says_end, end, &as_it_was);
+        assert!(matches!(&v, verdict::Verdict::NotMeasured(w) if w.contains(why)), "{v:?}");
+    }
+    // The server's own list: only last time's tests ran, whatever the job says of itself.
+    let only_first = |job: &mut Value| {
+        let own = "Tests (workspace, every feature)";
+        let step = |name: &str, conclusion: &str| json!({"name": name, "number": 1, "status": "completed", "conclusion": conclusion});
+        job["steps"] = json!([
+            step(crate::plan_since::FIRST_STEP, "failure"),
+            step("Clippy", "skipped"),
+            step(own, "skipped")
+        ]);
+    };
+    let v = graded(true, Some(false), &only_first);
+    assert!(
+        matches!(&v, verdict::Verdict::NotMeasured(w) if w.contains("only the tests that failed last time")),
+        "{v:?}"
+    );
 }
 
 #[test]

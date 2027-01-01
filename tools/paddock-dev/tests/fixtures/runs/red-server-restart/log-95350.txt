@@ -1,0 +1,101 @@
+2026-12-30T00:37:49.1770199Z ::group::Runner Information
+2026-12-30T00:37:49.1770269Z Job: app
+2026-12-30T00:37:49.1770320Z ::group::Inputs
+2026-12-30T00:37:49.1770415Z ::group::Operating System
+2026-12-30T00:37:49.2261602Z ::group::Starting job container
+2026-12-30T00:37:58.1154301Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:37:58.4655361Z ::group::Getting Git version info
+2026-12-30T00:37:58.5562003Z ::group::Initializing the repository
+2026-12-30T00:37:58.6039078Z ::group::Disabling automatic garbage collection
+2026-12-30T00:37:58.6538323Z ::group::Setting up auth
+2026-12-30T00:37:58.9306634Z ::group::Fetching the repository
+2026-12-30T00:37:59.2476521Z ::group::Determining the checkout info
+2026-12-30T00:37:59.2476661Z ::group::Setting up sparse checkout
+2026-12-30T00:37:59.2610247Z ::group::Checking out the ref
+2026-12-30T00:38:07.5837508Z ::group::Removing auth
+2026-12-30T00:38:07.8438267Z ::group::Run ./.gitea/actions/git-private
+2026-12-30T00:38:07.9180505Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-30T00:38:07.9357126Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:38:07.9560071Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-30T00:38:08.0903207Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-30T00:38:08.7786935Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:38:08.9492228Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:38:12.6161654Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-361ae47fe3fc75d2978edff04310eb2ac3ed5b50"
+2026-12-30T00:38:12.8858844Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-30T00:38:13.6440186Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:38:13.6988839Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:38:14.0540665Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-30T00:38:14.0710849Z ::group::Run set -euo pipefail
+2026-12-30T00:38:14.3596664Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:38:14.4242508Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-30T00:38:14.9341835Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-30T00:38:15.3348614Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-30T00:38:15.9796442Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-30T00:38:27.9256511Z ::group::Run if [ -z "${CHROMIUM_TEST_PATH:-}" ]; then echo "::error::no Chrome for Testing (CHROMIUM_TEST_PATH is empty)"; exit 1; fi
+2026-12-30T00:38:28.1894164Z ::group::Run ./.gitea/actions/node-caches
+2026-12-30T00:38:28.2743365Z ::group::Run case "$REF" in
+2026-12-30T00:38:28.9370611Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-30T00:38:29.1072597Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../dev" ci node-caches --angular-dir "$ANGULAR_DIR" --name "$NAME"
+2026-12-30T00:38:31.1553729Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-30T00:38:32.3987701Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-30T00:38:35.9016506Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-30T00:38:36.6410856Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-30T00:38:37.4579648Z ::group::Run ./dev ci step --name "Install" --kind setup -- npm ci
+2026-12-30T00:39:00.2013710Z ::group::Run ./.gitea/actions/app-gates
+2026-12-30T00:39:00.2473623Z ::group::Run ./dev ci run "$APP" checks
+2026-12-30T00:39:00.5788119Z ::group::node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .
+2026-12-30T00:39:00.7748570Z ::group::node --test scripts/pin-chromium.test.mjs scripts/install-test-browser.test.mjs scripts/style-guard.test.mjs scripts/ci/check-icons.test.mjs
+2026-12-30T00:39:01.1479007Z ::group::node scripts/ci/check-icons.mjs
+2026-12-30T00:39:01.4911358Z ::group::Run set -uo pipefail
+2026-12-30T00:39:01.8985928Z ::group::cargo fmt --all --check
+2026-12-30T00:39:01.8986269Z nextest-args: apps/spotter: no build flags
+2026-12-30T00:39:07.4312060Z ::group::cargo clippy --workspace --all-targets -- -D warnings
+2026-12-30T00:39:10.8158933Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-30T00:40:18.5658089Z ::group::xvfb-run --auto-servernum --server-args=-screen 0 1280x1024x24 dbus-run-session -- cargo nextest run --workspace --profile ci
+2026-12-30T00:40:20.4911213Z [1m[92m   Compiling[0m unicode-ident v1.0.27
+2026-12-30T00:41:54.6089695Z [32;1m    Starting[0m [1m545[0m tests across [1m23[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-30T00:42:49.7482323Z [35;1m  TRY 1 FAIL[0m [  15.497s] (───────) [35;1mspotter-render::real_browser[0m [34;1ma_load_replaced_by_another_navigation_names_it[0m
+2026-12-30T00:42:49.7500016Z     [0m[31;1mthread 'a_load_replaced_by_another_navigation_names_it' (26584) panicked at crates/spotter-render/tests/real_browser.rs:273:5:[0m
+2026-12-30T00:42:49.7500100Z     [31;1mthe browser did not answer in time (a command)[0m
+2026-12-30T00:42:58.9063802Z [31;1m  TRY 2 PASS[0m [   9.159s] (533/545) [35;1mspotter-render::real_browser[0m [34;1ma_load_replaced_by_another_navigation_names_it[0m
+2026-12-30T00:44:38.4757883Z [31;1m     Summary[0m [ 163.848s] [1m545[0m tests run: [1m544[0m [32;1mpassed[0m ([1m2[0m [33;1mslow[0m), [1m1[0m [31;1mfailed[0m, [1m1[0m [33;1mskipped[0m
+2026-12-30T00:44:38.4757967Z [31;1m FLKY-FL 2/2[0m [   9.159s] (533/545) [35;1mspotter-render::real_browser[0m [34;1ma_load_replaced_by_another_navigation_names_it[0m
+2026-12-30T00:44:38.5947118Z ::error::failed (exit 100): xvfb-run --auto-servernum --server-args=-screen 0 1280x1024x24 dbus-run-session -- cargo nextest run --workspace --profile ci
+2026-12-30T00:44:39.1993249Z ::group::cargo deny --all-features --workspace check --hide-inclusion-graph licenses bans sources
+2026-12-30T00:44:48.1468917Z ::endgroup::
+2026-12-30T00:44:48.1706508Z ##[error]Process completed with exit code 1.
+2026-12-30T00:44:48.1784573Z ::group::Run ./dev ci run "$APP" ui
+2026-12-30T00:44:48.2797950Z ::group::npm run build -w ui
+2026-12-30T00:45:24.4914352Z ::group::../../../dev audit npm
+2026-12-30T00:45:26.1221499Z ::group::npx ng build
+2026-12-30T00:45:37.3667420Z ::group::npx ng test --watch=false
+2026-12-30T00:45:47.4370118Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/apps/spotter/app[39m
+2026-12-30T00:45:51.3794150Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 180[2mms[22m[39m
+2026-12-30T00:45:54.8299753Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/ui-components.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 2424[2mms[22m[39m
+2026-12-30T00:45:57.2817669Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/draft-utils.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 229[2mms[22m[39m
+2026-12-30T00:45:57.3836281Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/icons.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 80[2mms[22m[39m
+2026-12-30T00:45:57.7503586Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/mail-settings.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 4846[2mms[22m[39m
+2026-12-30T00:45:57.7859773Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/editor.store.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 757[2mms[22m[39m
+2026-12-30T00:45:58.2291307Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 5317[2mms[22m[39m
+2026-12-30T00:45:58.3963275Z  [32m✓[39m [30m[43m app [49m[39m src/app/app.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1122[2mms[22m[39m
+2026-12-30T00:45:59.4937251Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-fit.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1040[2mms[22m[39m
+2026-12-30T00:46:02.4556177Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/editor-page.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 4300[2mms[22m[39m
+2026-12-30T00:46:03.5729297Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/context-menus.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 7447[2mms[22m[39m
+2026-12-30T00:46:07.2138108Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/watch-detail/watch-detail-page.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[33m 10883[2mms[22m[39m
+2026-12-30T00:46:07.2799122Z [2m Test Files [22m [1m[32m12 passed[39m[22m[90m (12)[39m
+2026-12-30T00:46:07.5685438Z ci run spotter ui: 4 command(s), 0 failed, 79.3 s
+2026-12-30T00:46:07.7436209Z ##[error]Process completed with exit code 1.
+2026-12-30T00:46:07.7769014Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-30T00:46:07.7936233Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-30T00:46:08.2769547Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-30T00:46:08.7791704Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-30T00:46:08.8170014Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-30T00:46:09.0011524Z ::group::Run ./.gitea/actions/job-record
+2026-12-30T00:46:09.0222010Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-30T00:46:09.5936287Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:46:11.9093432Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-30T00:46:12.4202751Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-30T00:46:13.8011449Z Success - Post ./.gitea/actions/node-caches
+2026-12-30T00:46:14.4602808Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-30T00:46:14.4604620Z Cleaning up container for job app spotter (ubuntu-latest)
+2026-12-30T00:46:22.6402421Z Job failed

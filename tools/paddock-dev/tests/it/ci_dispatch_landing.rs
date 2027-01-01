@@ -70,8 +70,8 @@ fn a_run_that_would_count_for_nothing_is_refused_with_the_command_that_starts_th
     }
 }
 
-/// A server that answers each request, known by its first line, with the status and the text that `answer` gives.
-fn serve(listener: std::net::TcpListener, answer: impl Fn(&str) -> (&'static str, &'static str)) {
+/// A server that answers each request with the status and the text that `answer` gives for its first line and its body.
+pub fn serve<T: AsRef<str>>(listener: std::net::TcpListener, answer: impl Fn(&str, &str) -> (&'static str, T)) {
     use std::io::{BufRead, BufReader, Read, Write};
     for stream in listener.incoming().map_while(Result::ok) {
         let mut from = BufReader::new(stream);
@@ -88,7 +88,8 @@ fn serve(listener: std::net::TcpListener, answer: impl Fn(&str) -> (&'static str
         }
         let mut body = vec![0; length];
         from.read_exact(&mut body).unwrap();
-        let (status, text) = answer(&first);
+        let (status, text) = answer(&first, &String::from_utf8_lossy(&body));
+        let text = text.as_ref();
         // A 204 has no body and says no length.
         let length = if status.starts_with("204") {
             String::new()
@@ -106,7 +107,7 @@ const NO_RUNS: (&str, &str) = ("200 OK", r#"{"status":"pass","workflow_runs":[],
 /// A server that takes the dispatch with the status `answers`, and from then on refuses the list of the runs. The number of dispatches it got.
 fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sent: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::sync::atomic::Ordering::SeqCst;
-    serve(listener, |first| {
+    serve(listener, |first, _| {
         if first.starts_with("POST") {
             sent.fetch_add(1, SeqCst);
             (answers, "")
@@ -144,7 +145,7 @@ fn a_trial_behind_another_one_pushes_nothing_until_it_has_its_turn() {
     let asked = std::sync::Arc::new(AtomicUsize::new(0));
     let counts = asked.clone();
     std::thread::spawn(move || {
-        serve(listener, |first| {
+        serve(listener, |first, _| {
             if first.contains(".git/") {
                 counts.fetch_add(1, SeqCst);
                 ("404 Not Found", "")
@@ -230,4 +231,49 @@ fn a_dispatch_whose_run_nobody_has_seen_has_an_exit_code_of_its_own() {
     }
     let (code, said, sent) = dispatch("with-id.yml", "1m", "204 No Content");
     assert_eq!((code, sent), (Some(Exit::Usage.code()), 0), "no time to find a run: {said}");
+}
+
+/// The command itself hands on which run of the branch failed last, so that its failed tests go first (roadmap 1994).
+#[test]
+fn a_new_run_is_sent_with_the_number_of_the_run_that_failed_last() {
+    use std::sync::{Arc, Mutex};
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(clone.path().join(".gitea/workflows")).unwrap();
+    let text = "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        type: string\n      failed_first:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+    std::fs::write(clone.path().join(".gitea/workflows/ci.yml"), text).unwrap();
+    for (ended, want) in [("failure", Some("7")), ("success", None)] {
+        let run = serde_json::json!({"id": 7, "path": "ci.yml@refs/heads/fix/x", "head_branch": "fix/x", "status": "completed", "conclusion": ended, "event": "workflow_dispatch"});
+        let runs = serde_json::json!({"workflow_runs": [run], "total_count": 1}).to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bodies = sent.clone();
+        std::thread::spawn(move || {
+            serve(listener, |first, body| {
+                if first.starts_with("POST") {
+                    bodies.lock().unwrap().push(body.to_string());
+                    ("204 No Content", String::new())
+                } else if !bodies.lock().unwrap().is_empty() {
+                    ("403 Forbidden", "{}".to_string())
+                } else if first.contains("branch=fix/x") || first.contains("branch=fix%2Fx") {
+                    ("200 OK", runs.clone())
+                } else {
+                    (NO_RUNS.0, NO_RUNS.1.to_string())
+                }
+            });
+        });
+        let out = crate::dev_bin::command()
+            .args(["ci", "dispatch", "ci.yml", "--ref", "fix/x", "--max", "5m", "--server", &server])
+            .current_dir(clone.path())
+            .env("GITEA_TOKEN", "none")
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let sent = sent.lock().unwrap().clone();
+        let [body] = &sent[..] else { panic!("{sent:?}: {said}") };
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["inputs"]["failed_first"].as_str(), want, "{ended}: {body} {said}");
+        assert_eq!(said.contains("its failed tests run first"), want.is_some(), "{said}");
+    }
 }

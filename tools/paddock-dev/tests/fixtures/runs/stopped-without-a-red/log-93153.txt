@@ -1,0 +1,19 @@
+2026-12-28T11:12:45.6758968Z ::group::Runner Information
+2026-12-28T11:12:45.6758968Z Job: dev-tool-prebuild
+2026-12-28T11:12:45.6758968Z ::group::Inputs
+2026-12-28T11:12:45.6758968Z ::group::Operating System
+2026-12-28T11:12:46.9082080Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-28T11:12:48.6053181Z ::group::Getting Git version info
+2026-12-28T11:12:49.0371447Z ::group::Initializing the repository
+2026-12-28T11:12:49.9123606Z ::group::Disabling automatic garbage collection
+2026-12-28T11:12:50.0641853Z ::group::Setting up auth
+2026-12-28T11:12:59.7283924Z ::group::Fetching the repository
+2026-12-28T11:13:00.2362665Z ::group::Determining the checkout info
+2026-12-28T11:13:00.2362665Z ::group::Setting up sparse checkout
+2026-12-28T11:13:00.3536645Z ::group::Checking out the ref
+2026-12-28T11:13:15.6348184Z ::group::Removing auth
+2026-12-28T11:13:19.3942880Z ::group::Run ./.gitea/actions/git-private
+2026-12-28T11:13:19.4016397Z ::group::Run powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
+2026-12-28T11:13:41.8636893Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-28T11:13:41.8661231Z ::group::Run bash "C:\gitea-runner\work\00fecb522850fae9\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-28T11:13:42.5508913Z ::group::Run # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:

@@ -86,7 +86,6 @@ fn every_step_of_a_landing_has_its_words() {
         Of::PushBranch,
         Of::Overlap,
         Of::Verdict,
-        Of::Round,
         Of::Dispatch,
         Of::CancelRun,
         Of::Wait,

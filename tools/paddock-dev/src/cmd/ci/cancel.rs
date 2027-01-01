@@ -7,7 +7,7 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 360;
 
 /// Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A
-/// cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured.
+/// cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The run to cancel: the id `./dev ci dispatch` printed (`run <id>`). Never "the newest run".

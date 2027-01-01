@@ -3,7 +3,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":false,\"os_full\":true,\"smoke\":[\"app:x\"],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":false,\"os_full\":true,\"smoke\":[\"app:x\"],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -28,7 +28,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\"],\"engines\":[],\"apps\":[\"x@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[\"app:x\"]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\"],\"engines\":[],\"apps\":[\"x@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[\"app:x\"]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -53,7 +53,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -78,7 +78,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -103,7 +103,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -128,7 +128,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\"],\"engines\":[],\"apps\":[\"x@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\"],\"engines\":[],\"apps\":[\"x@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "false",
@@ -153,7 +153,7 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"paddockDev\",\"tools\"],\"engines\":[],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"],\"says_end\":true},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"],\"says_end\":true},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"],\"says_end\":true}}}"
   ],
   "outputs": {
    "crates": "true",
