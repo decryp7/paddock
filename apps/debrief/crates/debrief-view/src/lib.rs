@@ -9,6 +9,7 @@ pub use paddock_kit as kit;
 pub mod analysis;
 pub mod history;
 pub mod home;
+pub mod list;
 pub mod plan;
 #[cfg(feature = "test-support")]
 pub mod prepared_rows;
