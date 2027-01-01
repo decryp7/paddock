@@ -969,16 +969,79 @@ fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish(
 #[cfg(unix)]
 fn run_step(step: &str, tool: &str, env: &[(&str, &str)]) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
-    let dev = dir.path().join("dev");
-    paddock_testkit::exe::write_program(&dev, format!("#!/bin/sh\necho '{tool}'\n")).unwrap();
+    run_step_in(dir.path(), step, &format!("echo '{tool}'"), env)
+}
+
+/// As [`run_step`], in the folder `dir`, where `./dev` is the shell script `dev`.
+#[cfg(unix)]
+fn run_step_in(dir: &std::path::Path, step: &str, dev: &str, env: &[(&str, &str)]) -> (bool, String) {
+    paddock_testkit::exe::write_program(&dir.join("dev"), format!("#!/bin/sh\n{dev}\n")).unwrap();
     let mut c = paddock_testkit::TestCommand::new("bash");
     c.args(["-e", "-c", &step_script(&workflow(), Some("run-test"), step).unwrap()])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .envs(env.iter().copied())
-        .current_dir(dir.path());
+        .current_dir(dir);
     let out = c.output().unwrap();
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Roadmap 1982: an app's tests find in run-test what its leg of ci.yml prepares. Without it Dyno's test that reads the packages of macOS was
+/// red or green by what the machine happened to have.
+#[test]
+fn an_app_is_prepared_before_its_tests_as_in_its_own_leg() {
+    let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let at = |name: &str| steps.iter().position(|s| s["name"].as_str() == Some(name));
+    let prepare = at("Prepare the app").expect("no step prepares the app");
+    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests (stress)").unwrap());
+    // After a step that failed it doesn't run, and when it fails the tests don't.
+    assert_eq!(
+        steps[prepare]["if"].as_str(),
+        Some("${{ success() && runner.os == 'Linux' && startsWith(inputs.workspace, 'apps/') }}")
+    );
+    assert!(steps[prepare]["continue-on-error"].is_badvalue());
+    let env: Vec<_> = steps[prepare]["env"].as_hash().unwrap().iter().collect();
+    assert_eq!(
+        env,
+        [(&Yaml::String("ACTIONS_RUNTIME_TOKEN".into()), &Yaml::String(String::new()))],
+        "no credential"
+    );
+}
+
+/// What the step asks `./dev` for, by what the app's contract says.
+#[cfg(unix)]
+#[test]
+fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
+    let run = |workspace: &str, contract: Option<&str>, dev: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("apps/demo");
+        std::fs::create_dir_all(&app).unwrap();
+        if let Some(text) = contract {
+            std::fs::write(app.join("paddock.ci.json"), text).unwrap();
+        }
+        run_step_in(dir.path(), "Prepare the app", dev, &[("WORKSPACE", workspace)])
+    };
+    let (says, declares) = ("echo \"dev $*\"", Some(r#"{"prepare": ["cargo fetch"]}"#));
+    for workspace in ["apps/demo", "apps/demo/tools/x"] {
+        assert_eq!(
+            run(workspace, declares, says),
+            (true, "dev ci run demo prepare --kind setup\n".into()),
+            "{workspace}"
+        );
+    }
+    assert_eq!(
+        run("apps/demo", Some(r#"{"cargo": "."}"#), says),
+        (true, "demo declares nothing to prepare\n".into())
+    );
+    assert!(!run("apps/demo", declares, "exit 3").0, "a command that fails");
+    for contract in [None, Some("{\"prepare\": [")] {
+        let (ok, said) = run("apps/demo", contract, says);
+        assert!(
+            !ok && said.contains("::error::") && said.contains("not known"),
+            "{contract:?}: {said}"
+        );
+    }
 }
 
 /// The step that proves a rehearsal goes red on each way the job can have run as a branch does.

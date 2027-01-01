@@ -18,10 +18,13 @@
 
 use super::Ctx;
 use crate::git::{Git, short};
+use paddock_cli::note;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// At most this many paths of a commit narrow the search for what it undoes; git's own merge then decides over all of them.
 const PATHS: usize = 200;
@@ -29,6 +32,8 @@ const PATHS: usize = 200;
 const TRIES: usize = 300;
 /// At most this many commits of a branch are looked at for the older file versions a CI job needs ([`older_versions`]).
 const COMMITS: usize = 60;
+/// So many commits of main are read in full with one call, for which git prints about 60 MB here ([`in_full`]).
+const AT_ONCE: usize = 2000;
 
 /// What a finding says about the way to undo a landing.
 pub const HOW_TO_UNDO: &str = "If this brings back what a landing took out, it needs no approval when each commit undoes one commit of main exactly. \
@@ -150,6 +155,18 @@ impl Commit {
         self.changes.iter().any(|c| paths.iter().all(|p| c.contains_key(p)))
     }
 
+    /// What it changed of `paths` alone, as [`history`] of those paths has it.
+    fn only(&self, paths: &[String]) -> Commit {
+        let of = |c: &BTreeMap<String, Ids>| -> BTreeMap<String, Ids> {
+            paths.iter().filter_map(|p| Some((p.clone(), c.get(p)?.clone()))).collect()
+        };
+        Commit {
+            id: self.id.clone(),
+            parents: self.parents.clone(),
+            changes: self.changes.iter().map(of).filter(|c| !c.is_empty()).collect(),
+        }
+    }
+
     /// Whether it took one file from the state `ids` ends in to the one it starts from: most undos show themselves this way.
     fn reversed(&self, ids: &BTreeMap<String, Ids>) -> bool {
         self.changes
@@ -162,24 +179,40 @@ impl Commit {
 /// The commits of `range`, the newest first, each with what it changed of `paths` (of everything when there are none). Commits that
 /// changed nothing of it are left out.
 fn history(git: &Git<'_>, range: &str, paths: &[String]) -> Result<Vec<Commit>, String> {
+    // On standard input, one a line: the paths of many commits are longer than a command line may be.
+    let mut asked = format!("{range}\n--\n");
+    for p in paths {
+        if p.contains(['\n', '\r']) {
+            return Err(format!(
+                "the name of the file {p:?} holds a line end, so git can't be asked about it"
+            ));
+        }
+        asked += &format!(":(literal){p}\n");
+    }
+    raw_log(git, "--topo-order", asked)
+}
+
+/// Each of `commits` with everything it changed, in their order. Without paths git only prints; with many it compares every file of every
+/// commit with each of them (docs/benchmarks.md, roadmap 1960).
+fn in_full(git: &Git<'_>, commits: &[&str]) -> Result<Vec<Commit>, String> {
+    raw_log(git, "--no-walk=unsorted", commits.join("\n") + "\n")
+}
+
+fn raw_log(git: &Git<'_>, walk: &str, asked: String) -> Result<Vec<Commit>, String> {
     // `-m` shows a merge against each parent. It also makes git keep a side branch that left these paths as they were, which it leaves out
     // otherwise (tried with git 2.98; `a_commit_of_a_side_branch_that_left_the_list_as_it_was_can_be_undone` holds it).
-    let mut args: Vec<String> = [
+    let args = [
         "log",
-        "--topo-order",
+        walk,
         "-m",
         "--raw",
         "-z",
         "--no-renames",
         "--no-abbrev",
         "--format=%x01%H %P",
-        range,
-        "--",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(paths.iter().map(|p| format!(":(literal){p}")));
-    let text = git.bytes(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        "--stdin",
+    ];
+    let text = git.bytes_told(&args, asked)?;
     parse_history(&String::from_utf8_lossy(&text))
 }
 
@@ -468,28 +501,75 @@ fn lists() -> [&'static str; 5] {
 
 /// The object ids of the older file versions that [`comes_back`] reads in a clone that has only this commit's contents: both sides of the
 /// commits of main that a commit of the branch may undo. Empty for a branch that leaves the lists alone.
-pub fn older_versions(root: &Path, base: &str) -> Result<BTreeSet<String>, String> {
-    let git = Git::new(root);
+///
+/// It says in `log` when it looks through main's commits and what that took: nobody could tell where a plan of a long branch spent its time.
+pub fn older_versions(root: &Path, base: &str, log: &mut dyn Write) -> Result<BTreeSet<String>, String> {
+    note(log, "undone: looking whether the branch changes a list that only shrinks");
+    let (git, started) = (Git::new(root), Instant::now());
     let range = format!("{base}..{}", git.known_commit("HEAD")?);
     let mut ids = BTreeSet::new();
     if history(&git, &range, &lists().map(String::from))?.is_empty() {
+        note(log, "undone: it changes none, so no older file version is needed");
         return Ok(ids);
     }
     let mut branch = history(&git, &range, &[])?;
     let listed = |d: &Commit| d.changes.iter().any(|c| lists().iter().any(|l| c.contains_key(*l)));
     branch.retain(|d| d.parents.len() == 1);
     branch.sort_by_key(|d| !listed(d));
-    for d in branch.iter().take(COMMITS) {
-        let Some(own) = d.changes.first() else { continue };
-        let paths: Vec<String> = own.keys().take(PATHS).cloned().collect();
-        // per-item: a git log for each commit of a branch that changes a list, at most COMMITS
-        for u in history(&git, base, &paths)?.iter().filter(|u| u.covers(&paths)).take(TRIES) {
+    let all = branch.len();
+    branch.truncate(COMMITS);
+    note(
+        log,
+        &format!(
+            "undone: looking through main for what the branch may undo: {} of its {all} commits",
+            branch.len()
+        ),
+    );
+    let asked: Vec<(&Commit, &BTreeMap<String, Ids>, Vec<String>)> = branch
+        .iter()
+        .filter_map(|d| d.changes.first().map(|own| (d, own, own.keys().take(PATHS).cloned().collect())))
+        .collect();
+    // One look at main for all of them, with one path of each: whoever changed all paths of a commit changed that one too. The longest name is
+    // most often a file that few commits changed.
+    let longest = |paths: &[String]| paths.iter().max_by_key(|p| p.len()).cloned();
+    let one_each: BTreeSet<String> = asked.iter().filter_map(|(_, _, paths)| longest(paths)).collect();
+    let near = match one_each.is_empty() {
+        true => Vec::new(), // without a path git would list everything
+        false => history(&git, base, &Vec::from_iter(one_each))?,
+    };
+    // That answers for a commit of one file. For the others git says all that the commits found changed.
+    let several = || asked.iter().map(|(_, _, paths)| paths).filter(|paths| paths.len() > 1);
+    let first: BTreeSet<String> = several().filter_map(|paths| longest(paths)).collect();
+    let all_paths = Vec::from_iter(several().flatten().cloned().collect::<BTreeSet<_>>());
+    let fit: Vec<&str> = near
+        .iter()
+        .filter(|u| u.changes.iter().flatten().any(|(p, _)| first.contains(p)))
+        .map(|u| u.id.as_str())
+        .collect();
+    let mut whole = Vec::new();
+    // per-item: one call for AT_ONCE commits, so that its answer stays below the limit for one of git's
+    for some in fit.chunks(AT_ONCE) {
+        whole.extend(in_full(&git, some)?.iter().map(|u| u.only(&all_paths)));
+    }
+    for (d, own, paths) in &asked {
+        let main = if paths.len() > 1 { &whole } else { &near };
+        for u in main.iter().filter(|u| u.covers(paths)).take(TRIES).map(|u| u.only(paths)) {
             if listed(d) || u.reversed(own) {
                 ids.extend(u.changes.iter().flatten().flat_map(|(_, (old, new))| [old.clone(), new.clone()]));
             }
         }
     }
     ids.retain(|id| id.bytes().any(|b| b != b'0'));
+    note(
+        log,
+        &format!(
+            "undone: commits looked at: {}, git calls: {}, older file versions: {}, {:.1} s",
+            branch.len(),
+            git.starts(),
+            ids.len(),
+            started.elapsed().as_secs_f64()
+        ),
+    );
     Ok(ids)
 }
 

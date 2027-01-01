@@ -383,6 +383,12 @@ impl<'a> Git<'a> {
         self.run(args, false)
     }
 
+    /// [`Git::bytes`] with `input` as git's standard input.
+    pub fn bytes_told(&self, args: &[&str], input: String) -> Result<Vec<u8>, GitError> {
+        let out = self.exec_fed(args, Some(input.into_bytes()))?;
+        self.printed(args, &out)
+    }
+
     /// Like [`Git::bytes`], but exit status 1 is an answer too (`git grep` with no match prints nothing and exits 1).
     pub fn bytes_or_none(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         self.run(args, true)
@@ -484,15 +490,37 @@ impl<'a> Git<'a> {
         self.exec_fed(args, None)
     }
 
+    /// For git's merge of two commits: an empty folder that goes with the returned value, and the words that let git work in it. Git writes the
+    /// files that it hands to a merge driver (`.merge_file_*`) into its current folder. In a checkout every program that looked at that
+    /// moment saw a changed tree: a push said that `ci.yml` can't be planned (roadmap 1975). `None`: another command, or no checkout.
+    fn beside_the_checkout(&self, args: &[&str]) -> Result<Option<(tempfile::TempDir, [String; 3])>, String> {
+        let git_dir = self.root.join(".git");
+        if !args.contains(&"merge-tree") || matches!(there(git_dir.symlink_metadata()), There::No) {
+            return Ok(None);
+        }
+        let git_dir = std::path::absolute(&git_dir).map_err(|e| format!("where {} is, is not known: {e}", git_dir.display()))?;
+        let folder = tempfile::tempdir().map_err(|e| format!("no folder for the files of a merge driver could be made: {e}"))?;
+        let place = [
+            "-C".to_string(),
+            folder.path().display().to_string(),
+            format!("--git-dir={}", git_dir.display()),
+        ];
+        Ok(Some((folder, place)))
+    }
+
     /// [`Git::exec`] with `input` as git's standard input.
     fn exec_fed(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<paddock_proc::Output, GitError> {
         self.starts.set(self.starts.get() + 1);
         let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-        let cmd = self.command_for(args, &parent);
         let fail = |why: String| GitError {
             args: args.join(" "),
             stderr: why,
         };
+        let beside = self.beside_the_checkout(args).map_err(&fail)?;
+        let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
+            place.iter().map(String::as_str).chain(args.iter().copied()).collect()
+        });
+        let cmd = self.command_for(&from, &parent);
         let limits = Limits::hang_guarded().max_output(self.max_output);
         let ran = match input {
             Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
@@ -511,6 +539,11 @@ impl<'a> Git<'a> {
             whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
             return out.stdout().bytes().map(<[u8]>::to_vec).map_err(|cut| self.cut(args, &cut));
         }
+        self.printed(args, &out)
+    }
+
+    /// What a git that ended well printed.
+    fn printed(&self, args: &[&str], out: &paddock_proc::Output) -> Result<Vec<u8>, GitError> {
         if !out.success() {
             let err = out.stderr().shown();
             let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
@@ -1354,6 +1387,66 @@ mod tests {
             Ok(false),
             "the undo of something else"
         );
+    }
+
+    /// Roadmap 1975: git writes three files for a merge driver into its current folder. The driver here looks into the checkout while they are
+    /// there: in a checkout of its own and in a linked one it finds nothing new.
+    #[test]
+    fn a_merge_writes_no_file_into_the_checkout_while_its_driver_runs() {
+        let (d, _) = one_commit();
+        let who = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let git = |args: &[&str]| Git::new(d.path()).text(args).unwrap().trim().to_string();
+        let commit = |text: &str| {
+            std::fs::write(d.path().join("log.txt"), text).unwrap();
+            git(&["add", "-A"]);
+            git(&[&who[..], &["commit", "-q", "-m", "x"]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        std::fs::write(d.path().join(".gitattributes"), "log.txt merge=looks\n").unwrap();
+        let base = commit("a\n");
+        let ours = commit("a\nours\n");
+        git(&["reset", "-q", "--hard", &base]);
+        let theirs = commit("a\ntheirs\n");
+        let out = tempfile::tempdir().unwrap();
+        let linked = out.path().join("linked");
+        git(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+        for root in [d.path(), &linked] {
+            let said = out.path().join("said");
+            let plain = |p: &Path| p.display().to_string().replace('\\', "/");
+            let driver = format!(
+                "merge.looks.driver=ls -A '{}' > '{}' && test -f %O && test -f %A && test -f %B",
+                plain(root),
+                plain(&said)
+            );
+            let args = [
+                "-c",
+                &driver,
+                "--attr-source",
+                &ours,
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                &ours,
+                &theirs,
+            ];
+            let merged = Git::new(root).probe(&args.map(String::from)).unwrap();
+            assert!(merged.conflicted.is_empty(), "the driver had its three files");
+            let seen = std::fs::read_to_string(&said).unwrap();
+            let new: Vec<&str> = seen
+                .lines()
+                .filter(|n| ![".git", ".gitattributes", "a.txt", "log.txt"].contains(n))
+                .collect();
+            assert!(seen.lines().any(|n| n == "log.txt"), "it looked into the checkout: {seen}");
+            assert!(new.is_empty(), "{new:?}");
+            std::fs::remove_file(&said).unwrap();
+        }
     }
 
     /// A read whose answer depends only on object ids (a full hash, no ref or `HEAD`) runs git once per check: the detectors asked

@@ -179,6 +179,7 @@ uses = ["gates"]
 modules = [
     "cli",
     "cmd",
+    "completion",
     "lib",
     "main",
 ]

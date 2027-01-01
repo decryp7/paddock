@@ -12,6 +12,7 @@
 //! - `check ipc-endpoints`: C102, the register of every listen site and the ratchet of connection endings
 //!   ([`ipc_endpoints`], ADR 0072);
 //! - `hooks install`: git's pre-push hook and the tool of main that it asks ([`hook`]);
+//! - `completion zsh`: Tab completion of `./dev`, answered from the command tree ([`completion`]);
 //! - `merge check`: did a merge silently drop one side's hunks or tests? ([`merge_check`], ADR 0089 outcomes);
 //! - `gen check`: the checks of the generated and pinned files a change touches, from `docs/generators.toml`
 //!   ([`generators`], ER-40); `merge check` runs the ones a merge makes due;
@@ -76,6 +77,7 @@ pub mod ci_setup_windows;
 pub mod ci_tool;
 pub mod cmd;
 pub mod cmd_scan;
+pub mod completion;
 pub mod coverage_gate;
 pub mod coverage_profiles;
 pub mod curl_config;

@@ -1773,3 +1773,11 @@ no-force-push	new	sub	/x	Bash	bash -c $'\\u00fc=1; f="--force "; git push $f\\u0
 -	new	sub	/x	Bash	echo "$für: git push --force"
 unreadable-command	new	sub	/x	Bash	größe=1 timeout --frob 5 git status
 -	new	sub	/x	Bash	ü='f="--force "; git push $fü'; bash -c "$ü"	not seen: zsh reads the outer name and bash the inner one, and each reading takes the whole line for one shell
+no-blind-search	new	sub	{WT}	Bash	git grep -nE '\\bVersionedFile\\b' -- '*.rs'
+no-blind-search	new	main	{MAIN}	Bash	git grep --extended-regexp '\\<VersionedFile\\>'
+no-blind-search	new	sub	{WT}	Bash	git -C {WT} grep -E -l 'fn\\s+\\w+' | head
+-	new	sub	{WT}	Bash	git grep -wE 'VersionedFile|Other'
+-	new	sub	{WT}	Bash	git grep -nP '\\bVersionedFile\\b'
+-	new	sub	{WT}	Bash	git grep '\\bVersionedFile\\b'
+-	new	sub	{WT}	Bash	grep -nE '\\bVersionedFile\\b' src/a.rs
+-	new	sub	{WT}	Bash	git grep -E 'a\\.b|c\\(d\\)'
