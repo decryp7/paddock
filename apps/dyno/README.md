@@ -16,7 +16,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 ![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=62e715fa)
 
 
-> **Status.** The newest version is 1.2.1, with a new window.
+> **Status.** The newest version is 1.2.2, with a new window.
 > Dyno is a monitor: it shows, explains and warns, and changes nothing by itself. Taming, cleanup and tuning are
 > dropped, not postponed ([ADR 0021](docs/adr/0021-monitoring-only.md)). [docs/features.md](docs/features.md) says exactly what is real
 > and [docs/roadmap.md](docs/roadmap.md) lists what is left.
@@ -101,7 +101,7 @@ suite tie-ins, session recording, a multi-PC view.
 
 ## Quick start
 
-Download the package for your system from the [page of version 1.2.1](https://dev.decryptology.net/decryp7/paddock/releases/tag/dyno-v1.2.1).
+Download the package for your system from the [page of version 1.2.2](https://dev.decryptology.net/decryp7/paddock/releases/tag/dyno-v1.2.2).
 Its name begins with `Dyno`. Later versions come from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
 
 **You have Dyno 1.1.0 or older?** Uninstall it first: both have the same name and the same folder. The new Dyno begins anew and takes over
