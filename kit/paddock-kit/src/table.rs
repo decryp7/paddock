@@ -657,7 +657,6 @@ impl<R: Rows> Table<R> {
         self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(0.0));
         self.across.to(self.across.top);
         self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD - self.below()).max(0.0));
-        self.settle();
         if self.centres && self.scroll.view > 0.0 {
             self.centres = false;
             if let Some(place) = self.selected().and_then(|key| self.rows.place(key)) {
