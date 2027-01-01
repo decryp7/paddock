@@ -48,6 +48,11 @@ pub(crate) fn store_root(data: Option<&std::path::Path>) -> anyhow::Result<(Path
     }
 }
 
+/// The folder for the notes about unfinished files, which Debrief and its store worker share.
+pub(crate) fn part_notes(data: Option<&std::path::Path>, store_root: &std::path::Path) -> PathBuf {
+    data.unwrap_or(store_root).join(debrief_core::overwrite::PART_NOTES)
+}
+
 impl AppState {
     /// The app's state: plugin processes (with the third-party plugins installed below `plugins_dir`, loaded unless
     /// in safe mode) and the store worker (both start on first use).
@@ -67,10 +72,12 @@ impl AppState {
         let config_dir = profile_dir.as_ref().and_then(|d| d.parent()).map(PathBuf::from);
         let disabled = crate::plugin_config::load_plugin_settings(config_dir.as_deref()).disabled;
         let performance = crate::performance::live::Live::start(config_dir.clone(), data_dir.as_deref());
+        let (root, scratch) = store_root(data_dir.as_deref())?;
         let stores = crate::engine::WorkerHost::new(
             disabled,
             safe_mode,
             lib_dir,
+            part_notes(data_dir.as_deref(), &root),
             installed.for_store_worker(),
             performance.worker_launch(),
             Some(performance.hub.listener()),
@@ -78,7 +85,6 @@ impl AppState {
         performance.attach_worker(stores.worker());
         let plugins = Arc::new(plugins);
         performance.attach_plugins(plugins.clone());
-        let (root, scratch) = store_root(data_dir.as_deref())?;
         let mut state = AppState::with(profile_dir, safe_mode, plugins, Arc::new(stores), root);
         state._store_scratch = scratch;
         state.installed = Arc::new(installed);

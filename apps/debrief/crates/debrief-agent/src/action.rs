@@ -29,23 +29,17 @@ pub struct SystemExecutor {
     pub perfmon: bool,
     /// Longest `logman` call (the config's `agent.logmanTimeoutSecs`).
     pub logman_timeout: Duration,
-}
-
-impl Default for SystemExecutor {
-    fn default() -> Self {
-        SystemExecutor {
-            perfmon: perfmon_available(),
-            logman_timeout: debrief_plugin_tools::perfmon_control::DEFAULT_TIMEOUT,
-        }
-    }
+    /// Where an unfinished bundle is noted.
+    pub notes: paddock_env::PartNotes,
 }
 
 impl SystemExecutor {
     /// The real executor with the configured `logman` timeout.
-    pub fn with_logman_timeout(logman_timeout: Duration) -> SystemExecutor {
+    pub fn new(logman_timeout: Duration, notes: paddock_env::PartNotes) -> SystemExecutor {
         SystemExecutor {
+            perfmon: perfmon_available(),
             logman_timeout,
-            ..SystemExecutor::default()
+            notes,
         }
     }
 
@@ -67,7 +61,7 @@ impl ActionExecutor for SystemExecutor {
     fn execute(&self, action: &Action, dir: &Path, stop: &AtomicBool) -> ActionRecord {
         let started = Instant::now();
         let mut rec = match action {
-            Action::Collect(plan) => collect(plan, dir),
+            Action::Collect(plan) => collect(plan, dir, &self.notes),
             Action::Monitor { settings, duration } => monitor(settings, *duration, dir, stop),
             Action::CopyLogs(spec) => copy_logs(spec, dir, stop),
             Action::Perfmon { collector, duration } if self.perfmon => {
@@ -100,8 +94,8 @@ fn failed(kind: &str, e: impl std::fmt::Display) -> ActionRecord {
     ActionRecord::new(kind, ActionStatus::Failed, Some(e.to_string()))
 }
 
-fn collect(plan: &debrief_collect::CollectPlan, dir: &Path) -> ActionRecord {
-    let collector = Collector::new(plan.clone(), &debrief_collect::SystemRunner, &NoProgress);
+fn collect(plan: &debrief_collect::CollectPlan, dir: &Path, notes: &paddock_env::PartNotes) -> ActionRecord {
+    let collector = Collector::new(plan.clone(), &debrief_collect::SystemRunner, &NoProgress, notes);
     match collector.run(&dir.join("collect")) {
         Ok(result) => {
             let mut rec = ActionRecord::new("collect", ActionStatus::Ok, None);

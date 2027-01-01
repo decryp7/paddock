@@ -10,7 +10,7 @@
 //! (`tests::recorded`) runs the same steps, verdicts and report over what the results-page collector returned on each
 //! engine's page (`live_fixtures/*.json`, invented results), with a fake clock.
 
-use super::renderer::ChromiumPage;
+use super::renderer::{ChromiumPage, WindowBrowser};
 use super::research::ReadOnlyDriver;
 use super::sessions::Renderers;
 use debrief_ai::browser::research::{self, ResearchEnv, ResultsOutcome, ResultsRead};
@@ -288,18 +288,15 @@ fn live_search_every_engine_gives_results_or_a_recognised_hand_off() {
     let failed = probe_all(&query, &engines, &out, &SLEEP, &mut |engine| {
         let control = Arc::new(ChatBrowser::new(AgentLimits::default()));
         control.set_agent(true, AgentLimits::default());
-        let page = |drive: bool| ChromiumPage {
+        let window = WindowBrowser {
             renderers: renderers.clone(),
             owner: "live".into(),
-            may_drive: drive.then(|| Box::new(|| true) as Box<dyn Fn() -> bool + Send + Sync>),
-            rules: Some(control.clone()),
-            product: "Debrief".into(),
             notify: Arc::new(|_| {}),
             lease: Default::default(),
         };
-        let reader = page(false);
+        let reader = ChromiumPage::reader(window.clone());
         let driver = ReadOnlyDriver {
-            page: page(true),
+            page: ChromiumPage::of_chat(window, control.clone(), || true),
             control: control.clone(),
         };
         let shoot = |path: &Path| screenshot(&renderers, path);

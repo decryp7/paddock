@@ -94,8 +94,16 @@ impl Progress for Recorder {
     }
 }
 
+/// Notes of this test's collectors, in a folder that goes with the thread.
+fn notes() -> &'static paddock_env::PartNotes {
+    thread_local! {
+        static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+    }
+    Box::leak(Box::new(DIR.with(|dir| paddock_env::PartNotes::watch(dir.path(), |_| ()))))
+}
+
 fn collector<'a>(plan: CollectPlan, r: &'a dyn CommandRunner, p: &'a dyn Progress, platform: Platform) -> Collector<'a> {
-    let mut c = Collector::new(plan, r, p);
+    let mut c = Collector::new(plan, r, p, notes());
     c.platform = platform;
     c.host = "SRV-01".into();
     c.now = jiff::civil::date(2026, 3, 4)
@@ -614,7 +622,7 @@ fn cli_prints_plan_and_bundle() {
     let run = |args: &[&str]| -> (Result<(), (i32, String)>, String) {
         let mut buf = Vec::new();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let r = debrief_collect::cli::run(&args, &mut buf);
+        let r = debrief_collect::cli::run(&args, &mut buf, || Ok(out.path().join("notes")));
         (r, String::from_utf8(buf).unwrap())
     };
     let (r, o) = run(&["--print-default-plan"]);

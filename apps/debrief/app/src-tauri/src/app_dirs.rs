@@ -124,6 +124,7 @@ pub fn sweep_old_at(
     what: &str,
     keep: &dyn Fn(&str) -> bool,
 ) -> usize {
+    paddock_env::test_guard::before_sweep(root);
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
@@ -147,9 +148,9 @@ pub fn sweep_old_at(
             continue;
         }
         let done = if meta.is_dir() {
-            std::fs::remove_dir_all(&path)
+            paddock_env::remove_tree(&path)
         } else {
-            std::fs::remove_file(&path)
+            paddock_env::remove_file(&path)
         };
         match done {
             Ok(()) => removed += 1,
@@ -242,6 +243,7 @@ mod tests {
     /// running one has open.
     #[test]
     fn the_background_sweep_runs_in_the_main_instance_only() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
         let make = |name: &str| {
@@ -262,6 +264,7 @@ mod tests {
     /// The keep predicate reaches the removal through the background sweep (review finding 14, M6): an entry it names stays.
     #[test]
     fn the_background_sweep_hands_its_keep_to_the_removal() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
         for name in ["kept", "gone"] {
@@ -279,6 +282,7 @@ mod tests {
 
     #[test]
     fn the_start_up_sweep_removes_old_entries_with_the_prefix_and_keeps_the_rest() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let old = now - std::time::Duration::from_secs(10 * 24 * 3600);

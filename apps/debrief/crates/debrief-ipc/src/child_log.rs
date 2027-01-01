@@ -597,7 +597,7 @@ pub fn rotate(dir: &Path, name: &str) {
         return;
     }
     let oldest = KEEP_RUNS - 1;
-    let _ = std::fs::remove_file(rotated_path(dir, name, oldest));
+    let _ = paddock_env::remove_file(rotated_path(dir, name, oldest));
     for n in (1..oldest).rev() {
         let _ = std::fs::rename(rotated_path(dir, name, n), rotated_path(dir, name, n + 1));
     }

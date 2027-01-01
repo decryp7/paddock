@@ -365,7 +365,7 @@ fn write_atomic(dir: &Path, name: &str, text: &str) -> Result<(), LibraryError> 
 }
 
 fn remove_file(path: &Path) -> Result<(), LibraryError> {
-    match std::fs::remove_file(path) {
+    match paddock_env::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(LibraryError::Io(format!("cannot remove {}: {e}", path.display()))),

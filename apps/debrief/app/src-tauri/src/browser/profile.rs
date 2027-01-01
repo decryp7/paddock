@@ -104,7 +104,7 @@ pub fn size(dir: &Path) -> u64 {
 
 /// Removes the kept profile (cookies, consent, history of research pages). Missing is fine.
 pub fn clear(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(dir) {
+    match paddock_env::remove_tree(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!(

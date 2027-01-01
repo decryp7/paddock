@@ -172,6 +172,21 @@ impl Redactor {
         self.rules.iter().map(|r| r.name.as_str()).collect()
     }
 
+    /// Where the rules find something in `text`: whole matches (`password=...` with its name), rule by rule.
+    pub fn find(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        for rule in &self.rules {
+            for caps in rule.regex.captures_iter(text) {
+                let Some(whole) = caps.get(0) else { continue };
+                let target = rule.value_group.and_then(|g| caps.get(g)).unwrap_or(whole);
+                if rule.detector.is_none_or(|d| d.accepts(target.as_str())) {
+                    out.push(whole.range());
+                }
+            }
+        }
+        out
+    }
+
     /// Applies every rule in order; adds to `counts`.
     pub fn apply<'a>(&self, text: &'a str, counts: &mut Counts) -> Cow<'a, str> {
         let mut out = Cow::Borrowed(text);

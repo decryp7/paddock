@@ -299,6 +299,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
         }
         let older = dir.join("older.xml");
+        // conformance: not-a-program — a data file of a test, never run
         std::fs::hard_link(&path, &older).unwrap();
         let out = t.invoke("generate", args(Some(true)), &ctx()).unwrap();
         assert_eq!(std::fs::read(older).unwrap(), b"keep me", "replaced, never written over");

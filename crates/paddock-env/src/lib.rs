@@ -37,6 +37,7 @@
 //! - [`fronts`]: which folder on `PATH` holds fronts instead of the tools themselves.
 //! - [`tauri_folders()`]: where Tauri kept an app's files, for whoever reads what an old app left.
 //! - [`new_folder()`]: a folder that nobody else has, for work that is thrown away or renamed into place.
+//! - [`test_guard`]: a test that cleans up, ends programs or uses what is installed runs on a CI machine only; the functions that act ask it.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -69,6 +70,7 @@ pub mod lifeline;
 mod new_folder;
 mod nobody_waits;
 pub mod not_measured;
+mod own_start;
 mod parts;
 pub mod patience;
 pub mod private;
@@ -79,6 +81,7 @@ pub mod secret_names;
 pub mod starts;
 mod tauri_folders;
 pub mod test_fixture;
+pub mod test_guard;
 #[cfg(test)]
 mod test_log;
 pub mod text_busy;
@@ -103,7 +106,7 @@ pub use folder::{
 };
 pub use new_folder::{new_folder, new_private_folder};
 pub use nobody_waits::nobody_waits;
-pub use parts::watch_parts;
+pub use parts::{LeftParts, OutOfReach, PartNotes, log_left_parts};
 pub use private::{
     PrivateDir, PrivateError, PrivateFile, check_temp_parent, private_fallback_dir,
     private_fallback_dir_as,
@@ -111,6 +114,7 @@ pub use private::{
 pub use process_vars::{var, vars, vars_skipping};
 pub use repeated::RepeatedFailure;
 pub use tauri_folders::{FolderNotKnown, TauriFolders, tauri_folders};
+pub use test_guard::{remove_file, remove_tree};
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

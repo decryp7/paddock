@@ -1130,8 +1130,11 @@ mod tests {
     /// rows, then the exit handler, then one more turn of the catalogue thread.
     #[test]
     fn a_turn_after_exit_began_child() {
-        let Some(dir) = std::env::var_os(EXIT_CHILD) else { return };
-        let store = crate::DuckStore::create(std::path::Path::new(&dir), Profile::default_profile(), PluginRegistry::new()).unwrap();
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        let dir = crate::test_scratch::child_folder("catalogue-exit-turn");
+        let store = crate::DuckStore::create(&dir, Profile::default_profile(), PluginRegistry::new()).unwrap();
         let samples = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/serilog-text");
         store.open(&[samples]).unwrap().wait().unwrap();
         assert!(store.wait_for_catalogue(Duration::from_secs(120)).unwrap(), "catalogue built");
@@ -1163,7 +1166,6 @@ mod tests {
     /// handle, while C++ destroys DuckDB's statics).
     #[test]
     fn a_turn_after_exit_began_runs_no_statement_and_keeps_the_connection() {
-        let dir = debrief_ipc::testing::scratch_dir("catalogue-exit-turn");
         let out = debrief_core::process::quiet_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1171,10 +1173,10 @@ mod tests {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(EXIT_CHILD, &dir)
+            .env(EXIT_CHILD, "1")
             .output()
             .unwrap();
-        crate::test_scratch::remove_or_defer(&dir);
+        crate::test_scratch::remove_child_folder(&out.stdout);
         assert!(
             out.status.success(),
             "{:?}\n{}{}",

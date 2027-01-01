@@ -208,6 +208,7 @@ pub fn import_files_parallel(
                 name: name.clone(),
                 reason: NOT_IMPORTED.into(),
                 crashed: false,
+                limit: None,
             })]
         } else {
             progress.reading(path);

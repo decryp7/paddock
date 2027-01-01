@@ -21,6 +21,7 @@ struct Env {
     root: PathBuf,
     tools: Tools,
     folder: VideoFolder,
+    notes: paddock_env::PartNotes,
     video: PathBuf,
     work: PathBuf,
 }
@@ -43,8 +44,10 @@ fn env(frames: &[(u64, f32)]) -> Env {
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let folder = VideoFolder::of_project(&root.join("project"));
+    let notes = paddock_env::PartNotes::watch(root.join("notes"), |_| ());
     Env {
         _dir: dir,
+        notes,
         root,
         tools,
         folder,
@@ -60,6 +63,7 @@ fn ingest<'a>(e: &'a Env, cancel: &'a AtomicBool, options: SelectOptions) -> Ing
         input: &e.video,
         options,
         include: false,
+        notes: &e.notes,
         tz: "UTC",
         work: &e.work,
         memory_bytes: 512 << 20,

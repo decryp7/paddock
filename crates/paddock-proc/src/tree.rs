@@ -895,6 +895,7 @@ fn group_runs_among(
 /// Windows ends each process through a handle after checking its creation time (never `taskkill /T`, which follows parent
 /// pids). Safe to call for a process that is already gone. Returns what it found for each process, root first.
 pub fn kill_tree(root: ProcessId) -> TreeEnding {
+    before_ending(root);
     kill_tree_with(&RealOs, root)
 }
 
@@ -940,6 +941,7 @@ pub fn ask(id: ProcessId) -> bool {
 /// did not take the request (Windows: a console process without a window cannot be closed politely; the caller may
 /// [`end`] it), `Gone` or `NotOurs` when nothing was sent because the pid is free or was handed on.
 pub fn ask_outcome(id: ProcessId) -> Ending {
+    before_ending(id);
     #[cfg(target_os = "linux")]
     let (found, sent) = match crate::sys::signal_by_pidfd(id, crate::sys::SIGTERM) {
         Some(Ending::Ended) => (Holder::Same, true),
@@ -985,6 +987,7 @@ pub struct PassedOn {
 /// Passes `signal` on to `root` and to everything below it, as a terminal does for a whole group, each checked by identity. Windows has
 /// no signals: `root` alone gets a close request.
 pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
+    before_ending(root);
     let below = descendants_of_all(&[root]);
     #[cfg(unix)]
     let sent = {
@@ -1011,9 +1014,18 @@ pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
     PassedOn { root: sent, below }
 }
 
+/// Asks the guard for tests whether the running test may end `id`, when that is still the program that holds its pid.
+fn before_ending(id: ProcessId) {
+    if ProcessId::of(id.pid()) == Some(id) {
+        let since = std::time::UNIX_EPOCH + Duration::from_micros(id.started().as_micros());
+        paddock_env::test_guard::before_ending(&id, since);
+    }
+}
+
 /// Ends one process now (SIGKILL, `TerminateProcess`), without touching its group or children, if its pid still belongs
 /// to it; a pid handed on is skipped with a warning.
 pub fn end(id: ProcessId) -> Ending {
+    before_ending(id);
     end_on(&RealOs, id)
 }
 
@@ -2885,5 +2897,46 @@ mod tests {
                 .any(|(id, line)| *id == me && !line.is_empty()),
             "this test process is in the list with the identity ProcessId::of gives"
         );
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    /// Every door through which a program is ended or asked to end asks the guard for tests before it acts.
+    #[test]
+    fn what_ends_a_program_asks_the_guard_first() {
+        let source = include_str!("tree.rs");
+        for signature in [
+            "pub fn kill_tree(",
+            "pub fn ask_outcome(",
+            "pub fn pass_on(",
+            "pub fn end(",
+        ] {
+            assert!(
+                paddock_testkit::only_on_ci::asks_first(source, signature, "before_ending(", 1),
+                "{signature}"
+            );
+        }
+        let question = "test_guard::before_ending(&id, since)";
+        assert!(paddock_testkit::only_on_ci::asks_first(
+            source,
+            "fn before_ending(",
+            question,
+            3
+        ));
+        for removal in [
+            "paddock_env::remove_tree(path)",
+            "paddock_env::remove_file(path)",
+        ] {
+            assert!(
+                paddock_testkit::only_on_ci::asks_first(
+                    crate::cleanup::SOURCE,
+                    "fn try_remove(",
+                    removal,
+                    4
+                ),
+                "{removal}"
+            );
+        }
     }
 }

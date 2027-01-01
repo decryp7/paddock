@@ -62,7 +62,7 @@ impl CaptureSink for FileSink {
 impl Drop for FileSink {
     fn drop(&mut self) {
         if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = paddock_env::remove_file(&self.path);
         }
     }
 }
@@ -192,7 +192,7 @@ impl Recording for ThreadRecording {
     fn cancel(mut self: Box<Self>) {
         self.ctl.request_cancel();
         let _ = self.join();
-        let _ = std::fs::remove_file(&self.out);
+        let _ = paddock_env::remove_file(&self.out);
     }
 }
 

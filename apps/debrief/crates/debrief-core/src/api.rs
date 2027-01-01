@@ -119,6 +119,9 @@ pub struct UnrecognizedFile {
     /// Its importer crashed (contained): a bug to report, not an unknown format.
     #[serde(default)]
     pub crashed: bool,
+    /// The limit that stopped its importer ([`crate::limits::REGISTRY`] knows the setting that raises it).
+    #[serde(default)]
+    pub limit: Option<paddock_limits::LimitExceeded>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

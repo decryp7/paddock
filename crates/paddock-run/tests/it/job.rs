@@ -383,10 +383,12 @@ const INNER: &str = "JOB_TEST_INNER";
 #[test]
 fn a_step_of_a_program_does_not_read_the_programs_input() {
     use std::io::Write;
-    if let Ok(dir) = std::env::var(INNER) {
+    if std::env::var_os(INNER).is_some() {
+        // Its own folder: a test removes only what it made itself, and a step removes its marks.
+        let dir = tempfile::tempdir().unwrap();
         let env = [("DEVKIT_RUN_STDIN", "inherit")];
         plain(
-            Path::new(&dir),
+            dir.path(),
             "echo \"read=[$(cat)]\"",
             Arc::new(Own),
             &env,
@@ -394,11 +396,10 @@ fn a_step_of_a_program_does_not_read_the_programs_input() {
         );
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
     let mut child = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
         .args(["--exact", "--nocapture"])
         .arg("job::a_step_of_a_program_does_not_read_the_programs_input")
-        .env(INNER, dir.path())
+        .env(INNER, "1")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

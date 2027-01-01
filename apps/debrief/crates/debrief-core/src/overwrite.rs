@@ -19,15 +19,19 @@ pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), FileExists> {
     Ok(())
 }
 
+/// The folder in Debrief's data folder where Debrief, its store worker and its plugins note their unfinished files.
+pub const PART_NOTES: &str = "exports";
+
 /// Writes `path` whole or not at all ([`paddock_env::write_atomic_with`]). Where something stands it is refused without `overwrite`:
 /// before the work, and again before the new file takes its place, because another program may have made a file meanwhile.
 pub fn write_asking<T, E: From<std::io::Error> + From<FileExists>>(
+    notes: &paddock_env::PartNotes,
     path: &Path,
     overwrite: bool,
     write: impl FnOnce(&mut paddock_env::NewFile) -> Result<T, E>,
 ) -> Result<T, E> {
     check_overwrite(path, overwrite)?;
-    paddock_env::write_atomic_with(path, |new| {
+    paddock_env::write_atomic_with(notes, path, |new| {
         let written = write(new)?;
         check_overwrite(path, overwrite)?;
         Ok(written)
@@ -43,8 +47,10 @@ mod tests {
     fn a_file_that_comes_while_the_new_one_is_written_stays() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("out.csv");
+        let noted = tempfile::tempdir().unwrap();
+        let notes = paddock_env::PartNotes::watch(noted.path(), |_| ());
         let export = |overwrite, meanwhile: &str| {
-            write_asking(&file, overwrite, |new| {
+            write_asking(&notes, &file, overwrite, |new| {
                 new.write_all(b"new")?;
                 std::fs::write(&file, meanwhile)?;
                 anyhow::Ok(())

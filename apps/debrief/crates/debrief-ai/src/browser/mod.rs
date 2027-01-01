@@ -37,7 +37,7 @@ pub use control::{AgentLimits, ChatBrowser, ChatBrowserStatus};
 pub use draft::{draft_or, parse_draft, Drafted, QueryDrafter, QuerySource};
 pub use engines::{SearchEngine, SearchError, SearchSettings, SearchTemplate};
 pub use gentle::{Pacing, ResearchCache, SearchClock};
-pub use leak::{LeakKind, LeakReport, Segment};
+pub use leak::{Exit, LeakReport, Segment};
 pub use policy::{AgentAction, Ask, AskKind, ScrollDirection};
 pub use port::{
     ActionEntry, ActionLog, ActionOutcome, AgentApprover, ApprovalRequest, BrowserError, Decision, DenyAll, MemoryLog, PageDriver,

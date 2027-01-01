@@ -1,7 +1,10 @@
 //! The limits that cut a list of an answer (family ADR 0065): each has one row here, and the [`Cut`](paddock_limits::Cut) in
-//! the answer names it. Where the code needs the number, it reads it from the row.
+//! the answer names it. Where the code needs the number, it reads it from the row. The limits that stop a work are in `stops`.
+
+mod stops;
 
 pub use paddock_limits::{FieldPath, Selection};
+pub use stops::*;
 
 use paddock_limits::{
     Bounded, CutRow, First, Last, LimitId, LimitRow, Maybe, Order, Quantity, Remedy, RowKind, RowValue, SelectionKind, SelectionMarker,
@@ -151,6 +154,7 @@ rows! {
 /// ours. Each side calls it once, before it reads the first answer; again does no harm.
 pub fn register() {
     LimitId::register(&paddock_limits::Registry::new(ROWS));
+    LimitId::register(&REGISTRY);
 }
 
 /// The highest first, by the field `name` of the rows.

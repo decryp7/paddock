@@ -195,6 +195,19 @@ impl MemoryMode {
     }
 }
 
+/// The worker's command-line argument that names the folder for the notes about its unfinished exports (`--part-notes=<folder>`).
+const PART_NOTES_ARG: &str = "--part-notes=";
+
+/// The argument for `folder`; `None` for a folder whose name is no text, which a command line can't carry.
+pub fn part_notes_arg(folder: &std::path::Path) -> Option<String> {
+    Some(format!("{PART_NOTES_ARG}{}", folder.to_str()?))
+}
+
+/// The folder that [`part_notes_arg`] named.
+pub fn part_notes_from_args(args: impl IntoIterator<Item = String>) -> Option<std::path::PathBuf> {
+    args.into_iter().find_map(|a| a.strip_prefix(PART_NOTES_ARG).map(Into::into))
+}
+
 /// The worker's command-line argument that carries its [`StoreTuning`] (`--tuning=<json>`).
 pub const TUNING_ARG: &str = "--tuning=";
 

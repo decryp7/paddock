@@ -474,6 +474,7 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step), guar
     let Some(root) = &c.root else {
         return CategoryClearResult::failed(c.id, "Debrief cannot find this folder on this computer");
     };
+    paddock_env::test_guard::before_sweep(root);
     let root = match std::fs::canonicalize(root) {
         Ok(r) => r,
         // Nothing there yet: nothing to clear.

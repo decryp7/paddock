@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, io};
-use crate::parts::{Note, PART};
+use crate::parts::PART;
 use crate::{There, there};
 
 static WRITER: Mutex<()> = Mutex::new(());
@@ -52,17 +52,18 @@ pub fn write_atomic_created(
 /// renamed over `path` once `write` has returned `Ok`. An error or a panic of `write` (a cancel too) or an error of the flush removes the
 /// new file and leaves the old one as it is. Other writes of the process go on meanwhile; only the rename waits for its turn. Until then
 /// the disk holds both files, the new one beside `path` under a name that ends in `.part`; one that a kill leaves behind goes at the next
-/// start ([`crate::watch_parts`]). The folder must be there: a person chose it, and a mistyped one is not made.
+/// start, by the note that it has in `notes` ([`crate::PartNotes`]). The folder must be there: a person chose it, and a mistyped one is not made.
 ///
 /// The new file has the rights of the old one. On Windows it has those that the folder gives to new files; rights that somebody set on the
 /// old file alone are not carried over. Where `path` is a link, the file that it leads to is replaced and the link stays.
 pub fn write_atomic_with<T, E: From<std::io::Error>>(
+    notes: &crate::PartNotes,
     path: &Path,
     write: impl FnOnce(&mut NewFile) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
     let target = behind_a_link(path)?;
     let part = part_name(&target);
-    let _note = Note::of(&std::path::absolute(&part)?);
+    let _note = notes.note(&std::path::absolute(&part)?)?;
     // Names the file that was asked for, not the one beside it.
     let file = create(&part, Rights::of(&target, false)).map_err(io("create", &target));
     let file = file.map_err(std::io::Error::from)?;
@@ -87,7 +88,7 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
 /// The file that `path` leads to when it is a link, else `path`.
 fn behind_a_link(path: &Path) -> std::io::Result<PathBuf> {
     match there(path.symlink_metadata()) {
-        There::Yes(found) if found.is_symlink() => path.canonicalize().map_err(|e| {
+        There::Yes(found) if found.is_symlink() => crate::winpath::real(path).map_err(|e| {
             let why = format!(
                 "{} is a link, and the file behind it can't be reached: {e}",
                 path.display()
@@ -354,6 +355,14 @@ fn sync_dir(dir: &Path) {
 mod tests {
     use super::*;
 
+    /// Notes in a folder that no test looks at; a write makes it, and its note is gone afterwards.
+    fn notes() -> crate::PartNotes {
+        thread_local! {
+            static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+        }
+        DIR.with(|dir| crate::PartNotes::in_folder(dir.path()))
+    }
+
     fn leftovers(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
             .unwrap()
@@ -507,7 +516,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("export.csv");
         let pieces = |text: &'static str, end: std::io::Result<u32>| {
-            write_atomic_with(&f, |new| {
+            write_atomic_with(&notes(), &f, |new| {
                 new.write_all(text.as_bytes())?;
                 assert!(std::fs::read(&f).is_ok_and(|old| old == b"old") || text == "old");
                 end
@@ -523,7 +532,7 @@ mod tests {
         assert!(leftovers(t.path()).is_empty());
 
         let typo = t.path().join("no-such-folder/export.csv");
-        let e = write_atomic_with(&typo, |_| Ok::<(), std::io::Error>(())).unwrap_err();
+        let e = write_atomic_with(&notes(), &typo, |_| Ok::<(), std::io::Error>(())).unwrap_err();
         assert!(e.to_string().contains("folder/export.csv"), "{e}");
     }
 
@@ -533,7 +542,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("export.csv");
         write_atomic(&f, b"old", false).unwrap();
-        let r: std::io::Result<()> = write_atomic_with(&f, |new| {
+        let r: std::io::Result<()> = write_atomic_with(&notes(), &f, |new| {
             new.write_all(b"new")?;
             // A file that is open for reading only takes no byte.
             new.out = BufWriter::new(std::fs::File::open(&f)?);
@@ -548,15 +557,12 @@ mod tests {
     fn another_file_is_written_while_pieces_still_come() {
         let t = tempfile::tempdir().unwrap();
         let (export, settings) = (t.path().join("export.csv"), t.path().join("settings.json"));
-        let r: std::io::Result<()> = write_atomic_with(&export, |new| {
+        let r: std::io::Result<()> = write_atomic_with(&notes(), &export, |new| {
             let (done, wait) = std::sync::mpsc::channel();
             let settings = settings.clone();
             // Not joined: with the turn held it would never end.
             std::thread::spawn(move || done.send(write_atomic(&settings, b"x", false).is_ok()));
-            assert_eq!(
-                wait.recv_timeout(std::time::Duration::from_secs(60)),
-                Ok(true)
-            );
+            assert_eq!(wait.recv_timeout(crate::hang_guard::HANG_GUARD), Ok(true));
             new.write_all(b"x")
         });
         r.unwrap();
@@ -587,7 +593,7 @@ mod tests {
         write_atomic(&f, b"old", false).unwrap();
         let mut beside = Vec::new();
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            write_atomic_with(&f, |new| -> std::io::Result<()> {
+            write_atomic_with(&notes(), &f, |new| -> std::io::Result<()> {
                 new.write_all(b"new")?;
                 beside = leftovers(t.path());
                 panic!("a fault in the writer")
@@ -629,7 +635,7 @@ mod tests {
             let f = t.path().join("export.csv");
             std::fs::write(&f, "old").unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(rights)).unwrap();
-            write_atomic_with(&f, |new| {
+            write_atomic_with(&notes(), &f, |new| {
                 assert_eq!(mode(&t.path().join(&leftovers(t.path())[0])), rights);
                 new.write_all(b"new")
             })
@@ -648,12 +654,12 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("data.csv"), "old").unwrap();
         std::os::unix::fs::symlink(real.join("data.csv"), &link).unwrap();
-        write_atomic_with(&link, |new| new.write_all(b"new")).unwrap();
+        write_atomic_with(&notes(), &link, |new| new.write_all(b"new")).unwrap();
         assert!(link.symlink_metadata().unwrap().is_symlink());
         assert_eq!(std::fs::read(real.join("data.csv")).unwrap(), b"new");
 
         std::fs::remove_file(real.join("data.csv")).unwrap();
-        let e = write_atomic_with(&link, |new| new.write_all(b"new")).unwrap_err();
+        let e = write_atomic_with(&notes(), &link, |new| new.write_all(b"new")).unwrap_err();
         assert!(e.to_string().contains("export.csv is a link"), "{e}");
         assert!(link.symlink_metadata().unwrap().is_symlink());
     }

@@ -693,6 +693,12 @@ impl Inner {
             .ok_or_else(|| StoreError::Invalid(format!("unknown export format \"{}\"", req.format)))?;
         let path = std::path::Path::new(&req.path);
         debrief_core::overwrite::check_overwrite(path, req.overwrite)?;
+        let notes = crate::read_lock(&self.options).part_notes.clone();
+        let notes = notes.ok_or_else(|| {
+            StoreError::Invalid(
+                "this program was started without a folder for the notes about unfinished exports, so it writes none".into(),
+            )
+        })?;
         let redactor = if req.redact {
             let r = debrief_core::redact::Redactor::from_config(&self.profile().profile.redact, debrief_core::redact::Salt::random())
                 .map_err(|e| StoreError::Invalid(format!("the profile's redaction rules: {e:#}")))?;
@@ -725,7 +731,7 @@ impl Inner {
             None => name.to_string(),
         };
         let names: std::collections::HashMap<_, _> = ctx.names.iter().map(|(id, name)| (*id, clean(name, &mut counts))).collect();
-        let events = debrief_core::overwrite::write_asking(path, req.overwrite, |out| {
+        let events = debrief_core::overwrite::write_asking(&notes, path, req.overwrite, |out| {
             let mut rows = stream.by_ref().map(|r| {
                 let group = clean(&cq.group_key_of(&r), &mut counts);
                 let source_name = names.get(&r.rec.source).map_or("", String::as_str);

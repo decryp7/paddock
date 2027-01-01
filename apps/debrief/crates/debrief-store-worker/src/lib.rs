@@ -27,7 +27,9 @@ pub fn main() {
         debrief_alloc::purge_at_once();
     }
     let plugins = plugins::WorkerPlugins::new(debrief_plugin_host::builtins::default_binary()).with_limits(plugin_limits(&tuning));
-    if let Err(e) = server::run(std::sync::Arc::new(plugins), mode, tuning) {
+    let notes = protocol::part_notes_from_args(std::env::args());
+    let notes = notes.map(|folder| paddock_env::PartNotes::watch(folder, paddock_env::log_left_parts));
+    if let Err(e) = server::run(std::sync::Arc::new(plugins), mode, tuning, notes) {
         eprintln!("debrief-store-worker: {e}");
         std::process::exit(1);
     }

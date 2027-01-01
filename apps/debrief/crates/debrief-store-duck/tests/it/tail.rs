@@ -55,12 +55,12 @@ fn a_refresh_says_whom_its_events_are_from() {
     append(&a, &lines(&[(13, 1, "A"), (15, 1, "A"), (14, 3, "B")]));
     assert_eq!(writers(&refresh(&a)), ["A 2 0", "B 1 0"]);
     // A file that is read again whole, and dropped its oldest event.
-    std::fs::write(&doc, document(&[(14, 2, "D"), (14, 3, "E"), (14, 4, "D")])).unwrap();
+    std::fs::write(&doc, document(&[(14, 2, "D"), (14, 3, "E"), (14, 4, "D"), (14, 5, "D")])).unwrap();
     let r = refresh(&doc);
-    assert_eq!((r.reimported.len(), r.appended), (1, 3), "{r:?}");
-    assert_eq!(writers(&r), ["D 1 0"]);
-    // The same event once more.
-    std::fs::write(&doc, document(&[(14, 3, "E"), (14, 3, "E"), (14, 4, "D")])).unwrap();
+    assert_eq!((r.reimported.len(), r.appended), (1, 4), "{r:?}");
+    assert_eq!(writers(&r), ["D 2 0"]);
+    // The same event once more, and the file is as long as before.
+    std::fs::write(&doc, document(&[(14, 3, "E"), (14, 3, "E"), (14, 4, "D"), (14, 5, "D")])).unwrap();
     assert_eq!(writers(&refresh(&doc)), ["E 1 0"]);
     // A new file, and one that begins anew.
     std::fs::write(&c, lines(&[(14, 5, "C"), (14, 6, "C")])).unwrap();

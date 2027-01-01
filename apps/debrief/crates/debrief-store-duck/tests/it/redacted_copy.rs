@@ -250,7 +250,12 @@ fn a_redacted_export_holds_no_name_of_a_source_or_an_instance() {
         redact: cfg(),
         ..Profile::default_profile()
     };
-    let (store, _) = store_with(&dir, profile, std::slice::from_ref(&logs.0)).unwrap();
+    let notes = TempDir::new("redexport-notes");
+    let options = debrief_store_duck::StoreOptions {
+        part_notes: Some(paddock_env::PartNotes::watch(&notes.0, |_| ())),
+        ..common::test_options()
+    };
+    let (store, _) = common::store_with_options(&dir, profile, std::slice::from_ref(&logs.0), options).unwrap();
     for redact in [false, true] {
         let out = dir.0.join(format!("{redact}.csv"));
         let request = debrief_core::api::ExportRequest {

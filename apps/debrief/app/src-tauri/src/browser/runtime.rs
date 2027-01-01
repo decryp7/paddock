@@ -9,6 +9,7 @@ use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use chromium_driver::discover::Os;
+use paddock_env::There;
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -128,7 +129,7 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
     let result = (|| {
         // The archive is hashed while it is written: no second pass over the file.
         let got = download(&url, &zip, &mut |done, total| report("Downloading", done, total))?;
-        let _ = std::fs::remove_dir_all(&dest);
+        let _ = paddock_env::remove_tree(&dest);
         chromium_driver::install::extract_checked(&zip, &got, sum, &dest, &mut |done, total| report("Unpacking", done, total))
             .map_err(|e| e.to_string())?;
         if !report("Self-test", 0, 0) {
@@ -140,17 +141,17 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
         chromium_driver::install::self_test(&exe.path).map_err(|e| e.to_string())?;
         paddock_env::write_atomic(&root.join("current.txt"), PINNED_VERSION.as_bytes(), false).map_err(|e| e.to_string())
     })();
-    let _ = std::fs::remove_file(&zip);
+    let _ = paddock_env::remove_file(&zip);
     match result {
         Ok(()) => {
             if let Some(o) = old.filter(|o| o != PINNED_VERSION) {
-                let _ = std::fs::remove_dir_all(root.join(o));
+                let _ = paddock_env::remove_tree(root.join(o));
             }
             Ok(PINNED_VERSION.into())
         }
         Err(e) => {
             // Roll back: the previous version (if any) stays current and untouched.
-            let _ = std::fs::remove_dir_all(&dest);
+            let _ = paddock_env::remove_tree(&dest);
             Err(format!("Chromium was not installed: {e}"))
         }
     }
@@ -292,7 +293,13 @@ pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
 fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
     stop();
     let Some(root) = root else { return Ok(()) };
-    std::fs::remove_dir_all(root).or_else(|e| if matches!(root.try_exists(), Ok(false)) { Ok(()) } else { Err(e) })
+    let gone = || paddock_env::there(root.symlink_metadata());
+    match gone() {
+        There::No => Ok(()),
+        There::NotKnown(why) => Err(why),
+        // Somebody else may remove it meanwhile.
+        There::Yes(_) => paddock_env::remove_tree(root).or_else(|e| if matches!(gone(), There::No) { Ok(()) } else { Err(e) }),
+    }
 }
 
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).
@@ -335,6 +342,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_browser_that_cannot_be_looked_for_is_not_called_removed() {
+        paddock_testkit::only_on_ci!("removes a browser's folder");
         let dir = tempfile::tempdir().unwrap();
         let looped = dir.path().join("data");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();

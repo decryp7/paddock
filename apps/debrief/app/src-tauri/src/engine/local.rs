@@ -50,7 +50,10 @@ pub(crate) fn registry_of(plugins: Option<Arc<Builtins>>) -> PluginRegistry {
 /// one of them started cores - 1 parse threads and its plugins at once, and the Mac runner's load reached 116 on 14 cores
 /// (ER-20, rule 51; docs/performance.md).
 pub(crate) fn test_store_options() -> StoreOptions {
-    StoreOptions::low_memory()
+    StoreOptions {
+        part_notes: Some(crate::test_support::part_notes()),
+        ..StoreOptions::low_memory()
+    }
 }
 
 impl StoreHost for LocalHost {
