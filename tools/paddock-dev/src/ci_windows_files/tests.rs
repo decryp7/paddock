@@ -125,7 +125,7 @@ fn files_that_are_not_whole_are_made_anew() {
         ("another architecture", |v| lay(v, "aarch64")),
         ("no sdk", |v| {
             lay(v, ARCH);
-            fs::remove_dir(v.join("xwin/sdk")).unwrap();
+            fs::rename(v.join("xwin/sdk"), v.join("xwin/other")).unwrap();
         }),
         ("a stopped maker", |v| {
             let new = v.with_file_name(format!("{MAKING}{}", version()));
@@ -178,10 +178,11 @@ fn a_server_that_gives_nothing_leaves_no_version_and_is_an_error() {
 fn a_job_without_the_shared_folder_fetches_its_own_and_says_so() {
     for what in ["missing", "a file", "can't be written"] {
         let m = Machine::new();
+        let away = |folder: PathBuf| fs::rename(&folder, folder.with_extension("away")).unwrap();
         match what {
-            "missing" => fs::remove_dir(m.mount()).unwrap(),
+            "missing" => away(m.mount()),
             "a file" => {
-                fs::remove_dir(m.mount()).unwrap();
+                away(m.mount());
                 fs::write(m.mount(), "x").unwrap();
             }
             _ => fs::write(m.mount().join(SHARED), "a file where the folder should be").unwrap(),

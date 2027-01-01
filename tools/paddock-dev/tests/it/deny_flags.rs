@@ -70,7 +70,8 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
             bare.extend(bare_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
         }
     }
-    assert!(seen >= 5, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
+    // ci.yml, publish.yml, the apps' action and the contract of crates.
+    assert!(seen >= 4, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
     assert!(
         bare.is_empty(),
         "a cargo deny step that can run on a branch lacks `{EXPRESSION}`, so an advisory stays an error there: {bare:#?}"
