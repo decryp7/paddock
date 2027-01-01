@@ -499,7 +499,7 @@ pushes; Dyno's agent link does.
 **Built** in `paddock-ipc` (`Peer::stream`, `CallStream`, `CallCtx::send_item`). *Designed* for plugins: the typed
 `Remote<C>::stream` and `StreamContract` in ADR 0001 (package 2.6b). Today's plugin host has only unary calls
 (`Remote::call`, `supervisor.rs:935`); Debrief's protocol-1 host streams through `debrief-ipc` with `CREDIT = 4`
-(`apps/debrief/crates/debrief-plugin-host/src/process.rs:43`).
+(`apps/debrief/crates/debrief-plugin-host/src/process.rs:42`).
 
 ### Credits and back-pressure
 

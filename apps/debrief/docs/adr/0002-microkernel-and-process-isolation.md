@@ -2,7 +2,7 @@
 
 - Status: accepted; the AI worker as the first supervised worker is removed by [ADR 0070](0070-pitwall-is-debriefs-only-ai-engine.md) (2026-11-08); amended by [ADR 0017](0017-one-ipc-out-of-process-plugins.md) (2026-10-20): the process-isolation tiers and the wire
   protocol are superseded; every plugin runs out of process over one framed postcard IPC, sandboxed, with no
-  in-process plugin mode, no isolated mode and no gRPC
+  in-process plugin mode, no isolated mode and no gRPC. Amendment of 2 January 2027, proposed (at the end): no time limit for a plugin's process
 - Date: 2026-10-17
 
 ## Context
@@ -103,3 +103,17 @@ All workers and the plugin host share one transport:
   and generic dispatch for plugin commands (kept typed with serde at both ends).
 - Migration is incremental: AI is built this way from the start; the Windows tools move from
   direct shell calls to a tools plugin next; profilers start as worker plugins.
+
+## Amendment of 2 January 2027: a plugin's process has no time limit
+
+- Status: Proposed.
+- Replaces, for plugins in a process of their own, the last sentence of "Process isolation by risk" above: "a watchdog that abandons and
+  quarantines calls exceeding their time budget". The watchdog stays for plugins in Debrief's own process.
+
+A start and every call go on while the plugin's process does something. They end with an answer, with the person's Cancel, or when the
+process stands still or only computes. Both values belong to `paddock_proc` (`STALL`, `SPIN`), and nobody writes a second one: a slow
+computer makes a plugin slower, not broken. An operation of a tool therefore declares no time, and a manifest that names one is refused.
+If the table of processes can't be read, that is not known, and it ends nothing.
+
+Checked by: `debrief-ipc` (`start_look`, the starts in `tests/it`), `debrief-plugin-host` (`working`, and in `tests/it/remote.rs` the tools
+that stand still, compute or are cancelled), `debrief-plugin-api` (the refused manifest).

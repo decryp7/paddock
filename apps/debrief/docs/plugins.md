@@ -472,8 +472,9 @@ impl Tool for Sets {
   responding; the plugin's reason).
 - `tool_invoke` checks the arguments against the op's `Schema` (errors name the location:
   `perfmon.sets control: args.action "x" is not one of: start, stop`), then runs the op in the plugin's
-  process under the plugin's guard: an op that runs past its `budget` (default 30 s) fails and the process
-  is replaced.
+  process under the plugin's guard. An op has no time limit: it goes on while the plugin works on it (see
+  "Supervision" below), and the person can cancel it. A manifest that still names a limit (`budgetMs`) is refused:
+  build the plugin with this Debrief's SDK.
 - **Typed path arguments.** Declare a path as `Schema::path(PathKind::File | Dir, PathAccess::Read | Write)`,
   never as text. The host canonicalises it and checks it against the window's path grants (the places the
   user chose through a dialog, drag-and-drop or the command line); a path outside them is refused with
@@ -493,21 +494,25 @@ The UI reads `tools_list` (`ToolCatalog`): panels and commands of tools that are
 hidden (safe mode, plugin disabled), and a listed tool whose plugin cannot serve it shows the
 reason (`debrief-tool-unavailable`).
 
-### Time budgets, the watchdog and supervision
+### Supervision: no time limits, and when a call ends
 
 A call to a plugin's process ends when the plugin answers, or when the process no longer works on it: nothing moves for 5 minutes (no
 answer, no processor time, no bytes read or written), or it uses 15 minutes of processor time and nothing else moves. These are the hang
 detector and the limits of every outside program (`paddock_proc::hang`, `debrief-plugin-host/src/working.rs`). A slow call is no failure.
-When nothing comes from a plugin for 10 seconds, the import's job names the plugin and its file.
-Only an operation of a tool has a time of its own: 30 s, unless the op sets its own `budget`; the host's deadline is 90% of it. The time
-budgets per kind (`guard::Budgets`) hold for plugins that run in Debrief's own process. Because every other plugin is a process, a hang
-or a crash is contained:
+When nothing comes from a plugin for 10 seconds, the import's job names the plugin and its file, and a tool's call is listed as the job
+"Waiting for <plugin>", with a Cancel. The same holds for an elevated operation. While the plugin's normal process waits for its elevated
+one, it does not count as standing still. A start is judged in the same way: it goes on while the new process does something, and a
+Cancel is heard meanwhile. The time budgets per kind (`guard::Budgets`) hold only for plugins that run in Debrief's own process.
+
+The error says what happened. "It crashed" stands only where the process ended by itself. Where Debrief ended it, the text says so, with
+the reason: "was ended, because it stood still for 5 min" or "because it used 15 min of processor time without getting any further".
+Because a plugin is a process, a hang or a crash is contained:
 
 | Failure | What happens |
 |---|---|
 | The plugin panics or the process dies (abort, stack overflow, out of memory, killed by the sandbox's limits) | the call fails with an error attributed to the plugin; the supervisor restarts the process on next use with exponential backoff (500 ms, doubling, at most 8 s) and re-applies the plugin's settings |
-| The import that waits for a call is cancelled | the plugin is asked to stop. When it has not after 2 seconds, the next call gets a fresh process, and the old one ends with the last call on it: an import of another window goes on. It is no failure of the plugin |
-| The process no longer works on a call (a hang or an endless loop), or an operation of a tool overruns its deadline | the call fails and counts as a failure, the process is killed and replaced |
+| The import or the tool's call that waits for the plugin is cancelled | the plugin is asked to stop. When it has not after 2 seconds, the next call gets a fresh process, and the old one ends with the last call on it: an import of another window goes on. It is no failure of the plugin |
+| The process no longer works on a call (a hang or an endless loop), or stands still while it starts | the call fails and counts as a failure, the process is killed and replaced |
 | A frame is larger than the connection's limit (16 MiB) or malformed | the frame is refused and the connection is closed; counted as a failure |
 | Repeated failures (three within ten minutes) | the plugin is **quarantined**: no more restarts and its contributions are hidden until the user resets it in the Plugins view |
 
