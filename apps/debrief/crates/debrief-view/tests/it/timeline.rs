@@ -252,6 +252,40 @@ fn another_rule_shows_no_count_under_a_wrong_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_lane_changes_its_place_under_the_hand(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    let top = s.names();
+    s.scroll(200.0);
+    s.wait(100);
+    let before = s.names();
+    s.store.turned.set(3);
+    s.changed(Span::new(FROM, FROM + 1));
+    // The pointer lies over the lanes with each frame.
+    s.wait(200);
+    assert_eq!(s.names(), before);
+    assert!(s.page.shows("New order waiting"));
+    let blocks = s.frame().blocks;
+    assert!(blocks > 0, "the bars are there as always");
+    let mut hand = VisualTestContext::from_window(s.page.window(), &s.cx);
+    let mut away = |button| {
+        for _ in 0..20 {
+            s.cx.executor().advance_clock(Duration::from_millis(10));
+            hand.simulate_mouse_move(point(px(WIDE + 50.0), px(HIGH + 50.0)), button, Modifiers::default());
+        }
+    };
+    // A hand that drags the time can leave the window.
+    s.page.hold("timeline", 40.0, 0.0);
+    away(Some(MouseButton::Left));
+    assert!(s.page.shows("New order waiting"));
+    s.page.release();
+    away(None);
+    assert!(!s.page.shows("New order waiting"));
+    assert_eq!(s.names(), before, "three came above them, and those in view stand where they stood");
+    s.scroll(-1e9);
+    assert_eq!(s.names()[3..], top[..top.len() - 3]);
+}
+
+#[gpui::test]
 fn a_search_and_an_order_are_the_stores_work_and_keep_the_counts(cx: &mut TestAppContext) {
     let s = ready(cx);
     assert!(s.page.shows("5,000 lanes"));

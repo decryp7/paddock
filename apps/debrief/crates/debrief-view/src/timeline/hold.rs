@@ -1,4 +1,5 @@
-//! Lanes don't change places under somebody's hand. New rows change the order of the lanes each second; here stands what moves then, and when.
+//! Lanes don't change places under somebody's hand. New rows change the order of the lanes each second; [`super::lanes::Lanes::take`] lets the new
+//! order wait while the hand is there, and here stands where the view goes when it comes.
 
 /// What the hand does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -9,22 +10,11 @@ pub struct Hand {
     pub held: bool,
 }
 
-/// Why there is another order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
-    /// New rows came.
-    Rows,
-    /// The person chose another search or another order.
-    Chosen,
-    /// The lanes are made by another rule, so the old counts belong to nobody.
-    Rule,
-    /// The person scrolled to lanes that aren't there yet. Pages of two orders never stand below each other.
-    Missing,
-}
-
-/// Whether a new order waits until the hand is gone. The bars go on growing meanwhile.
-pub fn waits(hand: Hand, why: Why) -> bool {
-    (hand.over || hand.held) && why == Why::Rows
+impl Hand {
+    /// Whether a new order waits until the hand is gone.
+    pub fn is_there(self) -> bool {
+        self.over || self.held
+    }
 }
 
 /// Where the view begins in the new order, in points: the first whole lane that was seen stays where it is, or else the next one that is there.
@@ -67,16 +57,6 @@ mod tests {
         ];
         for (name, from, now, want) in cases {
             assert_eq!(new_top(from, now), f64::max(want, 0.0), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_new_order_waits_only_for_the_hand() {
-        let hands = [(false, false), (true, false), (false, true), (true, true)].map(|(over, held)| Hand { over, held });
-        let waiting = |why| hands.map(|hand| waits(hand, why));
-        assert_eq!(waiting(Why::Rows), [false, true, true, true]);
-        for why in [Why::Chosen, Why::Rule, Why::Missing] {
-            assert_eq!(waiting(why), [false; 4], "{why:?}");
         }
     }
 }

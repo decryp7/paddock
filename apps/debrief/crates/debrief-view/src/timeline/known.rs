@@ -11,6 +11,7 @@
 
 use super::ask::{helps, Shown};
 use super::counts::{Answer, Question, Refused, State, ALL};
+use super::hold::Hand;
 use super::lanes::{LaneOrder, Lanes, List, Wanted, PAGE};
 use super::source::{BarsOf, BarsRequest};
 use super::tiles::Tiles;
@@ -26,6 +27,8 @@ pub enum Event<'a> {
     Seen(Range<u64>, Shown<'a>),
     /// Somebody wants only the lanes whose names hold this, in this order.
     Choose(Option<Arc<str>>, LaneOrder),
+    /// The hand came to the lanes, or went.
+    Hand(Hand),
     /// The events of this time changed.
     Changed(Span),
     /// "Try again".
@@ -144,6 +147,8 @@ pub enum Says<'a> {
     Counting(u64, u64),
     /// So many lanes are in the list, of so many.
     Lanes(u64, u64),
+    /// The lanes have another order by now. It comes when the hand is gone.
+    OrderWaits,
     /// The list or the bars failed: why.
     Failed(&'a str),
     /// The store doesn't know some counts: why.
@@ -161,6 +166,7 @@ impl Says<'_> {
             Self::Counting(done, of) => format!("Counting: {} %", done.min(of).saturating_mul(100) / of.max(&1)).into(),
             Self::Lanes(found, all) if found == all => format!("{} lanes", number(*all)).into(),
             Self::Lanes(found, all) => format!("{} of {} lanes", number(*found), number(*all)).into(),
+            Self::OrderWaits => "New order waiting".into(),
             Self::Failed(why) => format!("Not up to date. {why}").into(),
             Self::NotKnown(why) => format!("Some counts are not known. {why}").into(),
         }
@@ -175,6 +181,7 @@ pub struct Known {
     list: Fetch<ListAsked>,
     bars: Fetch<BarsAsked>,
     rule: Rule,
+    hand: Hand,
     /// The number of the last question.
     number: u64,
 }
@@ -188,6 +195,7 @@ impl Known {
             list: Fetch::Open,
             bars: Fetch::Open,
             rule: Rule::Good,
+            hand: Hand::default(),
             number: 0,
         }
     }
@@ -253,7 +261,8 @@ impl Known {
         let details = counting
             .or(comes.then_some(Says::Details))
             .or(sees.coarser.then_some(Says::NoFiner));
-        lanes.into_iter().chain(details).collect()
+        let waits = self.lanes.waits().then_some(Says::OrderWaits);
+        lanes.into_iter().chain(details).chain(waits).collect()
     }
 
     /// Takes in what happened, and says what to do.
@@ -276,6 +285,7 @@ impl Known {
                     self.list = Fetch::Open;
                 }
             }
+            Event::Hand(hand) => self.hand = hand,
             Event::Changed(span) => {
                 self.lanes.outdate();
                 self.tiles.changed(span);
@@ -317,7 +327,7 @@ impl Known {
         };
         let taken = list.and_then(|list| {
             let whole = list.whole;
-            Ok((whole, self.lanes.take(&at.wanted, at.at, list)?))
+            Ok((whole, self.lanes.take(&at.wanted, at.at, list, self.hand)?))
         });
         match taken {
             Ok((whole, new)) => {
@@ -385,7 +395,7 @@ impl Known {
         }
         let refused = self.rule == Rule::Refused;
         let first = refused.then_some(*pages.start());
-        let Some(page) = self.lanes.lacks(pages).or(first) else {
+        let Some(page) = self.lanes.lacks(pages, self.hand).or(first) else {
             if matches!(self.list, Fetch::Open) {
                 self.list = Fetch::Known;
             }
@@ -461,6 +471,8 @@ mod tests {
         /// The rule by which the store makes its lanes, and how many there are.
         rule: u64,
         many: u64,
+        /// The state of its data. An odd one has the lanes the other way round.
+        version: u64,
         lists: Vec<Wanted>,
         bars: Vec<(Question, BarsRequest)>,
     }
@@ -474,6 +486,7 @@ mod tests {
                 places: 1..4,
                 rule: 1,
                 many: 9,
+                version: 0,
                 lists: vec![],
                 bars: vec![],
             }
@@ -550,9 +563,11 @@ mod tests {
                 errors: 0,
             };
             let from = self.lists.last().map_or(0, |wanted| wanted.from);
+            let place = |n| if self.version.is_multiple_of(2) { n } else { self.many - 1 - n };
             List {
                 rule: self.rule,
-                lanes: (from..self.many.min(from + PAGE)).map(head).collect(),
+                version: self.version,
+                lanes: (from..self.many.min(from + PAGE)).map(place).map(head).collect(),
                 found: self.many,
                 all: self.many,
                 whole: Span::new(0, 7 * DAY),
@@ -872,6 +887,27 @@ mod tests {
         assert_eq!((late, desk.known.lanes.at(PAGE)), (Todo::default(), None), "it comes too late");
         desk.settle();
         assert_eq!(desk.known.lanes.name(desk.lanes()[0]), Some(&LaneKey("1-2500".into())));
+    }
+
+    #[test]
+    fn a_new_order_comes_when_the_hand_is_gone() {
+        let mut desk = Desk::ready();
+        let hand = |over| Event::Hand(Hand { over, held: false });
+        let before = desk.lanes();
+        assert!(desk.known.on(hand(true)).news);
+        desk.version = 1;
+        desk.steps("cs");
+        // New rows also make the time longer. That doesn't wait.
+        let todo = desk.list(Some(Ok(desk.page())));
+        assert!(todo.whole.is_some());
+        desk.steps("*");
+        assert_eq!(desk.lanes(), before);
+        assert!(desk.says().ends_with("9 lanes | New order waiting"), "{}", desk.says());
+        assert_eq!(desk.lists.len(), 1, "it is asked for once");
+        desk.known.on(hand(false));
+        desk.steps("*");
+        assert_ne!(desk.lanes(), before);
+        assert!(desk.says().ends_with("9 lanes"), "{}", desk.says());
     }
 
     #[test]

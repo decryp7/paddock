@@ -7,8 +7,9 @@ use super::ask::Shown;
 use super::counts::{Lane, ALL};
 use super::draw::{with_room, LanePicture, Pen, HALF};
 use super::frames::{Frame, Frames};
+use super::hold::{self, Hand};
 use super::known::{At, Event, Known, Says};
-use super::lanes::LaneOrder;
+use super::lanes::{LaneKey, LaneOrder};
 use super::source::{Heard, Reply, Source};
 use super::step::Step;
 use super::view::{Follow, Hold, Span, View};
@@ -120,6 +121,8 @@ pub struct Timeline {
     strip: bool,
     places: Places,
     drag: Option<Drag>,
+    /// The pointer is over the timeline.
+    over: bool,
     focus: FocusHandle,
     frames: Frames,
     /// What answers and changes cost since the last frame.
@@ -149,6 +152,7 @@ impl Timeline {
             strip: false,
             places: Places::default(),
             drag: None,
+            over: false,
             focus: cx.focus_handle(),
             frames: Frames::default(),
             took_in: Duration::ZERO,
@@ -224,6 +228,22 @@ impl Timeline {
         (seen, near.collect())
     }
 
+    /// The names of the lanes in view, with their places.
+    fn seen(&self) -> Vec<(u64, LaneKey)> {
+        let lanes = self.known.lanes();
+        let named = |place| Some((place, lanes.name(lanes.at(place)?)?.clone()));
+        self.scroll.visible().filter_map(named).collect()
+    }
+
+    /// Says whether the hand is there. As long as it is, no lane changes its place under it.
+    fn hand(&mut self, cx: &mut Context<Self>) {
+        let hand = Hand {
+            over: self.over,
+            held: self.drag.is_some(),
+        };
+        self.tell(Event::Hand(hand), cx);
+    }
+
     fn hear(&mut self, heard: Heard, cx: &mut Context<Self>) {
         let event = match heard {
             Heard::List(number, list) => Event::List(number, list),
@@ -235,7 +255,13 @@ impl Timeline {
     /// Tells what happened, and does what follows from it.
     fn tell(&mut self, event: Event<'_>, cx: &mut Context<Self>) {
         let (began, frame) = (Instant::now(), matches!(event, Event::Seen(..)));
+        // With another order the lanes in view stay where they are.
+        let seen = matches!(event, Event::List(..)).then(|| self.seen());
         let todo = self.known.on(event);
+        if let Some(seen) = seen {
+            let now = |key: &LaneKey| self.known.lanes().place(key);
+            self.scroll.to(hold::top(self.scroll.top, f64::from(ROW), &seen, now));
+        }
         if let Some(whole) = todo.whole {
             self.view.set_whole(whole, self.follow);
         }
@@ -385,7 +411,7 @@ impl Timeline {
         } else {
             Drag::Time(x)
         });
-        cx.notify();
+        self.hand(cx);
     }
 
     fn dragged(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -417,7 +443,7 @@ impl Timeline {
                 self.view.choose(a, b, width);
             }
         }
-        cx.notify();
+        self.hand(cx);
     }
 
     fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -800,6 +826,10 @@ impl Render for Timeline {
                     // A click can be over before the next frame, and only from then on the whole window is listened to.
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.released(cx)))
                     .on_scroll(cx.listener(Self::wheel))
+                    .on_hover(cx.listener(|this, over, _, cx| {
+                        this.over = *over;
+                        this.hand(cx);
+                    }))
                     .child(picture.size_full())
                     .child(
                         // Nothing to see: it gives the minimap a name.

@@ -91,6 +91,8 @@ pub struct Prepared {
     pub until: Rc<Cell<i64>>,
     /// The rule by which lanes are made: 1, or another one with other names.
     pub rule: Rc<Cell<u64>>,
+    /// So many lanes of the end stand first. So there is another order.
+    pub turned: Rc<Cell<usize>>,
     /// So many answers say "counting" before the last one; each comes after the delay.
     pub parts: Rc<Cell<u32>>,
     /// The shortest bars that there are.
@@ -120,6 +122,7 @@ impl Prepared {
             lists: Rc::default(),
             until: Rc::new(Cell::new(FROM + LONG)),
             rule: Rc::new(Cell::new(1)),
+            turned: Rc::default(),
             parts: Rc::default(),
             finest: Rc::default(),
             damaged: Rc::default(),
@@ -226,6 +229,7 @@ struct Now {
     names: Arc<Names>,
     rule: u64,
     until: i64,
+    turned: usize,
     finest: Option<Step>,
     damaged: Option<u32>,
     together_fails: bool,
@@ -295,10 +299,13 @@ impl Now {
             };
             first.then_with(|| a.key.cmp(&b.key))
         });
+        let turn = self.turned.min(heads.len());
+        heads.rotate_right(turn);
         let (found, all) = (heads.len() as u64, u64::from(LANES));
         let page = heads.into_iter().skip(wanted.from as usize).take(wanted.most as usize);
         List {
             rule: self.rule,
+            version: self.until.unsigned_abs() + self.turned as u64,
             lanes: page.collect(),
             found,
             all,
@@ -335,6 +342,7 @@ impl Prepared {
             names: self.names(),
             rule: self.rule.get(),
             until: self.until.get(),
+            turned: self.turned.get(),
             finest: self.finest.get(),
             damaged: self.damaged.get(),
             together_fails: self.together_fails.get(),
