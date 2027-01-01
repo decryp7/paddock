@@ -49,8 +49,8 @@ pub struct RowKind {
     /// A cheap static row that decides first (speed lever 4, 2026-12-17): no heavy row of the push starts before every such row has
     /// ended, and none starts once one of them is red (the heavy rows are then reported skipped, never passed). 12.2 % of
     /// `conformance`, 8.6 % of `fmt` and 4.7 % of `gates-register` rows were red, and each red push still ran the compiles and the host
-    /// tests beside them. Only a row that takes no `run` slot and runs in seconds belongs here (a row that waits for a slot cannot
-    /// decide first, ER-43).
+    /// tests beside them. Only a row that compiles nothing and runs in seconds belongs here (one that waits for a free machine cannot
+    /// decide first).
     pub static_first: bool,
     /// A self-check row (decision 766 a): it reads the tree's own registers (the gate register, the generators and their goldens), so
     /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
@@ -148,7 +148,7 @@ pub const ROWS: &[RowKind] = &[
         main_push: true,
         ..fixed("commit-lint")
     },
-    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s and no run slot.
+    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s, and it waits for nothing.
     RowKind {
         static_first: true,
         reads_only: true,

@@ -75,7 +75,7 @@ pub struct Gate {
     pub args: Vec<String>,
     /// Variables this gate alone sets.
     pub env: Vec<(String, String)>,
-    /// Runs through `heavy` (ER-24) with a core cap: compiles and lints.
+    /// Compiles or lints: it runs as a step of `run` (ER-24), which waits while the machine is full.
     pub heavy: bool,
     /// What must exist before it can run.
     pub need: Need,

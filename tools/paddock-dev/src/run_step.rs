@@ -126,7 +126,7 @@ pub fn folders(dev_targets: Option<&Path>) -> Around {
         judge: None,
         session_var: None,
         set: Vec::new(),
-        wait: Arc::default(),
+        turn: Arc::default(),
     }
 }
 

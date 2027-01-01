@@ -550,12 +550,10 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
 #[test]
 fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     let job = Job::new();
-    // No machine has this much memory free, so "full" does not depend on this one.
+    // By this limit every machine is full, so nothing depends on this one.
     let waited = |name: &str, kind: &str, id: &str| {
         let mut c = job.step(true, &["--name", name, "--kind", kind, "--", "git", "--version"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
-        // Only memory says whether it is full: the processors of the machine that runs this test do not.
-        c.env("DEVKIT_RUN_WAIT_IDLE", "0");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
@@ -580,7 +578,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         _ => None,
     });
     // `git` takes no number of threads, and the record says that the late step got none.
-    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory", "room-threads"]);
+    assert_eq!(waits.collect::<Vec<_>>(), ["room-processor", "room-threads"]);
     forget();
     assert!(waited("E", "test", ""), "control: without the mark it waits again");
     forget();
@@ -592,7 +590,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
         let below = |id: &str| {
             let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
-            c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+            c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
             c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
             c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
             c.env_remove("DEVKIT_RUN_ROOM");
@@ -603,7 +601,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         assert_eq!(below(""), "1 run\n", "the next one");
         forget();
         let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
@@ -612,7 +610,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         let cargo = job.dir.path().join("cargo");
         std::fs::copy(&tool, &cargo).unwrap();
         let mut c = job.step(true, &["--name", "K", "--kind", "check", "--", cargo.to_str().unwrap(), "clippy"]);
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 clippy --jobs=1\n");
@@ -623,7 +621,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         std::fs::write(job.repo().join("crates/paddock.ci.json"), line.to_string()).unwrap();
         let mut c = job.ci(true);
         c.args(["run", "crates", "checks", "--kind", "test", "--root"]).arg(job.repo());
-        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         let out = c.output().unwrap();
@@ -631,19 +629,6 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         assert!(said.contains("threads unchanged"), "{said}");
         forget();
     }
-    let memory = paddock_run::history::History::of_memory(&job.dir.path().join("shared"));
-    memory.add("Quick checks / F", 1 << 20, 1).unwrap();
-    assert!(
-        !waited("F", "compile", ""),
-        "its last run needed little, and there is more than that"
-    );
-    // What a step needed is kept once it was looked at while it worked.
-    let held = r#"n=0; while [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done"#;
-    let mut c = job.step(true, &["--name", "G", "--kind", "test", "--", "bash", "-c", held]);
-    c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
-    c.env("DEVKIT_RUN_WAIT_IDLE", "0").env("DEVKIT_RUN_WAIT_MEMORY_GB", "0");
-    assert!(c.output().unwrap().status.success());
-    assert!(memory.highest("Quick checks / G").unwrap().is_some_and(|bytes| bytes > 0));
 }
 
 #[test]

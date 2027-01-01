@@ -8,6 +8,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.
 
+### Each heavy step waits for room by itself (roadmap 1775)
+
+- `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program
+  waited once and then started all its steps together: 15 builds of one push, each with a thread for every processor. Of the steps of one program one looks at a time.
+- `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
+  step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
+- `paddock-run`: `cargo deny check` compiles nothing and no longer waits.
+
 ### One file that was packed as `.xz` (roadmap 2033)
 
 - `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
@@ -17,9 +25,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### An app's own service in the Windows installer (roadmap 2033)
 
-- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`, an
-  update with `stop` before the files and `start` after them, an uninstall with `uninstall`. A service that was switched off or removed stays so. When it doesn't stop, no file is
-  replaced; when it can't be made or started, the installer says so.
+- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`,
+  an uninstall with `uninstall`. An update has Windows stop the service by its name before the files and start it after them, so it asks nothing of the installed version. A service
+  that was switched off stays so. When it doesn't stop, no file is replaced; when it is missing or can't be started, the installer says so.
+- `paddock-bundle`: the installer for Windows refuses while an app from an older form of installer is there, and says to uninstall that one first. Nothing of it is touched (exit code 50).
 
 ### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
 

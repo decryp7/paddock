@@ -268,7 +268,7 @@ mod tests {
             .unwrap();
         let begins = |step: &str| format!("run: {step} waits for room: {first}");
         let ended = |step: &str| format!("run: {step} {}", over(87, None));
-        let late = format!("::warning::run: Clippy {}", over(600, Some(Why::First)));
+        let late = format!("::warning::run: Clippy {}", over(600, Some(Why::Behind)));
         let room = |from, to, said| (from, to, said, "room".to_string());
         for (lines, expected) in [
             (

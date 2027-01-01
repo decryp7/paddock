@@ -12,7 +12,7 @@
 //!
 //! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`TURN_BACKSTOP`] (ER-32) or when the CI server cannot be read.
 //! `--max` counts from the admission: the runner-busy wait, the health hold and the search for the run all start their clock when the
-//! turn is given, as `./dev gen check` counts a generator's hang guard from its slot and not from its queue (212f0d293).
+//! turn is given.
 //!
 //! **State (ER-51).** One *ticket* per queued or admitted trial, a file `<seq>.<pid>.<started>.<w|a>.<label>.ticket` under the queue
 //! folder. The dispatcher holds a kernel file lock on its ticket for its whole life (queued, admitted, until its run is on the server) and

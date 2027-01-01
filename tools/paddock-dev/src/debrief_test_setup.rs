@@ -11,8 +11,8 @@
 //!    none, is fetched again; nothing is trusted that cannot confirm itself (ER-33).
 //! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `run` (ER-24), into the
 //!    worktree's recorded build folder (`./dev worktree build-dir debrief`, ER-51) handed to cargo as configuration, never as
-//!    `CARGO_TARGET_DIR` (sccache). A queue for the slot costs minutes on a busy machine (measured: 1293 s for a build that had nothing to
-//!    do), so a build that cannot have anything to do is not queued: after a good build a stamp in the build folder records the library
+//!    `CARGO_TARGET_DIR` (sccache). On a busy machine a step waits before it starts, so a build that cannot have anything to do is not
+//!    started: after a good build a stamp in the build folder records the library
 //!    and packages, dated just before the build started, and the build is skipped only while both binaries exist, the stamp says the same
 //!    and no file of the app, `crates/`, the lock or the toolchain pin is newer than the stamp (the same mtime test cargo makes; a file it
 //!    cannot read, or no stamp, builds). Anything else goes to cargo.
