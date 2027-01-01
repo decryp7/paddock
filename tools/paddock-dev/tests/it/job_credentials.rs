@@ -7,18 +7,20 @@
 //! - no secret is given to the whole job, to that first step or to any step after it;
 //! - from that step on, every `run:` step, those inside shared actions too, sets `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, without an
 //!   exception. `unset` and `env -u` clean only the child: the step's shell keeps the runner's value;
-//! - the download credential of `./dev` goes only to the steps that make `./dev` and to steps that are one `./dev` command, and every step that
-//!   makes `./dev` before the first package step has it. The first one fetches the tool and records the answer for the job
-//!   (`PADDOCK_DEV_JOB_DOWNLOAD`, conformance/ci/dev-tool-cache.sh); a step that lost it would not fail, it would build the tool from source.
+//! - every step that makes `./dev` before the first package step has the download credential; without it the tool would be built from source.
 //!   A job with legs that may not download gives it on the other legs only;
 //! - a shared action this check can't find or read is a finding: nobody would know what it runs.
+//!
+//! In every job, whatever it runs, the download credential goes only to the steps that fetch something ([`fetches`]), never to the whole job: tests and
+//! foreign build scripts must not see it. The first such step fetches the tool and records the answer for the job (`PADDOCK_DEV_JOB_DOWNLOAD`,
+//! conformance/ci/dev-tool-cache.sh), so a later `./dev` needs no key.
 //!
 //! In every workflow, shared action, script of [`SCRIPTS`] and the launcher `dev`: no line writes one of these tokens to `GITHUB_ENV`, no job passes
 //! the download credential on under another name, and a compile cache server starts without them (`./dev` itself starts one through
 //! `ci_tool::ToolCall`, whose children get no secret). The compile cache's keys are conformance C141's.
 //!
-//! Not seen: foreign Rust code (build scripts, macros), which does not count as package code in any job, so a build before the first npm step may
-//! have a credential beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
+//! Not seen: foreign Rust code (build scripts, macros) does not count as package code in any job, so a build may have another credential than the
+//! download's beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
 //! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
@@ -34,6 +36,12 @@ use yaml_rust2::Yaml;
 /// The shared actions that make the job's `./dev` (fetch or build it), all before code of a package or of the app runs.
 const TOOL_ACTIONS: [&str; 3] = ["build-jobs", "job-isolation", "setup-rust"];
 const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
+/// The other shared actions that fetch `./dev` or a tool from the package store.
+const FETCHING_ACTIONS: [&str; 5] = ["dev-tool-cache", "minisign", "plan", "run-page", "schedule-skip"];
+/// The commands that read the package store themselves.
+const STORE_READERS: [&str; 2] = ["./dev bundle tools ", "bash conformance/ci/dev-tool-publish.sh --plan"];
+/// The one step that does something beside its fetch: it makes `./dev` for the legs and says in the same script what came of it.
+const FETCHES_AND_SAYS: (&str, &str) = ("Build ./dev for this tree's hash (never fails the job)", "bash dev ci build-jobs ");
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
@@ -321,6 +329,18 @@ fn step_name(step: &Yaml) -> &str {
         .unwrap_or("?")
 }
 
+/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`].
+fn fetches(step: &Yaml) -> bool {
+    if let Some(action) = local_action(step) {
+        return TOOL_ACTIONS.contains(&action) || FETCHING_ACTIONS.contains(&action);
+    }
+    let code = code_of(step["run"].as_str().unwrap_or_default());
+    let (name, reader) = FETCHES_AND_SAYS;
+    let reads = |command: &Vec<String>| STORE_READERS.iter().any(|r| format!("{} ", command.join(" ")).starts_with(r));
+    let commands: Vec<Vec<String>> = words_of(&code).into_iter().filter(|words| !words.is_empty()).collect();
+    (step_name(step) == name && code.contains(reader)) || (!commands.is_empty() && commands.iter().all(reads))
+}
+
 /// What is wrong in one workflow.
 pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
     let mut found = Found {
@@ -360,15 +380,18 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
             }
         }
         let exposed = shared.exposed_steps(steps);
+        let mut wide = secrets(&doc["env"]);
+        wide.extend(secrets(&job["env"]));
+        if wide.contains(DOWNLOAD) || (!wide.is_empty() && !exposed.is_empty()) {
+            say(format!("every step sees {}; give it to the steps that need it only", names(&wide)));
+        }
+        for s in steps.iter().filter(|s| secrets(s).contains(DOWNLOAD) && !fetches(s)) {
+            say(format!("step {:?} gets the download credential and fetches nothing", step_name(s)));
+        }
         let Some(first) = exposed.first().map(|l| l.at) else {
             continue;
         };
         found.jobs.push(id.to_string());
-        let mut wide = secrets(&doc["env"]);
-        wide.extend(secrets(&job["env"]));
-        if !wide.is_empty() {
-            say(format!("every step sees {}; give it to the steps that need it only", names(&wide)));
-        }
         // A tag's own jobs have no download credential at all: there `./dev` is always built from the tag's source.
         let downloads = steps.iter().any(|s| secrets(s).contains(DOWNLOAD));
         for (n, s) in steps.iter().enumerate() {
@@ -385,8 +408,6 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
                 say(format!("step {name:?} runs package code and gets {}", names(&held)));
             } else if !held.is_empty() && n > first {
                 say(format!("step {name:?} gets {} after package code has run", names(&held)));
-            } else if held.contains(DOWNLOAD) && !makes_tool && !one_dev_command(s["run"].as_str().unwrap_or_default()) {
-                say(format!("step {name:?} gets the download credential and does not make ./dev"));
             }
         }
         for leaf in &exposed {
@@ -447,12 +468,6 @@ fn without_the_key(doc: &Yaml, shared: &Shared) -> (usize, Vec<String>) {
         }
     }
     (seen, out)
-}
-
-/// Whether a step is exactly one `./dev` command: nothing chained to it, piped from it or substituted into it.
-fn one_dev_command(run: &str) -> bool {
-    let run = run.trim();
-    run.starts_with("./dev ") && !run.contains(['\n', ';', '&', '|', '`', '<', '>']) && !run.contains("$(")
 }
 
 /// The lines that write a token into the job's environment file.
@@ -538,22 +553,6 @@ fn no_workflow_shows_a_credential_to_the_packages_it_runs() {
     assert!(gone.is_empty(), "no longer found, remove it from {OPEN_LIST}: {gone:?}");
     let missed: Vec<_> = EXPECTED.iter().filter(|e| !jobs.contains(**e)).collect();
     assert!(missed.is_empty(), "not judged: {missed:?}; judged: {jobs:?}");
-}
-
-/// The kit builds many foreign build scripts (ER-54), so the steps that compile or start a program of its own have no key at all.
-#[test]
-fn only_the_steps_of_the_kits_job_that_fetch_something_have_the_key() {
-    let flows = crate::workflow_steps::workflows();
-    let ci = parse(&flows.iter().find(|(file, _)| file == "ci.yml").unwrap().1);
-    let kit = &ci["jobs"]["kit"];
-    assert_eq!(secrets(&kit["env"]), BTreeSet::new());
-    let has_key = |step: &&Yaml| mentions(&step["env"], DOWNLOAD);
-    let steps: Vec<_> = list(&kit["steps"])
-        .iter()
-        .filter(has_key)
-        .map(|s| local_action(s).unwrap_or(step_name(s)))
-        .collect();
-    assert_eq!(steps, ["build-jobs", "job-isolation", "setup-rust", "Fetch the packing tools"]);
 }
 
 /// Nightly 12570 built `./dev` in six jobs, 19 minutes of Linux work: C100 had no key, and the five fuzz jobs ran `./dev` under the nightly
@@ -715,7 +714,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             "",
             &[
                 tool,
-                (token, "run: ./dev audit npm"),
+                ("", "run: ./dev audit npm"),
                 ("", "uses: ./.gitea/actions/late"),
                 install,
                 (empty, "run: ./dev ci run ui lint"),
@@ -726,7 +725,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             &[
                 tool,
                 ("", "run: echo \"Next (or later; npm ci)\" && command -v npm && npm --version"),
-                (token, "run: ./dev ci run crates fmt"),
+                (token, "run: ./dev bundle tools x"),
                 ("", "run: node scripts/plan.mjs"),
                 install,
             ],
@@ -736,7 +735,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
         assert_eq!(seen(&good), (1, String::new()), "{good}");
     }
     let no_packages = job(
-        token,
+        "",
         &[
             ("", "run: cargo test"),
             ("", "run: node scripts/plan.mjs"),
@@ -746,11 +745,28 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
     assert_eq!(
         seen(&no_packages),
         (0, String::new()),
-        "a job that runs no package code is not judged"
+        "a job that runs no package code and shows no key"
     );
     let other = "env: { KEY: \"${{ secrets.SIGNING_KEY }}\" }";
     for (text, want) in [
         (job(token, &[install]), "every step sees BUILD_INPUTS_TOKEN"),
+        // The key of the store, in a job without package code: its tests and foreign build scripts.
+        (job(token, &[("", "run: cargo test")]), "every step sees BUILD_INPUTS_TOKEN"),
+        (job(bracket, &[("", "run: cargo test")]), "every step sees BUILD_INPUTS_TOKEN"),
+        (job("", &[tool, (token, "run: cargo test")]), "fetches nothing"),
+        (job("", &[tool, (token, "run: ./dev ci run crates fmt")]), "fetches nothing"),
+        (
+            job("", &[tool, (token, "run: \"./dev bundle tools x\\ncargo test\"")]),
+            "fetches nothing",
+        ),
+        (
+            job("", &[tool, (token, "run: \"./dev bundle tools x\\nbash scripts/build.sh\"")]),
+            "fetches nothing",
+        ),
+        (
+            job("", &[tool, (token, "run: ./dev bundle tools x && bash scripts/build.sh")]),
+            "fetches nothing",
+        ),
         (job(bracket, &[install]), "every step sees BUILD_INPUTS_TOKEN"),
         (job(other, &[install]), "every step sees SIGNING_KEY"),
         (
@@ -774,10 +790,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             job("", &[tool, (token, "run: ./dev audit npm && npm ci")]),
             "runs package code and gets BUILD_INPUTS_TOKEN",
         ),
-        (
-            job("", &[tool, (token, "run: ./dev audit npm | tee x"), install]),
-            "does not make ./dev",
-        ),
+        (job("", &[tool, (token, "run: ./dev audit npm"), install]), "fetches nothing"),
         (
             job("", &[tool, install, (token, "run: ./dev ci run crates fmt")]),
             "after package code has run",
@@ -944,6 +957,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let tests = "      - name: Tests\n        env:\n          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance tests";
+    let tests_of_debrief = "      - name: Tests (workspace)\n        env:\n";
     let app = "# The read credential of ./dev's download is set on";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
@@ -964,6 +978,19 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             tests.to_string(),
             tests.replace("        env:\n", &format!("        env:\n{token}")),
             "step \"Tests\" runs package code and gets BUILD_INPUTS_TOKEN",
+        ),
+        // A job that runs no package code: its tests see the key of the whole job, or of their own step.
+        (
+            "nightly.yml",
+            "\n  c100:\n".to_string(),
+            "\n  c100:\n    env: { T: \"${{ secrets.BUILD_INPUTS_TOKEN }}\" }\n".to_string(),
+            "c100: every step sees BUILD_INPUTS_TOKEN",
+        ),
+        (
+            "debrief.yml",
+            tests_of_debrief.to_string(),
+            format!("{tests_of_debrief}{token}"),
+            "rust-test: step \"Tests (workspace)\" gets the download credential and fetches nothing",
         ),
         (
             "ci.yml",

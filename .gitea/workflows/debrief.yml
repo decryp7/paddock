@@ -125,7 +125,6 @@ jobs:
           SHA: ${{ github.sha }}
           GREEN: ${{ steps.green.outputs.cache-hit }}
           LANDING_SKIP: ${{ steps.landing.outputs.skip }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: |
           run=true
           if [ "$EVENT" = schedule ] && [ "$GREEN" = true ]; then
