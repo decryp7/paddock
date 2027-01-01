@@ -315,6 +315,7 @@ mod tests {
             Some("remove") => before_removing(Path::new(env!("CARGO_MANIFEST_DIR"))),
             Some("file") => remove_file(at().join("file")).unwrap(),
             Some("tree") => remove_tree(at()).unwrap(),
+            Some("parts") => drop(crate::parts::watch_parts(&at()).unwrap()),
             Some("end") => before_ending(&"a program", long_ago),
             Some("installed") => before_installed("ffmpeg"),
             _ => {}
@@ -333,6 +334,7 @@ mod tests {
         for (door, stopped) in [
             ("file", true),
             ("tree", true),
+            ("parts", true),
             ("sweep", true),
             ("remove", true),
             ("end", true),
@@ -353,7 +355,7 @@ mod tests {
             assert_eq!(!said.contains("went on"), stopped, "{door}: {said}{why}");
             assert_eq!(out.status.code() == Some(STOPPED), stopped, "{door}: {why}");
             assert_eq!(why.contains("Nothing was done"), stopped, "{door}: {why}");
-            assert!(file.exists(), "{door}");
+            assert!(file.try_exists().unwrap(), "{door}");
         }
     }
 }

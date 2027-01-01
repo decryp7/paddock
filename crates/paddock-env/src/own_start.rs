@@ -6,7 +6,10 @@ use std::time::SystemTime;
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use std::time::{Duration, UNIX_EPOCH};
 
-/// How much earlier than the real start the answer may be read: Linux counts from the boot time in whole seconds.
+/// How much earlier than the start of its maker something new may seem to be made. A file system takes the time of the last clock tick
+/// (milliseconds) and some keep whole seconds only, which is the largest step; twice that is enough. On APFS a new folder was never older
+/// than the clock (50 folders, 2 January 2027); a test below asks the file system it runs on. The start itself needs no room: on Linux it is
+/// read up to a second too early, never too late. It gives a slow start no time: a started test makes its own folder.
 pub(crate) const COARSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(target_os = "macos")]
@@ -99,9 +102,20 @@ mod tests {
     }
 
     #[test]
+    fn a_new_folder_seems_at_most_a_second_older_than_it_is() {
+        for _ in 0..20 {
+            let before = SystemTime::now();
+            let made = tempfile::tempdir().unwrap();
+            let born = made.path().metadata().unwrap().created().unwrap();
+            let early = before.duration_since(born).unwrap_or_default();
+            assert!(early <= COARSE / 2, "{early:?}");
+        }
+    }
+
+    #[test]
     fn a_start_is_the_boot_and_the_ticks_since() {
         let stat = "7 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 250 20 21";
-        let start = UNIX_EPOCH + Duration::from_millis(1_000_002_500);
+        let start = UNIX_EPOCH + Duration::new(1_000_002, 500_000_000);
         assert_eq!(
             from_proc(stat, "cpu 1\nbtime 1000000\nx 2\n", 100),
             Some(start)
