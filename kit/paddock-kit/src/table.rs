@@ -4,7 +4,7 @@
 mod columns;
 mod scroll;
 
-pub use columns::{Column, Order, PAD, Width, fit};
+pub use columns::{Column, Order, PAD, Width, fit, side_by_side};
 pub use scroll::{Scroll, THUMB};
 
 use crate::button::{Button, Kind, focus_ring};

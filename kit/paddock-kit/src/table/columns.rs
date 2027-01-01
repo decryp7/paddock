@@ -174,3 +174,15 @@ pub fn fit(columns: &[Column], chosen: impl Fn(&Column) -> bool, room: f32) -> V
         }
     }
 }
+
+/// The columns of a table that scrolls sideways, with their widths. None goes away: when they need more than `room`, each has its own width and
+/// the table is wider than its view. Else they share the room as in [`fit`].
+pub fn side_by_side(columns: &[Column], chosen: impl Fn(&Column) -> bool, room: f32) -> Vec<(usize, f32)> {
+    let all: Vec<Column> = columns.iter().map(|c| c.clone().from_width(0.0)).collect();
+    let shown = all.iter().enumerate().filter(|(_, c)| !c.optional || chosen(c));
+    let widths: Vec<(usize, f32)> = shown.map(|(i, c)| (i, c.least(f32::INFINITY))).collect();
+    if widths.iter().map(|w| w.1).sum::<f32>() > room {
+        return widths;
+    }
+    fit(&all, chosen, room)
+}
