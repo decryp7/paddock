@@ -219,6 +219,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.log"),
             file_date: debrief_plugin_api::time::ymd(2026, 10, 14),
+            progress: None,
         };
         assert!(TextImporter.sniff(&ctx, content) > 0);
         TextImporter.import(&ctx, content).unwrap()
@@ -412,6 +413,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.log"),
             file_date: None,
+            progress: None,
         };
         assert_eq!(TextImporter.sniff(&ctx, "no timestamps here"), 0);
         assert!(TextImporter.import(&ctx, "no timestamps here").is_err());

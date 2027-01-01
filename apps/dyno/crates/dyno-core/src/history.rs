@@ -367,6 +367,12 @@ pub struct AppMinute {
     pub memory: u64,
 }
 
+/// The rows that are about programs. Minutes stored by Dyno 1.2.2 and before can hold Windows' idle time as if it were one; they have no
+/// process number, so its name tells them.
+pub fn of_programs(rows: Vec<AppMinute>) -> Vec<AppMinute> {
+    rows.into_iter().filter(|r| r.app != crate::process::IDLE_NAME).collect()
+}
+
 /// Apps stored per minute (by CPU, plus the same number by memory).
 pub const TOP_APPS_PER_MINUTE: usize = 10;
 

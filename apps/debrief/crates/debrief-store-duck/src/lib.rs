@@ -20,6 +20,7 @@ mod lanes;
 mod mining;
 mod open_folders;
 mod parsers;
+mod paths;
 mod pos;
 mod profiles;
 mod progress;
@@ -597,7 +598,7 @@ impl Inner {
             &self.write_lock,
             "store write lock (held by the catalogue, the indexer or another write)",
         );
-        let files = writer::segment_files(&conn, &self.dir).map_err(|e| engine(format!("{e:#}")))?;
+        let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
             sql.push_str(&format!(
@@ -618,6 +619,12 @@ impl Inner {
         Ok(Aside { files, unrecognized })
     }
 
+    fn delete_data_file(&self, conn: &Connection, name: &str) {
+        if let Err(e) = compact::delete_or_trash(conn, &self.dir, name) {
+            log::warn!("an old data file could not be noted for a later delete: {e:#}");
+        }
+    }
+
     /// The new data is complete: drops the kept rows and deletes the old segment files.
     pub(crate) fn discard_aside(&self, aside: Aside) {
         if let Ok(conn) = self.conn() {
@@ -627,9 +634,7 @@ impl Inner {
                 }
             }
             for f in aside.files {
-                if std::fs::remove_file(&f).is_err() && Path::new(&f).exists() {
-                    let _ = conn.execute("INSERT OR IGNORE INTO trash VALUES (?)", params![f]);
-                }
+                self.delete_data_file(&conn, &f);
             }
         }
     }
@@ -641,7 +646,7 @@ impl Inner {
             &self.write_lock,
             "store write lock (held by the catalogue, the indexer or another write)",
         );
-        let new_files = writer::segment_files(&conn, &self.dir).map_err(|e| engine(format!("{e:#}")))?;
+        let new_files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
             sql.push_str(&format!(
@@ -653,8 +658,8 @@ impl Inner {
         conn.execute_batch(&sql).map_err(engine)?;
         writer::refresh_view(&conn, &self.dir, &self.schema).map_err(|e| engine(format!("{e:#}")))?;
         for f in new_files {
-            if !aside.files.contains(&f) && std::fs::remove_file(&f).is_err() && Path::new(&f).exists() {
-                let _ = conn.execute("INSERT OR IGNORE INTO trash VALUES (?)", params![f]);
+            if !aside.files.contains(&f) {
+                self.delete_data_file(&conn, &f);
             }
         }
         write_lock(&self.state).unrecognized = aside.unrecognized;
@@ -673,7 +678,7 @@ impl Inner {
             &self.write_lock,
             "store write lock (held by the catalogue, the indexer or another write)",
         );
-        let files = writer::segment_files(&conn, &self.dir).map_err(|e| engine(format!("{e:#}")))?;
+        let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         conn.execute_batch(
             "BEGIN TRANSACTION; DELETE FROM segments; DELETE FROM segment_fields; DELETE FROM segment_blocks; DELETE FROM histogram; DELETE FROM ord; DELETE FROM diagnostics; DELETE FROM tail_offsets; DELETE FROM source_encodings; DELETE FROM source_fingerprints; DELETE FROM sources; COMMIT;",
         )
@@ -686,9 +691,7 @@ impl Inner {
             }
         }
         for f in files {
-            if std::fs::remove_file(&f).is_err() && Path::new(&f).exists() {
-                let _ = conn.execute("INSERT OR IGNORE INTO trash VALUES (?)", params![f]);
-            }
+            self.delete_data_file(&conn, &f);
         }
         write_lock(&self.state).unrecognized.clear();
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -731,7 +734,7 @@ impl Inner {
             parsers: &parser_set,
             schema: self.schema.clone(),
             encodings: &encodings,
-            cancel: progress.cancel_flag(),
+            progress,
             window: {
                 let w = *read_lock(&self.import_window);
                 (w.from.is_some() || w.to.is_some()).then_some(w)
@@ -878,14 +881,15 @@ fn recover(conn: &Connection, dir: &Path, schema: &EventSchema) -> anyhow::Resul
     let seg_dir = dir.join(segments::SEGMENTS_DIR);
     std::fs::create_dir_all(&seg_dir)?;
     for f in &listed {
-        if !seg_dir.join(f).is_file() {
+        // A name that leads to another folder is no data file of this store either.
+        if !segments::is_file_name(f) || !seg_dir.join(f).is_file() {
             return Err(MissingSegment(f.clone()).into());
         }
     }
-    for left in segments::sweep(&seg_dir, &listed) {
+    for left in segments::sweep(dir, &listed) {
         log::warn!("could not delete {}", left.display());
     }
-    compact::empty_trash(conn)?;
+    compact::empty_trash(conn, dir)?;
     writer::refresh_view(conn, dir, schema)
 }
 
@@ -1269,16 +1273,7 @@ impl Ingest for DuckStore {
                     _ => p.clone(),
                 });
                 let path = p.to_string_lossy().into_owned();
-                let member = format!("{path}{}%", debrief_core::archive::ENTRY_SEPARATOR.replace('%', "\\%"));
-                let mut stmt = conn
-                    .prepare("SELECT id FROM sources WHERE path = ? OR path LIKE ? ESCAPE '\\'")
-                    .map_err(engine)?;
-                let ids = stmt
-                    .query_map(params![path, member], |r| r.get::<_, u32>(0))
-                    .map_err(engine)?
-                    .collect::<duckdb::Result<Vec<_>>>()
-                    .map_err(engine)?;
-                gone.extend(ids);
+                gone.extend(paths::sources_of(&conn, &path)?);
                 write_lock(&self.inner.state)
                     .unrecognized
                     .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));

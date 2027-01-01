@@ -178,6 +178,8 @@ pub struct Windows {
     /// Labels of windows that were closed: a late command must not bring them back.
     closed: Mutex<HashSet<String>>,
     factory: WindowFactory,
+    /// What every window's stores are kept with ([`Engine::kept_by`]).
+    life: std::sync::OnceLock<Arc<crate::lifecycle::Lifecycle>>,
     next: AtomicU32,
     focused: Mutex<Option<String>>,
     exiting: AtomicBool,
@@ -190,9 +192,20 @@ impl Windows {
             creating: Mutex::default(),
             closed: Mutex::default(),
             factory,
+            life: Default::default(),
             next: AtomicU32::new(2),
             focused: Mutex::default(),
             exiting: AtomicBool::new(false),
+        }
+    }
+
+    /// Every window, now and later, keeps its stores with what `life` knows of the saved sessions.
+    pub fn kept_by(&self, life: &Arc<crate::lifecycle::Lifecycle>) {
+        // No window is built between the two.
+        let _building = crate::sync::lock(&self.creating);
+        let life = self.life.get_or_init(|| life.clone());
+        for w in self.all() {
+            w.engine.kept_by(life);
         }
     }
 
@@ -214,6 +227,9 @@ impl Windows {
             anyhow::bail!("this window was closed");
         }
         let state = Arc::new((self.factory)(label)?);
+        if let Some(life) = self.life.get() {
+            state.engine.kept_by(life);
+        }
         let mut map = crate::sync::write(&self.map);
         map.insert(label.to_string(), state.clone());
         log::info!(Windows = map.len() as u64; "Window workspace created");

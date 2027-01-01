@@ -4,10 +4,16 @@
 //!
 //! Sessions (format version 2): each window autosaves to
 //! `sessions/<window>/last-session.debriefproj`, and `sessions/manifest.json`
-//! (`{ "version": 2, "windows": [...] }`) lists the windows of the current run.
-//! At start the previous run's sessions are copied to `recovered/` (what a
-//! crash restore offers) and the manifest is reset. Missing or corrupt files
-//! fall back to "no session".
+//! (`{ "version": 2, "windows": [...], "stayed": [...] }`) lists the windows of the current run, and among them those whose session is
+//! still that of an earlier run.
+//! At start each of them is copied to `recovered/<name>/` and the manifest is reset. Missing or corrupt files
+//! fall back to "no session". The autosave writes in `sessions/` only, so it never replaces what lies in `recovered/`.
+//!
+//! What lies in `recovered/` waits: every start offers it, after a crash or not, until a window has restored it in full and saved it as
+//! its own, or the user dismisses it ([`dismiss_sessions`]). Only then `recovered/manifest.json` (`{ "version": 2, "restored": [...] }`)
+//! names it, and the next start removes it. A session that the manifest does not name waits, so a damaged manifest loses nothing. After a
+//! clean end the sessions are named at once: they can be reopened in the run that follows and need no answer. An empty window's
+//! session is saved but not listed, and so never offered.
 //!
 //! Unclean shutdowns: `running.marker` (`{ "version": 1, "pid": .., "startedAt": .. }`)
 //! names the process that is running. At start a marker left behind is a
@@ -35,8 +41,13 @@ use debrief_core::project::ProjectFile;
 use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+pub(crate) mod keep;
+use keep::{SessionIs, Stayed};
 
 /// Command-line flag that starts Debrief with built-in importers only and the default profile.
 pub const SAFE_MODE_FLAG: &str = "--safe-mode";
@@ -45,11 +56,11 @@ pub const MARKER: &str = "running.marker";
 const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
-/// How the folders of sessions begin that a separate instance handed over at a restart (`restarted-<pid>-<n>`; no window has such a
-/// label). One that nobody opened again stays, and its store with it: Debrief deletes no text that the user pasted without their knowing.
-/// "Session backups" in Settings ▸ Storage clears it.
-const TAKEN_OVER: &str = "restarted-";
-const MAX_TAKEN_OVER: u32 = 20;
+/// How the names in `recovered/` begin that no window gave (`kept-<pid>-<n>`; no window has such a label): a session that had to make
+/// room for a newer one of its window, or that a separate instance handed over at a restart. Debrief deletes no text that the user
+/// pasted without their knowing: "Sessions that wait to be restored" in Settings ▸ Storage clears them, and nothing else does.
+const KEPT: &str = "kept-";
+const MAX_KEPT: usize = 20;
 const MANIFEST: &str = "manifest.json";
 const SESSIONS_VERSION: u32 = 2;
 const MARKER_VERSION: u32 = 1;
@@ -252,6 +263,12 @@ fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl F
     }
 }
 
+/// Whether what carries `pid` in its name was left by a process that is gone. Only a pid seen gone counts, and this process's own, which
+/// at start can only be an older one's.
+pub(crate) fn left_behind(pid: u32, own_pid: u32, probe: Probe<'_>) -> bool {
+    pid == own_pid || probe(pid) == Look::Gone
+}
+
 /// Removes the folders of separate instances whose PID is seen gone, and any left with
 /// this process's PID, which can only be stale. A live PID keeps its folder whatever its start time says. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
@@ -271,8 +288,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
-        let live = pid != own_pid && probe(pid) != Look::Gone;
-        if !live && std::fs::remove_dir_all(&path).is_ok() {
+        if left_behind(pid, own_pid, probe) && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
@@ -292,8 +308,72 @@ pub struct Lifecycle {
     /// What this process wrote to its marker.
     own: Marker,
     sessions: Option<SessionStore>,
-    /// `restore_windows` ran in this run.
-    restored: AtomicBool,
+    restores: Mutex<Restores>,
+}
+
+/// What this run does with the sessions that wait. Everything that has to outlive the process is on disk ([`SessionStore::waiting`]).
+#[derive(Debug, Default)]
+struct Restores {
+    stayed: Stayed,
+    /// By name: the recovered sessions that a window has or will get. They are not offered a second time meanwhile.
+    given: BTreeMap<String, Given>,
+    /// The stores that windows of this process have open, or are opening.
+    open: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Given {
+    /// It waits in a window's list of files to open.
+    Queued,
+    /// This window opens it: whether it can be restored is not known yet.
+    Opening(String),
+    /// This window holds all of it and has not saved it as its own yet.
+    Done(String),
+}
+
+/// What a window holds as it autosaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    /// Nothing opened, pasted or noted: an empty window.
+    Nothing,
+    /// Work, or it could not be found out.
+    Work,
+}
+
+/// A session that is being opened in a window ([`Lifecycle::restoring`]). Dropped before [`Restoring::done`], for example by an error
+/// or a panic on the way, it goes on waiting.
+pub(crate) struct Restoring<'a> {
+    life: &'a Lifecycle,
+    label: String,
+    /// Its name among the recovered ones; none without a data folder.
+    name: Option<String>,
+    file: PathBuf,
+    done: bool,
+}
+
+impl Restoring<'_> {
+    /// The file to read: no autosave writes to it.
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// All of the session is in the window. It waits until the window has saved it as its own.
+    pub(crate) fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Restoring<'_> {
+    fn drop(&mut self) {
+        let Some(name) = self.name.take() else { return };
+        let given = &mut crate::sync::lock(&self.life.restores).given;
+        if self.done {
+            given.insert(name, Given::Done(self.label.clone()));
+        } else {
+            given.remove(&name);
+            log::warn!(Window = self.label.as_str(); "A session could not be restored in full: it is kept and offered again");
+        }
+    }
 }
 
 impl Lifecycle {
@@ -326,11 +406,16 @@ impl Lifecycle {
             InstanceScope::Separate => d.join(INSTANCES_DIR).join(own_pid.to_string()),
         });
         let mut previous_crash = false;
+        let mut ended_well = true;
         if let Some(d) = &dir {
             match previous_run(MarkerFile::read(&d.join(MARKER)), own_pid, probe) {
                 PreviousRun::Clean => {}
-                PreviousRun::Crashed => previous_crash = true,
+                PreviousRun::Crashed => {
+                    previous_crash = true;
+                    ended_well = false;
+                }
                 PreviousRun::Unknown => {
+                    ended_well = false;
                     log::warn!("Whether the previous run of Debrief ended cleanly is not known: the process table could not be read")
                 }
                 PreviousRun::StillRunning => {
@@ -342,9 +427,11 @@ impl Lifecycle {
             }
         }
         let sessions = dir.as_ref().map(|d| SessionStore::new(d.clone()));
-        if let Some(s) = &sessions {
-            s.rotate();
-        }
+        let stayed = match (&sessions, scope) {
+            (Some(s), InstanceScope::Main) => s.rotate(ended_well, own_pid),
+            // Its folder is new: a run before it has nothing there.
+            _ => Stayed::default(),
+        };
         Lifecycle {
             safe_mode,
             previous_crash,
@@ -353,7 +440,10 @@ impl Lifecycle {
             scope,
             own,
             sessions,
-            restored: AtomicBool::new(false),
+            restores: Mutex::new(Restores {
+                stayed,
+                ..Restores::default()
+            }),
         }
     }
 
@@ -367,6 +457,10 @@ impl Lifecycle {
                 let _ = std::fs::remove_dir_all(d);
             }
             InstanceScope::Main => {
+                if !self.stays_are_listed() {
+                    log::warn!("Which sessions still wait could not be written down: the next start offers all of them, as after a crash");
+                    return;
+                }
                 if MarkerFile::read(&d.join(MARKER)) == MarkerFile::Found(self.own) {
                     let _ = std::fs::remove_file(d.join(MARKER));
                 }
@@ -374,44 +468,123 @@ impl Lifecycle {
         }
     }
 
+    /// Whether the next start can tell the sessions of this run from those that only stayed: after a clean end it takes the first for
+    /// answered.
+    fn stays_are_listed(&self) -> bool {
+        let Some(sessions) = &self.sessions else { return true };
+        match &crate::sync::lock(&self.restores).stayed {
+            Stayed::These(labels) if labels.is_empty() => true,
+            Stayed::These(labels) => {
+                matches!(sessions.manifest::<SessionManifest>(SESSIONS_DIR), There::Yes(m) if labels.iter().all(|l| m.stayed.contains(l)))
+            }
+            Stayed::AnyBut(_) => false,
+        }
+    }
+
     /// The session a window can restore or reopen: its own autosave of this
     /// run, else (for the main window) the previous run's main window.
     pub(crate) fn session_path(&self, label: &str) -> Option<PathBuf> {
-        self.sessions.as_ref().and_then(|s| s.last_session(label))
+        let sessions = self.sessions.as_ref()?;
+        sessions.saved_now(label).or_else(|| {
+            (label == MAIN && self.scope == InstanceScope::Main)
+                .then(|| sessions.recovered_as(MAIN))
+                .flatten()
+        })
+    }
+
+    /// The recovered sessions of the data folder, which all instances share.
+    fn shared(&self) -> Option<SessionStore> {
+        self.data.clone().map(SessionStore::new)
     }
 
     /// [`Lifecycle::session_path`] for the process that takes this one's place. A separate instance removes its own folder as it ends, so
-    /// it copies the session to those of the main instance first, whose next start then keeps the store. An error when that fails: a
+    /// it copies the session to the recovered ones of the main instance first, where it waits. An error when that fails: a
     /// restart would lose the work.
     pub(crate) fn session_to_hand_over(&self, label: &str) -> anyhow::Result<Option<PathBuf>> {
         let session = self.session_path(label);
-        match (&self.data, session) {
-            (Some(data), Some(session)) if self.scope == InstanceScope::Separate => SessionStore::new(data.clone())
-                .take_over(&session, self.own.pid)
-                .map(Some)
+        match (self.shared(), session) {
+            (Some(shared), Some(session)) if self.scope == InstanceScope::Separate => shared
+                .keep(&session, self.own.pid)
+                .map(|(_, file)| Some(file))
                 .context("the open files could not be handed over, so Debrief was not restarted. Save them as a project first"),
             (_, session) => Ok(session),
         }
     }
 
-    /// Autosaves a window's session. In the main instance a session handed over by a restart goes once this one names its store.
-    fn save_session(&self, label: &str, project: &ProjectFile) -> anyhow::Result<()> {
+    /// The window `label` begins to open the saved session `file`. From here on the session waits on disk, until that is
+    /// [`Restoring::done`] and the window saved it as its own. An error when it cannot be kept there.
+    pub(crate) fn restoring(&self, label: &str, file: &Path) -> anyhow::Result<Restoring<'_>> {
+        let mut restores = crate::sync::lock(&self.restores);
+        let (name, file) = match self.shared() {
+            Some(shared) => shared
+                .keep(file, self.own.pid)
+                .map(|(name, file)| (Some(name), file))
+                .context("the saved session could not be kept for another try, so it was not opened")?,
+            None => (None, file.to_path_buf()),
+        };
+        if let Some(name) = &name {
+            restores.given.insert(name.clone(), Given::Opening(label.to_string()));
+        }
+        Ok(Restoring {
+            life: self,
+            label: label.to_string(),
+            name,
+            file,
+            done: false,
+        })
+    }
+
+    /// A window will open `paths`: the recovered sessions among them are not offered as well.
+    pub(crate) fn expects(&self, paths: &[String]) {
+        let Some(shared) = self.shared() else { return };
+        let mut restores = crate::sync::lock(&self.restores);
+        for name in paths.iter().filter_map(|p| shared.recovered_name(Path::new(p))) {
+            restores.given.entry(name).or_insert(Given::Queued);
+        }
+    }
+
+    /// The user does not want what [`Lifecycle::waiting`] lists: it goes at the next start. How many.
+    fn dismiss(&self) -> anyhow::Result<usize> {
+        let Some(sessions) = &self.sessions else { return Ok(0) };
+        let restores = crate::sync::lock(&self.restores);
+        let waiting = self.offered(&restores)?;
+        sessions.mark_restored(waiting.iter().map(|(name, _)| name.as_str()))?;
+        Ok(waiting.len())
+    }
+
+    /// Autosaves a window's session. What the window restored no longer waits after that.
+    pub(crate) fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
-        sessions.save(label, project)?;
-        sessions.drop_taken_over(project);
+        let mut restores = crate::sync::lock(&self.restores);
+        if restores.stayed.holds(label) {
+            sessions
+                .keep_saved(label, self.own.pid)
+                .context("the session of the run before has to be kept first, so nothing was saved over it")?;
+            restores.stayed.cleared(label);
+        }
+        sessions.save_as(label, project, holds, &restores.stayed)?;
+        // A separate instance loses its own sessions at a crash: the main one goes on offering what it restored.
+        if self.scope == InstanceScope::Main {
+            self.settle(&mut restores, label);
+        }
         Ok(())
     }
 
-    /// The store folders the autosaved sessions reopen. An error when one session cannot be read, and in a separate instance: what the
-    /// sessions need is not known then, so no store may be removed as unused.
-    pub fn session_stores(&self) -> Result<NeededStores, SessionUnread> {
-        self.known_sessions()?
-            .map_or_else(|| Ok(Vec::new()), SessionStore::stores)
-            .map(NeededStores)
+    /// The recovered sessions that the window `label` has restored in full no longer wait: it has saved them as its own, or the user closed
+    /// it. Only those: another one with the same store may hold what this window does not.
+    fn settle(&self, restores: &mut Restores, label: &str) {
+        let Some(sessions) = &self.sessions else { return };
+        let done = Given::Done(label.to_string());
+        let held = restores.given.iter().filter(|(_, g)| **g == done);
+        let settled: Vec<String> = held.map(|(name, _)| name.clone()).collect();
+        match sessions.mark_restored(settled.iter().map(String::as_str)) {
+            Ok(()) => restores.given.retain(|_, g| *g != done),
+            Err(e) => log::warn!(Window = label; "A restored session is offered again at the next start: {e:#}"),
+        }
     }
 
-    /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error as in
-    /// [`Lifecycle::session_stores`]. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
+    /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error when one
+    /// cannot be read, and in a separate instance. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
     pub fn session_sources(&self) -> Result<NeededSources, SessionUnread> {
         let mut sources: Vec<PathBuf> = self
@@ -437,31 +610,31 @@ impl Lifecycle {
         }
     }
 
-    /// The store in `dir`, reopened from a session, if it goes with its window. A separate instance gets sessions of the main one
-    /// ("Restart in Safe Mode"), which still name their store, so there none does; the process id in its name proves nothing, because ids
-    /// come back. A start of the main instance removes it, once no session names it.
-    pub fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
-        (self.scope == InstanceScope::Main).then(|| OwnStore(dir.to_path_buf()))
-    }
-
     /// A window was closed by the user: it is not restored after a crash.
     pub fn forget_session(&self, label: &str) {
-        if let Some(s) = &self.sessions {
-            s.forget(label);
+        let Some(s) = &self.sessions else { return };
+        let mut restores = crate::sync::lock(&self.restores);
+        if restores.stayed.holds(label) && !matches!(s.saved_file(label), There::No) {
+            log::warn!(Window = label; "The session of the run before stays in its window's folder: it could not be kept elsewhere");
+            return;
         }
+        if self.scope == InstanceScope::Main {
+            self.settle(&mut restores, label);
+        }
+        s.forget(label, &restores.stayed);
     }
 }
 
-/// The stores that the saved sessions need. Whoever removes stores takes this, and only a [`Lifecycle`] can say it: who does not ask
-/// does not compile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NeededStores(Vec<PathBuf>);
-
-/// The files that the saved sessions need, for whoever removes unpacked bundles (as [`NeededStores`]).
+/// The files that the saved sessions need, for whoever removes unpacked bundles. Only a [`Lifecycle`] can say it: who
+/// does not ask does not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeededSources(Vec<PathBuf>);
 
-impl std::ops::Deref for NeededStores {
+/// The folders of the sessions that still wait to be restored, for whoever lists saved sessions (as [`NeededSources`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WaitingSessions(Vec<PathBuf>);
+
+impl std::ops::Deref for WaitingSessions {
     type Target = [PathBuf];
     fn deref(&self) -> &[PathBuf] {
         &self.0
@@ -477,9 +650,9 @@ impl std::ops::Deref for NeededSources {
 
 /// A test says itself what is needed.
 #[cfg(test)]
-impl From<Vec<PathBuf>> for NeededStores {
-    fn from(stores: Vec<PathBuf>) -> NeededStores {
-        NeededStores(stores)
+impl From<Vec<PathBuf>> for WaitingSessions {
+    fn from(folders: Vec<PathBuf>) -> WaitingSessions {
+        WaitingSessions(folders)
     }
 }
 
@@ -490,26 +663,12 @@ impl From<Vec<PathBuf>> for NeededSources {
     }
 }
 
-/// A store folder that goes when its window lets go of it: the window made it just now ([`OwnStore::made_here`]), or it is the main
-/// instance's to remove ([`own_reopened_store`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnStore(PathBuf);
-
-impl OwnStore {
-    /// `dir`, which the caller made just now, if its name says so too.
-    pub fn made_here(dir: &Path) -> Option<OwnStore> {
-        (crate::engine::scratch_pid(dir) == Some(std::process::id())).then(|| OwnStore(dir.to_path_buf()))
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.0
-    }
-}
-
 /// Which stores and bundles the saved sessions need is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionUnread {
-    /// A saved session, or the folder of them, cannot be read.
+    /// The folder of saved sessions cannot be listed.
+    Folder { folder: PathBuf, why: String },
+    /// A saved session cannot be read.
     File {
         /// Below Debrief's data folder, so it may stand in the log.
         file: PathBuf,
@@ -525,12 +684,17 @@ impl SessionUnread {
         SessionUnread::File { file, why }
     }
 
+    /// Where the store of the session in `file` is could not be found out, so nobody can say whose it is.
+    fn store_lost(data: &Path, file: &Path, why: String) -> SessionUnread {
+        SessionUnread::new(data, file, format!("where its store is could not be found out: {why}"))
+    }
+
     /// Logs that a start removed none of `what`.
     pub fn log_kept_at_start(&self, what: &str) {
         match self {
             // Nothing is wrong: the next start of the main instance does it.
             SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
-            SessionUnread::File { .. } => log::warn!("No {what} was removed at this start: {self}"),
+            SessionUnread::File { .. } | SessionUnread::Folder { .. } => log::warn!("No {what} was removed at this start: {self}"),
         }
     }
 }
@@ -538,11 +702,17 @@ impl SessionUnread {
 impl std::fmt::Display for SessionUnread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SessionUnread::Folder { folder, why } => write!(
+                f,
+                "Debrief cannot list the saved sessions in the folder {} of its data folder ({why}), so which of them still wait is not \
+                 known. Check the rights on that folder and try again",
+                folder.display(),
+            ),
             SessionUnread::File { file, why } => write!(
                 f,
                 "Debrief cannot read the saved session {} in its data folder ({why}), so what it still needs is not known. Make it readable, or \
-                 clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
-                 the next start of Debrief on",
+                 clear it in Settings, Storage if you do not need it, and try again: under “Session backups”, or under “Sessions that wait \
+                 to be restored”",
                 file.display(),
             ),
             SessionUnread::OtherInstance => f.write_str(
@@ -553,22 +723,44 @@ impl std::fmt::Display for SessionUnread {
     }
 }
 
+impl std::error::Error for SessionUnread {}
+
 /// The session folders (see the module docs). Plain files; testable without an app.
 pub struct SessionStore {
     dir: PathBuf,
 }
 
+/// `sessions/manifest.json`: the windows whose sessions the next start offers.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct SessionManifest {
     version: u32,
     #[serde(default)]
     windows: Vec<String>,
+    /// Those of them whose session is from an earlier run and could not be copied to the recovered ones yet.
+    #[serde(default)]
+    stayed: Vec<String>,
+}
+
+/// `recovered/manifest.json`: the sessions that need no answer any more, which the next start removes.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct RecoveredManifest {
+    version: u32,
+    #[serde(default)]
+    restored: Vec<String>,
 }
 
 /// The stores that `source` was pasted into, by its path (`<store>/pasted/x.log`): one, unless a folder further up has the same name.
 fn stores_pasted_into(source: &Path) -> impl Iterator<Item = &Path> {
     let is_paste_dir = |folder: &&Path| folder.file_name() == Some(debrief_core::paste::PASTE_DIR.as_ref());
     source.ancestors().filter(is_paste_dir).filter_map(Path::parent)
+}
+
+/// Whether both paths name one file; compared as they are when one of them cannot be resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Window labels become folder names: only `[A-Za-z0-9_-]`, 1..=64 characters.
@@ -585,226 +777,372 @@ impl SessionStore {
         valid_label(label).then(|| self.dir.join(folder).join(label).join(SESSION_FILE))
     }
 
-    /// The windows listed in a manifest; a missing or corrupt one lists the session folders instead.
-    fn listed(&self, folder: &str) -> Vec<String> {
-        let root = self.dir.join(folder);
-        let manifest = std::fs::read_to_string(root.join(MANIFEST))
-            .ok()
-            .and_then(|t| serde_json::from_str::<SessionManifest>(&t).ok());
-        let labels = match manifest {
-            Some(m) => m.windows,
-            None => {
-                let mut found: Vec<String> = std::fs::read_dir(&root)
-                    .map(|r| r.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect())
-                    .unwrap_or_default();
-                // Its next Debrief opens it by path, not as a window of the run before.
-                found.retain(|l| !l.starts_with(TAKEN_OVER));
-                found.sort_by_key(|l| crate::windows::label_order(l));
-                found
-            }
-        };
-        labels
-            .into_iter()
-            .filter(|l| self.file(folder, l).is_some_and(|f| f.is_file()))
-            .collect()
+    /// What a manifest says. One that is damaged is not known, and never an empty one.
+    fn manifest<T: serde::de::DeserializeOwned>(&self, folder: &str) -> There<T> {
+        match there(std::fs::read(self.dir.join(folder).join(MANIFEST))) {
+            There::Yes(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(manifest) => There::Yes(manifest),
+                Err(_) => There::NotKnown(std::io::Error::new(std::io::ErrorKind::InvalidData, "it is damaged")),
+            },
+            There::No => There::No,
+            There::NotKnown(why) => There::NotKnown(why),
+        }
     }
 
-    fn write_manifest(&self, folder: &str, windows: Vec<String>) -> anyhow::Result<()> {
+    fn write_manifest(&self, folder: &str, manifest: &impl Serialize) -> anyhow::Result<()> {
         let root = self.dir.join(folder);
         std::fs::create_dir_all(&root)?;
-        let manifest = SessionManifest {
-            version: SESSIONS_VERSION,
-            windows,
-        };
-        paddock_env::write_atomic(&root.join(MANIFEST), &serde_json::to_vec_pretty(&manifest)?, false)?;
+        paddock_env::write_atomic(&root.join(MANIFEST), &serde_json::to_vec_pretty(manifest)?, false)?;
         Ok(())
     }
 
-    /// At start: the previous run's sessions become the recovered ones and the
-    /// current run starts with an empty manifest. Session files themselves stay
-    /// (a restart reopens them by path). Never fails.
-    pub fn rotate(&self) {
-        let mut previous = self.listed(SESSIONS_DIR);
-        let recovered = self.dir.join(RECOVERED_DIR);
-        let _ = std::fs::remove_dir_all(&recovered);
-        let mut copied = Vec::new();
-        for label in previous.drain(..) {
-            if let (Some(from), Some(to)) = (self.file(SESSIONS_DIR, &label), self.file(RECOVERED_DIR, &label)) {
-                if to.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::copy(from, to).is_ok() {
-                    copied.push(label);
-                }
+    fn write_windows(&self, windows: Vec<String>, stayed: &Stayed) -> anyhow::Result<()> {
+        let (version, stayed) = (SESSIONS_VERSION, stayed.among(&windows));
+        self.write_manifest(SESSIONS_DIR, &SessionManifest { version, windows, stayed })
+    }
+
+    /// The sessions in `folder` by name, `main` first, with their files. One that cannot be looked into counts. An error when the folder
+    /// cannot be listed to its end: what is missing in a list would be taken for not being there.
+    fn files(&self, folder: &str) -> Result<Vec<(String, PathBuf)>, SessionUnread> {
+        let dir = self.dir.join(folder);
+        let unread = |why: std::io::Error| SessionUnread::Folder {
+            folder: folder.into(),
+            why: reason(&why),
+        };
+        let entries = match there(std::fs::read_dir(&dir)) {
+            There::Yes(entries) => entries,
+            There::No => return Ok(Vec::new()),
+            There::NotKnown(why) => return Err(unread(why)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(unread)?;
+            let file = entry.path().join(SESSION_FILE);
+            match there(file.metadata()) {
+                There::No => {}
+                // A file beside the sessions' folders, such as the manifest, holds no session.
+                There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
+                There::Yes(_) | There::NotKnown(_) => found.push((entry.file_name().to_string_lossy().into_owned(), file)),
             }
         }
-        if let Err(e) = self
-            .write_manifest(RECOVERED_DIR, copied)
-            .and_then(|_| self.write_manifest(SESSIONS_DIR, Vec::new()))
-        {
+        found.sort_by_key(|(name, _)| crate::windows::label_order(name));
+        Ok(found)
+    }
+
+    /// The session file of the window `label`, whoever saved it.
+    fn saved_file(&self, label: &str) -> There<PathBuf> {
+        match self.file(SESSIONS_DIR, label).map(|file| (there(file.metadata()), file)) {
+            Some((There::Yes(_), file)) => There::Yes(file),
+            Some((There::NotKnown(why), _)) => There::NotKnown(why),
+            Some((There::No, _)) | None => There::No,
+        }
+    }
+
+    fn holds_session(&self, folder: &str, name: &str) -> bool {
+        self.file(folder, name).is_some_and(|file| match there(file.metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            // A file beside the sessions' folders, such as the manifest.
+            There::NotKnown(why) => why.kind() != std::io::ErrorKind::NotADirectory,
+        })
+    }
+
+    /// The windows whose sessions the next start offers; a damaged manifest lists every session folder instead.
+    fn windows(&self) -> Result<Vec<String>, SessionUnread> {
+        let mut windows = match self.manifest::<SessionManifest>(SESSIONS_DIR) {
+            There::Yes(m) => m.windows,
+            There::No => Vec::new(),
+            There::NotKnown(why) => {
+                log::warn!("The list of saved sessions cannot be read ({why}): every one that is there counts");
+                self.files(SESSIONS_DIR)?.into_iter().map(|(label, _)| label).collect()
+            }
+        };
+        windows.retain(|label| self.holds_session(SESSIONS_DIR, label));
+        Ok(windows)
+    }
+
+    /// The recovered sessions that need no answer any more. Without a readable manifest: none, so that all of them wait.
+    fn restored(&self) -> Vec<String> {
+        match self.manifest::<RecoveredManifest>(RECOVERED_DIR) {
+            There::Yes(m) => m.restored,
+            There::No => Vec::new(),
+            There::NotKnown(why) => {
+                log::warn!("Which sessions were restored is not known ({why}): all of them are offered");
+                Vec::new()
+            }
+        }
+    }
+
+    fn write_restored(&self, restored: Vec<String>) -> anyhow::Result<()> {
+        let version = SESSIONS_VERSION;
+        self.write_manifest(RECOVERED_DIR, &RecoveredManifest { version, restored })
+    }
+
+    fn mark_restored<'a>(&self, names: impl Iterator<Item = &'a str>) -> anyhow::Result<()> {
+        let mut restored = self.restored();
+        let before = restored.len();
+        for name in names {
+            if !restored.iter().any(|r| r == name) {
+                restored.push(name.to_string());
+            }
+        }
+        if restored.len() != before {
+            self.write_restored(restored)?;
+        }
+        Ok(())
+    }
+
+    /// An error when it may still be listed as restored.
+    fn mark_waiting(&self, name: &str) -> anyhow::Result<()> {
+        let mut restored = match self.manifest::<RecoveredManifest>(RECOVERED_DIR) {
+            There::Yes(m) => m.restored,
+            There::No => return Ok(()),
+            // The list may name it, and the next look may succeed. With an empty one all of them wait.
+            There::NotKnown(_) => return self.write_restored(Vec::new()),
+        };
+        let before = restored.len();
+        restored.retain(|r| r != name);
+        if restored.len() != before {
+            self.write_restored(restored)?;
+        }
+        Ok(())
+    }
+
+    /// At the start of the main instance: the sessions of the previous run go to the recovered ones, those that need no answer any more
+    /// are removed there, and the current run starts with an empty manifest. Unless the previous run `ended_well`, the new ones wait.
+    /// Session files themselves stay (a restart reopens them by path). Never fails: the windows whose session could not be copied come
+    /// back; they stay listed for the next start, and nothing may be saved over them ([`SessionStore::keep_saved`]). When it is not known
+    /// which sessions there are, nothing is removed or copied.
+    fn rotate(&self, ended_well: bool, pid: u32) -> Stayed {
+        let (previous, sessions) = match self.windows().and_then(|w| Ok((w, self.sessions(&Restores::default())?))) {
+            Ok(found) => found,
+            Err(unread) => {
+                log::warn!("The sessions of the run before stay where they are: {unread}");
+                return Stayed::AnyBut(BTreeSet::new());
+            }
+        };
+        // Those that an earlier start could not copy are not of the run that ended. When it is not known which, it may be any.
+        let of_that_run = |label: &String| match self.manifest::<SessionManifest>(SESSIONS_DIR) {
+            There::Yes(m) => !m.stayed.contains(label),
+            There::No => true,
+            There::NotKnown(_) => false,
+        };
+        for (file, is) in sessions {
+            let Some(folder) = file
+                .parent()
+                .filter(|_| is == SessionIs::Answered && self.recovered_name(&file).is_some())
+            else {
+                continue;
+            };
+            if let There::NotKnown(e) = there(std::fs::remove_dir_all(folder)) {
+                log::warn!("A restored session could not be removed ({e}): it is offered again");
+            }
+        }
+        // The old ones with these names make room first, then the manifest says which of the new ones wait, and then these are copied: a
+        // crash in between leaves nothing that is taken for restored.
+        let (mut copies, mut restored, mut stayed) = (Vec::new(), Vec::new(), BTreeMap::new());
+        for label in previous {
+            match self.make_room(&label, pid) {
+                Ok(Some(bytes)) => {
+                    restored.extend((ended_well && of_that_run(&label)).then(|| label.clone()));
+                    copies.push((label, bytes));
+                }
+                Ok(None) => {}
+                Err(why) => drop(stayed.insert(label, format!("{why:#}"))),
+            }
+        }
+        let listed = self.write_restored(restored).map_err(|e| format!("{e:#}"));
+        for (label, bytes) in copies {
+            let copied = listed.clone().and_then(|()| {
+                let to = self.file(RECOVERED_DIR, &label).ok_or("invalid window")?;
+                write_session(&to, &bytes).map_err(|e| format!("{e:#}"))
+            });
+            if let Err(why) = copied {
+                stayed.insert(label, why);
+            }
+        }
+        for (label, why) in &stayed {
+            log::warn!(Window = label.as_str(); "A session could not be set aside for recovery ({why}): it stays where it is");
+        }
+        let windows: Vec<String> = stayed.into_keys().collect();
+        let stayed = Stayed::These(windows.iter().cloned().collect());
+        if let Err(e) = self.write_windows(windows, &stayed) {
             log::warn!("could not prepare session recovery: {e:#}");
+        }
+        stayed
+    }
+
+    /// The session of the window `label`, to be copied to the recovered ones under that name. One that lies there gets another name, and
+    /// `None` when it is the same.
+    fn make_room(&self, label: &str, pid: u32) -> anyhow::Result<Option<Vec<u8>>> {
+        let (from, to) = (self.file(SESSIONS_DIR, label), self.file(RECOVERED_DIR, label));
+        let (from, to) = from.zip(to).context("invalid window")?;
+        let bytes = std::fs::read(&from)?;
+        match there(std::fs::read(&to)) {
+            There::No => {}
+            There::Yes(old) if old == bytes => return Ok(None),
+            There::Yes(_) | There::NotKnown(_) => {
+                let (name, kept) = self.free_name(pid)?;
+                // An earlier process with this id may have used the name, and the list still says that one was restored.
+                self.mark_waiting(&name)?;
+                let (old, kept) = to.parent().zip(kept.parent()).context("invalid session folder")?;
+                std::fs::rename(old, kept)?;
+            }
+        }
+        Ok(Some(bytes))
+    }
+
+    /// A name for a recovered session that none has, and its file.
+    fn free_name(&self, pid: u32) -> anyhow::Result<(String, PathBuf)> {
+        let kept = self.files(RECOVERED_DIR)?.iter().filter(|(name, _)| name.starts_with(KEPT)).count();
+        anyhow::ensure!(
+            kept < MAX_KEPT,
+            "{MAX_KEPT} sessions that were not restored still lie there; restore them, or clear “Sessions that wait to be restored” in Settings ▸ Storage"
+        );
+        for n in 1..=MAX_KEPT + 1 {
+            let name = format!("{KEPT}{pid}-{n}");
+            let file = self.file(RECOVERED_DIR, &name).context("invalid name")?;
+            if !file.parent().context("invalid session folder")?.try_exists()? {
+                return Ok((name, file));
+            }
+        }
+        anyhow::bail!("no name is free for the session; clear “Sessions that wait to be restored” in Settings ▸ Storage")
+    }
+
+    /// The name of the recovered session that `file` is, if it is one.
+    fn recovered_name(&self, file: &Path) -> Option<String> {
+        let name = file.parent()?.file_name()?.to_str()?;
+        let own = self.file(RECOVERED_DIR, name)?;
+        same_file(&own, file).then(|| name.to_string())
+    }
+
+    /// Sees to it that the session in `file` waits among the recovered ones: its name and file there. One that lies there already, or
+    /// that holds the same, is not copied.
+    fn keep(&self, file: &Path, pid: u32) -> anyhow::Result<(String, PathBuf)> {
+        let bytes = std::fs::read(file).context("the saved session cannot be read")?;
+        let same = |f: &PathBuf| std::fs::read(f).is_ok_and(|b| b == bytes); // one that cannot be read is not taken for it
+        let there_already = match self.recovered_name(file) {
+            Some(name) => Some(name),
+            None => self.recovered()?.into_iter().find(|(_, f)| same(f)).map(|(name, _)| name),
+        };
+        if let Some(name) = there_already {
+            self.mark_waiting(&name)?;
+            let file = self.file(RECOVERED_DIR, &name).context("invalid name")?;
+            return Ok((name, file));
+        }
+        let (name, to) = self.free_name(pid)?;
+        self.mark_waiting(&name)?;
+        write_session(&to, &bytes)?;
+        log::info!(Name = name.as_str(); "A saved session is kept until it is restored");
+        Ok((name, to))
+    }
+
+    /// [`SessionStore::keep`] for the session that the window `label` has now, if it has one.
+    fn keep_saved(&self, label: &str, pid: u32) -> anyhow::Result<()> {
+        let file = self.file(SESSIONS_DIR, label).context("invalid window")?;
+        match there(file.metadata()) {
+            There::No => Ok(()),
+            There::Yes(_) | There::NotKnown(_) => self.keep(&file, pid).map(drop),
         }
     }
 
     /// Autosaves a window's session and lists the window in this run's manifest.
     pub fn save(&self, label: &str, project: &ProjectFile) -> anyhow::Result<PathBuf> {
+        self.save_as(label, project, Holds::Work, &Stayed::default())
+    }
+
+    /// [`SessionStore::save`]; the session of an empty window is not listed, so no start offers it.
+    fn save_as(&self, label: &str, project: &ProjectFile, holds: Holds, stayed: &Stayed) -> anyhow::Result<PathBuf> {
         let path = self.file(SESSIONS_DIR, label).ok_or_else(|| anyhow::anyhow!("invalid window"))?;
         std::fs::create_dir_all(path.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
         project.save(&path)?;
-        let mut windows = self.current_manifest();
-        if !windows.iter().any(|w| w == label) {
-            windows.push(label.to_string());
-            self.write_manifest(SESSIONS_DIR, windows)?;
-        }
+        self.list(label, holds == Holds::Work, stayed)?;
         Ok(path)
     }
 
-    /// Copies the session file `from` of the instance `pid` to a name of its own among these sessions: it replaces none.
-    fn take_over(&self, from: &Path, pid: u32) -> anyhow::Result<PathBuf> {
-        let bytes = std::fs::read(from)?;
-        for n in 1..=MAX_TAKEN_OVER {
-            let to = self
-                .file(SESSIONS_DIR, &format!("{TAKEN_OVER}{pid}-{n}"))
-                .ok_or_else(|| anyhow::anyhow!("invalid name"))?;
-            if to.try_exists()? {
-                continue;
-            }
-            std::fs::create_dir_all(to.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
-            paddock_env::write_atomic(&to, &bytes, false)?;
-            log::info!("The session was handed over to the next Debrief");
-            return Ok(to);
-        }
-        anyhow::bail!("{MAX_TAKEN_OVER} sessions of earlier restarts still lie there; clear the session backups in Settings ▸ Storage")
-    }
-
-    /// Removes the taken-over sessions with the same store as `saved`, which a window opened and saved again as its own.
-    fn drop_taken_over(&self, saved: &ProjectFile) {
-        if saved.store.is_none() {
-            return;
-        }
-        let entries = match there(std::fs::read_dir(self.dir.join(SESSIONS_DIR))) {
-            There::Yes(entries) => entries,
-            There::No => return,
-            There::NotKnown(e) => return log::warn!("The handed-over sessions could not be listed ({e}): they stay"),
+    /// Writes this run's manifest with the window `label` in it, or without it. Nothing is written when it says so already.
+    fn list(&self, label: &str, listed: bool, stayed: &Stayed) -> anyhow::Result<()> {
+        let mut windows = self.windows()?;
+        let as_it_says = match self.manifest::<SessionManifest>(SESSIONS_DIR) {
+            There::Yes(m) => m.stayed == stayed.among(&windows),
+            There::No => true,
+            There::NotKnown(_) => false,
         };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => return log::warn!("The handed-over sessions could not be listed ({e}): the rest stays"),
-            };
-            if !entry.file_name().to_string_lossy().starts_with(TAKEN_OVER) {
-                continue;
-            }
-            match ProjectFile::load(&entry.path().join(SESSION_FILE)) {
-                Ok(taken) if taken.store == saved.store => {}
-                Ok(_) => continue,
-                // The cause may quote what the file holds: not for the log.
-                Err(_) => {
-                    log::warn!("A handed-over session could not be read and stays");
-                    continue;
-                }
-            }
-            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
-                log::warn!("A handed-over session could not be removed ({e}); the next save tries again");
-            }
+        if windows.iter().any(|w| w == label) == listed && as_it_says {
+            return Ok(());
         }
-    }
-
-    fn current_manifest(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join(SESSIONS_DIR).join(MANIFEST))
-            .ok()
-            .and_then(|t| serde_json::from_str::<SessionManifest>(&t).ok())
-            .map(|m| m.windows)
-            .unwrap_or_default()
+        windows.retain(|w| w != label);
+        windows.extend(listed.then(|| label.to_string()));
+        self.write_windows(windows, stayed)
     }
 
     /// Removes a closed window's session.
-    pub fn forget(&self, label: &str) {
+    fn forget(&self, label: &str, stayed: &Stayed) {
         let Some(file) = self.file(SESSIONS_DIR, label) else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::remove_dir_all(dir);
+        // The list first: what it does not name is not offered, even when the folder cannot be removed.
+        if let Err(e) = self.list(label, false, stayed) {
+            log::warn!(Window = label; "A closed window's session stays listed: {e:#}");
         }
-        let mut windows = self.current_manifest();
-        let before = windows.len();
-        windows.retain(|w| w != label);
-        if windows.len() != before {
-            let _ = self.write_manifest(SESSIONS_DIR, windows);
+        if let Some(There::NotKnown(e)) = file.parent().map(|dir| there(std::fs::remove_dir_all(dir))) {
+            log::warn!(Window = label; "A closed window's session could not be removed ({e})");
         }
     }
 
-    /// Every saved session (this run's and the recovered ones) with its file. One that cannot be read is an error, never left out:
-    /// whoever asks removes what no session names.
+    /// The session in `file`; none when it went meanwhile, with its window. One that cannot be read is an error, never left out: whoever
+    /// asks removes what no session names.
+    fn load(&self, file: &Path) -> Result<Option<ProjectFile>, SessionUnread> {
+        match ProjectFile::load(file) {
+            Ok(session) => Ok(Some(session)),
+            Err(why) => match why.root_cause().downcast_ref::<std::io::Error>() {
+                Some(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Some(why) => Err(SessionUnread::new(&self.dir, file, reason(why))),
+                // The cause may quote what the file holds: not for the log.
+                None => Err(SessionUnread::new(
+                    &self.dir,
+                    file,
+                    "it is damaged, or a newer Debrief saved it".into(),
+                )),
+            },
+        }
+    }
+
+    /// Every saved session (this run's and the recovered ones) with its file.
     fn saved(&self) -> Result<Vec<(PathBuf, ProjectFile)>, SessionUnread> {
         let mut found = Vec::new();
-        for folder in [SESSIONS_DIR, RECOVERED_DIR] {
-            let dir = self.dir.join(folder);
-            let unread = |why: std::io::Error| SessionUnread::new(&self.dir, &dir, reason(&why));
-            let entries = match there(std::fs::read_dir(&dir)) {
-                There::Yes(entries) => entries,
-                There::No => continue,
-                There::NotKnown(why) => return Err(unread(why)),
-            };
-            for entry in entries {
-                let file = entry.map_err(unread)?.path().join(SESSION_FILE);
-                match there(file.metadata()) {
-                    There::Yes(_) => {}
-                    There::No => continue,
-                    // A file beside the sessions' folders, such as the manifest, holds no session.
-                    There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => continue,
-                    There::NotKnown(why) => return Err(SessionUnread::new(&self.dir, &file, reason(&why))),
-                }
-                match ProjectFile::load(&file) {
-                    Ok(session) => found.push((file, session)),
-                    Err(why) => match why.root_cause().downcast_ref::<std::io::Error>() {
-                        // Its window was closed meanwhile.
-                        Some(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-                        Some(why) => return Err(SessionUnread::new(&self.dir, &file, reason(why))),
-                        // The cause may quote what the file holds: not for the log.
-                        None => {
-                            return Err(SessionUnread::new(
-                                &self.dir,
-                                &file,
-                                "it is damaged, or a newer Debrief saved it".into(),
-                            ))
-                        }
-                    },
-                }
+        for (_, file) in self.files(SESSIONS_DIR)?.into_iter().chain(self.files(RECOVERED_DIR)?) {
+            if let Some(session) = self.load(&file)? {
+                found.push((file, session));
             }
         }
         Ok(found)
     }
 
-    /// The stores the saved sessions name ([`Lifecycle::session_stores`]), and those that hold text which they name as a source: when a
-    /// store could not be reopened, its session goes on in a new one and still reads the pasted text in the old one.
-    fn stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
-        let mut stores = Vec::new();
-        for (file, session) in self.saved()? {
-            let pasted_into = session.sources.iter().flat_map(|source| stores_pasted_into(Path::new(source)));
-            for store in session.store.iter().map(Path::new).chain(pasted_into) {
-                // Whoever compares it with a folder has to resolve it, and could not say whose it is.
-                if let Err(why) = crate::paths::resolved(store) {
-                    let why = format!("where its store is could not be found out: {}", reason(&why));
-                    return Err(SessionUnread::new(&self.dir, &file, why));
-                }
-                stores.push(store.to_path_buf());
-            }
-        }
-        Ok(stores)
+    /// The recovered sessions by name, `main` first.
+    pub fn recovered(&self) -> Result<Vec<(String, PathBuf)>, SessionUnread> {
+        let mut found = self.files(RECOVERED_DIR)?;
+        found.retain(|(name, _)| self.holds_session(RECOVERED_DIR, name));
+        Ok(found)
     }
 
-    /// The previous run's sessions, `main` first.
-    pub fn recovered(&self) -> Vec<(String, PathBuf)> {
-        self.listed(RECOVERED_DIR)
-            .into_iter()
-            .filter_map(|l| self.file(RECOVERED_DIR, &l).map(|f| (l, f)))
-            .collect()
+    fn recovered_as(&self, name: &str) -> Option<PathBuf> {
+        self.file(RECOVERED_DIR, name).filter(|_| self.holds_session(RECOVERED_DIR, name))
     }
 
-    pub fn last_session(&self, label: &str) -> Option<PathBuf> {
-        self.file(SESSIONS_DIR, label).filter(|f| f.is_file()).or_else(|| {
-            (label == MAIN)
-                .then(|| self.file(RECOVERED_DIR, MAIN))
-                .flatten()
-                .filter(|f| f.is_file())
-        })
+    /// The session that the window `label` saved in this run, if it holds work.
+    fn saved_now(&self, label: &str) -> Option<PathBuf> {
+        let listed = match self.windows() {
+            Ok(windows) => windows.iter().any(|w| w == label),
+            // The one that lies there, as with a list that is damaged.
+            Err(_) => self.holds_session(SESSIONS_DIR, label),
+        };
+        self.file(SESSIONS_DIR, label).filter(|_| listed)
     }
+}
+
+/// Writes a session file, whole or not at all.
+fn write_session(to: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    std::fs::create_dir_all(to.parent().context("invalid session folder")?)?;
+    Ok(paddock_env::write_atomic(to, bytes, false)?)
 }
 
 /// Longest backtrace logged with a panic (bytes, cut at a line boundary).
@@ -1023,15 +1361,18 @@ pub struct AppStatus {
     pub safe_mode: bool,
     pub previous_crash: bool,
     pub session_available: bool,
+    /// Sessions of earlier runs that were not restored yet: the main window offers them, after a crash or not.
+    pub waiting: usize,
 }
 
-/// The calling window's start-up facts. Only the main window offers crash recovery.
+/// The calling window's start-up facts. Only the main window offers to restore sessions.
 pub async fn app_status(state: CurrentWindow, lifecycle: &Lifecycle) -> CmdResult<AppStatus> {
     Ok(AppStatus {
         version: env!("CARGO_PKG_VERSION"),
         safe_mode: lifecycle.safe_mode,
         previous_crash: lifecycle.previous_crash && state.label() == MAIN,
         session_available: lifecycle.session_path(state.label()).is_some(),
+        waiting: if state.label() == MAIN { lifecycle.waiting().len() } else { 0 },
     })
 }
 
@@ -1091,14 +1432,21 @@ fn replace_process(release: impl FnOnce(), start: impl FnOnce() -> anyhow::Resul
     Ok(())
 }
 
-/// Autosaves the calling window's session (open files, profile, UI state) for crash recovery.
-pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<()> {
+/// Autosaves the calling window's session (open files, profile, UI state) for crash recovery. `false` when nothing was saved, because
+/// Debrief has no data folder in this run.
+pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<bool> {
     if lifecycle.sessions.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let mut project = crate::workspace_commands::session_of(&state, "Last session".into(), ui).await?;
     project.reports = readable_reports(reports.unwrap_or_default());
-    crate::error::lift(lifecycle.save_session(state.label(), &project).map_err(err))
+    // Asked only where it decides something: it costs a question to the store.
+    let holds = if project.sources.is_empty() && project.reports.is_empty() {
+        crate::workspace_commands::holds(&state).await
+    } else {
+        Holds::Work
+    };
+    crate::error::lift(lifecycle.save_session(state.label(), &project, holds).map(|()| true).map_err(err))
 }
 
 /// The reports an autosave keeps. It never fails over a report: one that does not parse is left out.
@@ -1126,22 +1474,27 @@ pub fn is_session_file(path: &std::path::Path) -> bool {
     path.file_name().is_some_and(|n| n == SESSION_FILE)
 }
 
-/// After a crash: reopens the previous run's other windows, each with its
-/// session queued (it opens it on startup). Once per run; returns how many opened.
+/// Reopens the other windows whose sessions wait ([`Lifecycle::waiting`]), each with its session queued (it opens it on startup).
+/// Returns how many opened.
 pub async fn restore_windows(app: App, state: CurrentWindow, lifecycle: &Lifecycle) -> CmdResult<usize> {
-    let Some(store) = &lifecycle.sessions else { return Ok(0) };
-    if lifecycle.restored.swap(true, Ordering::SeqCst) {
-        return Ok(0);
-    }
     let mut opened = 0;
-    for path in other_windows(store.recovered(), state.label()) {
-        match crate::window_manager::open_new(&app, vec![path.to_string_lossy().into_owned()]) {
+    for path in other_windows(lifecycle.waiting(), state.label()) {
+        let paths = vec![path.to_string_lossy().into_owned()];
+        lifecycle.expects(&paths);
+        match crate::window_manager::open_new(&app, paths) {
             Ok(_) => opened += 1,
-            Err(e) => log::warn!("could not restore a window: {e:#}"),
+            Err(e) => log::warn!("could not restore a window, its session is offered again at the next start: {e:#}"),
         }
     }
-    log::info!(Windows = opened as u64; "Windows restored after a crash");
+    log::info!(Windows = opened as u64; "Windows restored");
     Ok(opened)
+}
+
+/// The user does not want the sessions back that wait: the next start removes them, and offers them no more. Returns how many.
+pub async fn dismiss_sessions(lifecycle: &Lifecycle) -> CmdResult<usize> {
+    let dismissed = lifecycle.dismiss().map_err(err)?;
+    log::info!(Sessions = dismissed as u64; "Saved sessions dismissed");
+    Ok(dismissed)
 }
 
 /// The sessions to reopen in windows of their own: not the main window's, which it offers itself, nor that of the window that asks.
@@ -1155,6 +1508,8 @@ fn other_windows(recovered: Vec<(String, PathBuf)>, asking: &str) -> Vec<PathBuf
 
 #[cfg(test)]
 mod tests {
+    use super::keep::tests::stays;
+    use super::keep::Kept;
     use super::*;
     use crate::plugin_config::*;
     use crate::test_support::Json as _;
@@ -1223,7 +1578,7 @@ mod tests {
         // Its marker says that Debrief runs. It is still there at the next start only after a crash.
         let data = dir.0.join("data");
         let life = Lifecycle::begin(Some(data.clone()), false);
-        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
+        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.into());
         let _main = window(&app, "main");
         assert!(data.join(MARKER).try_exists().unwrap());
         crate::paths::allow_under(app.handle(), "main", &dir.0);
@@ -1763,22 +2118,19 @@ mod tests {
         let next = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
         let opened = ProjectFile::load(Path::new(args.last().unwrap())).expect("the next process opens it");
         assert_eq!(opened.store.as_deref().map(Path::new), Some(store.as_path()));
-        assert_eq!(
-            &*next.session_stores().unwrap(),
-            std::slice::from_ref(&store),
-            "its start keeps the store"
-        );
+        assert_eq!(stays(&next, &store), Some(Kept::Session), "its start keeps the store");
 
         // Another window's save leaves it, and so does a separate instance, whose own session the main one does not see.
         let other = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
-        next.save_session("w-2", &project_with_store(&d.join("stores").join("w-2-10-1")))
+        next.save_session("w-2", &project_with_store(&d.join("stores").join("w-2-10-1")), Holds::Work)
             .unwrap();
-        other.save_session(MAIN, &opened).unwrap();
-        assert!(handed.as_ref().unwrap().is_file(), "not opened and saved by the main instance yet");
+        other.save_session(MAIN, &opened, Holds::Work).unwrap();
+        assert_eq!(next.waiting().len(), 1, "not opened and saved by the main instance yet");
         // Opened and saved again: the window's own session names the store now.
-        next.save_session(MAIN, &opened).unwrap();
-        assert!(!handed.unwrap().try_exists().unwrap());
-        assert!(next.session_stores().unwrap().contains(&store));
+        next.restoring(MAIN, handed.as_deref().unwrap()).unwrap().done();
+        next.save_session(MAIN, &opened, Holds::Work).unwrap();
+        assert!(next.waiting().is_empty());
+        assert_eq!(stays(&next, &store), Some(Kept::Session));
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1789,21 +2141,375 @@ mod tests {
         }
     }
 
+    /// A run of the main instance as the process `pid`, which is the only one there is: one before it that did not end has crashed.
+    /// The recovered sessions that the next start offers.
+    fn waits(store: &SessionStore) -> Vec<(String, PathBuf)> {
+        let all = store.sessions(&Restores::default()).unwrap().into_iter();
+        all.filter(|(_, is)| matches!(is, SessionIs::Waits(_)))
+            .filter_map(|(file, _)| Some((store.recovered_name(&file)?, file)))
+            .collect()
+    }
+
+    fn run_of(d: &Path, pid: u32) -> Lifecycle {
+        Lifecycle::begin_with(Some(d.to_path_buf()), false, InstanceScope::Main, pid, &table(&[(pid, 1_000)]))
+    }
+
+    fn names_of(sessions: Vec<(String, PathBuf)>) -> Vec<String> {
+        let mut names: Vec<String> = sessions.iter().map(|(_, file)| name_of(file)).collect();
+        names.sort();
+        names
+    }
+
+    /// Debrief crashed with work in one window. Whatever becomes of that work in the next run, and however that run ends, the start
+    /// after it offers the work again until a window has restored and saved it, or the user dismissed it, and so does every later one.
+    #[test]
+    fn a_session_waits_until_it_is_restored_and_saved_or_dismissed() {
+        #[derive(Debug, Clone, Copy)]
+        enum Then {
+            NothingAsked,
+            CannotBeOpened,
+            CannotBeOpenedAndOtherWork,
+            StillOpening,
+            Restored,
+            RestoredAndSaved,
+            Dismissed,
+        }
+        use Then::*;
+        for (then, after_a_quit, after_a_crash) in [
+            (NothingAsked, vec!["the work"], vec!["the work"]),
+            (CannotBeOpened, vec!["the work"], vec!["the work"]),
+            (CannotBeOpenedAndOtherWork, vec!["the work"], vec!["other work", "the work"]),
+            (StillOpening, vec!["the work"], vec!["the work"]),
+            (Restored, vec!["the work"], vec!["the work"]),
+            (RestoredAndSaved, vec![], vec!["restored work"]),
+            (Dismissed, vec![], vec![]),
+        ] {
+            // The window that had it, and the one that opens it.
+            for (had, opens) in [(MAIN, MAIN), ("w-2", "w-7")] {
+                for (crashes, expected) in [(false, &after_a_quit), (true, &after_a_crash)] {
+                    let row = format!("{then:?} in {opens}, crashes: {crashes}");
+                    let d = temp("waits");
+                    run_of(&d, 1).save_session(had, &project("the work"), Holds::Work).unwrap();
+                    let life = run_of(&d, 2);
+                    assert!(life.previous_crash);
+                    let waiting = life.waiting();
+                    assert_eq!(names_of(waiting.clone()), ["the work"], "{row}");
+                    let empty = || life.save_session(opens, &project("empty"), Holds::Nothing).unwrap();
+                    let restoring = || life.restoring(opens, &waiting[0].1).unwrap();
+                    match then {
+                        NothingAsked => empty(),
+                        CannotBeOpened => {
+                            drop(restoring());
+                            empty();
+                            assert_eq!(life.waiting().len(), 1, "{row}: offered again in this run");
+                        }
+                        CannotBeOpenedAndOtherWork => {
+                            drop(restoring());
+                            life.save_session(opens, &project("other work"), Holds::Work).unwrap();
+                        }
+                        // The process ends in the middle of it.
+                        StillOpening => {
+                            std::mem::forget(restoring());
+                            life.save_session(opens, &project("half of it"), Holds::Nothing).unwrap();
+                        }
+                        Restored => restoring().done(),
+                        RestoredAndSaved => {
+                            restoring().done();
+                            assert!(life.waiting().is_empty(), "{row}: a window has it");
+                            life.save_session(opens, &project("restored work"), Holds::Work).unwrap();
+                        }
+                        Dismissed => {
+                            empty();
+                            assert_eq!(life.dismiss().unwrap(), 1);
+                        }
+                    }
+                    if !crashes {
+                        life.end();
+                    }
+                    let next = run_of(&d, 3);
+                    assert_eq!(next.previous_crash, crashes, "{row}");
+                    assert_eq!(&names_of(next.waiting()), expected, "{row}: offered at the next start");
+                    next.end();
+                    // Nobody answers, and nothing crashes.
+                    let later = run_of(&d, 4);
+                    assert!(!later.previous_crash);
+                    assert_eq!(&names_of(later.waiting()), expected, "{row}: offered at the one after that");
+                    let on_disk = names_of(SessionStore::new(d.clone()).recovered().unwrap());
+                    assert_eq!(&on_disk, expected, "{row}: on disk");
+                    std::fs::remove_dir_all(d).unwrap();
+                }
+            }
+        }
+    }
+
+    /// After a clean end nothing waits. The main window can still open its last session again, in the run that follows.
+    #[test]
+    fn a_clean_end_leaves_nothing_that_waits() {
+        let d = temp("clean-end");
+        let life = run_of(&d, 1);
+        life.save_session(MAIN, &project("the work"), Holds::Work).unwrap();
+        life.end();
+        let next = run_of(&d, 2);
+        assert!(next.waiting().is_empty());
+        let last = next.session_path(MAIN).unwrap();
+        assert_eq!(name_of(&last), "the work");
+        // Opening it again, it waits like any other, until that is done.
+        drop(next.restoring(MAIN, &last).unwrap());
+        next.end();
+        assert_eq!(names_of(run_of(&d, 3).waiting()), ["the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The list of what was restored is damaged: everything there is offered, and nothing is removed.
+    #[test]
+    fn a_damaged_list_of_restored_sessions_loses_none() {
+        let d = temp("damaged-list");
+        let life = run_of(&d, 1);
+        life.save_session(MAIN, &project("the work"), Holds::Work).unwrap();
+        life.end();
+        run_of(&d, 2).end();
+        std::fs::write(d.join(RECOVERED_DIR).join(MANIFEST), "{ not json").unwrap();
+        assert_eq!(names_of(run_of(&d, 3).waiting()), ["the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A session that gets a name which the list gives as restored waits, or whoever keeps it hears that it can't be said.
+    #[test]
+    fn a_session_waits_also_when_the_list_of_restored_ones_cannot_be_read() {
+        let d = temp("unread-list");
+        let store = SessionStore::new(d.clone());
+        write_session(
+            &store.file(RECOVERED_DIR, MAIN).unwrap(),
+            &serde_json::to_vec(&project("work")).unwrap(),
+        )
+        .unwrap();
+        let list = d.join(RECOVERED_DIR).join(MANIFEST);
+        std::fs::write(&list, "{ not json").unwrap();
+        store.mark_waiting(MAIN).unwrap();
+        assert!(matches!(store.manifest::<RecoveredManifest>(RECOVERED_DIR), There::Yes(m) if m.restored.is_empty()));
+        // Nobody can read or replace a folder as a file, an administrator neither.
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir_all(list.join("in the way")).unwrap();
+        store.mark_waiting(MAIN).unwrap_err();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The list of the run that ended well is damaged: it could have named sessions that only stayed.
+    #[test]
+    fn after_a_clean_end_a_damaged_list_of_sessions_answers_for_none() {
+        let d = temp("damaged-sessions-list");
+        let life = run_of(&d, 1);
+        life.save_session("w-2", &project("the work"), Holds::Work).unwrap();
+        life.end();
+        std::fs::write(d.join(SESSIONS_DIR).join(MANIFEST), "{ not json").unwrap();
+        assert_eq!(names_of(run_of(&d, 2).waiting()), ["the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// At a start nothing can be copied to the recovered sessions, because a file lies in their place. The window's autosave leaves the
+    /// old session alone and says that it saved nothing, and the session is offered as soon as the copy works.
+    #[test]
+    fn a_session_that_could_not_be_copied_for_recovery_is_not_saved_over() {
+        let d = temp("not-copied");
+        SessionStore::new(d.clone()).save(MAIN, &project("the work")).unwrap();
+        std::fs::write(d.join(RECOVERED_DIR), "in the way").unwrap();
+        let life = run_of(&d, 10);
+        assert!(d.join(RECOVERED_DIR).is_file(), "the copy has to fail");
+        let said = life.save_session(MAIN, &project("new"), Holds::Work).unwrap_err();
+        assert!(format!("{said:#}").contains("nothing was saved over it"), "{said:#}");
+        life.forget_session(MAIN);
+        std::fs::remove_file(d.join(RECOVERED_DIR)).unwrap();
+        // The next autosave keeps it first. Both are there then.
+        life.save_session(MAIN, &project("new"), Holds::Work).unwrap();
+        assert_eq!(names_of(run_of(&d, 11).waiting()), ["new", "the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// One of two sessions cannot be read at a start: the other one is offered, and this one is listed for the next start.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_read_at_a_start_is_listed_for_the_next_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("not-read");
+        let store = SessionStore::new(d.clone());
+        // A run that does not end: what it saved waits.
+        drop(run_of(&d, 1));
+        store.save(MAIN, &project("main's work")).unwrap();
+        let second = store.save("w-2", &project("second's work")).unwrap();
+        let rights = |mode| std::fs::set_permissions(&second, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        if std::fs::read(&second).is_ok() {
+            rights(0o600);
+            std::fs::remove_dir_all(d).unwrap();
+            paddock_testkit::not_measured!("this user may read every file", "run the test as a user without that right");
+        }
+        assert_eq!(names_of(run_of(&d, 2).waiting()), ["main's work"]);
+        rights(0o600);
+        assert_eq!(names_of(run_of(&d, 3).waiting()), ["main's work", "second's work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The stores of sessions that wait are needed, and a window that the user closes takes only its own session with it.
+    #[test]
+    fn the_stores_of_sessions_that_wait_are_needed() {
+        let d = temp("waiting-stores");
+        let store = |n: &str| d.join("stores").join(n);
+        let before = run_of(&d, 1);
+        for (label, old) in [(MAIN, "old-main"), ("w-2", "old-2")] {
+            before.save_session(label, &project_with_store(&store(old)), Holds::Work).unwrap();
+        }
+        let life = run_of(&d, 2);
+        for (label, file) in life.waiting() {
+            drop(life.restoring(&label, &file).unwrap());
+        }
+        life.save_session(MAIN, &project_with_store(&store("new")), Holds::Work).unwrap();
+        life.save_session("w-2", &project("empty"), Holds::Nothing).unwrap();
+        life.forget_session("w-2");
+        assert!(life.session_path("w-2").is_none());
+        for (name, kept) in [("new", true), ("old-2", true), ("old-main", true), ("nobody's", false)] {
+            assert_eq!(stays(&life, &store(name)).is_some(), kept, "{name}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// When no more sessions can be kept, one that would have to make room stays where it is, and nothing is saved over it.
+    #[test]
+    fn work_is_not_saved_over_a_session_that_finds_no_place() {
+        let d = temp("no-place");
+        let life = run_of(&d, 1);
+        let store = life.sessions.as_ref().unwrap();
+        for n in 0..MAX_KEPT {
+            let file = d.join(format!("{n}.json"));
+            project(&format!("earlier {n}")).save(&file).unwrap();
+            store.keep(&file, 1).unwrap();
+        }
+        life.save_session(MAIN, &project("old"), Holds::Work).unwrap();
+        // It is the main window's recovered session then, and the next one has to make it room.
+        let second = run_of(&d, 2);
+        second.save_session(MAIN, &project("newer"), Holds::Work).unwrap();
+        let third = run_of(&d, 3);
+        let said = third.save_session(MAIN, &project("newest"), Holds::Work).unwrap_err();
+        assert!(format!("{said:#}").contains("Sessions that wait to be restored"), "{said:#}");
+        assert_eq!(name_of(&d.join(SESSIONS_DIR).join(MAIN).join(SESSION_FILE)), "newer");
+        assert_eq!(third.waiting().len(), MAX_KEPT + 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What may be removed says where every session is that still waits: after a clean end too, while a window opens it, and when it
+    /// could not be copied to the others. What a window restored and saved does not wait.
+    #[test]
+    fn a_session_that_waits_is_named_to_whoever_removes_sessions() {
+        let d = temp("waiting-folders");
+        run_of(&d, 1).save_session(MAIN, &project("work"), Holds::Work).unwrap();
+        let waits = [d.join(RECOVERED_DIR).join(MAIN)];
+        run_of(&d, 2).end();
+        let life = run_of(&d, 3);
+        assert_eq!(*life.waiting_folders().unwrap(), waits, "after a clean end");
+        let file = life.waiting().remove(0).1;
+        let restoring = life.restoring("w-2", &file).unwrap();
+        assert_eq!(*life.waiting_folders().unwrap(), waits, "while it is opened");
+        restoring.done();
+        assert_eq!(*life.waiting_folders().unwrap(), waits, "until it is saved");
+        life.save_session("w-2", &project("work"), Holds::Work).unwrap();
+        assert!(life.waiting_folders().unwrap().is_empty());
+        life.end();
+
+        // The next start removes it. A folder in the place of the list of the recovered ones keeps what w-2 has from being copied there.
+        let life = run_of(&d, 4);
+        assert!(!life.waiting().iter().any(|(name, _)| name == MAIN));
+        life.save_session("w-2", &project("more"), Holds::Work).unwrap();
+        let list = d.join(RECOVERED_DIR).join(MANIFEST);
+        std::fs::remove_dir_all(d.join(RECOVERED_DIR)).unwrap();
+        std::fs::create_dir_all(list.join("in the way")).unwrap();
+        let life = run_of(&d, 5);
+        assert_eq!(*life.waiting_folders().unwrap(), [d.join(SESSIONS_DIR).join("w-2")]);
+        let separate = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
+        assert_eq!(separate.waiting_folders(), Err(SessionUnread::OtherInstance));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Debrief ends in the middle of a restore, twice: the work of the first run waits after both, beside what the windows saved of it.
+    #[test]
+    fn a_session_whose_restore_is_interrupted_twice_goes_on_waiting() {
+        let d = temp("interrupted-twice");
+        run_of(&d, 1).save_session(MAIN, &project("work"), Holds::Work).unwrap();
+        for (pid, half) in [(2, "half"), (3, "another half")] {
+            let life = run_of(&d, pid);
+            let (_, file) = life.waiting().into_iter().find(|(_, file)| name_of(file) == "work").unwrap();
+            let restoring = life.restoring(MAIN, &file).unwrap();
+            life.save_session(MAIN, &project(half), Holds::Work).unwrap();
+            assert!(life
+                .waiting_folders()
+                .unwrap()
+                .iter()
+                .any(|f| name_of(&f.join(SESSION_FILE)) == "work"));
+            drop(restoring);
+        }
+        let life = run_of(&d, 4);
+        assert_eq!(names_of(life.waiting()), ["another half", "half", "work"]);
+        assert_eq!(life.waiting_folders().unwrap().len(), 3);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The name that a waiting session gets may be that of one restored long ago, by a process with the same id.
+    #[test]
+    fn a_session_that_makes_room_waits_under_its_new_name() {
+        let d = temp("used-name");
+        let store = SessionStore::new(d.clone());
+        for (folder, work) in [(RECOVERED_DIR, "older"), (SESSIONS_DIR, "newer")] {
+            write_session(&store.file(folder, MAIN).unwrap(), &serde_json::to_vec(&project(work)).unwrap()).unwrap();
+        }
+        store.write_restored(vec!["kept-7-1".into()]).unwrap();
+        store.make_room(MAIN, 7).unwrap().unwrap();
+        assert_eq!(names_of(waits(&store)), ["older"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// What an earlier restart handed over and nobody opened stays, and so do the main instance's own sessions.
     #[test]
     fn a_handed_over_session_replaces_no_other() {
         let d = temp("hand-over-twice");
         let procs = [(10, 1_000), (20, 2_000)];
         let main = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
-        main.save_session(MAIN, &project("the main one's")).unwrap();
+        main.save_session(MAIN, &project("the main one's"), Holds::Work).unwrap();
         let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
-        old.save_session(MAIN, &project("first")).unwrap();
+        old.save_session(MAIN, &project("first"), Holds::Work).unwrap();
         let first = old.session_to_hand_over(MAIN).unwrap().unwrap();
-        old.save_session(MAIN, &project("second")).unwrap();
+        old.save_session(MAIN, &project("second"), Holds::Work).unwrap();
         let second = old.session_to_hand_over(MAIN).unwrap().unwrap();
-        let names = [first, second, main.session_path(MAIN).unwrap()].map(|p| name_of(&p));
+        let names = [first.clone(), second, main.session_path(MAIN).unwrap()].map(|p| name_of(&p));
         assert_eq!(names, ["first", "second", "the main one's"]);
+        // The one on the next start's command line is not offered beside that.
+        main.end();
+        let next = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 11, &table(&[(11, 3_000)]));
+        next.expects(&[first.to_string_lossy().into_owned()]);
+        assert_eq!(names_of(next.waiting()), ["second"]);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Safe mode could not restore a session of the main instance, or restored it and then crashed: the main one still offers it.
+    #[test]
+    fn a_session_that_a_separate_instance_opens_goes_on_waiting() {
+        for restored in [false, true] {
+            let d = temp("separate-opens");
+            let procs = [(10, 1_000), (20, 2_000)];
+            let main = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
+            main.save_session(MAIN, &project("the work"), Holds::Work).unwrap();
+            let handed = main.session_to_hand_over(MAIN).unwrap().unwrap();
+            main.end();
+            let safe = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
+            assert!(safe.waiting().is_empty());
+            let restoring = safe.restoring(MAIN, &handed).unwrap();
+            assert_eq!(name_of(restoring.file()), "the work");
+            if restored {
+                restoring.done();
+            } else {
+                drop(restoring);
+            }
+            safe.save_session(MAIN, &project("its own"), Holds::Work).unwrap();
+            assert_eq!(names_of(run_of(&d, 30).waiting()), ["the work"], "restored: {restored}");
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     /// Nothing is restarted when the session cannot be handed over: the old process still has the work.
@@ -1814,7 +2520,7 @@ mod tests {
         let window = crate::test_support::main_window(&app);
         let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&[(20, 2_000)]));
         old.sessions.as_ref().unwrap().save(MAIN, &project("work")).unwrap();
-        std::fs::write(d.join(SESSIONS_DIR), "a file in the way").unwrap();
+        std::fs::write(d.join(RECOVERED_DIR), "a file in the way").unwrap();
         let said = session_to_reopen(&window, &old, true).unwrap_err();
         assert!(said.message.contains("Debrief was not restarted"), "{}", said.message);
         std::fs::remove_dir_all(d).unwrap();
@@ -2000,7 +2706,6 @@ mod tests {
         let [old, more, new] = ["a/old.log", "b/more.log", "b/new.log"].map(|name| d.join("bundles").join(name));
         {
             let store = SessionStore::new(d.clone());
-            store.rotate();
             store.save("w-old", &project_naming(&[old.to_str().unwrap()])).unwrap();
             std::fs::write(d.join(MARKER), r#"{"version":1,"pid":4000000000,"startedAt":1}"#).unwrap();
         }
@@ -2015,8 +2720,10 @@ mod tests {
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
         std::fs::write(corrupt.join(SESSION_FILE), "{ \"private words\" }").unwrap();
-        for unread in [life.session_sources().unwrap_err(), life.session_stores().unwrap_err()] {
-            let said = unread.to_string();
+        let Some(Kept::NotKnown(store_stays)) = stays(&life, &d.join("stores").join("any")) else {
+            panic!("which store a damaged session needs is not known");
+        };
+        for said in [life.session_sources().unwrap_err().to_string(), store_stays] {
             assert!(said.contains("w-bad") && said.contains("Session backups"), "{said}");
             assert!(!said.contains("private words") && !said.contains(&*d.to_string_lossy()), "{said}");
         }
@@ -2031,10 +2738,14 @@ mod tests {
     fn a_separate_instance_does_not_know_what_the_sessions_need() {
         let d = temp("session-separate");
         let second = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
-        assert_eq!(second.session_stores(), Err(SessionUnread::OtherInstance));
+        let store = d.join("stores").join("any");
+        assert_eq!(
+            stays(&second, &store),
+            Some(Kept::NotKnown(SessionUnread::OtherInstance.to_string()))
+        );
         assert_eq!(second.session_sources(), Err(SessionUnread::OtherInstance));
         let alone = Lifecycle::begin_in(None, true, InstanceScope::Separate);
-        assert_eq!(alone.session_stores(), Ok(Vec::new().into()));
+        assert_eq!(stays(&alone, &store), None);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -2082,11 +2793,13 @@ mod tests {
         // One that is gone is no store that could be removed.
         store.save("w-6", &naming(&d.join("gone"))).unwrap();
         let life = Lifecycle::begin(Some(d.clone()), false);
-        let unread = life.session_stores().unwrap_err().to_string();
+        let Some(Kept::NotKnown(unread)) = stays(&life, &d.join("stores").join("any")) else {
+            panic!("where the store of w-5 is is not known");
+        };
         assert!(unread.contains("w-5") && unread.contains("where its store is"), "{unread}");
-        assert!(unread.contains("next start"), "the recovered copy stays until then: {unread}");
+        assert!(unread.contains("clear it in Settings, Storage"), "the way out: {unread}");
         std::fs::remove_file(&link).unwrap();
-        assert!(life.session_stores().unwrap().contains(&d.join("gone")));
+        assert_eq!(stays(&life, &d.join("stores").join("any")), None);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -2098,32 +2811,30 @@ mod tests {
     fn sessions_per_window_survive_a_crash() {
         let d = temp("sessions");
         let store = SessionStore::new(d.clone());
-        store.rotate();
-        assert!(store.recovered().is_empty() && store.last_session(MAIN).is_none());
+        assert!(store.recovered().unwrap().is_empty() && store.saved_now(MAIN).is_none());
         store.save(MAIN, &project("main 1")).unwrap();
         store.save("w-2", &project("second")).unwrap();
         store.save("w-3", &project("third")).unwrap();
         store.save("w-2", &project("second, later")).unwrap();
         // The user closes w-3: it is not restored.
-        store.forget("w-3");
-        store.forget("w-3");
+        store.forget("w-3", &Stayed::default());
+        store.forget("w-3", &Stayed::default());
         assert!(store.save("../evil", &project("x")).is_err());
-        store.forget("../evil");
+        store.forget("../evil", &Stayed::default());
 
         // Next start (after a crash): the previous run's windows are recovered.
         let next = SessionStore::new(d.clone());
-        next.rotate();
-        let recovered = next.recovered();
+        assert_eq!(next.rotate(false, 2), Stayed::default());
+        let recovered = waits(&next);
         let labels: Vec<&str> = recovered.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["main", "w-2"]);
         assert_eq!(name_of(&recovered[1].1), "second, later");
-        // Main offers the recovered session until it saves its own.
-        assert_eq!(name_of(&next.last_session(MAIN).unwrap()), "main 1");
-        assert!(next.last_session("w-9").is_none());
+        // A window has no session of this run until it saves one.
+        assert!(next.saved_now(MAIN).is_none());
         next.save(MAIN, &project("main 2")).unwrap();
-        assert_eq!(name_of(&next.last_session(MAIN).unwrap()), "main 2");
+        assert_eq!(name_of(&next.saved_now(MAIN).unwrap()), "main 2");
         // The recovered copy is not overwritten by the new run.
-        assert_eq!(name_of(&next.recovered()[0].1), "main 1");
+        assert_eq!(name_of(&next.recovered().unwrap()[0].1), "main 1");
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -2132,28 +2843,34 @@ mod tests {
         let d = temp("corrupt");
         std::fs::create_dir_all(&d).unwrap();
         let store = SessionStore::new(d.clone());
-        store.rotate();
-        assert!(store.recovered().is_empty());
+        assert_eq!(store.rotate(true, 1), Stayed::default());
+        assert!(store.recovered().unwrap().is_empty());
 
         // A corrupt manifest: the session folders are listed instead.
         store.save("w-4", &project("four")).unwrap();
         store.save(MAIN, &project("main")).unwrap();
         std::fs::write(d.join(SESSIONS_DIR).join(MANIFEST), "{ not json").unwrap();
         std::fs::create_dir_all(d.join(SESSIONS_DIR).join("w-5")).unwrap(); // no session file in it
-        store.rotate();
-        let labels: Vec<String> = store.recovered().into_iter().map(|(l, _)| l).collect();
+        store.rotate(true, 1);
+        let labels: Vec<String> = store.recovered().unwrap().into_iter().map(|(l, _)| l).collect();
         assert_eq!(labels, ["main", "w-4"]);
-        // A manifest naming a missing or invalid window lists only real sessions.
+        // A manifest naming a missing or invalid window: nothing but the real sessions is there, and nothing outside is removed.
+        let outside = d.join("x").join(SESSION_FILE);
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, "x").unwrap();
         std::fs::write(
             d.join(RECOVERED_DIR).join(MANIFEST),
-            r#"{"version":2,"windows":["main","gone","../x"]}"#,
+            r#"{"version":2,"restored":["main","gone","../x"]}"#,
         )
         .unwrap();
-        assert_eq!(store.recovered().len(), 1);
+        assert_eq!(waits(&store).len(), 1);
+        store.rotate(true, 1);
+        assert_eq!(store.recovered().unwrap().len(), 1);
+        assert!(outside.is_file());
         std::fs::remove_dir_all(d).unwrap();
         // No folder at all: nothing, and nothing fails.
         let none = SessionStore::new(temp("none").join("missing"));
-        assert!(none.recovered().is_empty());
+        assert!(none.recovered().unwrap().is_empty());
     }
 
     #[test]
@@ -2163,20 +2880,20 @@ mod tests {
         // A previous run with two windows that crashed.
         {
             let store = SessionStore::new(d.clone());
-            store.rotate();
             store.save(MAIN, &project("main")).unwrap();
             store.save("w-2", &project("second")).unwrap();
             // A process that no longer exists.
             std::fs::write(d.join(MARKER), r#"{"version":1,"pid":4000000000,"startedAt":1}"#).unwrap();
         }
         let life = Lifecycle::begin(Some(d.clone()), false);
-        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
+        let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.into());
         let h = app.handle().clone();
         window(&app, MAIN);
         let grants = |label: &str| crate::paths::WindowGrants::of(&h, label);
         let life = || app.state::<Lifecycle>();
         let status = app_status(main_window(&app), life()).now().unwrap();
         assert!(status.previous_crash && status.session_available);
+        assert_eq!(status.waiting, 2);
         // The About window shows this: the Cargo version of the build, release-shaped (major.minor.patch), never a placeholder.
         let parts: Vec<&str> = status.version.split(['.', '-']).collect();
         assert!(
@@ -2188,7 +2905,7 @@ mod tests {
         // Another window does not offer crash recovery.
         let w2 = crate::windows::CurrentWindow::of(&h, "w-7").unwrap();
         let other = app_status(w2.clone(), life()).now().unwrap();
-        assert!(!other.previous_crash && !other.session_available);
+        assert!(!other.previous_crash && !other.session_available && other.waiting == 0);
         assert!(last_session(w2.clone(), grants("w-7"), life()).now().unwrap().is_none());
         assert!(last_session(main_window(&app), grants(MAIN), life())
             .now()
@@ -2226,7 +2943,12 @@ mod tests {
         )
         .now()
         .unwrap();
+        // An empty window: saved, and not offered. One with nothing but a report holds work.
         save_session(w2.clone(), life(), Value::Null, None).now().unwrap();
+        assert!(last_session(w2.clone(), grants("w-7"), life()).now().unwrap().is_none());
+        save_session(w2.clone(), life(), Value::Null, Some(vec![serde_json::json!({"id": "r"})]))
+            .now()
+            .unwrap();
         let saved = ProjectFile::load(
             &last_session(main_window(&app), grants(MAIN), life())
                 .now()
@@ -2239,11 +2961,15 @@ mod tests {
         assert_eq!(saved.reports.len(), 1, "an unreadable report is left out of the autosave");
         assert!(last_session(w2, grants("w-7"), life()).now().unwrap().is_some());
         life().forget_session("w-7");
+        // The main window did not open its old session: it waits until the user dismisses it.
+        let waiting = || app_status(main_window(&app), life()).now().unwrap().waiting;
+        assert_eq!(waiting(), 1);
+        assert_eq!(dismiss_sessions(life()).now().unwrap(), 1);
+        assert_eq!(waiting(), 0);
         // Without a data folder sessions are off.
         let app2 = test_app(None);
-        save_session(main_window(&app2), app2.state::<Lifecycle>(), Value::Null, None)
-            .now()
-            .unwrap();
+        let saved = save_session(main_window(&app2), app2.state::<Lifecycle>(), Value::Null, None);
+        assert!(!saved.now().unwrap(), "and it says so");
         assert_eq!(
             crate::runtime::block_on(restore_windows(
                 app2.handle().clone(),

@@ -494,3 +494,36 @@ fn maintenance_runs_with_the_import_memory_and_gives_it_back() {
     };
     assert_eq!(limit(&conn), expected);
 }
+
+/// The tables of a store, which may come from anywhere, name files to delete that are none of its own. Opening and compacting it leaves
+/// them alone, and one that lists such a file as its data is no store.
+#[test]
+fn opening_a_store_deletes_nothing_outside_its_own_folder() {
+    let dir = Dir::new("names-others");
+    let root = dir.0.join("store");
+    let outside = dir.0.join("outside.txt");
+    std::fs::write(&outside, "x").unwrap();
+    let open = || DuckStore::open(&root, Profile::default_profile(), PluginRegistry::new());
+    let names = [outside.to_string_lossy().into_owned(), "../../outside.txt".to_string()];
+    {
+        let store = DuckStore::create(&root, Profile::default_profile(), PluginRegistry::new()).unwrap();
+        let conn = store.inner.conn().unwrap();
+        for name in &names {
+            conn.execute("INSERT INTO trash VALUES (?)", params![name]).unwrap();
+        }
+    }
+    {
+        let store = open().unwrap();
+        assert!(outside.try_exists().unwrap(), "a file of somebody else was deleted");
+        let conn = store.inner.conn().unwrap();
+        let left: u32 = conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "and it is not asked again");
+        conn.execute(
+            "INSERT INTO segments (file, first_id, end_id, rows, live) VALUES ('../../outside.txt', 1, 2, 1, 0)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(open().is_err());
+    assert!(outside.try_exists().unwrap());
+}

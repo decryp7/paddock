@@ -55,7 +55,6 @@ pub mod names;
 pub mod notes;
 pub mod notification_centre;
 pub mod notify;
-pub mod old_app_folders;
 pub mod opener;
 pub mod ordering;
 pub mod panel_windows;
@@ -668,7 +667,7 @@ pub(crate) mod test_support {
             },
             state: shared,
             windows,
-            lifecycle: lifecycle::Lifecycle::begin(None, safe_mode),
+            lifecycle: std::sync::Arc::new(lifecycle::Lifecycle::begin(None, safe_mode)),
             clock: clock.clone(),
             timings: Default::default(),
             updates: None,

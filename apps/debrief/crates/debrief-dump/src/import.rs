@@ -30,6 +30,10 @@ pub trait ReadAt: Send + Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Whether nobody wants the result any more. A reader that runs elsewhere is stopped then, also when it reads nothing.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 impl ReadAt for [u8] {

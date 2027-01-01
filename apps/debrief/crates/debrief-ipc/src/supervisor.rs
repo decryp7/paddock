@@ -10,7 +10,7 @@ use crate::IpcError;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -194,6 +194,8 @@ pub struct Supervisor<C: Connection> {
     launch: Launch<C>,
     restore: Option<Restore<C>>,
     current: Mutex<Option<(u64, Arc<C>)>>,
+    /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
+    retired: Mutex<Vec<Weak<C>>>,
     generation: AtomicU64,
 }
 
@@ -206,6 +208,7 @@ impl<C: Connection> Supervisor<C> {
             launch: Box::new(launch),
             restore: None,
             current: Mutex::new(None),
+            retired: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
         }
     }
@@ -304,6 +307,18 @@ impl<C: Connection> Supervisor<C> {
         }
     }
 
+    /// Takes the child of `lease` out of use without counting a failure: the next call gets a fresh one. This one is stopped with the last
+    /// call that runs on it, so a call of somebody else ends as it would have.
+    pub fn retire(&self, lease: &Lease<C>) {
+        let mut current = lock(&self.current);
+        if current.as_ref().is_some_and(|(g, _)| *g == lease.generation) {
+            let mut retired = lock(&self.retired);
+            retired.retain(|c| c.strong_count() > 0);
+            retired.push(Arc::downgrade(&lease.conn));
+            *current = None;
+        }
+    }
+
     /// Runs `f` on the live connection (starting the child if needed); a process failure is reported.
     pub fn call<R>(&self, f: impl FnOnce(&C) -> Result<R, IpcError>) -> Result<R, IpcError> {
         let lease = self.lease()?;
@@ -333,9 +348,11 @@ impl<C: Connection> Supervisor<C> {
         }
     }
 
-    /// Stops the child (it is started again on next use).
+    /// Stops the child (it is started again on next use), and those that were taken out of use and still have calls.
     pub fn shutdown(&self) {
-        if let Some((_, conn)) = lock(&self.current).take() {
+        let current = lock(&self.current).take().map(|(_, conn)| conn);
+        let retired = std::mem::take(&mut *lock(&self.retired));
+        for conn in current.into_iter().chain(retired.iter().filter_map(Weak::upgrade)) {
             conn.kill();
         }
     }
@@ -412,6 +429,52 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
         assert_eq!(l.recent(), 0);
         l.wait_backoff(Duration::from_millis(1), Duration::from_millis(1));
+    }
+
+    /// A child taken out of use ends with its last call, a fresh one takes the next call, and a shutdown stops both.
+    #[test]
+    fn a_retired_child_is_replaced_at_once_and_ends_with_its_last_call() {
+        struct Told(u32, Arc<Mutex<Vec<u32>>>);
+        impl Connection for Told {
+            fn pid(&self) -> Option<u32> {
+                Some(self.0)
+            }
+            fn kill(&self) {
+                lock(&self.1).push(self.0);
+            }
+        }
+        impl Drop for Told {
+            fn drop(&mut self) {
+                if !lock(&self.1).contains(&self.0) {
+                    self.kill();
+                }
+            }
+        }
+        let (ended, launches) = (Arc::new(Mutex::new(Vec::new())), AtomicU64::new(0));
+        let told = ended.clone();
+        let sup = Supervisor::new(cfg(), move || {
+            Ok(Told(launches.fetch_add(1, Ordering::SeqCst) as u32, told.clone()))
+        });
+        let (cancelled, other) = (sup.lease().unwrap(), sup.lease().unwrap());
+        sup.retire(&cancelled);
+        assert_eq!(sup.call(|c| Ok(c.pid())).unwrap(), Some(1), "the next call gets a fresh child");
+        sup.retire(&cancelled);
+        drop(cancelled);
+        assert!(lock(&ended).is_empty(), "another call still runs on it");
+        assert_eq!(other.conn.pid(), Some(0));
+        drop(other);
+        assert_eq!(*lock(&ended), [0]);
+        let status = sup.status();
+        assert_eq!(
+            (status.pid, status.crashes_in_window),
+            (Some(1), 0),
+            "no failure, and the fresh one stays"
+        );
+        let running = sup.lease().unwrap();
+        sup.retire(&running);
+        sup.lease().unwrap();
+        sup.shutdown();
+        assert_eq!(*lock(&ended), [0, 2, 1], "a shutdown waits for no call");
     }
 
     #[test]

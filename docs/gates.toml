@@ -243,7 +243,7 @@ approved = "coordinator"
 path = "apps/debrief/crates/debrief-store-duck/tests/bench_waits.rs"
 tests = ["what_the_wait_logs_cost_a_store_call"]
 gate = "measurement"
-reason = "env-gated (DEBRIEF_BENCH_WAITS=<calls>): measures what the wait phase logs cost a store call, run by hand with --release --nocapture; its results block is in apps/debrief/docs/performance.md"
+reason = "a measurement of what the wait phase logs cost a store call, run by hand with DEBRIEF_BENCH_WAITS=<calls> and --release --ignored --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-12
 approved = "coordinator"

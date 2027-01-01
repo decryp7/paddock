@@ -17,7 +17,7 @@ pub struct Parts {
     pub context: AppContext,
     pub state: AppState,
     pub windows: Windows,
-    pub lifecycle: Lifecycle,
+    pub lifecycle: Arc<Lifecycle>,
     pub clock: Arc<dyn crate::jobs::Clock>,
     pub timings: StartupTimings,
     pub ai: Arc<crate::ai::core::AiCore>,
@@ -41,6 +41,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
             save_delay,
         } = parts;
         let windows = Arc::new(windows);
+        windows.kept_by(&lifecycle);
         let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
         Services {
             timings,
@@ -161,8 +162,15 @@ pub fn start(
     }
     crate::lifecycle::install_panic_logging();
     timings.step("logging");
-    let lifecycle = Lifecycle::begin_in(context.data.clone(), context.safe_mode, InstanceScope::of(context.single_instance));
+    let lifecycle = Arc::new(Lifecycle::begin_in(
+        context.data.clone(),
+        context.safe_mode,
+        InstanceScope::of(context.single_instance),
+    ));
     let previous_crash = lifecycle.previous_crash;
+    let opens = crate::instance::existing(paths);
+    lifecycle.expects(&opens);
+    let waiting = lifecycle.waiting().len();
     timings.step("lifecycle");
     log::info!(Version = env!("CARGO_PKG_VERSION"), SafeMode = context.safe_mode, PreviousCrash = previous_crash, SingleInstance = context.single_instance; "Application starting — Debrief {}", env!("CARGO_PKG_VERSION"));
 
@@ -187,7 +195,7 @@ pub fn start(
     timings.step("plugins warm-up and sweep");
     let windows = Windows::new(state.factory());
     // The startup window opens the paths given on the command line.
-    windows.get_or_create(MAIN)?.queue(crate::instance::existing(paths));
+    windows.get_or_create(MAIN)?.queue(opens);
     let ai = crate::ai::core_of(&context);
     let stores = state.stores.clone();
     let app = app(
@@ -254,7 +262,7 @@ pub fn start(
         .map_err(|e| anyhow::anyhow!("could not open the main window: {e}"))?;
     crate::startup_timings::mark(&app, Mark::WindowCreated);
     step("window");
-    session_notices(&app, previous_crash, app.state::<AppContext>().safe_mode);
+    session_notices(&app, previous_crash, waiting, app.state::<AppContext>().safe_mode);
     if previous_crash {
         crate::notify::notify(
             &app,
@@ -274,9 +282,9 @@ fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
     start_minimized && tray_available
 }
 
-/// A recovered crash and safe mode are app messages in the notification centre (the lifecycle banner
-/// offers the restore itself).
-pub(crate) fn session_notices(app: &App, previous_crash: bool, safe_mode: bool) {
+/// A recovered crash, sessions that wait to be restored and safe mode are app messages in the notification centre (the lifecycle
+/// banner offers the restore itself).
+pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, safe_mode: bool) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     if previous_crash {
         let n = NewNotice::new(
@@ -287,6 +295,16 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, safe_mode: bool) 
             NoticeScope::App,
         )
         .body("Your last session can be restored; jobs that were running are listed as interrupted, with Retry.");
+        crate::notification_centre::post(app, None, n, None);
+    } else if waiting > 0 {
+        let n = NewNotice::new(
+            format!("session:waiting:{}", crate::activity::session_id()),
+            NoticeSource::Session,
+            NoticeSeverity::Warning,
+            "Work from an earlier session was not restored",
+            NoticeScope::App,
+        )
+        .body("Debrief kept it. Restore it, or dismiss it if you do not need it any more.");
         crate::notification_centre::post(app, None, n, None);
     }
     if safe_mode {
@@ -522,7 +540,7 @@ mod tests {
             parts.context.data = Some(dir.0.clone());
             parts.save_delay = std::time::Duration::from_secs(3600);
         });
-        session_notices(&app, true, false);
+        session_notices(&app, true, 1, false);
         let file = dir.0.join(crate::notification_centre::FILE_NAME);
         assert!(!file.try_exists().unwrap());
         stopped(&app);

@@ -18,8 +18,9 @@ fn a_removal_that_works_leaves_no_marker() {
 fn a_removal_that_fails_leaves_a_marker_naming_the_folder_the_error_and_what_was_in_it_and_the_exit_handler_keeps_it() {
     let markers = tempfile::tempdir().unwrap();
     let dir = tempfile::Builder::new().prefix("debrief-probe-").tempdir().unwrap().keep();
+    let left = std::path::Path::new("index").join("seg.bin");
     std::fs::create_dir(dir.join("index")).unwrap();
-    std::fs::write(dir.join("index/seg.bin"), b"x").unwrap();
+    std::fs::write(dir.join(&left), b"x").unwrap();
     fail_next_removal();
     remove_or_defer_marking_in(&dir, markers.path());
     assert!(dir.exists(), "the staged failure kept the folder");
@@ -27,7 +28,7 @@ fn a_removal_that_fails_leaves_a_marker_naming_the_folder_the_error_and_what_was
     let text = std::fs::read_to_string(&marker).unwrap_or_else(|e| panic!("no marker {}: {e}", marker.display()));
     assert!(text.contains(&dir.display().to_string()), "{text}");
     assert!(text.contains("a removal failure staged"), "{text}");
-    assert!(text.contains("index/seg.bin"), "{text}");
+    assert!(text.contains(&left.display().to_string()), "{text}");
     assert!(
         marker.file_name().unwrap().to_string_lossy().starts_with("debrief-"),
         "the gate matches debrief-*"

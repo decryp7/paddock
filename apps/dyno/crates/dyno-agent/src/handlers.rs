@@ -9,7 +9,7 @@ use dyno_core::diagnosis;
 use dyno_core::facts::SystemFacts;
 use dyno_core::forecast::{disk_full, DiskTrend};
 use dyno_core::health::{assess, HealthInput};
-use dyno_core::history::{downsample, top_consumers, window, Tier};
+use dyno_core::history::{downsample, of_programs, top_consumers, window, Tier};
 use dyno_core::intel_lists::{EditError, EditOutcome, IntelEdit, NewSource};
 use dyno_core::issues::Counted;
 use dyno_core::jobs::JobSpec;
@@ -710,7 +710,7 @@ fn throttling(shared: &Shared) -> dyno_core::throttle::ThrottleOverview {
 fn anomalies(shared: &Shared) -> Result<Vec<dyno_core::anomaly::Anomaly>, AgentError> {
     let core = lock(&shared.core);
     let t = now();
-    let rows = core.store.app_minutes(t.minus(6 * HOUR), t).map_err(internal)?;
+    let rows = of_programs(core.store.app_minutes(t.minus(6 * HOUR), t).map_err(internal)?);
     let points = core.store.points(Tier::Minute, t.minus(6 * HOUR), t).map_err(internal)?;
     let mut out = anomaly::memory_growth(&rows);
     out.extend(anomaly::periodic_spikes(&points, &rows));
@@ -1041,6 +1041,45 @@ mod tests {
     use dyno_core::widgets::dashboard::{Thresholds, ValueTone};
     use dyno_core::widgets::{DashboardKind, DashboardWidget, Metric};
     use paddock_widgets::{Edit, Widget};
+
+    /// Dyno 1.2.2 and before stored Windows' idle time as an app, often with the highest load of all.
+    #[test]
+    fn a_stored_minute_of_the_idle_time_is_no_cause_of_spikes() {
+        use dyno_core::history::{AppMinute, HistoryPoint};
+        use dyno_core::time::MINUTE;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _sensors, _processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let start = now().floor_to(MINUTE).minus(5 * HOUR);
+        for minute in 0..240 {
+            let at = start.plus(minute * MINUTE);
+            let spike = minute % 30 == 0;
+            let point = HistoryPoint {
+                at,
+                cpu_max: if spike { 95.0 } else { 5.0 },
+                ..Default::default()
+            };
+            let core = lock(&shared.core);
+            core.store.put_point(Tier::Minute, &point).unwrap();
+            if spike {
+                let rows = [(dyno_core::process::IDLE_NAME, 60.0), ("Busy", 30.0)].map(|(app, cpu)| AppMinute {
+                    at,
+                    app: app.into(),
+                    cpu,
+                    memory: 1,
+                });
+                core.store.put_app_minutes(&rows).unwrap();
+            }
+        }
+        let found: Vec<_> = anomalies(&shared).unwrap().into_iter().map(|a| a.app).collect();
+        assert_eq!(found, ["Busy"]);
+    }
 
     /// An alarm of Dyno's own limits stands in both tables. The change log has it with all others, so it counts there; of the time before
     /// the log, only the own limits are known. What can't be read is said.

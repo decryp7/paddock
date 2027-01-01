@@ -179,6 +179,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.json"),
             file_date: None,
+            progress: None,
         };
         let mut src = ReaderChunks::with_limits(content.as_bytes(), Encoding::Utf8, 0, block, MAX_LINE_LEN);
         let mut lines = LineReader::new(&mut src);
@@ -193,6 +194,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.json"),
             file_date: None,
+            progress: None,
         };
         JsonImporter.import(&ctx, content).unwrap()
     }
@@ -243,6 +245,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.json"),
             file_date: None,
+            progress: None,
         };
         let mut src = TextChunks::new("[1, 2");
         let mut lines = LineReader::new(&mut src);
@@ -257,6 +260,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.json"),
             file_date: None,
+            progress: None,
         };
         let mut src = ReaderChunks::with_limits(content.as_bytes(), Encoding::Utf8, 0, 8, 20);
         let mut lines = LineReader::new(&mut src);
@@ -274,6 +278,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.json"),
             file_date: None,
+            progress: None,
         };
         let mut src = ReaderChunks::with_limits(content.as_bytes(), Encoding::Utf8, 0, 8, 20);
         let mut lines = LineReader::new(&mut src);

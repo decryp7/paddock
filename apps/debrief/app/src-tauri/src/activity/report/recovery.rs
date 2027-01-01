@@ -44,11 +44,13 @@ pub fn session_recovery(data: Option<&Path>, previous_crash: Option<bool>) -> Va
     let Some(data) = data else {
         return json!({ "previousCrash": previous_crash, "runningMarker": null, "recoverableSessions": [] });
     };
-    let sessions: Vec<String> = SessionStore::new(data.to_path_buf())
-        .recovered()
-        .into_iter()
-        .map(|(label, _)| label)
-        .collect();
+    let sessions = match SessionStore::new(data.to_path_buf()).recovered() {
+        Ok(found) => json!(found.into_iter().map(|(label, _)| label).collect::<Vec<String>>()),
+        Err(unread) => {
+            log::warn!("The report cannot say which sessions could be restored: {unread}");
+            Value::Null
+        }
+    };
     json!({
         "previousCrash": previous_crash,
         "runningMarker": marker(data),
@@ -58,7 +60,11 @@ pub fn session_recovery(data: Option<&Path>, previous_crash: Option<bool>) -> Va
 
 /// One line for the report's file list.
 pub fn summary(v: &Value) -> String {
-    let sessions = v["recoverableSessions"].as_array().map(Vec::len).unwrap_or(0);
+    let sessions = match v["recoverableSessions"].as_array().map(Vec::len) {
+        Some(1) => "1 session to restore".to_string(),
+        Some(n) => format!("{n} sessions to restore"),
+        None => "the sessions to restore could not be listed".to_string(),
+    };
     let crash = match v["previousCrash"].as_bool() {
         Some(true) => "The previous run did not close properly",
         Some(false) => "The previous run closed properly",
@@ -69,7 +75,7 @@ pub fn summary(v: &Value) -> String {
             _ => "No crash marker",
         },
     };
-    format!("{crash}; {sessions} session{} to restore", if sessions == 1 { "" } else { "s" })
+    format!("{crash}; {sessions}")
 }
 
 #[cfg(test)]
@@ -120,6 +126,12 @@ mod tests {
             summary(&session_recovery(None, Some(false))),
             "The previous run closed properly; 0 sessions to restore"
         );
+        // The folder cannot be listed: that is not "none".
+        std::fs::remove_dir_all(d.join("recovered")).unwrap();
+        std::fs::write(d.join("recovered"), "").unwrap();
+        let v = session_recovery(Some(&d), Some(false));
+        assert_eq!(v["recoverableSessions"], Value::Null);
+        assert!(summary(&v).ends_with("the sessions to restore could not be listed"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

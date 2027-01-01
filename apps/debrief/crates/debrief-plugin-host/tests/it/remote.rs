@@ -7,10 +7,12 @@ use debrief_core::guard::Budgets;
 use debrief_core::plugin::annotate::AnnotationsRequest;
 use debrief_core::plugin::tools::{NoTasks, PathAccess, PathKind, PathPolicy, TaskSink, ToolCtx, ToolError, ToolTask};
 use debrief_core::plugin::PluginStatus;
+use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::{PluginRegistry, Profile, Workspace};
 use debrief_ipc::IpcError;
 use debrief_plugin_api::protocol::PluginRequest;
-use debrief_plugin_host::Builtins;
+use debrief_plugin_host::{Builtins, Patience};
+use paddock_proc::{Presence, ProcessId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,10 @@ fn pid(r: &PluginRegistry) -> u64 {
         .unwrap()
         .as_u64()
         .unwrap()
+}
+
+fn process_of(ws: &Workspace) -> ProcessId {
+    ProcessId::of(pid(ws.registry()) as u32).expect("the plugin's process runs")
 }
 
 #[test]
@@ -137,21 +143,187 @@ fn revoking_a_permission_restarts_the_plugin_with_fewer() {
     );
 }
 
-#[test]
-fn a_hang_is_stopped_at_its_deadline() {
-    let b = builtins();
+/// The plugins, given up after `patience`.
+fn builtins_with(patience: Patience) -> Builtins {
+    let b = Builtins::load_with(Path::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake")), |spec| {
+        spec.patience = patience
+    });
+    assert!(b.problem().is_none(), "{:?}", b.problem());
+    b
+}
+
+/// Opens a file of which the importer does `what`, with the time budgets of calls in this process: a thousandth of a second each.
+fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin::PluginInfo {
     let dir = tempfile::tempdir().unwrap();
-    let r = registry(&b);
+    let r = registry(b);
+    let short = Some(Duration::from_millis(1));
     r.set_budgets(Budgets {
-        import: Some(Duration::from_secs(2)),
+        sniff: short,
+        import: short,
         ..Budgets::default()
     });
     let mut ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
-    let started = std::time::Instant::now();
-    let _ = ws.open(&[file(dir.path(), "hang.log", "hang")]);
-    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
-    let info = ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap();
-    assert!(info.failures >= 1, "{info:?}");
+    for i in 0..times {
+        let _ = ws.open(&[file(dir.path(), &format!("{what}-{i}.log"), what)]);
+    }
+    ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap()
+}
+
+#[test]
+fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
+    let (soon, never) = (Duration::from_secs(1), Duration::MAX);
+    for (what, patience) in [("hang", (soon, never)), ("spin", (never, soon))] {
+        let (stall, spin) = patience;
+        let patience = Patience {
+            stall,
+            spin,
+            ..Patience::default()
+        };
+        let b = builtins_with(patience);
+        let info = after_import(&b, what, 1);
+        assert_eq!(info.failures, 1, "{what}: {info:?}");
+        let error = info.last_error.unwrap_or_default();
+        assert!(
+            error.contains("(import) no longer worked on the call; its process was stopped"),
+            "{what}: {error}"
+        );
+    }
+}
+
+/// Nothing but a Cancel ends a call, and the import says at once which plugin it waits for.
+fn endless() -> Builtins {
+    builtins_with(Patience {
+        stall: Duration::MAX,
+        spin: Duration::MAX,
+        tell: Duration::ZERO,
+    })
+}
+
+/// An import that runs beside the test. Its workspace comes back when it has ended.
+struct Running {
+    progress: Arc<ImportProgress>,
+    ended: std::sync::mpsc::Receiver<Workspace>,
+}
+
+impl Running {
+    /// Imports `path`, and returns when the import waits for the plugin, which computes on it: the quick look before it is over then.
+    fn start(mut ws: Workspace, path: PathBuf) -> Running {
+        let used = |process: ProcessId| paddock_proc::tree_progress(process).expect("the process runs").cpu_micros;
+        let process = process_of(&ws);
+        let before = used(process);
+        let progress = ws.progress();
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ws.open(&[path]);
+            let _ = tx.send(ws);
+        });
+        let running = Running { progress, ended };
+        paddock_testkit::wait_until("the import waits for the plugin", || {
+            running.waits_for().is_some() && used(process) > before + 50_000
+        });
+        running
+    }
+
+    fn waits_for(&self) -> Option<(String, String)> {
+        self.progress.snapshot().waiting.map(|w| (w.plugin, w.file))
+    }
+
+    fn cancel(self) -> Workspace {
+        self.progress.cancel();
+        self.ended
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the import ends after its Cancel")
+    }
+}
+
+fn not_imported(ws: &Workspace) {
+    let summary = ws.summary();
+    let reasons: Vec<&str> = summary.unrecognized.iter().map(|u| u.reason.as_str()).collect();
+    assert_eq!(reasons, [NOT_IMPORTED]);
+    let info = summary.plugins.iter().find(|p| p.id == ID).unwrap();
+    assert_eq!(
+        (info.failures, info.status),
+        (0, PluginStatus::Active),
+        "a Cancel is no failure of the plugin"
+    );
+}
+
+#[test]
+fn a_cancelled_import_does_not_wait_for_its_plugin() {
+    for what in ["hang", "spin"] {
+        let b = endless();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(&b);
+        let first = process_of(&ws);
+        let running = Running::start(ws, file(dir.path(), "a.log", what));
+        assert_eq!(running.waits_for().unwrap().1, "a.log");
+        let mut ws = running.cancel();
+        not_imported(&ws);
+        assert_eq!(first.presence(), Presence::Gone, "{what}: the process that went on has ended");
+        ws.open(&[file(dir.path(), "b.log", "many 3")]).unwrap();
+        assert_eq!(ws.summary().total, 3, "{what}: a fresh process reads the next file");
+    }
+}
+
+/// A dump is read by a plugin that asks for no byte of it and stands still: its Cancel ends that too.
+#[test]
+fn a_cancelled_dump_does_not_wait_for_its_plugin() {
+    use debrief_dump::{DumpImporter, ImportOptions, ReadAt, IMPORTERS_POINT};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[derive(Default)]
+    struct Unread(AtomicBool);
+    impl ReadAt for Unread {
+        fn len(&self) -> u64 {
+            1
+        }
+        fn read_at(&self, _: u64, _: usize) -> std::io::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let b = endless();
+    let registry = registry(&b);
+    let process = ProcessId::of(pid(&registry) as u32).expect("the plugin's process runs");
+    let used = || paddock_proc::tree_progress(process).expect("the process runs").cpu_micros;
+    let reader = registry.contributions::<dyn DumpImporter>(IMPORTERS_POINT).pop().unwrap();
+    let (before, file) = (used(), Arc::new(Unread::default()));
+    let (tx, ended) = std::sync::mpsc::channel();
+    let lent = file.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(reader.call(|r| r.import("a.dmp", lent, &ImportOptions::default()).map(drop)));
+    });
+    paddock_testkit::wait_until("the plugin has the dump", || used() > before + 50_000);
+    file.0.store(true, Ordering::SeqCst);
+    let read = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends after its Cancel");
+    assert!(read.expect("no failure of the plugin").is_err());
+    assert_eq!(process.presence(), Presence::Gone, "the process that went on has ended");
+}
+
+/// Two windows import with the same plugin, and one of them cancels.
+#[test]
+fn a_cancel_leaves_the_plugin_to_the_import_of_somebody_else() {
+    let b = endless();
+    let dir = tempfile::tempdir().unwrap();
+    let (mine, other) = (workspace(&b), workspace(&b));
+    let process = process_of(&mine);
+    let other = Running::start(other, file(dir.path(), "other.log", "hang"));
+    let mine = Running::start(mine, file(dir.path(), "mine.log", "spin")).cancel();
+    not_imported(&mine);
+    assert_eq!(process.presence(), Presence::Running, "the other import still uses it");
+    assert_eq!(other.waits_for().unwrap().1, "other.log");
+    not_imported(&other.cancel());
+    assert_eq!(process.presence(), Presence::Gone, "it ends with the last import that used it");
+}
+
+/// A call that takes longer than any budget is no failure while the plugin works, and it is not held against it later.
+#[test]
+fn a_plugin_that_answers_late_stays_on() {
+    let info = after_import(&builtins(), "late", 4);
+    assert_eq!((info.failures, info.status), (0, PluginStatus::Active), "{:?}", info.last_error);
 }
 
 #[test]

@@ -363,19 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_not_there_is_an_error() {
+        assert!(parse_file(std::path::Path::new("definitely-not-here.dll")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_test_binary_itself_has_a_pdb() {
-        let exe = std::env::current_exe().unwrap();
-        let Ok(info) = parse_file(&exe) else {
-            // Not a PE (Linux, macOS): nothing to check.
-            assert!(!std::hint::black_box(cfg!(windows)), "Windows test binaries are PE images");
-            return;
-        };
+        let info = parse_file(&std::env::current_exe().unwrap()).unwrap();
         assert!(info.image_size > 0);
-        if cfg!(all(windows, target_env = "msvc")) {
+        if cfg!(target_env = "msvc") {
             let pdb = info.pdb.expect("MSVC test binaries are linked with a PDB");
             assert!(pdb.file_name().to_ascii_lowercase().ends_with(".pdb"), "{pdb:?}");
             assert_eq!(pdb.key().len(), 32 + format!("{:X}", pdb.age).len());
         }
-        assert!(parse_file(std::path::Path::new("/definitely/not/here.dll")).is_err());
     }
 }

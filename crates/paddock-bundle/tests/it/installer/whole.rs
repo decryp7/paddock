@@ -335,7 +335,8 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
         // Nobody wrote anything, so it doesn't say that it did.
         (&note, 5),
     ] {
-        assert_eq!(run(words).0, code, "{words:?}");
+        let (got, said) = run(words);
+        assert_eq!(got, code, "{words:?}: {said}");
         assert!(!there(), "{words:?} made the folder");
     }
 

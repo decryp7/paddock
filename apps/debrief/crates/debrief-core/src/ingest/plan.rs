@@ -260,6 +260,7 @@ mod tests {
             profile,
             path: Path::new("x.log"),
             file_date: None,
+            progress: None,
         };
         plan(&Importers::default(), &ctx, bytes, whole)
     }

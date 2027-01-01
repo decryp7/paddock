@@ -56,15 +56,23 @@ pub(crate) fn job_progress(p: &ProgressSnapshot) -> JobProgress {
         bytes_done: Some(p.bytes_done),
         bytes_total: (p.bytes_total > 0).then_some(p.bytes_total),
         // A folder being listed is shown whole; a file being read by its name only.
-        current: p.current.as_deref().map(|c| {
-            if p.phase == ImportPhase::Finding {
-                folder_name(c)
-            } else {
-                file_name(c)
-            }
+        // Files are read side by side, so the one that holds the import up need not be the one that began last.
+        current: p.waiting.as_ref().map(waits_text).or_else(|| {
+            p.current.as_deref().map(|c| {
+                if p.phase == ImportPhase::Finding {
+                    folder_name(c)
+                } else {
+                    file_name(c)
+                }
+            })
         }),
         ..JobProgress::default()
     }
+}
+
+/// What the job says while nothing comes from a plugin.
+fn waits_text(wait: &debrief_core::workspace::PluginWait) -> String {
+    format!("{} (waiting for the plugin \"{}\")", wait.file, wait.plugin)
 }
 
 /// The one phase the job shows, from the session's phase (and the step of the tail). Idle shows none.
@@ -240,6 +248,7 @@ mod tests {
             eta_ms: Some(30),
             stage: None,
             finding: false,
+            waiting: None,
         };
         let j = job_progress(&p);
         assert_eq!(j.fraction, Some(0.25));
@@ -249,6 +258,14 @@ mod tests {
         );
         assert_eq!(j.current.as_deref(), Some("app.log"));
         assert_eq!(j.phase, Some(JobPhase::new("Importing", PhaseScale::Count)));
+        let waits = job_progress(&ProgressSnapshot {
+            waiting: Some(debrief_core::workspace::PluginWait {
+                plugin: "Packets".into(),
+                file: "a.pcap".into(),
+            }),
+            ..p.clone()
+        });
+        assert_eq!(waits.current.as_deref(), Some("a.pcap (waiting for the plugin \"Packets\")"));
         let idle = job_progress(&ProgressSnapshot::stopped());
         assert_eq!((idle.fraction, idle.bytes_total, idle.current), (None, None, None));
         let tail = job_progress(&ProgressSnapshot {

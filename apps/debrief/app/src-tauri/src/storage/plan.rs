@@ -2,8 +2,8 @@
 //! folders resolved by the caller ([`Folders`]), so it is tested with temporary folders.
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
-use super::walk::{confined, reason, remove, size_of, Budget};
-use crate::lifecycle::{NeededSources, SessionUnread};
+use super::walk::{confined, reason, remove, size_of, whole, Budget, Stays};
+use crate::lifecycle::{NeededSources, SessionUnread, WaitingSessions};
 use crate::paths::resolved;
 use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
@@ -27,8 +27,9 @@ pub struct Folders {
     pub session_start: Option<SystemTime>,
     /// This process is the single (main) instance, which owns the data folder's sessions. `None`, not known: they are not cleared.
     pub main_instance: Option<bool>,
-    /// The previous run crashed: its sessions are kept so they can be restored, also when that is not known (`None`).
-    pub previous_crash: Option<bool>,
+    /// The sessions that still wait to be restored: only their own category clears them. When that is not known, none is
+    /// cleared.
+    pub waiting_sessions: Result<WaitingSessions, SessionUnread>,
     /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
     pub bundle_sources: Result<NeededSources, SessionUnread>,
 }
@@ -211,6 +212,7 @@ pub fn categories(f: &Folders) -> Vec<Category> {
     if let Some(stores) = stores(f) {
         out.push(stores);
     }
+    out.extend(waiting_sessions(f));
     out
 }
 
@@ -336,10 +338,15 @@ fn sessions(f: &Folders) -> Category {
     if f.main_instance != Some(true) {
         c.clearable = Err("another Debrief instance owns these sessions; clear them from that window".into());
     }
+    let waiting: &[PathBuf] = match &f.waiting_sessions {
+        Ok(waiting) => waiting,
+        Err(unread) => {
+            c.clearable = c.clearable.and(Err(unread.to_string()));
+            &[]
+        }
+    };
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
-        let crash =
-            (folder == "recovered" && f.previous_crash != Some(false)).then(|| "kept to restore the session after the crash".to_string());
         let dir = data.join(folder);
         let found = match entries(&dir) {
             Ok(found) => found,
@@ -356,12 +363,28 @@ fn sessions(f: &Folders) -> Category {
                 Ok(Some(false) | None) => continue,
                 Err(why) => Some(not_looked_at(&why)),
             };
-            items.push(Item::path(p).protected(crash.clone()).protected(keep));
+            if !waiting.contains(&p) {
+                items.push(Item::path(p).protected(keep));
+            }
         }
     }
     c.items = items;
     c.note = Some("Sessions of this run are kept.".into());
     c
+}
+
+/// What was not restored yet: on a line of its own, and only there.
+fn waiting_sessions(f: &Folders) -> Option<Category> {
+    // While they are not known, the line of the other sessions says why.
+    let waiting = f.waiting_sessions.as_ref().ok().filter(|waiting| !waiting.is_empty())?;
+    let data = f.data.as_ref()?;
+    let mut c = Category::new(CategoryId::WaitingSessions, Some(data.join("recovered")), Some(data.clone()));
+    c.items = waiting.iter().cloned().map(Item::path).collect();
+    c.note = Some(match c.items.len() {
+        1 => "1 session that you have not restored yet. Clearing removes it for good.".into(),
+        n => format!("{n} sessions that you have not restored yet. Clearing removes them for good."),
+    });
+    Some(c)
 }
 
 fn stores(f: &Folders) -> Option<Category> {
@@ -429,9 +452,21 @@ pub fn usage(c: &Category, budget: &mut Budget) -> StorageCategory {
     }
 }
 
-/// Clears one category: every unprotected item, confined to the canonical root. `step` is called after
-/// each item (progress). Things that stay are reported in the result.
-pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> CategoryClearResult {
+/// How far a clean-up is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// So many files and folders of the next item were looked at.
+    Looked(u64),
+    /// An item is done: removed, or it stays.
+    Item,
+}
+
+/// Asked for each item of a category right before it goes: runs the removal, or says why the item stays.
+pub type Guard<'a> = dyn Fn(CategoryId, &Path, &mut dyn FnMut()) -> Result<(), String> + 'a;
+
+/// Clears one category: every unprotected item that `guard` lets go, confined to the canonical root. Things that stay are reported in
+/// the result.
+pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut(Step), guard: &Guard) -> CategoryClearResult {
     if let Err(e) = &c.clearable {
         return CategoryClearResult::failed(c.id, e.clone());
     }
@@ -447,6 +482,7 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
     };
     for item in &c.items {
         if cancel.load(Ordering::Relaxed) {
+            out.cut_short = true;
             break;
         }
         if let Some(reason) = &item.protect {
@@ -454,15 +490,23 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
         } else {
             match confined(&root, &item.path) {
                 Err(e) => out.skip(&item.path, e),
-                Ok(path) if size_of(&path, &mut Budget::standard()).unread > 0 => {
-                    out.skip(&item.path, "a part of it could not be read, so all of it stays");
-                }
-                Ok(path) => {
-                    remove(&path, cancel, &mut out);
-                }
+                Ok(path) => match whole(&path, cancel, &mut |n| step(Step::Looked(n))) {
+                    Ok(all) => {
+                        if let Err(why) = guard(c.id, &path, &mut || {
+                            remove(&all, cancel, &mut out);
+                        }) {
+                            out.skip(&item.path, why);
+                        }
+                    }
+                    Err(Stays::Cancelled) => {
+                        out.cut_short = true;
+                        break;
+                    }
+                    Err(stays) => out.skip(&item.path, stays.reason()),
+                },
             }
         }
-        step();
+        step(Step::Item);
     }
     out
 }
@@ -484,6 +528,9 @@ pub fn parse_ids(ids: &[String]) -> Result<Vec<CategoryId>, String> {
         if !out.contains(&id) {
             out.push(id);
         }
+    }
+    if out.len() > 1 && out.contains(&CategoryId::WaitingSessions) {
+        return Err("sessions that wait to be restored are cleared only by themselves: choose nothing else with them".into());
     }
     Ok(out)
 }

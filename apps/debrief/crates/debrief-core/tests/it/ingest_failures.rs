@@ -12,7 +12,6 @@ use debrief_core::Profile;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -88,13 +87,13 @@ fn importers() -> &'static Importers {
     I.get_or_init(Importers::default)
 }
 
-fn env(cancel: &AtomicBool) -> ImportEnv<'_> {
+fn env(progress: &ImportProgress) -> ImportEnv<'_> {
     ImportEnv {
         encodings: debrief_core::ingest::EncodingPolicy::auto(),
         importers: importers(),
         parsers: parsers(),
         schema: Arc::new(EventSchema::plain()),
-        cancel,
+        progress,
         window: None,
     }
 }
@@ -136,9 +135,9 @@ fn reason(out: &[Outcome]) -> String {
 fn a_healthy_sink_imports_the_file() {
     let d = TempDir::new("ok");
     let p = d.write("app.log", LOG);
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::default();
-    let out = import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink);
+    let out = import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink);
     let [Outcome::Imported(r)] = out.as_slice() else {
         panic!("{out:?}")
     };
@@ -151,9 +150,9 @@ fn a_healthy_sink_imports_the_file() {
 fn a_store_that_cannot_start_a_source_fails_the_file_with_its_message() {
     let d = TempDir::new("begin");
     let p = d.write("app.log", LOG);
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::failing(Fail::Begin);
-    let r = reason(&import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink));
+    let r = reason(&import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink));
     assert!(r.contains("read-only"), "{r}");
     assert!(sink.aborted.is_empty(), "nothing was begun, nothing to abort");
 }
@@ -162,9 +161,9 @@ fn a_store_that_cannot_start_a_source_fails_the_file_with_its_message() {
 fn a_disk_full_while_writing_aborts_the_partial_source() {
     let d = TempDir::new("write");
     let p = d.write("app.log", LOG);
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::failing(Fail::Write);
-    let out = import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink);
+    let out = import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink);
     let r = reason(&out);
     assert!(r.contains("disk full"), "{r}");
     assert_eq!(sink.aborted, [SourceId(0)]);
@@ -177,13 +176,13 @@ fn a_disk_full_while_writing_aborts_the_partial_source() {
 fn a_failed_commit_aborts_and_a_failed_abort_still_reports_the_first_reason() {
     let d = TempDir::new("finish");
     let p = d.write("app.log", LOG);
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::failing(Fail::Finish);
-    assert!(reason(&import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink)).contains("cannot commit"));
+    assert!(reason(&import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink)).contains("cannot commit"));
     assert_eq!(sink.aborted, [SourceId(0)]);
 
     let mut sink = Sink::failing(Fail::FinishAndAbort);
-    let r = reason(&import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink));
+    let r = reason(&import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink));
     assert!(r.contains("cannot commit") && !r.contains("roll back"), "{r}");
 }
 
@@ -191,9 +190,10 @@ fn a_failed_commit_aborts_and_a_failed_abort_still_reports_the_first_reason() {
 fn a_cancelled_import_does_not_import_the_file_being_read() {
     let d = TempDir::new("cancel");
     let p = d.write("app.log", &LOG.repeat(20_000));
-    let cancel = AtomicBool::new(true);
+    let progress = ImportProgress::default();
+    progress.cancel();
     let mut sink = Sink::default();
-    let r = reason(&import_path(&env(&cancel), &p, "app.log", &HashSet::new(), &mut sink));
+    let r = reason(&import_path(&env(&progress), &p, "app.log", &HashSet::new(), &mut sink));
     assert_eq!(r, NOT_IMPORTED);
     assert_eq!(sink.aborted.len(), sink.begun.len(), "a begun source is rolled back");
 }
@@ -201,10 +201,10 @@ fn a_cancelled_import_does_not_import_the_file_being_read() {
 #[test]
 fn missing_empty_and_damaged_files_are_unrecognised_with_a_reason() {
     let d = TempDir::new("damaged");
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::default();
     let missing = reason(&import_path(
-        &env(&cancel),
+        &env(&progress),
         &d.0.join("gone.log"),
         "gone.log",
         &HashSet::new(),
@@ -214,14 +214,14 @@ fn missing_empty_and_damaged_files_are_unrecognised_with_a_reason() {
 
     // A gzip header with garbage after it, and a zip signature with nothing behind it.
     let gz = d.write("bad.log.gz", &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xde, 0xad, 0xbe, 0xef]);
-    let r = reason(&import_path(&env(&cancel), &gz, "bad.log.gz", &HashSet::new(), &mut sink));
+    let r = reason(&import_path(&env(&progress), &gz, "bad.log.gz", &HashSet::new(), &mut sink));
     assert!(!r.is_empty());
     let zip = d.write("bad.zip", b"PK\x03\x04garbage that is not a zip archive");
-    let out = import_path(&env(&cancel), &zip, "bad.zip", &HashSet::new(), &mut sink);
+    let out = import_path(&env(&progress), &zip, "bad.zip", &HashSet::new(), &mut sink);
     assert!(out.iter().all(|o| matches!(o, Outcome::Unrecognized(_))), "{out:?}");
 
     let empty = d.write("empty.log", b"");
-    let r = reason(&import_path(&env(&cancel), &empty, "empty.log", &HashSet::new(), &mut sink));
+    let r = reason(&import_path(&env(&progress), &empty, "empty.log", &HashSet::new(), &mut sink));
     assert!(!r.is_empty());
     assert!(sink.finished.is_empty());
 }
@@ -236,7 +236,7 @@ fn a_zip_member_that_was_removed_is_left_out() {
     }
     let bytes = w.finish().unwrap().into_inner();
     let p = d.write("logs.zip", &bytes);
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::default();
     let removed: HashSet<PathBuf> = [PathBuf::from(format!(
         "{}{}b.log",
@@ -244,7 +244,7 @@ fn a_zip_member_that_was_removed_is_left_out() {
         debrief_core::archive::ENTRY_SEPARATOR
     ))]
     .into();
-    let out = import_path(&env(&cancel), &p, "logs.zip", &removed, &mut sink);
+    let out = import_path(&env(&progress), &p, "logs.zip", &removed, &mut sink);
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(matches!(&out[0], Outcome::Imported(r) if r.name == "logs.zip/a.log"), "{out:?}");
 }
@@ -271,10 +271,9 @@ fn files_to_read_follows_the_globs_skips_removed_and_known_files_and_sorts() {
 fn import_files_reports_progress_and_lists_the_rest_after_a_cancel() {
     let d = TempDir::new("progress");
     let files: Vec<(PathBuf, String)> = (0..3).map(|i| (d.write(&format!("f{i}.log"), LOG), format!("f{i}.log"))).collect();
-    let cancel = AtomicBool::new(false);
     let progress = ImportProgress::default();
     let mut sink = Sink::default();
-    let out = ingest::import_files(&env(&cancel), &files, &HashSet::new(), &progress, &mut sink);
+    let out = ingest::import_files(&env(&progress), &files, &HashSet::new(), &mut sink);
     assert_eq!(out.iter().filter(|o| matches!(o, Outcome::Imported(_))).count(), 3);
     let snap = progress.snapshot();
     assert!(!snap.running);
@@ -287,7 +286,7 @@ fn import_files_reports_progress_and_lists_the_rest_after_a_cancel() {
         inner: Sink::default(),
         progress: progress.clone(),
     };
-    let out = ingest::import_files(&env(&cancel), &files, &HashSet::new(), &progress, &mut sink);
+    let out = ingest::import_files(&env(&progress), &files, &HashSet::new(), &mut sink);
     assert_eq!(out.len(), 3);
     assert!(matches!(&out[0], Outcome::Imported(_)), "{out:?}");
     assert!(
@@ -298,7 +297,6 @@ fn import_files_reports_progress_and_lists_the_rest_after_a_cancel() {
     );
     assert_eq!(sink.inner.begun.len(), 1, "the rest were not read");
     assert!(progress.snapshot().cancelled);
-    assert!(!cancel.load(Ordering::SeqCst));
 }
 
 /// Cancels the import once the first source is committed.
@@ -330,9 +328,9 @@ fn a_repeated_path_in_a_zip_imports_both_entries_and_notes_the_rename() {
     let d = TempDir::new("dup-zip");
     let files = [("web/app.log".to_string(), LOG.to_vec()), ("web/app.log".to_string(), LOG.to_vec())];
     let p = d.write("dup.zip", &crate::common::stored_zip(&files));
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::default();
-    let out = import_path(&env(&cancel), &p, "dup.zip", &HashSet::new(), &mut sink);
+    let out = import_path(&env(&progress), &p, "dup.zip", &HashSet::new(), &mut sink);
     let imported: Vec<&str> = out
         .iter()
         .filter_map(|o| match o {
@@ -363,9 +361,9 @@ fn a_removed_renamed_entry_gets_no_notice() {
     let files = [("web/app.log".to_string(), LOG.to_vec()), ("web/app.log".to_string(), LOG.to_vec())];
     let p = d.write("dup.zip", &crate::common::stored_zip(&files));
     let removed: HashSet<PathBuf> = [PathBuf::from(format!("{}!/web/app (2).log", p.to_string_lossy()))].into();
-    let cancel = AtomicBool::new(false);
+    let progress = ImportProgress::default();
     let mut sink = Sink::default();
-    let out = import_path(&env(&cancel), &p, "dup.zip", &removed, &mut sink);
+    let out = import_path(&env(&progress), &p, "dup.zip", &removed, &mut sink);
     assert!(out.iter().all(|o| !matches!(o, Outcome::Notice(_))), "{out:?}");
     assert_eq!(out.iter().filter(|o| matches!(o, Outcome::Imported(_))).count(), 1, "{out:?}");
 }
@@ -377,9 +375,10 @@ fn a_cancelled_import_does_not_expand_the_archive() {
     let d = TempDir::new("dup-zip-cancel");
     let files = [("web/app.log".to_string(), LOG.to_vec()), ("web/app.log".to_string(), LOG.to_vec())];
     let p = d.write("dup.zip", &crate::common::stored_zip(&files));
-    let cancel = AtomicBool::new(true);
+    let progress = ImportProgress::default();
+    progress.cancel();
     let mut sink = Sink::default();
-    let out = import_path(&env(&cancel), &p, "dup.zip", &HashSet::new(), &mut sink);
+    let out = import_path(&env(&progress), &p, "dup.zip", &HashSet::new(), &mut sink);
     assert!(
         matches!(out.as_slice(), [Outcome::Unrecognized(u)] if u.reason == NOT_IMPORTED),
         "{out:?}"

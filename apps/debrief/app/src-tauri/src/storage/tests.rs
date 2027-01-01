@@ -4,6 +4,12 @@ use crate::test_support::{test_app_with_commands, window, TempDir};
 use crate::tools::tests::ipc;
 use serde_json::json;
 
+/// For categories without saved sessions.
+fn unguarded(_: CategoryId, _: &std::path::Path, remove: &mut dyn FnMut()) -> Result<(), String> {
+    remove();
+    Ok(())
+}
+
 fn log_folders(d: &std::path::Path) -> Folders {
     Folders {
         bundles: Some(d.join("bundles")),
@@ -13,7 +19,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Ok(Vec::new().into()),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -45,7 +51,7 @@ fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancell
     let cats = plan::categories(&log_folders(&d.0));
     let ids = [CategoryId::Logs, CategoryId::ErrorSnapshots, CategoryId::Stores];
     let mut seen = Vec::new();
-    let r = clear_all(&cats, &ids, &AtomicBool::new(false), &mut |f| seen.push(f));
+    let r = clear_all(&cats, &ids, &AtomicBool::new(false), &mut |s| seen.push(s), &unguarded);
     assert_eq!(r.freed_bytes, 35);
     assert!(!r.cancelled);
     assert_eq!(r.categories.iter().map(|c| c.id).collect::<Vec<_>>(), ids);
@@ -54,12 +60,12 @@ fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancell
         CategoryClearResult::new(CategoryId::Stores),
         "absent categories have nothing to clear"
     );
-    assert_eq!(seen.last().copied(), Some(1.0));
-    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    let steps = [Step::Looked(1), Step::Item].repeat(items_of(&cats, &ids));
+    assert_eq!((seen.len(), seen), (6, steps), "each item is looked at, then done");
 
     write(&d.0.join("logs").join("debrief.2026-10-15.log"), 10);
     let cats = plan::categories(&log_folders(&d.0));
-    let r = clear_all(&cats, &ids, &AtomicBool::new(true), &mut |_| {});
+    let r = clear_all(&cats, &ids, &AtomicBool::new(true), &mut |_| {}, &unguarded);
     assert!(r.cancelled);
     assert_eq!(r.freed_bytes, 0);
     assert!(d.0.join("logs").join("debrief.2026-10-15.log").is_file());
@@ -87,6 +93,10 @@ fn one_clear_runs_at_a_time_as_a_maintenance_job() {
         ended.lock().unwrap()[0],
         (crate::jobs::JobKind::Maintenance, crate::jobs::JobState::Done)
     );
+    drop(Job::begin(app.handle()).unwrap());
+    let id = ipc(&main, "storage_stores_clear", json!({ "ids": ["not-there"] })).unwrap();
+    let end = ipc(&main, "jobs_wait", json!({ "id": id })).unwrap();
+    assert_eq!(end["result"]["value"]["skipped"][0]["reason"], "already gone", "{end}");
     drop(Job::begin(app.handle()).unwrap());
 }
 
@@ -142,7 +152,7 @@ fn the_message_line_says_what_was_freed_and_what_stayed() {
 }
 
 /// A data folder with the store of a process that is gone, which the saved session `w-5` names. `damage` changes the session's file.
-fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, Lifecycle, PathBuf) {
+fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, Arc<Lifecycle>, PathBuf) {
     let d = TempDir::new(name);
     let store = d.0.join("stores").join("w-5-4294967294-1");
     std::fs::create_dir_all(&store).unwrap();
@@ -156,8 +166,41 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
     };
     let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
     damage(&saved);
-    let life = Lifecycle::begin(Some(d.0.clone()), false);
+    let life = Arc::new(Lifecycle::begin(Some(d.0.clone()), false));
     (d, life, store)
+}
+
+/// The user looks at the list, and then a window opens one of the sessions on it, or saves it: it stays, whichever line was chosen.
+#[test]
+fn a_session_that_a_window_took_since_the_list_was_shown_stays() {
+    use crate::lifecycle::keep::tests::{offered, run, session};
+    use crate::lifecycle::Holds;
+    let d = TempDir::new("storage-taken");
+    run(&d.0, 1).save_session("w-2", &session("work", None), Holds::Work).unwrap();
+    let life = run(&d.0, 2);
+    let file = offered(&life, "work").unwrap();
+    let listed = || {
+        let mut f = log_folders(&d.0);
+        f.data = Some(d.0.clone());
+        f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+        f.waiting_sessions = life.waiting_folders();
+        plan::categories(&f)
+    };
+    let clear = |shown: &[plan::Category], id| {
+        let r = clear_all(shown, &[id], &AtomicBool::new(false), &mut |_| {}, &guard(&life));
+        r.categories.into_iter().next().unwrap()
+    };
+    let shown = listed();
+    let opening = life.restoring("w-5", &file).unwrap();
+    let r = clear(&shown, CategoryId::WaitingSessions);
+    assert!(file.is_file() && r.skipped[0].reason.contains("is opening"), "{r:?}");
+    opening.done();
+    life.save_session("w-5", &session("work", None), Holds::Work).unwrap();
+    let r = clear(&shown, CategoryId::WaitingSessions);
+    assert!(file.is_file() && r.skipped[0].reason.contains("does not wait"), "{r:?}");
+    clear(&listed(), CategoryId::Sessions);
+    let saved = d.0.join("sessions").join("w-5").join(file.file_name().unwrap());
+    assert!(!file.exists() && saved.is_file(), "the old copy goes, the window's own stays");
 }
 
 /// Which bundle a damaged session needs nobody can say, so the bundle of a healthy one is not in danger either.
@@ -170,7 +213,7 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
     f.bundle_sources = life.session_sources();
     let ids = [CategoryId::BundleExtracts];
-    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {});
+    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     let why = r.categories[0].error.clone().unwrap();
     assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
     assert!(bundle.join("manifest.json").try_exists().unwrap());
@@ -179,7 +222,7 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
         std::fs::remove_dir_all(d.0.join(folder)).unwrap();
     }
     f.bundle_sources = life.session_sources();
-    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {});
+    let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
 }
 
@@ -197,7 +240,7 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
         };
         damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap());
         let life = Lifecycle::begin(Some(d.0.clone()), false);
-        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life.into());
         (d.0.join("a.log"), folders(app.handle()).bundle_sources)
     };
     let (named, given) = sources(|_| {});
@@ -207,7 +250,7 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
 }
 
 /// [`clean_stores_at_start`], until its thread has ended: before that a store is there whatever the clean-up does.
-fn cleaned_at_start(config: Option<PathBuf>, root: &std::path::Path, life: &Lifecycle) {
+fn cleaned_at_start(config: Option<PathBuf>, root: &std::path::Path, life: &Arc<Lifecycle>) {
     if let Some(started) = clean_stores_at_start(config, root, life) {
         started.join().unwrap();
     }
@@ -264,12 +307,12 @@ fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
         ..Default::default()
     };
     crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
-    let life = Lifecycle::begin(Some(d.0.clone()), false);
+    let life = Arc::new(Lifecycle::begin(Some(d.0.clone()), false));
     cleaned_at_start(None, &root, &life);
     assert!(pasted.try_exists().unwrap(), "the session reads it");
     assert!(new.try_exists().unwrap(), "the session's store");
     assert!(!left.try_exists().unwrap(), "needed by nobody");
-    let by_hand = clear_stores(&root, life.session_stores(), &["w-5-4294967294-1".to_string()]);
+    let by_hand = clear_stores(&root, &life, &["w-5-4294967294-1".to_string()]);
     assert!(by_hand.removed.is_empty() && pasted.try_exists().unwrap(), "{by_hand:?}");
 }
 
@@ -279,34 +322,24 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let (d, life, store) = data_with_a_named_store("storage-clean-up", damaged);
     let root = d.0.join("stores");
     let ids = [store.file_name().unwrap().to_str().unwrap().to_string()];
-    let clear = |kept: &Result<NeededStores, SessionUnread>| {
-        let needs = stores::Needs {
-            root: &root,
-            open: Some(&[]),
-            kept: kept.as_ref(),
-            alive: &process_alive,
-        };
-        stores::clear(&needs, &ids, &AtomicBool::new(false))
-    };
-    let r = clear(&life.session_stores());
+    let r = clear_stores(&root, &life, &ids);
     assert!(r.removed.is_empty() && store.try_exists().unwrap(), "{r:?}");
     let why = &r.skipped[0].reason;
     assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
     for folder in ["sessions", "recovered"] {
         std::fs::remove_dir_all(d.0.join(folder)).unwrap();
     }
-    assert_eq!(clear(&life.session_stores()).removed, ids);
+    assert_eq!(clear_stores(&root, &life, &ids).removed, ids);
 }
 
-/// Clears `ids` as a click does, given what the saved sessions need.
-fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
+/// Clears `ids` as a click does.
+fn clear_stores(root: &std::path::Path, life: &Lifecycle, ids: &[String]) -> stores::StoreClearResult {
     let needs = stores::Needs {
         root,
-        open: Some(&[]),
-        kept: kept.as_ref(),
-        alive: &process_alive,
+        life,
+        may_run: &process_alive,
     };
-    stores::clear(&needs, ids, &AtomicBool::new(false))
+    stores::clear(&needs, ids, &AtomicBool::new(false), &mut |_| {})
 }
 
 /// A second Debrief beside the main one has sessions of its own and shares the stores folder: neither its start, nor the automatic
@@ -327,8 +360,8 @@ fn a_separate_instance_removes_no_store() {
         .unwrap();
     let ids = [store.file_name().unwrap().to_str().unwrap().to_string(), "old-store".into()];
 
-    let second = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate);
-    let by_hand = clear_stores(&root, second.session_stores(), &ids);
+    let second = Arc::new(Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate));
+    let by_hand = clear_stores(&root, &second, &ids);
     cleaned_at_start(Some(config.clone()), &root, &second);
     let left = [store.try_exists().unwrap(), old.try_exists().unwrap()];
     assert_eq!(
@@ -374,6 +407,7 @@ fn a_separate_instance_clears_no_bundle() {
         &[CategoryId::BundleExtracts],
         &AtomicBool::new(false),
         &mut |_| {},
+        &unguarded,
     );
     assert!(
         bundle.join("manifest.json").try_exists().unwrap(),
@@ -381,4 +415,39 @@ fn a_separate_instance_clears_no_bundle() {
     );
     let why = r.categories[0].error.clone().unwrap();
     assert!(why.contains("clear them from the other window"), "{why}");
+}
+
+/// The count goes on from one item to the next, and never back.
+#[test]
+fn the_count_of_what_was_looked_at_never_goes_back() {
+    let mut looked = Looked::default();
+    let said = [1, 1_001, 2_001, 1, 1_001, 1, 1].map(|n| looked.in_all(n));
+    assert_eq!(said, [1, 1_001, 2_001, 2_002, 3_002, 3_003, 3_004]);
+}
+
+/// Cancel after the last item was done left nothing out.
+#[test]
+fn a_cancel_after_the_last_item_is_no_cancelled_clean_up() {
+    let d = TempDir::new("storage-late-cancel");
+    write(&d.0.join("logs").join("debrief.2026-01-01.log"), 1);
+    let cats = plan::categories(&log_folders(&d.0));
+    let cancel = AtomicBool::new(false);
+    let mut step = |s| cancel.store(s == Step::Item, Ordering::Relaxed);
+    let r = clear_all(&cats, &[CategoryId::Logs], &cancel, &mut step, &unguarded);
+    assert!(!r.cancelled, "{r:?}");
+
+    let store = d.0.join("stores").join("w-3-1");
+    write(&store.join("data.duckdb"), 4);
+    let stop = AtomicBool::new(false);
+    let needs = stores::Needs {
+        root: &d.0.join("stores"),
+        life: &Lifecycle::begin(Some(d.0.clone()), false),
+        // The look at the last folder: its process runs, so it stays, and nothing is left to do.
+        may_run: &|_| {
+            stop.store(true, Ordering::Relaxed);
+            true
+        },
+    };
+    let r = stores::clear(&needs, &["w-3-1".into()], &stop, &mut |_| {});
+    assert!(!r.cancelled && r.skipped.len() == 1, "{r:?}");
 }

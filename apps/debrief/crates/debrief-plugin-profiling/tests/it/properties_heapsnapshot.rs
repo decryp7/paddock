@@ -6,26 +6,25 @@
 
 use debrief_plugin_profiling::heapsnapshot::HeapSnapshotImporter;
 use debrief_profile::{CaptureImporter, Limits};
+use paddock_testkit::HANG_GUARD;
 use proptest::prelude::*;
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const CASES: u32 = 256;
-const HANG_LIMIT: Duration = Duration::from_secs(15);
 const SEEDS: &[&str] = &["samples/profiling/heap-1.heapsnapshot", "fuzz/corpus/fuzz_prof_heapsnapshot"];
 
-/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_LIMIT`].
+/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
     });
-    match rx.recv_timeout(HANG_LIMIT) {
+    match rx.recv_timeout(HANG_GUARD) {
         Ok(Ok(v)) => v,
         Ok(Err(p)) => std::panic::resume_unwind(p),
-        Err(_) => panic!("hang: no result within {HANG_LIMIT:?}"),
+        Err(_) => panic!("hang: no result within {HANG_GUARD:?}"),
     }
 }
 

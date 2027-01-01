@@ -8,7 +8,7 @@
 //! Calls are also *admitted*: a plugin that is inactive (a dependency is
 //! unavailable, see [`crate::plugin`]), quarantined or hung is refused with a
 //! message saying why. Each call kind has a time [`Budgets`] entry; a call
-//! that exceeds it is detected by the watchdog
+//! that exceeds it in this process is detected by the watchdog
 //! ([`crate::plugin::watchdog`]), which marks the plugin hung, counts a
 //! failure and makes further calls fail fast until the stuck call returns.
 //!
@@ -26,7 +26,7 @@ use crate::plugin::{Collector, RecordTransform, TransformCtx, Verdict, Workspace
 use crate::profile::{CompiledProfile, Profile};
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
@@ -225,6 +225,8 @@ struct Ledger {
     hung: HashMap<String, u32>,
     /// Plugins whose calls are refused, with the reason (inactive, disabled at run time).
     blocked: HashMap<String, String>,
+    /// Plugins that run in a process of their own: whoever holds the process judges whether it still works.
+    apart: HashSet<String>,
     /// Non-fatal problems per plugin (e.g. refused marks), newest last.
     notes: HashMap<String, Vec<String>>,
     budgets: Budgets,
@@ -325,6 +327,12 @@ impl Health {
         self.with(|l| l.notes.get(plugin).cloned().unwrap_or_default())
     }
 
+    /// The calls of `plugin` go to a process of its own, and whoever holds that process ends a call that hangs. No time budget holds for
+    /// them, except what an operation of a tool declares: a slow call is no failure.
+    pub fn runs_apart(&self, plugin: &str) {
+        self.with(|l| l.apart.insert(plugin.to_string()));
+    }
+
     /// The time budgets of guarded calls.
     pub fn budgets(&self) -> Budgets {
         self.with(|l| l.budgets)
@@ -390,7 +398,7 @@ impl Health {
                     return Err(anyhow!("plugin \"{plugin}\" is inactive: {reason}"));
                 }
             }
-            Ok(l.budgets.get(kind))
+            Ok(l.budgets.get(kind).filter(|_| !l.apart.contains(plugin)))
         })
     }
 }
@@ -464,7 +472,8 @@ impl Guard {
     }
 
     /// [`Guard::call_detached`] with an explicit budget instead of the
-    /// kind's (used for tool operations, which declare their own).
+    /// kind's (used for tool operations, which declare their own). Only those have
+    /// one when the plugin runs in a process of its own ([`Health::runs_apart`]).
     pub fn call_detached_within<T: Send + 'static>(
         &self,
         kind: CallKind,
@@ -473,6 +482,7 @@ impl Guard {
         f: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.health.admit(&self.owner, kind)?;
+        let budget = budget.filter(|_| kind == CallKind::Tool || !self.health.with(|l| l.apart.contains(&*self.owner)));
         self.detached(kind, budget, what, f)
     }
 
@@ -565,6 +575,8 @@ fn import_owned<T>(
         profile: &profile,
         path,
         file_date,
+        // This copy runs on a helper thread that can outlive the import; only plugins in this process run here.
+        progress: None,
     })
 }
 

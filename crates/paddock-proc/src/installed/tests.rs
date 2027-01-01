@@ -43,6 +43,14 @@ struct Proc {
     starts_again: Option<(u32, u32)>,
     /// It ends by itself just before `TerminateProcess`, which then fails.
     ends_before: bool,
+    /// It is ending, and its end shows only to a wait of this length. Until then Windows names no program for it and refuses to end it.
+    ends_in: Option<Duration>,
+    /// It begins to end just before it is opened to end or ended.
+    ends_when_ended: bool,
+    /// Restart Manager names it once; after that it has ended.
+    ends_after_rm: bool,
+    /// Restart Manager means an earlier program with this number, which has ended.
+    rm_means_an_earlier_one: bool,
 }
 
 /// The file name of a Windows path (the host may not split on a backslash).
@@ -74,6 +82,10 @@ fn proc(pid: u32, session: u32, image: &str) -> Proc {
         denied_on_end: false,
         starts_again: None,
         ends_before: false,
+        ends_in: None,
+        ends_when_ended: false,
+        ends_after_rm: false,
+        rm_means_an_earlier_one: false,
     }
 }
 
@@ -139,7 +151,7 @@ impl Machine for Fake {
                 code: 5,
             });
         }
-        Ok(self
+        let listed = self
             .procs
             .iter()
             .filter(|p| {
@@ -151,12 +163,19 @@ impl Machine for Fake {
                         }))
             })
             .map(|p| RmProcess {
-                id: p.id,
+                id: match p.rm_means_an_earlier_one {
+                    true => ProcessId::new(p.id.pid(), StartTime::from_micros(1)),
+                    false => p.id,
+                },
                 session: Some(p.session),
                 name: base_name(&p.image),
-                image: Some(base_name(&p.image)),
+                image: (!p.no_image).then(|| base_name(&p.image)),
             })
-            .collect())
+            .collect();
+        for p in &mut self.procs {
+            p.alive &= !p.ends_after_rm;
+        }
+        Ok(listed)
     }
 
     fn processes(&mut self) -> Result<Vec<Candidate>, StopError> {
@@ -209,6 +228,7 @@ impl Machine for Fake {
             return Err(OpenFailure::Gone);
         }
         if for_end && p.denied_on_end {
+            p.ends_in = p.ends_when_ended.then_some(MOMENT);
             p.alive = !p.ends_before;
             return Err(OpenFailure::Denied(5));
         }
@@ -221,7 +241,7 @@ impl Machine for Fake {
         }
         Ok(FakeHeld {
             id,
-            image: (!p.no_image).then(|| p.image.clone()),
+            image: (!p.no_image && p.ends_in.is_none()).then(|| p.image.clone()),
             session: p.session,
         })
     }
@@ -243,10 +263,16 @@ impl Machine for Fake {
     fn terminate(&mut self, held: &FakeHeld) -> Result<(), StopError> {
         self.events.push(format!("terminate:{}", held.id.pid()));
         assert!(
-            self.privilege_on,
+            self.privilege_on || self.privilege_fails,
             "terminate runs with the privilege enabled"
         );
         let asked = |p: &&mut Proc| p.id.pid() == held.id.pid();
+        if let Some(p) = self.procs.iter_mut().find(asked)
+            && p.ends_when_ended
+        {
+            p.ends_in = Some(MOMENT);
+            return Err(StopError::Terminate(5));
+        }
         if let Some(p) = self.procs.iter_mut().find(asked)
             && (p.terminate_fails || p.ends_before)
         {
@@ -270,6 +296,11 @@ impl Machine for Fake {
     fn wait_exit(&mut self, held: &FakeHeld, bound: Duration) -> (bool, Duration) {
         self.events.push(format!("wait:{}", held.id.pid()));
         self.waits.push(bound);
+        for p in &mut self.procs {
+            if p.id == held.id && p.ends_in.is_some_and(|takes| takes <= bound) {
+                p.alive = false;
+            }
+        }
         (
             self.wait_ok && !self.alive(held.id.pid()),
             self.wait_elapses.unwrap_or_default(),
@@ -903,4 +934,159 @@ fn the_graceful_wait_counts_toward_the_total_and_runs_without_the_privilege() {
         before.iter().filter(|e| **e == "drop").count(),
         "no privilege held while waiting: {before:?}"
     );
+}
+
+const MOMENT: Duration = Duration::from_millis(40);
+
+/// Between "it is ending" and "it has ended" Windows names no program for it, in whichever folder it ran.
+#[test]
+fn a_program_that_is_just_ending_does_not_still_run() {
+    for image in [
+        r"C:\Program Files\Dyno\dyno.exe",
+        r"D:\somewhere else\paddock-setup.exe",
+    ] {
+        let mut p = proc(10, 1, image);
+        p.ends_in = Some(MOMENT);
+        let mut f = Fake::new(vec![p]);
+        let r = run(&mut f);
+        assert_eq!(r.exit_code(), 0, "{r:?}");
+        assert_eq!(r.actions[0].outcome, Outcome::Ended);
+        assert_eq!(f.count("terminate"), 0);
+    }
+}
+
+/// The same moment, when the program begins to end only after its path was read.
+#[test]
+fn a_program_that_begins_to_end_before_it_is_ended_does_not_still_run() {
+    for refused_to_open in [false, true] {
+        let mut p = dyno(10, 1);
+        p.ends_when_ended = true;
+        p.denied_on_end = refused_to_open;
+        let mut f = Fake::new(vec![p]);
+        let r = run(&mut f);
+        assert_eq!(r.exit_code(), 0, "{r:?}");
+        assert_eq!(r.actions[0].outcome, Outcome::Ended);
+    }
+}
+
+/// Without the right the folder can still be read for this user's own programs: one from elsewhere doesn't run from here.
+#[test]
+fn without_the_privilege_the_folder_decides_too() {
+    let mut elsewhere = proc(10, 1, r"D:\other app\paddock-setup.exe");
+    elsewhere.needs_privilege = false;
+    let mut here = dyno(11, 1);
+    here.needs_privilege = false;
+    let mut f = Fake::new(vec![elsewhere, here]);
+    f.privilege_fails = true;
+    let r = run(&mut f);
+    assert_eq!(r.exit_code(), 0, "{r:?}");
+    assert!(f.alive(10) && !f.alive(11));
+    assert_eq!((f.count("enable"), f.count("drop")), (1, 0));
+    assert_eq!(r.privilege_error, Some(StopError::Privilege(1300)));
+}
+
+/// Restart Manager's answer is from a moment ago. What it named and what has ended since doesn't still run.
+#[test]
+fn a_program_that_ends_after_restart_manager_named_it_does_not_still_run() {
+    for (no_image, hidden_from_table) in [(false, true), (true, true)] {
+        let mut p = dyno(10, 4);
+        (p.ends_after_rm, p.no_image, p.hidden_from_table) = (true, no_image, hidden_from_table);
+        let mut f = Fake::new(vec![p]);
+        let r = run(&mut f);
+        assert_eq!(r.exit_code(), 0, "{r:?}");
+        assert!(r.actions.is_empty(), "{r:?}");
+    }
+}
+
+/// Each program that still runs is in the report with its number and the reason, whoever found it.
+#[test]
+fn each_program_that_still_runs_has_its_reason() {
+    let mut unread = dyno(10, 1);
+    unread.no_image = true;
+    let mut missed = proc(11, 2, r"C:\Program Files\Dyno\dyno-agent.exe");
+    missed.hidden_from_table = true;
+    // It runs from elsewhere and has one of the files open.
+    let mut elsewhere = proc(12, 2, r"D:\other\paddock-setup.exe");
+    elsewhere.rm_lists_anyway = true;
+    let mut f = Fake::new(vec![unread, missed, elsewhere]);
+    let r = run(&mut f);
+    let failed: Vec<(u32, &str)> = r
+        .actions
+        .iter()
+        .filter_map(|a| match &a.outcome {
+            Outcome::Failed(why) => Some((a.id?.pid(), why.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            (10, "its image path could not be read"),
+            (11, "Restart Manager says that it uses the install folder"),
+            (12, "Restart Manager says that it uses the install folder"),
+        ]
+    );
+    assert_eq!(
+        r.still_running,
+        ["dyno.exe", "dyno-agent.exe", "paddock-setup.exe"]
+    );
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING);
+}
+
+/// The second look at what Restart Manager named, where the program can be opened: its number belongs to another one, or it is just ending.
+#[test]
+fn the_second_look_knows_another_program_and_one_that_is_just_ending() {
+    let mut another = dyno(10, 4);
+    another.rm_means_an_earlier_one = true;
+    let mut ending = dyno(11, 4);
+    ending.ends_in = Some(MOMENT);
+    for mut p in [another, ending] {
+        p.hidden_from_table = true;
+        let mut f = Fake::new(vec![p]);
+        let r = run(&mut f);
+        assert_eq!(r.exit_code(), 0, "{r:?}");
+        assert!(r.actions.is_empty(), "{r:?}");
+        assert_eq!(f.count("open"), 1);
+    }
+}
+
+/// A program that Restart Manager named and that can't be opened is not known to have ended.
+#[test]
+fn a_second_look_that_is_refused_says_still_running() {
+    let mut p = dyno(10, 4);
+    (p.hidden_from_table, p.denied) = (true, true);
+    let mut f = Fake::new(vec![p]);
+    let r = run(&mut f);
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING, "{r:?}");
+    assert_eq!(r.still_running, ["dyno.exe"]);
+    assert_eq!(f.count("open"), 1);
+}
+
+/// Each program that says nothing of its end gets a second, and all of them together no more than the total.
+#[test]
+fn the_waits_for_an_end_stay_within_the_total() {
+    let silent = |pid| {
+        let mut p = proc(pid, 1, r"D:\somewhere else\dyno.exe");
+        p.no_image = true;
+        p
+    };
+    let mut f = Fake::new(vec![silent(10), silent(11), silent(12)]);
+    let second = Duration::from_secs(1);
+    f.wait_elapses = Some(second);
+    let imgs = images();
+    let req = Request {
+        dir: Path::new(DIR),
+        images: &imgs,
+        own: id(9000),
+        own_image: None,
+        own_session: None,
+        spare: &[],
+    };
+    let bounds = Bounds {
+        end_total: 2 * second,
+        ..Bounds::default()
+    };
+    let r = stop_all(&mut f, &req, &bounds);
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING);
+    assert_eq!(f.waits, [second, second, Duration::ZERO]);
 }

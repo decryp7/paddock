@@ -88,7 +88,7 @@ impl Workspace {
     pub(super) fn reimport(&mut self, id: u32, st: &mut TailState, reason: &str, delta: &mut Delta, report: &mut TailReport) {
         let name = self.source_name(id).to_string();
         let path_s = st.path.to_string_lossy().into_owned();
-        let results = import_file(&self.registry.importers, &self.parsers, &st.path, &name, &self.removed);
+        let results = import_file(&self.registry.importers, &self.parsers, &st.path, &name, &self.removed, None);
         match results.into_iter().find(|(p, ..)| *p == path_s).map(|(_, _, r)| r) {
             Some(Ok(loaded)) => {
                 delta.remove_from(id, None);
@@ -284,12 +284,14 @@ impl Workspace {
             file_date,
             bytes: &head,
             text: Some(&text),
+            progress: None,
         };
         let choice = self.parsers.choose(&candidate, &self.registry.importers).ok()?;
         let ctx = ImportCtx {
             profile: choice.profile,
             path,
             file_date,
+            progress: None,
         };
         if self.registry.importers.select_binary(&ctx, &head).is_some() {
             return None;

@@ -11,6 +11,7 @@ use dyno_core::network::{NetEvent, NetworkQuery, NetworkSnapshot, SocketRow, Tra
 use dyno_core::network_names::{clean_name, parse_addresses, HostName};
 use dyno_core::network_traffic::{Traffic, TrafficTracker};
 use dyno_core::ports::{NetworkSockets, PlatformError, ProcessTraffic, ReverseDns};
+use dyno_core::process::ProcessSample;
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::read_at::{Newer, ReadAt, Wants};
 use dyno_core::read_via::ReadVia;
@@ -38,6 +39,12 @@ const MAX_NAMES: usize = 2048;
 /// Lookups in flight at once, and how long one request waits for them (slow ones finish into the cache for next time).
 const RESOLVE_WORKERS: usize = 8;
 const RESOLVE_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Everything that can own a socket: the programs, and what the system lists beside them.
+fn owners(shared: &Shared) -> Vec<ProcessSample> {
+    let core = lock(&shared.core);
+    core.latest.processes.iter().chain(&core.latest.no_programs).cloned().collect()
+}
 
 /// The sockets as one reading found them.
 #[derive(Clone)]
@@ -115,7 +122,7 @@ impl NetCentre {
     }
 
     /// The rows, learned when they were read just now, with the events they imply.
-    fn look(&self, processes: &[dyno_core::process::ProcessSample], wants: Wants) -> Result<(ReadAt<Sockets>, Vec<NetEvent>), AgentError> {
+    fn look(&self, processes: &[ProcessSample], wants: Wants) -> Result<(ReadAt<Sockets>, Vec<NetEvent>), AgentError> {
         let mut events = Vec::new();
         let sockets = self.kept.get(wants, |_| {
             // A person wants to know it now, so a helper that was left alone after a failure is asked too.
@@ -192,7 +199,7 @@ impl NetCentre {
 
     /// The page's snapshot for `query`.
     pub fn snapshot(&self, shared: &Shared, query: NetworkQuery, wants: Wants) -> Result<NetworkSnapshot, AgentError> {
-        let processes = lock(&shared.core).latest.processes.clone();
+        let processes = owners(shared);
         let (sockets, events) = self.look(&processes, wants)?;
         record(shared, &events);
         let snapshot = {
@@ -217,7 +224,7 @@ impl NetCentre {
 
     /// The remote address and program name of every connected socket now, for the map: every row, before any page cap.
     pub fn remote_rows(&self, shared: &Shared) -> Result<Vec<(IpAddr, String)>, AgentError> {
-        let processes = lock(&shared.core).latest.processes.clone();
+        let processes = owners(shared);
         let (sockets, _) = self.look(&processes, Wants::WhatIsKept)?;
         let names: HashMap<u32, &str> = processes.iter().map(|p| (p.pid, p.name.as_str())).collect();
         Ok(sockets
@@ -234,7 +241,7 @@ impl NetCentre {
 
     /// One background look (for the slow loop).
     pub fn tick(&self, shared: &Shared) {
-        let processes = lock(&shared.core).latest.processes.clone();
+        let processes = owners(shared);
         if let Ok((_, events)) = self.look(&processes, Wants::WhatIsKept) {
             record(shared, &events);
         }

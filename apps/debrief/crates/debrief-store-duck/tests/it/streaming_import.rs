@@ -132,6 +132,11 @@ fn ids(s: &DuckStore) -> Vec<(u32, String)> {
     s.source_ids().unwrap()
 }
 
+/// Whether `path` names the file `name`, whatever this system puts between folders.
+fn names(path: &str, name: &str) -> bool {
+    Path::new(path).file_name().is_some_and(|n| n == name)
+}
+
 fn reload(s: &DuckStore) -> debrief_core::ports::ImportReport {
     s.reload().unwrap().wait().unwrap()
 }
@@ -157,9 +162,12 @@ fn a_renamed_file_keeps_its_id_after_a_reload() {
     assert!(report.notices.is_empty(), "{:?}", report.notices);
     let after = ids(&s);
     assert_eq!(after.len(), before.len());
-    let id_of = |v: &[(u32, String)], suffix: &str| v.iter().find(|x| x.1.ends_with(suffix)).map(|x| x.0);
-    assert_eq!(id_of(&before, "/b.log"), id_of(&after, "/renamed-b.log"), "{before:?} -> {after:?}");
-    for keep in ["/a.log", "/c.log", "/d.log"] {
+    let id_of = |v: &[(u32, String)], name: &str| {
+        let found = v.iter().find(|x| names(&x.1, name));
+        found.unwrap_or_else(|| panic!("{name} in {v:?}")).0
+    };
+    assert_eq!(id_of(&before, "b.log"), id_of(&after, "renamed-b.log"), "{before:?} -> {after:?}");
+    for keep in ["a.log", "c.log", "d.log"] {
         assert_eq!(id_of(&before, keep), id_of(&after, keep), "{keep}");
     }
 }
@@ -180,13 +188,13 @@ fn deleting_one_and_adding_one_leaves_the_other_ids_and_appends_the_new_one() {
     reload(&s);
     let after = ids(&s);
     for (id, path) in &before {
-        if !path.ends_with("/a.log") {
+        if !names(path, "a.log") {
             assert!(after.contains(&(*id, path.clone())), "{path} kept its id: {after:?}");
         }
     }
-    let new = after.iter().find(|x| x.1.ends_with("/0-new.log")).unwrap();
+    let new = after.iter().find(|x| names(&x.1, "0-new.log")).unwrap();
     assert!(new.0 > max, "{new:?} is after {max}");
-    assert!(!after.iter().any(|x| x.1.ends_with("/a.log")));
+    assert!(!after.iter().any(|x| names(&x.1, "a.log")));
 }
 
 #[test]
@@ -207,11 +215,11 @@ fn identical_content_in_two_files_is_never_merged_by_guessing() {
     assert_eq!(report.notices.len(), 1, "{:?}", report.notices);
     assert!(report.notices[0].contains("ambiguous"));
     let after = ids(&s);
-    let old_b = before.iter().find(|x| x.1.ends_with("/b.log")).unwrap().0;
+    let old_b = before.iter().find(|x| names(&x.1, "b.log")).unwrap().0;
     assert!(
         !after
             .iter()
-            .any(|x| x.0 == old_b && (x.1.ends_with("copy1.log") || x.1.ends_with("copy2.log"))),
+            .any(|x| x.0 == old_b && (names(&x.1, "copy1.log") || names(&x.1, "copy2.log"))),
         "no copy took the old id: {after:?}"
     );
     assert_eq!(after.len(), before.len() + 1);

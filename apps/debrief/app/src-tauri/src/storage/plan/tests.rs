@@ -1,6 +1,8 @@
 use super::*;
 use crate::storage::model::Kind;
-use crate::storage::walk::tests::{hold, link_dir, release, write};
+#[cfg(not(target_os = "macos"))]
+use crate::storage::walk::tests::{hold, release};
+use crate::storage::walk::tests::{link_dir, write, write_too_deep};
 use crate::test_support::TempDir;
 use std::time::Duration;
 
@@ -8,6 +10,12 @@ use std::time::Duration;
 const SESSION_FILE: &str = "last-session.debriefproj";
 
 /// Sets a file's modification time.
+/// Who may remove a session is not the plan's to say: `lifecycle::keep` has those tests.
+fn unguarded(_: CategoryId, _: &Path, remove: &mut dyn FnMut()) -> Result<(), String> {
+    remove();
+    Ok(())
+}
+
 fn touch(path: &Path, t: SystemTime) {
     std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(t).unwrap();
 }
@@ -42,7 +50,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Ok(Vec::new().into()),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -58,7 +66,7 @@ fn find(cats: &[Category], id: CategoryId) -> &Category {
 
 fn clear_one(f: &Folders, id: CategoryId) -> CategoryClearResult {
     let cats = categories(f);
-    clear(find(&cats, id), &AtomicBool::new(false), &mut || {})
+    clear(find(&cats, id), &AtomicBool::new(false), &mut |_| {}, &unguarded)
 }
 
 #[test]
@@ -81,7 +89,7 @@ fn every_category_resolves_from_the_app_folders() {
     let cats = categories(&f);
     let stores = find(&cats, CategoryId::Stores);
     assert!(stores.clearable.is_err(), "stores are listed, not cleared, until ADR 0010 lands");
-    assert!(clear(stores, &AtomicBool::new(false), &mut || {}).error.is_some());
+    assert!(clear(stores, &AtomicBool::new(false), &mut |_| {}, &unguarded).error.is_some());
 }
 
 #[test]
@@ -94,7 +102,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         active_log: None,
         session_start: None,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Ok(Vec::new().into()),
         bundle_sources: Ok(Vec::new().into()),
     };
     let cats = categories(&f);
@@ -104,7 +112,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         assert!(c.clearable.is_err(), "{:?}", c.id);
         let row = usage(c, &mut Budget::standard());
         assert!(!row.clearable && row.note.is_some() && !row.exists);
-        assert!(clear(c, &AtomicBool::new(false), &mut || {}).error.is_some());
+        assert!(clear(c, &AtomicBool::new(false), &mut |_| {}, &unguarded).error.is_some());
     }
 }
 
@@ -156,17 +164,9 @@ fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
     write(&data.join("sessions").join("manifest.json"), 1);
     write(&data.join("running.marker"), 1);
 
-    // A crashed previous run keeps what it left for the restore offer.
-    let mut f = folders(&d.0, Some(t.start));
-    f.previous_crash = Some(true);
+    let f = folders(&d.0, Some(t.start));
     let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!(r.freed_bytes, 20);
-    assert!(data.join("recovered").join("main").join(SESSION_FILE).is_file());
-    assert!(r.skipped.iter().any(|s| s.reason.contains("crash")));
-
-    f.previous_crash = Some(false);
-    let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!(r.freed_bytes, 30);
+    assert_eq!(r.freed_bytes, 50);
     assert!(
         data.join("sessions").join("main").join(SESSION_FILE).is_file(),
         "this run's session stays"
@@ -195,38 +195,83 @@ fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them
     assert!(data.join("sessions").join("w-2").join(SESSION_FILE).is_file());
 }
 
-/// Sessions go only when it is known that they are this instance's and that nobody waits for them after a crash.
+/// Sessions go only when it is known that they are this instance's.
 #[test]
 fn what_is_not_known_keeps_the_sessions() {
-    // main instance, previous crash, what is left of a saved and of a recovered session
-    let table = [
-        (Some(true), Some(false), false, false),
-        (Some(true), Some(true), false, true),
-        (Some(true), None, false, true),
-        (Some(false), Some(false), true, true),
-        (Some(false), Some(true), true, true),
-        (Some(false), None, true, true),
-        (None, Some(false), true, true),
-        (None, Some(true), true, true),
-        (None, None, true, true),
-    ];
-    for (main_instance, previous_crash, saved_left, recovered_left) in table {
+    for (main_instance, left) in [(Some(true), false), (Some(false), true), (None, true)] {
         let d = TempDir::new("storage-plan-not-known");
         let t = clock();
         let saved = d.0.join("data").join("sessions").join("w-2").join(SESSION_FILE);
-        let recovered = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
         file_at(&saved, 10, t.old);
-        file_at(&recovered, 10, t.old);
         let mut f = folders(&d.0, Some(t.start));
-        (f.main_instance, f.previous_crash) = (main_instance, previous_crash);
+        f.main_instance = main_instance;
         clear_one(&f, CategoryId::Sessions);
-        let left = (saved.is_file(), recovered.is_file());
-        assert_eq!(
-            left,
-            (saved_left, recovered_left),
-            "main {main_instance:?}, crash {previous_crash:?}"
-        );
+        assert_eq!(saved.is_file(), left, "main {main_instance:?}");
     }
+}
+
+/// Which sessions wait is not known: then none of them goes, and the line says why.
+#[test]
+fn while_it_is_not_known_which_sessions_wait_none_is_cleared() {
+    let d = TempDir::new("storage-plan-waiting-unknown");
+    let t = clock();
+    let saved = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
+    file_at(&saved, 10, t.old);
+    let mut f = folders(&d.0, Some(t.start));
+    f.waiting_sessions = Err(SessionUnread::Folder {
+        folder: "recovered".into(),
+        why: "not permitted".into(),
+    });
+    let r = clear_one(&f, CategoryId::Sessions);
+    assert!(r.error.unwrap().contains("which of them still wait"), "{:?}", r.skipped);
+    assert!(saved.is_file());
+    assert!(categories(&f).iter().all(|c| c.id != CategoryId::WaitingSessions));
+}
+
+/// What the guard keeps stays, whatever the plan said, and the result says why.
+#[test]
+fn an_item_that_may_not_go_any_more_stays() {
+    let d = TempDir::new("storage-plan-guard");
+    let t = clock();
+    let saved = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
+    file_at(&saved, 10, t.old);
+    let cats = categories(&folders(&d.0, Some(t.start)));
+    let guard = |_: CategoryId, _: &Path, _: &mut dyn FnMut()| Err("a window is opening it".to_string());
+    let r = clear(find(&cats, CategoryId::Sessions), &AtomicBool::new(false), &mut |_| {}, &guard);
+    assert_eq!((r.freed_bytes, r.skipped[0].reason.as_str()), (0, "a window is opening it"));
+    assert!(saved.is_file());
+}
+
+/// What was not restored yet is no session backup: it has a line of its own, and only that one clears it.
+#[test]
+fn sessions_that_wait_to_be_restored_go_only_by_their_own_line() {
+    let d = TempDir::new("storage-plan-waiting");
+    let t = clock();
+    let data = d.0.join("data");
+    let [restored, waits, stayed] = [("recovered", "main"), ("recovered", "w-2"), ("sessions", "w-3")].map(|(folder, name)| {
+        let folder = data.join(folder).join(name);
+        file_at(&folder.join(SESSION_FILE), 10, t.old);
+        folder
+    });
+    let mut f = folders(&d.0, Some(t.start));
+    f.waiting_sessions = Ok(vec![waits.clone(), stayed.clone()].into());
+    let cats = categories(&f);
+    let row = usage(find(&cats, CategoryId::WaitingSessions), &mut Budget::standard());
+    assert!(row.clearable && row.exists);
+    assert_eq!((row.bytes, row.clearable_bytes, row.files), (20, 20, 2));
+    assert!(row.note.unwrap().starts_with("2 sessions that you have not restored yet"));
+    assert_eq!(usage(find(&cats, CategoryId::Sessions), &mut Budget::standard()).bytes, 10);
+
+    assert_eq!(clear_one(&f, CategoryId::Sessions).freed_bytes, 10);
+    assert!(!restored.exists() && waits.is_dir() && stayed.is_dir());
+    assert_eq!(clear_one(&f, CategoryId::WaitingSessions).freed_bytes, 20);
+    assert!(!waits.exists() && !stayed.exists());
+
+    f.waiting_sessions = Ok(Vec::new().into());
+    assert!(categories(&f).iter().all(|c| c.id != CategoryId::WaitingSessions));
+    let mixed = ["sessions", "waiting-sessions"].map(String::from);
+    assert!(parse_ids(&mixed).unwrap_err().contains("only by themselves"));
+    assert_eq!(parse_ids(&mixed[1..]), Ok(vec![CategoryId::WaitingSessions]));
 }
 
 #[test]
@@ -324,17 +369,22 @@ fn only_the_webview_caches_are_cleared_never_its_storage() {
     assert!(keep.is_file(), "local storage holds the UI's preferences");
 }
 
+// On macOS the web view's caches are not below Debrief's folder.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn files_in_use_are_skipped_and_the_rest_is_cleared() {
     let d = TempDir::new("storage-plan-in-use");
     let local = d.0.join("local");
-    let Some(cache) = webview_cache_dirs(&local).into_iter().next() else {
-        return;
-    };
+    let cache = webview_cache_dirs(&local).into_iter().next().unwrap();
     let busy = cache.join("index").join("busy");
     write(&busy, 3);
     write(&cache.join("free"), 5);
-    let Some(_hold) = hold(&busy) else { return };
+    let Some(_hold) = hold(&busy) else {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    };
     let r = clear_one(&folders(&d.0, None), CategoryId::WebviewCache);
     release(&busy);
     assert!(busy.is_file());
@@ -363,7 +413,7 @@ fn clearing_refuses_anything_outside_the_category_root() {
         note: None,
         partial: false,
     };
-    let r = clear(&c, &AtomicBool::new(false), &mut || {});
+    let r = clear(&c, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     assert!(victim.is_file());
     assert_eq!(r.skipped_count, 2);
     assert!(r.skipped.iter().all(|s| s.reason.contains("outside")));
@@ -379,7 +429,7 @@ fn a_link_inside_a_category_is_removed_without_touching_its_target() {
     let root = d.0.join("tmp").join("debrief-bundles");
     std::fs::create_dir_all(&root).unwrap();
     if !link_dir(&outside, &root.join("evil")) {
-        return;
+        paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
     }
     let f = folders(&d.0, Some(t.new + Duration::from_secs(3600)));
     let cats = categories(&f);
@@ -401,7 +451,12 @@ fn a_missing_folder_has_nothing_to_clear_and_progress_steps_per_item() {
     write(&d.0.join("logs").join("debrief.2026-01-02.log"), 1);
     let cats = categories(&f);
     let mut steps = 0;
-    clear(find(&cats, CategoryId::Logs), &AtomicBool::new(false), &mut || steps += 1);
+    clear(
+        find(&cats, CategoryId::Logs),
+        &AtomicBool::new(false),
+        &mut |s| steps += usize::from(s == Step::Item),
+        &unguarded,
+    );
     assert_eq!(steps, 2);
 }
 
@@ -431,15 +486,19 @@ fn ids_from_the_ui_are_parsed_and_unknown_ones_refused() {
     assert!(parse_ids(&vec!["logs".to_string(); 100]).is_err());
 }
 
-/// A file in the place of a folder: reading it as one fails on every system, for an administrator too.
+/// A file in the place of a folder: reading it as one fails on every system, for an administrator too. The file stands in the
+/// place of the category's own folder: below a file, Windows says that there is nothing.
 #[test]
 fn a_category_whose_folder_cannot_be_read_is_not_empty_and_cannot_be_cleared() {
-    let d = TempDir::new("storage-plan-unread");
-    let f = folders(&d.0, Some(SystemTime::now()));
-    write(&d.0.join("tmp").join("debrief-bundles"), 1);
-    write(&d.0.join("logs"), 1);
-    let cats = categories(&f);
-    for id in [CategoryId::BundleExtracts, CategoryId::Logs, CategoryId::ErrorSnapshots] {
+    for (id, place) in [
+        (CategoryId::BundleExtracts, "tmp/debrief-bundles"),
+        (CategoryId::Logs, "logs"),
+        (CategoryId::ErrorSnapshots, "logs/snapshots"),
+    ] {
+        let d = TempDir::new("storage-plan-unread");
+        let f = folders(&d.0, Some(SystemTime::now()));
+        write(&d.0.join(place), 1);
+        let cats = categories(&f);
         let row = usage(find(&cats, id), &mut Budget::standard());
         assert!(!row.clearable && row.capped, "{row:?}");
         assert!(row.note.unwrap().contains("is not known"), "{id:?}");
@@ -547,4 +606,44 @@ fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
     let r = clear_one(&f, CategoryId::BundleExtracts);
     assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
     assert!(item.join("project.debriefproj").try_exists().unwrap());
+}
+
+/// An item that is nested deeper than is looked at was not looked at in full: nothing of it goes.
+#[test]
+fn an_item_over_the_depth_limit_stays_whole() {
+    let d = TempDir::new("storage-plan-too-deep");
+    let t = clock();
+    let bundles = d.0.join("tmp").join("debrief-bundles");
+    file_at(&bundles.join("old").join("project.debriefproj"), 50, t.old);
+    let deep = write_too_deep(&bundles.join("old"));
+    marked(&bundles, "old", t.old);
+    let r = clear_one(
+        &folders(&d.0, Some(SystemTime::now() + Duration::from_secs(60))),
+        CategoryId::BundleExtracts,
+    );
+    assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
+    assert!(r.skipped[0].reason.contains("nested too deeply"), "{r:?}");
+    assert!(bundles.join("old").join("project.debriefproj").is_file() && deep.is_file());
+}
+
+/// Cancel while the first item is looked at: nothing was removed, and nothing is called skipped.
+#[test]
+fn a_clean_up_cancelled_during_the_look_removes_nothing() {
+    let d = TempDir::new("storage-plan-cancel-look");
+    for day in 1..=3 {
+        write(&d.0.join("logs").join(format!("debrief.2026-01-0{day}.log")), 1);
+    }
+    let cats = categories(&folders(&d.0, None));
+    let cancel = AtomicBool::new(false);
+    let mut steps = Vec::new();
+    let r = clear(
+        find(&cats, CategoryId::Logs),
+        &cancel,
+        &mut |s| {
+            cancel.store(true, Ordering::Relaxed);
+            steps.push(s);
+        },
+        &unguarded,
+    );
+    assert_eq!((steps, r.removed_files, r.skipped_count), (vec![Step::Looked(1)], 0, 0));
 }

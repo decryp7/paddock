@@ -1,5 +1,7 @@
 use super::*;
+use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
+use std::task::{Context, Poll};
 
 fn rt() -> &'static tokio::runtime::Runtime {
     crate::runtime::shared().unwrap()
@@ -238,6 +240,48 @@ fn closing_fails_pending_calls_on_both_sides() {
     // Waiting on an open connection times out.
     let (c, _d) = pair(Arc::new(NoCalls), Arc::new(NoCalls));
     assert!(!c.wait_closed(Some(Duration::from_millis(20))));
+}
+
+/// A connection without a half-close, as a Windows pipe: `shutdown` only flushes, and the end comes when the whole stream is gone.
+struct NoHalfClose(tokio::io::DuplexStream);
+
+impl AsyncRead for NoHalfClose {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for NoHalfClose {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}
+
+/// Regression (CI 14039, Windows): the reader kept its half of the pipe, so the child never saw Debrief close it and ran on until
+/// its standard input closed. A child with administrator rights has no such second sign.
+#[test]
+fn closing_reaches_the_other_side_of_a_connection_without_a_half_close() {
+    use tokio::io::AsyncReadExt;
+    let (x, mut io) = tokio::io::duplex(1 << 16);
+    let p = Peer::start(NoHalfClose(x), Arc::new(NoCalls), PeerOptions::new("the plugin"), rt().handle());
+    let last = Frame::Welcome {
+        version: 1,
+        protocol: Default::default(),
+    };
+    p.send(&last).unwrap();
+    p.close();
+    assert_eq!(read_frame_raw(&mut io), last, "what was sent before the close arrives");
+    let mut byte = [0u8; 1];
+    let end = rt().block_on(async { tokio::time::timeout(paddock_testkit::HANG_GUARD, io.read(&mut byte)).await });
+    assert_eq!(end.expect("the other side sees the end").unwrap(), 0);
 }
 
 fn write_raw(io: &mut tokio::io::DuplexStream, bytes: &[u8]) {

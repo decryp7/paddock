@@ -320,3 +320,14 @@ pub(crate) fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app
     let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
     view.window()
 }
+
+/// The system's window behind GPUI's. A window in memory has none.
+#[cfg(windows)]
+pub(crate) fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // conformance: dropped-error — a window in memory has no window of the system
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
+        _ => None,
+    }
+}

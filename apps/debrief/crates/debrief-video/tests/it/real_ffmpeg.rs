@@ -42,14 +42,12 @@ fn make_clip(ffmpeg: &Path, out: &Path) -> bool {
 #[test]
 fn a_generated_video_is_analysed_by_the_real_ffmpeg() {
     let Some(ffmpeg) = find_ffmpeg() else {
-        eprintln!("no ffmpeg on the PATH: skipping the real-FFmpeg test");
-        return;
+        paddock_testkit::not_measured!("no ffmpeg on the PATH", "install ffmpeg and ffprobe");
     };
     let dir = tempfile::tempdir().unwrap();
     let clip = dir.path().join("generated.mp4");
     if !make_clip(&ffmpeg, &clip) {
-        eprintln!("this ffmpeg cannot generate the test clip: skipping");
-        return;
+        paddock_testkit::not_measured!("this ffmpeg cannot make the test clip", "install an ffmpeg with lavfi");
     }
     let tools: Tools = custom_tools(&ffmpeg).unwrap();
     let cancel = AtomicBool::new(false);

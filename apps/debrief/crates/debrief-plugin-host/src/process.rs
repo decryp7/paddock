@@ -9,14 +9,15 @@
 
 use crate::output::{save_output, ForwardedLog, OutputRequest};
 use crate::sandbox::{sandbox_for, sandbox_for_third_party, PluginHome};
+use crate::working::{Patience, Working};
 use debrief_core::plugin::annotate::{AnnotationView, ViewFilter};
 use debrief_core::plugin::tools::ToolCtx;
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
 use debrief_ipc::launch::{launch, Child, ChildSpec};
-use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler, StreamEvent};
+use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler, StreamEvent, CANCEL_GRACE};
 use debrief_ipc::process::SpawnSpec;
-use debrief_ipc::supervisor::{ChildStatus, Supervisor, SupervisorConfig};
+use debrief_ipc::supervisor::{ChildStatus, Lease, Supervisor, SupervisorConfig};
 use debrief_ipc::{IpcError, Json, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, READ_CHUNK};
@@ -27,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -53,6 +54,9 @@ pub struct PluginSpec {
     pub granted: Vec<Permission>,
     /// How long it may take to connect.
     pub connect_window: Duration,
+    /// When a call is given up.
+    #[doc(hidden)]
+    pub patience: Patience,
     /// Restart policy (backoff, quarantine).
     pub supervisor: SupervisorConfig,
     /// Where its standard error goes.
@@ -94,6 +98,7 @@ impl PluginSpec {
             args: vec!["--plugin".into(), id.into()],
             granted: Vec::new(),
             connect_window: debrief_ipc::process::DEFAULT_CONNECT_WINDOW,
+            patience: Patience::default(),
             supervisor: SupervisorConfig {
                 log: Some(log.clone()),
                 ..SupervisorConfig::new(format!("plugin \"{id}\""))
@@ -325,9 +330,19 @@ pub trait RangeSource: Send + Sync {
 /// by ranges; and an annotator's view.
 #[derive(Default)]
 pub(crate) struct Lent<'a> {
+    /// The import that the call is for, if it is for one: its Cancel ends the call.
+    pub import: Option<Importing<'a>>,
+    /// Whether a call that is for no import was cancelled: that ends it too.
+    pub cancelled: Option<&'a dyn Fn() -> bool>,
     pub files: Vec<&'a [u8]>,
     pub ranges: Vec<&'a dyn RangeSource>,
     pub view: Option<&'a dyn AnnotationView>,
+}
+
+/// An import that waits for a plugin, and the name of the file that the plugin has.
+pub(crate) struct Importing<'a> {
+    pub progress: &'a debrief_core::workspace::ImportProgress,
+    pub file: String,
 }
 
 /// Ids registered for one call; removed when the call ends.
@@ -645,13 +660,18 @@ impl PluginProcess {
         }
     }
 
+    /// [`PluginProcess::call`] without a limit in time: it is given up only when the process no longer works ([`Working`]).
+    pub(crate) fn ask<Rep: serde::de::DeserializeOwned>(&self, req: PluginRequest, import: Option<Importing>) -> Result<Rep, IpcError> {
+        let lent = Lent { import, ..Lent::default() };
+        self.call_lending(|_, _| req, &lent, |_| Err(IpcError::Protocol("unexpected item".into())))
+    }
+
     /// A streamed call whose callbacks are served on this thread with `lent`; `on_item` receives each item.
-    /// Returns the answer.
+    /// Returns the answer. Given up as in [`PluginProcess::ask`].
     pub(crate) fn call_lending<Rep: serde::de::DeserializeOwned>(
         &self,
         make: impl FnOnce(&[HostFileRef], u64) -> PluginRequest,
         lent: &Lent,
-        timeout: Option<Duration>,
         mut on_item: impl FnMut(Vec<u8>) -> Result<(), IpcError>,
     ) -> Result<Rep, IpcError> {
         let (tx, rx) = mpsc::channel::<Pumped>();
@@ -678,27 +698,78 @@ impl PluginProcess {
         drop(tx);
         let file_ids: Vec<u64> = files.iter().map(|f| f.id).collect();
         let req = make(&files, ticket);
-        let deadline = timeout.map(|t| std::time::Instant::now() + t);
-        self.sup.call(|c| {
-            let mut stream = c.peer().stream_request(&req, CREDIT)?;
-            loop {
-                while let Ok(p) = rx.try_recv() {
-                    let _ = p.reply.send(serve_pumped(&p, lent, &file_ids));
-                }
-                if deadline.is_some_and(|d| std::time::Instant::now() > d) {
-                    // Overran its budget: a hang unless it ends the call at once.
-                    stream.cancel_and_wait()?;
-                    return Err(IpcError::Timeout);
-                }
-                match stream.next(Some(PUMP_POLL))? {
-                    StreamEvent::Idle => {}
-                    StreamEvent::Item(b) => on_item(b)?,
-                    StreamEvent::Done(b) => {
-                        return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", c.peer().label())));
-                    }
+        let lease = self.sup.lease()?;
+        let answer = self.answer(&lease, &req, lent, &rx, &file_ids, &mut on_item);
+        if let Err(e) = &answer {
+            self.sup.report(&lease, e);
+        }
+        answer
+    }
+
+    /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
+    /// still works, and listens for a Cancel. A plugin that is asked to stop and does not within [`CANCEL_GRACE`] is
+    /// taken out of use: its process ends with the last call on it, so an import of somebody else goes on.
+    fn answer<Rep: serde::de::DeserializeOwned>(
+        &self,
+        lease: &Lease<Child>,
+        req: &PluginRequest,
+        lent: &Lent,
+        asks: &mpsc::Receiver<Pumped>,
+        file_ids: &[u64],
+        on_item: &mut dyn FnMut(Vec<u8>) -> Result<(), IpcError>,
+    ) -> Result<Rep, IpcError> {
+        let c = &lease.conn;
+        let mut working = Working::on(c.pid(), self.spec.patience);
+        let mut stream = c.peer().stream_request(req, CREDIT)?;
+        let mut cancelled: Option<Instant> = None;
+        let mut shown = None;
+        loop {
+            while let Ok(p) = asks.try_recv() {
+                working.something_came();
+                let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
+            }
+            let asked_to_stop = lent.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || lent.cancelled.is_some_and(|c| c());
+            if cancelled.is_none() && asked_to_stop {
+                cancelled = Some(Instant::now());
+                stream.cancel();
+            }
+            if let Some(import) = &lent.import {
+                let waits = cancelled.is_none() && working.quiet() >= self.spec.patience.tell;
+                if waits != shown.is_some() {
+                    shown = waits.then(|| import.progress.waits_for(&self.manifest.name, &import.file));
                 }
             }
-        })
+            if let Some(since) = cancelled {
+                let out_of_use = match stream.next(Some(PUMP_POLL)) {
+                    Ok(StreamEvent::Done(_)) | Err(IpcError::Remote(_)) => return Err(IpcError::Cancelled),
+                    Ok(StreamEvent::Idle | StreamEvent::Item(_)) => {
+                        (since.elapsed() >= CANCEL_GRACE).then_some("did not stop after a cancel")
+                    }
+                    Err(_) => Some("ended after a cancel"),
+                };
+                if let Some(why) = out_of_use {
+                    log::info!(Plugin = self.id(); "The process of a plugin {why}, so the next call gets a fresh one");
+                    self.sup.retire(lease);
+                    return Err(IpcError::Cancelled);
+                }
+                continue;
+            }
+            if let Some(why) = working.stuck() {
+                log::warn!(Plugin = self.id(); "A call of a plugin is given up, because its process no longer works on it: {why:?}");
+                stream.cancel_and_wait()?;
+                return Err(IpcError::Timeout);
+            }
+            match stream.next(Some(PUMP_POLL))? {
+                StreamEvent::Idle => {}
+                StreamEvent::Item(b) => {
+                    working.something_came();
+                    on_item(b)?;
+                }
+                StreamEvent::Done(b) => {
+                    return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", c.peer().label())));
+                }
+            }
+        }
     }
 }
 

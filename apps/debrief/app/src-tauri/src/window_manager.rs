@@ -497,7 +497,7 @@ mod tests {
                 ..Default::default()
             };
             let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
-            let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life);
+            let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.into());
             let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
             window(&app, "w-2");
             if quits {

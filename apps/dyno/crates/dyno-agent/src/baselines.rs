@@ -14,7 +14,7 @@ use dyno_core::baseline::{
 };
 use dyno_core::grouping::AppGroup;
 use dyno_core::hardware::Confidence;
-use dyno_core::history::{AppMinute, HistoryPoint, Tier};
+use dyno_core::history::{of_programs, AppMinute, HistoryPoint, Tier};
 use dyno_core::metrics::SystemSample;
 use dyno_core::time::{LocalZone, Timestamp, DAY, MINUTE};
 use std::collections::{BTreeMap, HashMap};
@@ -184,7 +184,7 @@ impl BaselineCentre {
                 .filter(|s| t.since(s.at) <= RECENT_MINUTES * MINUTE)
                 .cloned()
                 .collect();
-            let rows = core.store.app_minutes(t.minus(RECENT_MINUTES * MINUTE), t)?;
+            let rows = of_programs(core.store.app_minutes(t.minus(RECENT_MINUTES * MINUTE), t)?);
             let current = current_apps(&rows, &core.latest.groups, apps);
             (core.settings.baselines, core.zone.clone(), first, recent, current)
         };
@@ -579,6 +579,38 @@ mod tests {
             !open(&e.alarms()).contains(&("System".to_owned(), BaselineMetric::Cpu)),
             "it returned"
         );
+    }
+
+    /// Dyno 1.2.2 and before stored Windows' idle time as an app. An alarm about it could still come from those minutes.
+    #[test]
+    fn a_stored_minute_of_the_idle_time_is_compared_with_nothing() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = dyno_platform::fake::Fake::new();
+        let (shared, _sensors, _processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let t = now();
+        let idle = dyno_core::process::IDLE_NAME;
+        {
+            let core = lock(&shared.core);
+            let long_ago = t.minus(30 * DAY).millis().to_string();
+            core.store.set_meta(FIRST_SEEN_KEY, &long_ago).unwrap();
+            let rows = [idle, "Busy"].map(|app| AppMinute {
+                at: t.minus(MINUTE),
+                app: app.into(),
+                cpu: 61.0,
+                memory: 1_000,
+            });
+            core.store.put_app_minutes(&rows).unwrap();
+        }
+        let compared = shared.baselines.compare(&shared, &[idle.to_owned()]).unwrap();
+        let mut subjects: Vec<_> = compared.items.into_iter().map(|i| i.subject).collect();
+        subjects.dedup();
+        assert_eq!(subjects, ["Busy"]);
     }
 
     #[test]

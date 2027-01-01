@@ -46,12 +46,14 @@ pub enum IpcError {
     /// The process needs rights the user did not give (an administrator prompt was declined, or elevation is
     /// not possible here). Not a failure of the process.
     Denied(String),
+    /// Whoever asked does not want the answer any more. Not a failure of the process.
+    Cancelled,
 }
 
 impl IpcError {
     /// Whether the process itself failed (crash, hang, garbage), so it must be restarted.
     pub fn is_process_failure(&self) -> bool {
-        !matches!(self, IpcError::Remote(_) | IpcError::Denied(_))
+        !matches!(self, IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled)
     }
 }
 
@@ -64,6 +66,7 @@ impl std::fmt::Display for IpcError {
             IpcError::Protocol(m) => write!(f, "it sent an invalid response ({m})"),
             IpcError::Remote(r) => write!(f, "{}", r.message),
             IpcError::Denied(m) => write!(f, "{m}"),
+            IpcError::Cancelled => write!(f, "it was cancelled"),
         }
     }
 }

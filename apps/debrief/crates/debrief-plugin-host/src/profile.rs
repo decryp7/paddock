@@ -3,7 +3,7 @@
 //! checks against the limits. Registered on `debrief_profile::IMPORTERS_POINT` like in-process importers.
 
 use crate::process::{Lent, PluginProcess, RangeSource};
-use debrief_core::guard::{CallKind, Health};
+use debrief_core::guard::Health;
 use debrief_core::PluginRegistry;
 use debrief_ipc::{IpcError, Json};
 use debrief_plugin_api::manifest::ProfileImporterCap;
@@ -11,10 +11,7 @@ use debrief_plugin_api::protocol::{PluginRequest, ProfileDone};
 use debrief_profile::api::CaptureKind;
 use debrief_profile::{Capture, CaptureImporter, Limits, ProfileError};
 use std::sync::Arc;
-use std::time::Duration;
 
-/// How long sniffing a capture may take.
-const SNIFF_DEADLINE: Duration = Duration::from_secs(10);
 /// The encoded capture may be this many times the input (frames, stacks and samples are interned).
 const ENCODED_FACTOR: u64 = 8;
 
@@ -42,7 +39,6 @@ impl RemoteCaptureImporter {
         let cap = limits.max_input_bytes.saturating_mul(ENCODED_FACTOR).max(1 << 20);
         let limits_json = serde_json::to_value(limits).map_err(|e| ProfileError::invalid(e.to_string()))?;
         let mut encoded: Vec<u8> = Vec::new();
-        let budget = self.health.budgets().get(CallKind::Import).map(crate::remote::deadline_for);
         let (importer, name) = (self.cap.id.clone(), file_name.to_string());
         let done: ProfileDone = self
             .process
@@ -54,7 +50,6 @@ impl RemoteCaptureImporter {
                     limits: Json(limits_json),
                 },
                 lent,
-                budget,
                 |piece| {
                     if encoded.len() as u64 + piece.len() as u64 > cap {
                         return Err(IpcError::Protocol(format!("the capture is larger than {cap} bytes")));
@@ -116,7 +111,7 @@ impl CaptureImporter for RemoteCaptureImporter {
             file_name: file_name.into(),
             head: head.to_vec(),
         };
-        self.process.call(&req, Some(SNIFF_DEADLINE), false).unwrap_or(0)
+        self.process.ask(req, None).unwrap_or(0)
     }
 
     fn import(&self, file_name: &str, bytes: &[u8], limits: &Limits) -> debrief_profile::Result<Capture> {

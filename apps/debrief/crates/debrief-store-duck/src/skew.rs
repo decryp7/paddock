@@ -226,7 +226,7 @@ impl DuckStore {
             }
         }
         for l in &affected {
-            if let Err(e) = delete_or_trash(&conn, &seg_dir.join(&l.file)) {
+            if let Err(e) = delete_or_trash(&conn, &inner.dir, &l.file) {
                 log::warn!("an old data file could not be removed: {e:#}");
             }
         }

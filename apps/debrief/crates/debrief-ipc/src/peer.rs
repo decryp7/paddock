@@ -182,8 +182,20 @@ impl Peer {
             }),
         };
         let (read, write) = tokio::io::split(stream);
-        rt.spawn(writer(peer.clone(), write, out_rx));
-        rt.spawn(reader(peer.clone(), read, handler));
+        // The connection ends for the other side when both halves are gone: a Windows pipe has no half-close, its `shutdown`
+        // only flushes. So the reader ends with the writer, whatever it waits for.
+        let (writing, written) = tokio::sync::oneshot::channel::<()>();
+        let (writes, reads) = (writer(peer.clone(), write, out_rx), reader(peer.clone(), read, handler));
+        rt.spawn(async move {
+            writes.await;
+            drop(writing);
+        });
+        rt.spawn(async move {
+            tokio::select! {
+                _ = reads => {}
+                _ = written => {}
+            }
+        });
         peer
     }
 
@@ -209,25 +221,23 @@ impl Peer {
     pub fn wait_closed(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
         let mut g = lock(&self.inner.closed_wait);
+        // `mark_closed` tells under this lock, so no look in between is needed: a child that waits here uses no processor time, and a
+        // call that stands still in it can be told from one that works.
         while !self.is_closed() {
-            let wait = match deadline {
-                Some(d) => match d.checked_duration_since(Instant::now()) {
-                    Some(w) => w.min(Duration::from_millis(200)),
-                    None => return false,
-                },
-                None => Duration::from_millis(200),
+            g = match deadline.map(|d| d.checked_duration_since(Instant::now())) {
+                Some(None) => return false,
+                Some(Some(left)) => self
+                    .inner
+                    .closed_cv
+                    .wait_timeout(g, left)
+                    .map_or_else(|p| p.into_inner().0, |(g, _)| g),
+                None => self.inner.closed_cv.wait(g).unwrap_or_else(|p| p.into_inner()),
             };
-            g = self
-                .inner
-                .closed_cv
-                .wait_timeout(g, wait)
-                .map(|(g, _)| g)
-                .unwrap_or_else(|p| p.into_inner().0);
         }
         true
     }
 
-    /// Closes the connection: pending calls fail, the other side sees the end of the stream.
+    /// Closes the connection: pending calls fail, the other side gets what was sent before and then sees the end of the stream.
     pub fn close(&self) {
         let _ = self.inner.out.send(Out::Shutdown);
         self.mark_closed(IpcError::Died(format!("the connection to {} was closed", self.label())));

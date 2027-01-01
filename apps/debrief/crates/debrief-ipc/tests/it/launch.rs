@@ -264,7 +264,6 @@ fn a_locked_child_cannot_write_the_users_files_or_start_programs() {
 
 /// A copy of the fake child in its own folder (a contained child can only run from folders granted to it; granting
 /// cargo's target folder would rewrite the permissions of everything in it), contained by the launcher.
-#[cfg(any(windows, target_os = "linux"))]
 fn contained(args: &[&str], root: &std::path::Path) -> ChildSpec {
     let bin = root.join("bin");
     let data = root.join("data");
@@ -330,29 +329,43 @@ fn a_contained_child_is_confined_even_when_it_skips_its_own_lockdown() {
     ));
 }
 
-#[cfg(target_os = "linux")]
+/// What the launcher confines on Unix, whatever the child does itself: the network here, the files below. (A contained child may start
+/// its own program again, which is confined the same way.)
+#[cfg(unix)]
 #[test]
-fn a_contained_child_is_confined_even_when_it_skips_its_own_lockdown() {
-    // Containment by the launcher is landlock: a kernel (or container) without it cannot confine files.
-    if !std::fs::read_to_string("/sys/kernel/security/lsm").is_ok_and(|l| l.split(',').any(|m| m.trim() == "landlock")) {
-        eprintln!("skipped: landlock is not enabled in this kernel or container");
-        return;
+fn a_contained_child_that_skips_its_own_lockdown_has_no_network() {
+    let root = tempfile::tempdir().unwrap();
+    // Somebody listens, so only the sandbox can refuse the connection.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let c = launch(&contained(&["--skip-lockdown"], root.path()), Arc::new(NoCalls)).unwrap();
+    assert_eq!(ask(&c, "echo contained").unwrap(), "contained");
+    let n = ask(&c, &format!("connect {}", listener.local_addr().unwrap())).unwrap();
+    assert!(n.starts_with("denied"), "a contained child without the network connected: {n}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_contained_child_that_skips_its_own_lockdown_reaches_only_its_own_files() {
+    if !debrief_ipc::sandbox::files_confinable() {
+        paddock_testkit::not_measured!(NO_LANDLOCK, LANDLOCK_NEXT);
     }
     let root = tempfile::tempdir().unwrap();
     let user = tempfile::tempdir().unwrap();
     let secret = user.path().join("secret.txt");
     std::fs::write(&secret, b"top secret").unwrap();
     let c = launch(&contained(&["--skip-lockdown"], root.path()), Arc::new(NoCalls)).unwrap();
-    assert_eq!(ask(&c, "echo contained").unwrap(), "contained");
-    let r = ask(&c, &format!("read {}", secret.display())).unwrap();
-    assert!(r.starts_with("denied"), "{r}");
-    let w = ask(&c, &format!("write {}", user.path().join("x.txt").display())).unwrap();
-    assert!(w.starts_with("denied"), "{w}");
     let own = root.path().join("data").join("own.txt");
-    assert_eq!(ask(&c, &format!("write {}", own.display())).unwrap(), "ok");
-    let n = ask(&c, "connect 127.0.0.1:9").unwrap();
-    assert!(n.starts_with("denied"), "{n}");
+    assert_eq!(ask(&c, &format!("write {}", own.display())).unwrap(), "ok", "its data folder");
+    let r = ask(&c, &format!("read {}", secret.display())).unwrap();
+    assert!(r.starts_with("denied"), "a contained child read a user file: {r}");
+    let w = ask(&c, &format!("write {}", user.path().join("x.txt").display())).unwrap();
+    assert!(w.starts_with("denied"), "a contained child wrote a user file: {w}");
 }
+
+#[cfg(unix)]
+const NO_LANDLOCK: &str = "landlock is not enabled in this kernel or container, so no child's files can be confined";
+#[cfg(unix)]
+const LANDLOCK_NEXT: &str = "run the test where /sys/kernel/security/lsm names landlock and the container allows its calls";
 
 /// The launcher reports how far landlock confined a contained child (from between fork and exec): nothing when it
 /// did, the one status line when the kernel lacks landlock (user decision: no refusal, just this line).
@@ -392,44 +405,51 @@ fn gaps(c: &debrief_ipc::Child) -> Vec<debrief_ipc::sandbox::Gap> {
     notes(c).into_iter().map(|n| n.gap).collect()
 }
 
+/// Whatever this kernel lacks, a locked child runs and its connection works; one that is not restricted has nothing to degrade.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_locked_child_cannot_write_files_or_start_programs() {
-    use debrief_ipc::sandbox::Gap;
-    let target = format!("/tmp/debrief-sandbox-test-{}", std::process::id());
+fn a_locked_child_answers_and_an_open_one_has_no_gaps() {
     let open = launch(&spec(&[]), Arc::new(NoCalls)).unwrap();
-    assert_eq!(ask(&open, &format!("write {target}")).unwrap(), "ok");
-    assert!(gaps(&open).is_empty(), "an unrestricted child has nothing to degrade");
-    let locked = launch(&spec(&[]).sandbox(debrief_ipc::sandbox::SandboxSpec::locked()), Arc::new(NoCalls)).unwrap();
-    // Whatever this kernel lacks, the child runs, says so, and its connection works.
-    assert_eq!(ask(&locked, "echo alive").unwrap(), "alive");
-    // The child locks down before it starts any thread (landlock restricts only those started afterwards), and
-    // the handler runs on threads started after it: the checks below are made from such a thread.
+    assert!(gaps(&open).is_empty());
+    assert_eq!(ask(&locked(), "echo alive").unwrap(), "alive");
+}
+
+#[cfg(target_os = "linux")]
+fn locked() -> debrief_ipc::Child {
+    launch(&spec(&[]).sandbox(debrief_ipc::sandbox::SandboxSpec::locked()), Arc::new(NoCalls)).unwrap()
+}
+
+/// The child locks down before it starts any thread (landlock restricts only those started afterwards), and the handler runs on
+/// threads started after it: the write is tried from such a thread.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_child_cannot_write_files_from_any_thread() {
+    if !debrief_ipc::sandbox::files_confinable() {
+        paddock_testkit::not_measured!(NO_LANDLOCK, LANDLOCK_NEXT);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let write = format!("write {}", dir.path().join("x").display());
+    assert_eq!(ask(&launch(&spec(&[]), Arc::new(NoCalls)).unwrap(), &write).unwrap(), "ok");
+    let locked = locked();
     let notes = notes(&locked);
-    // Where landlock is enforced, no thread may escape it; without landlock no thread is file-restricted anyway (and
-    // that gap is reported on its own), so an early thread changes nothing there.
-    let landlock_missing = notes
-        .iter()
-        .any(|n| n.message.contains("landlock is not available") || n.message.contains("landlock is not enabled"));
-    if landlock_missing {
-        eprintln!("skipped the early-thread check: landlock is not available here: {notes:?}");
-    } else {
-        assert!(!notes.iter().any(|n| n.message.contains("before the lockdown")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.message.contains("before the lockdown")), "{notes:?}");
+    let w = ask(&locked, &write).unwrap();
+    assert!(w.starts_with("denied"), "{w}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_child_cannot_start_programs() {
+    let locked = locked();
+    if gaps(&locked).contains(&debrief_ipc::sandbox::Gap::Syscalls) {
+        paddock_testkit::not_measured!(
+            "seccomp is not available to this process, so no child can be kept from starting programs",
+            "run the test where the container allows seccomp filters"
+        );
     }
-    let gaps = gaps(&locked);
-    let w = ask(&locked, &format!("write {target}")).unwrap();
-    if gaps.contains(&Gap::Files) {
-        eprintln!("skipped the file check: landlock is not available here (the child logged it); wrote: {w}");
-    } else {
-        assert!(w.starts_with("denied"), "{w}");
-    }
+    assert_eq!(ask(&launch(&spec(&[]), Arc::new(NoCalls)).unwrap(), "spawn").unwrap(), "ok");
     let p = ask(&locked, "spawn").unwrap();
-    if gaps.contains(&Gap::Syscalls) {
-        eprintln!("skipped the program check: seccomp is not available here (the child logged it); spawn: {p}");
-    } else {
-        assert!(p.starts_with("denied"), "{p}");
-    }
-    let _ = std::fs::remove_file(&target);
+    assert!(p.starts_with("denied"), "{p}");
 }
 
 #[test]

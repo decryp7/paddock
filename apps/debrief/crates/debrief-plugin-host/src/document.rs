@@ -4,17 +4,13 @@
 //! Registered on `debrief_dump::IMPORTERS_POINT`.
 
 use crate::process::{Lent, PluginProcess, RangeSource};
-use debrief_core::guard::{CallKind, Health};
+use debrief_core::guard::Health;
 use debrief_core::PluginRegistry;
 use debrief_dump::{Document, DumpError, DumpImporter, ImportOptions, Produces, ReadAt};
 use debrief_ipc::{IpcError, Json};
 use debrief_plugin_api::manifest::DocumentImporterCap;
 use debrief_plugin_api::protocol::{DocumentDone, PluginRequest};
 use std::sync::Arc;
-use std::time::Duration;
-
-/// How long sniffing a file may take.
-const SNIFF_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The engine's file, readable by the host's pump.
 struct Ranges<'a>(&'a dyn ReadAt);
@@ -61,18 +57,19 @@ impl DumpImporter for RemoteDocumentImporter {
             file_name: file_name.into(),
             head: head.to_vec(),
         };
-        self.process.call(&req, Some(SNIFF_DEADLINE), false).unwrap_or(0)
+        self.process.ask(req, None).unwrap_or(0)
     }
 
     fn import(&self, file_name: &str, file: Arc<dyn ReadAt>, options: &ImportOptions) -> debrief_dump::Result<Document> {
         let cap = options.limits.max_encoded_bytes;
         let options_json = serde_json::to_value(options).map_err(|e| DumpError::invalid(e.to_string()))?;
         let source = Ranges(file.as_ref());
+        let cancelled = || file.cancelled();
         let lent = Lent {
+            cancelled: Some(&cancelled),
             ranges: vec![&source as &dyn RangeSource],
             ..Lent::default()
         };
-        let budget = self.health.budgets().get(CallKind::Import).map(crate::remote::deadline_for);
         let (importer, name) = (self.cap.id.clone(), file_name.to_string());
         let mut encoded: Vec<u8> = Vec::new();
         let done: DocumentDone = self
@@ -85,7 +82,6 @@ impl DumpImporter for RemoteDocumentImporter {
                     options: Json(options_json),
                 },
                 &lent,
-                budget,
                 |piece| {
                     if encoded.len() as u64 + piece.len() as u64 > cap {
                         return Err(IpcError::Protocol(format!("the document is larger than {cap} bytes")));
@@ -109,7 +105,6 @@ impl DumpImporter for RemoteDocumentImporter {
             files: vec![body.as_slice()],
             ..Lent::default()
         };
-        let budget = self.health.budgets().get(CallKind::Import).map(crate::remote::deadline_for);
         let importer = self.cap.id.clone();
         let mut encoded: Vec<u8> = Vec::new();
         let done: DocumentDone = self
@@ -121,7 +116,6 @@ impl DumpImporter for RemoteDocumentImporter {
                     options: Json(options_json),
                 },
                 &lent,
-                budget,
                 |piece| {
                     if encoded.len() as u64 + piece.len() as u64 > cap {
                         return Err(IpcError::Protocol(format!("the document is larger than {cap} bytes")));

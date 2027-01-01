@@ -107,6 +107,7 @@ fn planned(env: &ImportEnv, path: &Path, src: &NewSource) -> Result<std::result:
         file_date,
         bytes: &head[..head.len().min(SCORE_CHARS)],
         text: text.as_deref(),
+        progress: Some(env.progress),
     };
     let choice = match env.parsers.choose(&candidate, env.importers) {
         Ok(c) => c,
@@ -116,6 +117,7 @@ fn planned(env: &ImportEnv, path: &Path, src: &NewSource) -> Result<std::result:
         profile: choice.profile,
         path,
         file_date,
+        progress: Some(env.progress),
     };
     let plan = match plan_with(env.importers, &ctx, &head, whole, request) {
         Ok(p) => p,
@@ -320,12 +322,13 @@ pub fn read_appended_from(
         profile: &p.profile_ctx.0,
         path,
         file_date: p.file_date,
+        progress: Some(env.progress),
     };
     p.file.seek(SeekFrom::Start(start.byte))?;
     let reader = (&mut p.file).take(end - start.byte);
     let mut chunks = ReaderChunks::new(reader, encoding, start.byte).starting_at_line(start.line);
     let mut lines = LineReader::new(&mut chunks);
-    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), source, &src.name, sink, env.cancel).with_window(env.window);
+    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), source, &src.name, sink, env.progress).with_window(env.window);
     let hold = p.plan.multiline && !flush;
     let mut held = None;
     let mut changed = false;
@@ -456,7 +459,6 @@ mod tests {
     use crate::importers::Importers;
     use crate::parser::ParserSet;
     use crate::profile::{CompiledProfile, Profile};
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -522,13 +524,13 @@ mod tests {
 
     fn with_env_of<T>(importers: Importers, profile: CompiledProfile, f: impl FnOnce(&ImportEnv) -> T) -> T {
         let parsers = ParserSet::of_compiled(profile);
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &parsers,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         f(&env)

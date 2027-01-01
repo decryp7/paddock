@@ -146,8 +146,12 @@ impl ReadAt for FileAt {
         self.len
     }
 
+    fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn read_at(&self, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
-        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.cancelled() {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
         let want = usize::try_from(self.len.saturating_sub(offset)).unwrap_or(usize::MAX).min(len);
@@ -874,8 +878,7 @@ mod tests {
         crate::test_support::job_value(app, id.as_u64().expect("a job id"))
     }
 
-    /// The commands over the real IPC path, with the real dumps plugin process when the plugins binary is built
-    /// (the workspace's tests build it); without it, opening says the plugin is unavailable.
+    /// The commands over the real IPC path, with the real dumps plugin process.
     #[test]
     fn commands_open_query_and_close_per_window() {
         use serde_json::json;
@@ -890,10 +893,9 @@ mod tests {
         let opened = open_dump(&app, &a, &dmp);
         let Ok(doc) = opened else {
             let e = opened.unwrap_err();
-            eprintln!("the plugins binary has no dumps plugin; only the unavailable path was tested");
             assert!(e.contains("not available"), "{e}");
             assert_eq!(sniff[0]["kind"], "none");
-            return;
+            paddock_testkit::not_measured!("the dumps plugin is not built", "./dev worktree ready --needs debrief-test-setup");
         };
         assert_eq!(sniff[0]["kind"], "dump");
         assert_eq!(sniff[1]["kind"], "none");

@@ -341,7 +341,7 @@ fn imports_report_progress_and_can_be_cancelled() {
     assert!(snap.bytes_total > 0 && snap.bytes_done == snap.bytes_total);
     assert_eq!((snap.current, snap.eta_ms), (None, None), "nothing in flight after the import");
 
-    // Cancel while importing: an importer pulls the brake on the first file it reads.
+    // Cancel while importing: an importer pulls the brake as soon as a file is done. What is read after that is not imported.
     struct Brake(std::sync::Mutex<Option<std::sync::Arc<debrief_core::workspace::ImportProgress>>>);
     impl debrief_core::importers::Importer for Brake {
         fn id(&self) -> &'static str {
@@ -355,10 +355,9 @@ fn imports_report_progress_and_can_be_cancelled() {
             }
         }
         fn import(&self, _: &debrief_core::importers::ImportCtx, _: &str) -> anyhow::Result<debrief_core::importers::Imported> {
-            if let Some(p) = self.0.lock().unwrap().as_ref() {
+            if let Some(p) = self.0.lock().unwrap().as_ref().filter(|p| p.snapshot().done > 0) {
                 p.cancel();
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
             let mut r = debrief_core::model::Record::new(1);
             r.message = "x".into();
             Ok(debrief_core::importers::Imported {

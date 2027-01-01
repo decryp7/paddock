@@ -15,12 +15,11 @@ use crate::batch::{EventSchema, SourceId};
 use crate::importers::{decode, ImportCtx, Importers};
 use crate::parser::set::{Candidate, SCORE_CHARS};
 use crate::parser::ParserSet;
-use crate::workspace::NOT_IMPORTED;
+use crate::workspace::{ImportProgress, NOT_IMPORTED};
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 /// What an import reads with.
@@ -31,8 +30,9 @@ pub struct ImportEnv<'a> {
     pub schema: Arc<EventSchema>,
     /// How files are decoded: the profile's default and the user's per-source choices.
     pub encodings: &'a EncodingPolicy,
-    /// Set to stop the import at the next batch; the file being read is then not imported.
-    pub cancel: &'a AtomicBool,
+    /// What the import does now. Its Cancel stops the import at the next batch, and a plugin at once; the file being read is then not
+    /// imported.
+    pub progress: &'a ImportProgress,
     /// Only events inside this range are imported (ADR 0047); `None` imports everything.
     pub window: Option<super::ImportWindow>,
 }
@@ -143,7 +143,7 @@ pub(super) fn import_path_with(
         return vec![unrecognized(&path_s, name, e.to_string())];
     }
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.cancel) {
+    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_flag()) {
         Ok(e) => e,
         Err(e) if e.is::<crate::archive::ExpandCancelled>() => return vec![unrecognized(&path_s, name, crate::workspace::NOT_IMPORTED)],
         Err(e) => return vec![unrecognized(&path_s, name, format!("{e:#}"))],
@@ -221,8 +221,19 @@ fn import_source<R: Read + Seek>(
         file_date,
         bytes: &head[..head.len().min(SCORE_CHARS)],
         text: text.as_deref(),
+        progress: Some(env.progress),
     };
-    let choice = match env.parsers.choose(&candidate, env.importers) {
+    // A plugin that was stopped did not say what the file is, so no other importer may take it.
+    let stopped = || {
+        env.progress
+            .is_cancelled()
+            .then(|| unrecognized(&src.path, &src.name, NOT_IMPORTED))
+    };
+    let choice = env.parsers.choose(&candidate, env.importers);
+    if let Some(outcome) = stopped() {
+        return outcome;
+    }
+    let choice = match choice {
         Ok(c) => c,
         Err(_) if text.is_none() => return unrecognized(&src.path, &src.name, "binary file"),
         Err(reason) => return unrecognized(&src.path, &src.name, reason),
@@ -232,8 +243,13 @@ fn import_source<R: Read + Seek>(
         profile: choice.profile,
         path,
         file_date,
+        progress: Some(env.progress),
     };
-    let plan = match plan_with(env.importers, &ctx, &head, whole, request) {
+    let plan = plan_with(env.importers, &ctx, &head, whole, request);
+    if let Some(outcome) = stopped() {
+        return outcome;
+    }
+    let plan = match plan {
         Ok(p) => p,
         Err(reason) => return unrecognized(&src.path, &src.name, reason),
     };
@@ -327,7 +343,7 @@ fn read_events<R: Read + Seek>(
     name: &str,
     sink: &mut dyn BatchSink,
 ) -> Result<(BatchedSource, usize)> {
-    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, sink, env.cancel).with_window(env.window);
+    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, sink, env.progress).with_window(env.window);
     let skipped = match plan.kind {
         PlanKind::Binary => {
             reader.seek(SeekFrom::Start(0))?;
@@ -437,13 +453,13 @@ mod tests {
     fn imports_text_and_json_files_and_reports_unknown_ones() {
         let dir = temp();
         let (importers, profile) = env_parts();
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let mut sink = Memory::default();
@@ -492,13 +508,13 @@ mod tests {
     fn archives_expand_into_sources_and_failures_are_contained() {
         let dir = temp();
         let (importers, profile) = env_parts();
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let mut gz = Vec::new();
@@ -524,8 +540,12 @@ mod tests {
         assert_eq!(failing.aborted, [SourceId(0)]);
         assert!(failing.batches.is_empty());
         // Cancelled: not imported, removed.
-        let cancelled = AtomicBool::new(true);
-        let env3 = ImportEnv { cancel: &cancelled, ..env };
+        let progress = crate::workspace::ImportProgress::default();
+        progress.cancel();
+        let env3 = ImportEnv {
+            progress: &progress,
+            ..env
+        };
         let u = &unrecognised(import_path(&env3, &text, "x.log", &HashSet::new(), &mut sink));
         assert_eq!(u.reason, NOT_IMPORTED);
         std::fs::remove_dir_all(dir).ok();
@@ -586,13 +606,13 @@ mod tests {
         let dir = temp();
         let (mut importers, profile) = env_parts();
         importers.register_binary(Box::new(Bin));
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let none = HashSet::new();
@@ -622,17 +642,56 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A plugin that is stopped while it looks at a file says 0, like one that does not know it.
     #[test]
-    fn a_sink_that_cannot_begin_a_source_and_unreadable_files_are_reported_not_raised() {
+    fn a_file_whose_plugin_was_stopped_goes_to_no_other_importer() {
+        struct Stopped;
+        impl crate::importers::BinaryImporter for Stopped {
+            fn id(&self) -> &str {
+                "stopped"
+            }
+            fn sniff(&self, ctx: &ImportCtx, _head: &[u8]) -> u8 {
+                ctx.progress.expect("an import asks").cancel();
+                0
+            }
+            fn import(&self, _ctx: &ImportCtx, _bytes: &[u8]) -> Result<crate::importers::Imported> {
+                anyhow::bail!("never asked")
+            }
+        }
         let dir = temp();
-        let (importers, profile) = env_parts();
-        let cancel = AtomicBool::new(false);
+        let (mut importers, profile) = env_parts();
+        importers.register_binary(Box::new(Stopped));
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
+            window: None,
+        };
+        let text = write(&dir, "t.log", b"2026-10-14 10:00:00 INFO plain\n");
+        let mut sink = Memory::default();
+        let u = unrecognised(import_path(&env, &text, "t.log", &HashSet::new(), &mut sink));
+        assert_eq!(
+            (u.reason.as_str(), sink.next_source),
+            (NOT_IMPORTED, 0),
+            "the store never heard of it"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_sink_that_cannot_begin_a_source_is_reported_not_raised() {
+        let dir = temp();
+        let (importers, profile) = env_parts();
+        let progress = crate::workspace::ImportProgress::default();
+        let env = ImportEnv {
+            encodings: &Default::default(),
+            importers: &importers,
+            parsers: &profile,
+            schema: Arc::new(EventSchema::plain()),
+            progress: &progress,
             window: None,
         };
         let mut no_space = Memory {
@@ -642,22 +701,35 @@ mod tests {
         let log = write(&dir, "a.log", b"2026-10-14 10:00:00 INFO a\n");
         let u = unrecognised(import_path(&env, &log, "a.log", &HashSet::new(), &mut no_space));
         assert_eq!(u.reason, "no space left");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let locked = write(&dir, "locked.log", b"2026-10-14 10:00:00 INFO a\n");
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-            if std::fs::File::open(&locked).is_ok() {
-                // Running as root (a CI container): permissions are not enforced, so the file is readable.
-                std::fs::remove_dir_all(dir).ok();
-                return;
-            }
-            let mut sink = Memory::default();
-            let out = import_path(&env, &locked, "locked.log", &HashSet::new(), &mut sink);
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let u = &unrecognised(out);
-            assert!(u.reason.to_lowercase().contains("permission"), "{}", u.reason);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_reported_not_raised() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
         }
+        let dir = temp();
+        let (importers, profile) = env_parts();
+        let env = ImportEnv {
+            encodings: &Default::default(),
+            importers: &importers,
+            parsers: &profile,
+            schema: Arc::new(EventSchema::plain()),
+            progress: &crate::workspace::ImportProgress::default(),
+            window: None,
+        };
+        let locked = write(&dir, "locked.log", b"2026-10-14 10:00:00 INFO a\n");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let out = import_path(&env, &locked, "locked.log", &HashSet::new(), &mut Memory::default());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let u = &unrecognised(out);
+        assert!(u.reason.to_lowercase().contains("permission"), "{}", u.reason);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -675,13 +747,13 @@ mod tests {
     fn a_directory_given_as_a_file_is_reported_not_read() {
         let dir = temp();
         let (importers, profile) = env_parts();
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let mut sink = Memory::default();
@@ -695,14 +767,14 @@ mod tests {
     fn a_file_that_stopped_growing_before_the_window_is_skipped_without_a_source() {
         let dir = temp();
         let (importers, profile) = env_parts();
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let far_future = crate::ingest::ImportWindow::new(Some(i64::MAX / 2), None).unwrap();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: far_future,
         };
         let mut sink = Memory::default();

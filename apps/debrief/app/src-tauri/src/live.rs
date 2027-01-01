@@ -432,6 +432,11 @@ fn tail_options(state: &WindowState) -> TailOptions {
 /// Reads what was appended to `paths` (the store writes new segments) and evaluates the live alerts; a failure is
 /// logged and reported as no change.
 pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailReport {
+    apply_changes_at(state, paths, std::time::Instant::now())
+}
+
+/// [`apply_changes`] at the moment `now`, which decides whether the annotators may run again.
+fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Instant) -> TailReport {
     let _one_at_a_time = crate::sync::lock(&state.live.refreshing);
     let options = tail_options(state);
     let store = state.engine.store();
@@ -450,7 +455,7 @@ pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailRepor
         let annotating_later = {
             let mut a = crate::sync::lock(&state.live.annotating);
             let (pending, last) = &mut *a;
-            crate::engine::annotate::after_tail(state, &*store, pending, last, appended.first_new, std::time::Instant::now())
+            crate::engine::annotate::after_tail(state, &*store, pending, last, appended.first_new, now)
         };
         // Held events and throttled annotators are both picked up by asking again after the wait.
         state
@@ -836,28 +841,21 @@ mod tests {
         // The newest event of a refresh is held back until the file is idle, so each refresh writes the one before.
         grow(&[1, 2]);
         let started = std::time::Instant::now();
-        let first = apply_changes(&win, std::slice::from_ref(&log));
+        let first = apply_changes_at(&win, std::slice::from_ref(&log), started);
         assert_eq!(first.appended, 1, "{first:?}");
         assert_eq!(runs(), 1, "the first refresh runs the annotators at once");
         assert!(!pending());
 
         // Another refresh right away is throttled: its events wait, and a follow-up is wanted.
         grow(&[3]);
-        let second = apply_changes(&win, std::slice::from_ref(&log));
+        let second = apply_changes_at(&win, std::slice::from_ref(&log), started + TAIL_EVERY / 2);
         assert_eq!(second.appended, 1, "{second:?}");
-        if started.elapsed() >= TAIL_EVERY {
-            // The machine stalled for longer than the throttle window between the two refreshes, so the second was
-            // not "right away"; the throttle itself is checked with explicit times in `engine::annotate`.
-            eprintln!("skipped: {:?} passed between two refreshes", started.elapsed());
-            return;
-        }
         assert_eq!(runs(), 1, "throttled");
         assert!(pending(), "what arrived waits for the next run");
         assert!(win.live.flush_wanted.load(Ordering::SeqCst), "the follow-up is wanted");
 
         // The follow-up (no paths) once the window is over writes the held event, runs the annotators and stops asking.
-        std::thread::sleep(TAIL_EVERY.max(Duration::from_millis(tail_options(&win).carry_flush_ms)) + Duration::from_millis(200));
-        let again = apply_changes(&win, &[]);
+        let again = apply_changes_at(&win, &[], started + TAIL_EVERY);
         assert_eq!(again.appended, 1, "{again:?}");
         assert_eq!(runs(), 2, "the waiting events were annotated by the follow-up");
         assert!(!pending());

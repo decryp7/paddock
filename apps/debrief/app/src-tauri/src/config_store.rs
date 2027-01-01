@@ -113,17 +113,24 @@ impl ConfigStore {
 
     /// Writes a document that carries its own `version` field, atomically.
     pub fn save_doc<T: Serialize>(&self, name: &str, doc: &T) -> std::io::Result<()> {
-        let Some(path) = self.path(name) else { return Ok(()) };
+        let path = self.path(name).ok_or_else(no_folder)?;
         write_atomic(&path, &serde_json::to_vec_pretty(doc).map_err(std::io::Error::other)?)
     }
 
-    /// Writes document `name` as format `version`, atomically. Without a folder nothing is written.
+    /// Writes document `name` as format `version`, atomically. Without a folder nothing can be kept: that is an error.
     pub fn save<T: Serialize>(&self, name: &str, version: u32, data: &T) -> std::io::Result<()> {
-        let Some(path) = self.path(name) else { return Ok(()) };
+        let path = self.path(name).ok_or_else(no_folder)?;
         let doc = Versioned { version, data };
         let text = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
         write_atomic(&path, &text)
     }
+}
+
+fn no_folder() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "Debrief has no folder for its settings on this computer",
+    )
 }
 
 /// Reads a JSON file of at most [`MAX_FILE_BYTES`].
@@ -335,7 +342,8 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
-        ConfigStore::new(None).save("a.json", 1, &doc).unwrap();
+        assert!(ConfigStore::new(None).save("a.json", 1, &doc).is_err(), "nothing was saved");
+        assert!(ConfigStore::new(None).save_doc("a.json", &doc).is_err());
         assert_eq!(ConfigStore::new(None).load::<Doc>("a.json", 1), Doc::default());
         assert!(write_atomic(&t.0.join("dir.json"), b"x").is_err(), "a folder is not replaced");
     }

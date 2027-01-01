@@ -822,8 +822,8 @@ mod platform {
     }
 }
 
-/// The macOS sandbox profile (SBPL) for `spec`, or `None` when it restricts nothing. Pure, so it is tested on
-/// every platform.
+/// The macOS sandbox profile (SBPL) for `spec`, or `None` when it restricts nothing. It names paths as macOS does and resolves them
+/// on the disk, so it is tested on every Unix, not on Windows.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn macos_profile(spec: &SandboxSpec) -> Option<String> {
     let quote = sbpl_quote;
@@ -891,6 +891,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_macos_profile_follows_the_spec() {
         assert_eq!(macos_profile(&SandboxSpec::unrestricted()), None);
         let locked = macos_profile(&SandboxSpec::locked()).unwrap();
@@ -965,6 +966,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn contained_children_get_a_launcher_profile_with_their_folders_only() {
         assert_eq!(
             launcher_profile(&SandboxSpec::locked(), std::path::Path::new("/p/bin/x"), None),
@@ -978,7 +980,6 @@ mod tests {
             },
             ..SandboxSpec::locked()
         };
-        assert!(spec.contained() && !SandboxSpec::locked().contained());
         let p = launcher_profile(&spec, std::path::Path::new("/p/bin/x"), Some(std::path::Path::new("/s/w.sock"))).unwrap();
         for rule in [
             "(deny network*)",
@@ -993,6 +994,19 @@ mod tests {
         ] {
             assert!(p.contains(rule), "{rule} in {p}");
         }
+    }
+
+    #[test]
+    fn a_contained_spec_says_so_and_survives_its_json() {
+        let spec = SandboxSpec {
+            containment: Containment::Launcher {
+                name: "debrief.plugin.x".into(),
+                read: vec!["/p".into()],
+                write: vec!["/p/data".into()],
+            },
+            ..SandboxSpec::locked()
+        };
+        assert!(spec.contained() && !SandboxSpec::locked().contained());
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(serde_json::from_str::<SandboxSpec>(&json).unwrap(), spec);
         assert!(Containment::valid_name("debrief.plugin.a-b") && !Containment::valid_name("a b") && !Containment::valid_name(""));

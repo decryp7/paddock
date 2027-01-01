@@ -184,8 +184,10 @@ Every importer meets these requirements:
   and a cargo-fuzz target (`fuzz_prof_*`, see [fuzzing](fuzzing.md)).
 
 Importers run as guarded contributions. A panic becomes an error that names the importer and
-counts towards quarantining its plugin. Sniffing runs under the ordinary service budget (10 s);
-an import runs on a helper thread under its own budget of 600 s
+counts towards quarantining its plugin. An importer that runs in a process of its own has no
+time limit: its call ends when that process no longer works on it (see
+[plugins](plugins.md)). One that runs in Debrief's own process is sniffed under the ordinary
+service budget (10 s), and imports on a helper thread under a budget of 600 s
 (`Service::call_detached_within`, `IMPORT_BUDGET` in `app/src-tauri/src/profiling.rs`). Past it
 the import is abandoned, the plugin is marked hung until the call returns, and the user gets an
 error instead of a frozen window.
