@@ -872,7 +872,7 @@ line by line): a time compared as `now > until`, one in a program's arguments wi
 the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
 27 December 2026; roadmap 1855).
 
-NEW-window-tests. **A window test goes through the kit's gate, and never waits by a count, a pause or a clock that it moves by itself** (ER-12). What another
+139. **A window test goes through the kit's gate, and never waits by a count, a pause or a clock that it moves by itself** (ER-12). What another
 thread brings to a window stands at a gate, and only the test lets it in (`gpui::test_support::news`). (a) A test that looks before it has waited sees the old state
 at every run, on every machine; it waits with `until`. (b) A step that acts, such as a click, first lets in everything that is on its way. What is to be seen
 meanwhile stands in `news::meanwhile`, beside the answer that the test holds back. (c) Before a test says that something does NOT happen, it
