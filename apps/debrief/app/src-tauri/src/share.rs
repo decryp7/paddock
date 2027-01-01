@@ -132,7 +132,11 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
 
 /// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
 /// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(root: &Path, life: &crate::lifecycle::Lifecycle, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+pub(crate) fn prepare_bundles(
+    root: &Path,
+    life: &crate::lifecycle::Lifecycle,
+    main_instance: bool,
+) -> Option<std::thread::JoinHandle<usize>> {
     match life.session_sources(&crate::storage::process_alive) {
         Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {

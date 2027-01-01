@@ -401,7 +401,6 @@ fn the_main_instance_removes_the_store_a_separate_one_left() {
     assert_eq!((left.try_exists().unwrap(), named.try_exists().unwrap()), (false, true));
 }
 
-/// The same for the unpacked bundles, by hand.
 /// The bundles lie in one folder for every Debrief, and only the one that opened one knows it.
 #[test]
 fn while_another_debrief_runs_beside_this_one_no_bundle_is_cleared() {
@@ -418,10 +417,15 @@ fn while_another_debrief_runs_beside_this_one_no_bundle_is_cleared() {
         let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
         assert_eq!(r.categories[0].freed_bytes, freed, "{r:?}");
         let why = r.categories[0].error.clone().unwrap_or_default();
-        assert_eq!(why.contains("another Debrief runs beside this one"), runs, "{why}");
+        assert_eq!(
+            why.contains("another Debrief may run beside this one") && why.contains("instances/77"),
+            runs,
+            "{why}"
+        );
     }
 }
 
+/// The same for the unpacked bundles, by hand.
 #[test]
 fn a_separate_instance_clears_no_bundle() {
     use crate::lifecycle::InstanceScope;
@@ -480,4 +484,28 @@ fn a_cancel_after_the_last_item_is_no_cancelled_clean_up() {
     };
     let r = stores::clear(&needs, &["w-3-1".into()], &stop, &mut |_| {});
     assert!(!r.cancelled && r.skipped.len() == 1, "{r:?}");
+}
+
+/// A process of this test stands for a second Debrief: what the app asks at its start and for its Storage page sees it run.
+#[cfg(unix)]
+#[test]
+fn a_second_debrief_that_runs_keeps_stores_and_bundles() {
+    let second = paddock_testkit::TestCommand::new("sleep").arg("600").spawn().unwrap();
+    let (d, life, _) = data_with_a_named_store("storage-second", |_| {});
+    let folder = d.0.join("instances").join(second.id().to_string());
+    let started = crate::lifecycle::os_probe(second.id()).started().expect("the process that runs");
+    let marker = json!({ "version": 1, "pid": second.id(), "startedAt": started });
+    write(&folder.join("kept"), 1);
+    std::fs::write(folder.join(crate::lifecycle::MARKER), marker.to_string()).unwrap();
+
+    let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.clone());
+    let unread = folders(app.handle()).bundle_sources.unwrap_err().to_string();
+    assert!(unread.contains("another Debrief runs beside this one"), "{unread}");
+    assert!(crate::share::prepare_bundles(&d.0.join("bundles"), &life, true).is_none());
+    assert!(clean_stores_at_start(None, &d.0.join("stores"), &life).is_none());
+
+    // The number of a process that started at another time: this folder's Debrief is gone.
+    let marker = json!({ "version": 1, "pid": second.id(), "startedAt": started - 3_600 });
+    std::fs::write(folder.join(crate::lifecycle::MARKER), marker.to_string()).unwrap();
+    assert!(folders(app.handle()).bundle_sources.is_ok());
 }

@@ -601,10 +601,8 @@ impl Lifecycle {
         sources.sort();
         sources.dedup();
         match self.beside(may_run) {
-            Ok(false) => Ok(NeededSources(sources)),
-            Ok(true) => Err(SessionUnread::Beside(
-                "another Debrief runs beside this one, and what it has open is not known. Close it and try again".into(),
-            )),
+            Ok(None) => Ok(NeededSources(sources)),
+            Ok(Some(beside)) => Err(SessionUnread::Beside(beside.to_string())),
             Err(why) => Err(SessionUnread::Beside(why)),
         }
     }

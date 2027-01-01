@@ -115,7 +115,7 @@ fn state_of(needs: &Needs, dir: &Path) -> StoreState {
     match needs.life.why_kept(needs.root, dir, &Asks::CleanUp(needs.may_run)) {
         Some(Kept::Open) => StoreState::Open,
         Some(Kept::Session) => StoreState::Session,
-        Some(Kept::Running | Kept::Beside) => StoreState::Running,
+        Some(Kept::Running | Kept::Beside(_)) => StoreState::Running,
         Some(Kept::NotKnown(_)) | None => StoreState::Orphaned,
     }
 }

@@ -38,8 +38,8 @@ pub(crate) enum Kept {
     Open,
     /// The process that made it may be running.
     Running,
-    /// Another Debrief runs beside this one: what it has open is not known.
-    Beside,
+    /// Another Debrief runs beside this one, or may: what it has open is not known.
+    Beside(Beside),
     /// A saved session needs it.
     Session,
     NotKnown(String),
@@ -47,14 +47,63 @@ pub(crate) enum Kept {
 
 impl std::fmt::Display for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Kept::Open => "a window has this store open",
-            Kept::Running => "another Debrief process is using this store",
-            Kept::Beside => "another Debrief runs beside this one and may have this store open; close it and try again",
-            Kept::Session => "a saved session reopens this store; restore or discard the session first",
-            Kept::NotKnown(why) => why,
-        })
+        match self {
+            Kept::Open => f.write_str("a window has this store open"),
+            Kept::Running => f.write_str("another Debrief process is using this store"),
+            Kept::Beside(beside) => beside.fmt(f),
+            Kept::Session => f.write_str("a saved session reopens this store; restore or discard the session first"),
+            Kept::NotKnown(why) => f.write_str(why),
+        }
     }
+}
+
+/// Another Debrief with a folder of its own in [`INSTANCES_DIR`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// The process that wrote the folder's marker runs.
+    Runs,
+    /// Whether it runs is not known: a process has the number that names this folder.
+    MayRun(String),
+}
+
+impl std::fmt::Display for Beside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Beside::Runs => f.write_str("another Debrief runs beside this one, and what it has open is not known. Close it and try again"),
+            Beside::MayRun(name) => write!(
+                f,
+                "another Debrief may run beside this one, and what it has open is not known. Close it and try again. If no other Debrief \
+                 runs, remove the folder {INSTANCES_DIR}/{name} in Debrief's data folder"
+            ),
+        }
+    }
+}
+
+/// Whether the Debrief with the folder `name` runs, whose number a process has: its marker says when it started, so another program that
+/// got the number later doesn't count. `holder` names the program that has the number now, and `own` is this one's: another Debrief counts
+/// whatever its start says, because on Linux the start time of a running process moves when the clock is set (ADR 0136 P9).
+fn runs_beside(name: &str, marker: MarkerFile, probe: Probe<'_>, holder: &dyn Fn() -> Option<String>, own: Option<&str>) -> Option<Beside> {
+    let may_run = || Some(Beside::MayRun(name.to_string()));
+    let MarkerFile::Found(marker) = marker else { return may_run() };
+    if marker.started_at.is_none() {
+        return may_run();
+    }
+    let look = probe(marker.pid);
+    match alive(&marker, &|_| look) {
+        Liveness::Alive => Some(Beside::Runs),
+        // It ended just now.
+        Liveness::Dead if look == Look::Gone => None,
+        Liveness::Unknown => may_run(),
+        Liveness::Dead => match (holder(), own) {
+            (Some(holder), Some(own)) if holder != own => None,
+            _ => may_run(),
+        },
+    }
+}
+
+/// The program that has the number `pid` now.
+fn program_of(pid: u32) -> Option<String> {
+    paddock_proc::ProcessId::of(pid).and_then(paddock_proc::program_name)
 }
 
 /// What was found out about one store.
@@ -65,7 +114,7 @@ struct Facts {
     /// The process that its name says made it may be running.
     maker_may_run: bool,
     /// Another Debrief process may be running beside this one.
-    beside: Result<bool, String>,
+    beside: Result<Option<Beside>, String>,
     /// The sessions that need it. An error when one of all sessions cannot be read.
     named_by: Result<Vec<SessionIs>, String>,
 }
@@ -80,8 +129,8 @@ fn may_go(asks: &Asks, scope: InstanceScope, facts: &Facts) -> Result<(), Kept> 
         if facts.maker_may_run {
             return Err(Kept::Running);
         }
-        if known(&facts.beside)? {
-            return Err(Kept::Beside);
+        if let Some(beside) = facts.beside.clone().map_err(Kept::NotKnown)? {
+            return Err(Kept::Beside(beside));
         }
     }
     let needs_it = |session: &SessionIs| match (session, asks) {
@@ -280,7 +329,7 @@ impl Lifecycle {
             Ok(inside?.contains(&true))
         };
         let (maker_may_run, beside) = match asks {
-            Asks::Window(_) => (false, Ok(false)),
+            Asks::Window(_) => (false, Ok(None)),
             Asks::CleanUp(may_run) => (crate::engine::scratch_pid(&made).is_some_and(may_run), self.beside(may_run)),
         };
         let facts = Facts {
@@ -313,24 +362,32 @@ impl Lifecycle {
         Ok(naming)
     }
 
-    /// Whether another Debrief may run beside this one. Each has a folder with its process id.
-    pub(super) fn beside(&self, may_run: &dyn Fn(u32) -> bool) -> Result<bool, String> {
-        let Some(data) = &self.data else { return Ok(false) };
+    /// Another Debrief that runs beside this one, or may. Each has a folder with its process id, and its marker in it.
+    pub(super) fn beside(&self, may_run: &dyn Fn(u32) -> bool) -> Result<Option<Beside>, String> {
+        let Some(data) = &self.data else { return Ok(None) };
         let unread = |e: std::io::Error| format!("whether another Debrief runs beside this one is not known ({})", reason(&e));
         let instances = match there(std::fs::read_dir(data.join(INSTANCES_DIR))) {
             There::Yes(instances) => instances,
-            There::No => return Ok(false),
+            There::No => return Ok(None),
             There::NotKnown(why) => return Err(unread(why)),
         };
         for instance in instances {
-            let name = instance.map_err(unread)?.file_name();
-            let pid = name.to_str().and_then(|n| n.parse::<u32>().ok());
+            let instance = instance.map_err(unread)?;
+            let name = instance.file_name();
+            let Some((name, pid)) = name.to_str().and_then(|n| Some((n, n.parse::<u32>().ok()?))) else {
+                continue;
+            };
             // One with this process's id is left over from an earlier process.
-            if pid.is_some_and(|pid| pid != self.own.pid && may_run(pid)) {
-                return Ok(true);
+            if pid == self.own.pid || !may_run(pid) {
+                continue;
+            }
+            let marker = MarkerFile::read(&instance.path().join(MARKER));
+            let own = program_of(self.own.pid);
+            if let Some(beside) = runs_beside(name, marker, &os_probe, &|| program_of(pid), own.as_deref()) {
+                return Ok(Some(beside));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The sessions that were not restored yet and that no window has: what Debrief offers, after a crash or not. None in a separate
