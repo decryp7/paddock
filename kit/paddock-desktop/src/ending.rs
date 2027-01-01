@@ -11,7 +11,7 @@
 use crate::app::Program;
 use crate::dock::Agreed;
 use crate::windows::Windows;
-use crate::{layout, save, settings, updates};
+use crate::{keeping, save, settings, updates};
 use futures::future::{Either, LocalBoxFuture, Shared, join_all, select};
 use futures::{FutureExt, channel::oneshot};
 use gpui::{App, AppContext, AsyncApp, QuitMode, Result, SharedString, Task};
@@ -60,14 +60,15 @@ impl Budget {
 
 /// Something that is being stored. It goes on by itself. Only [`store`] and [`store_now`] wait for it, and they take a budget.
 pub(crate) struct Stores {
-    what: &'static str,
+    what: SharedString,
     ends: Shared<LocalBoxFuture<'static, ()>>,
 }
 
 impl Stores {
     /// `what` is for the log.
-    pub(crate) fn new(what: &'static str, ends: impl Future<Output = ()> + 'static, cx: &mut App) -> Self {
-        let ends = if is_stuck(what, cx) {
+    pub(crate) fn new(what: impl Into<SharedString>, ends: impl Future<Output = ()> + 'static, cx: &mut App) -> Self {
+        let what = what.into();
+        let ends = if is_stuck(&what, cx) {
             std::future::pending().boxed_local()
         } else {
             ends.boxed_local()
@@ -91,16 +92,17 @@ impl Stores {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn is_stuck(what: &'static str, cx: &mut App) -> bool {
+pub(crate) fn is_stuck(what: &str, cx: &mut App) -> bool {
     ending(cx).stuck.contains(&what)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-fn is_stuck(_: &'static str, _: &mut App) -> bool {
+pub(crate) fn is_stuck(_: &str, _: &mut App) -> bool {
     false
 }
 
-/// From now on this isn't stored any more, as on a disk that doesn't answer: "settings", "layout", "files", "messages" or "running mark".
+/// From now on this isn't stored any more, as on a disk that doesn't answer: "settings", "layout", "files", "messages", "running mark" or
+/// what [`crate::keeping::keep`] has under this name.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pretend_stuck(what: &'static str, cx: &mut App) {
     ending(cx).stuck.push(what);
@@ -108,19 +110,19 @@ pub fn pretend_stuck(what: &'static str, cx: &mut App) {
 
 /// What this end didn't store in time.
 #[cfg(any(test, feature = "test-support"))]
-pub fn not_stored(cx: &mut App) -> Vec<&'static str> {
+pub fn not_stored(cx: &mut App) -> Vec<SharedString> {
     ending(cx).late.clone()
 }
 
-/// Waits for all of them, as long as the budget lasts. False: the time was over first, and the log names what isn't stored.
-pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> bool {
+/// Waits for all of them, as long as the budget lasts. Gives those for which the time was over first; the log names them too.
+pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> Vec<SharedString> {
     let (began, over, ends) = cx.update(|cx| {
         let clock = cx.background_executor().clone();
         // clock: matter — the wait for what is being stored ends; the program then goes on ending, and the log names what isn't stored
         (clock.now(), clock.timer(ending(cx).budget.left), ends(&all, cx))
     });
     select(Box::pin(ends), over).await;
-    cx.update(|cx| all_stored(all, began, cx))
+    cx.update(|cx| late(all, began, cx))
 }
 
 /// As [`store`], and holds the program up meanwhile: it goes when this returns, and nobody can be asked.
@@ -135,7 +137,7 @@ pub(crate) fn store_now(all: Vec<Stores>, cx: &mut App) -> bool {
     let left = ending.budget.left;
     let ends = ends(&all, cx);
     wait(left, ends, cx);
-    all_stored(all, began, cx)
+    late(all, began, cx).is_empty()
 }
 
 /// What is worth waiting for. When nobody is asked any more, what was late before would only take the time of what comes after it.
@@ -145,7 +147,8 @@ fn ends(all: &[Stores], cx: &mut App) -> impl Future + use<> {
     join_all(all.iter().filter(worth).map(|s| s.ends.clone()).collect::<Vec<_>>())
 }
 
-fn all_stored(all: Vec<Stores>, began: Instant, cx: &mut App) -> bool {
+/// Those that haven't ended, and notes them.
+fn late(all: Vec<Stores>, began: Instant, cx: &mut App) -> Vec<SharedString> {
     let took = cx.background_executor().now().saturating_duration_since(began);
     ending(cx).budget.spend(took);
     let late = all.into_iter().filter(|s| s.ends.clone().now_or_never().is_none());
@@ -153,14 +156,13 @@ fn all_stored(all: Vec<Stores>, began: Instant, cx: &mut App) -> bool {
     if !late.is_empty() {
         log::error!("not stored in time, after a wait of {took:?}: {}", late.join(", "));
     }
-    let all_there = late.is_empty();
-    for what in late {
+    for what in &late {
         let known = &mut ending(cx).late;
-        if !known.contains(&what) {
-            known.push(what);
+        if !known.contains(what) {
+            known.push(what.clone());
         }
     }
-    all_there
+    late
 }
 
 /// Whether the person can be asked about what isn't stored.
@@ -364,7 +366,7 @@ pub(crate) struct Ending {
     watches: bool,
     budget: Budget,
     /// What wasn't stored in time in this end.
-    late: Vec<&'static str>,
+    late: Vec<SharedString>,
     #[cfg(any(test, feature = "test-support"))]
     stuck: Vec<&'static str>,
 }
@@ -456,9 +458,9 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
             step = cx.update(|cx| go(event, way, cx));
         }
         if step == Step::Over {
-            if let Some(stores) = cx.update(|cx| agreed.carry_out(cx).then(|| layout::settled(cx))) {
+            if let Some(stores) = cx.update(|cx| agreed.carry_out(cx).then(|| keeping::settled(cx))) {
                 // When that isn't done in time, the text is there at the next start: nothing is lost.
-                store(vec![stores], cx).await;
+                store(stores, cx).await;
             }
             let again = !matches!(way, Way::Quit | Way::System { .. });
             for (limit, ends) in cx.update(|cx| at_the_end(again, cx)) {
@@ -513,9 +515,9 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
 
 /// Stores what changed and waits for files. False: the person wants to stay.
 async fn stored(cx: &mut AsyncApp) -> bool {
-    // A file that is saved notes its folder in the layout, so the layout is last. A new file may have begun by then.
+    // A file that is saved notes its folder in the layout, so what is kept is last. A new file may have begun by then.
     loop {
-        if !save::may_end(cx).await || !layout::may_end(cx).await {
+        if !save::may_end(cx).await || !keeping::may_end(cx).await {
             return false;
         }
         if !cx.update(save::is_running) {
@@ -672,7 +674,8 @@ fn by_the_system(cx: &mut App) {
             }
             Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => {
                 let files = save::written(cx);
-                let all = vec![settings::settled(cx), layout::settled(cx), Stores::new("files", files, cx)];
+                let mut all = vec![settings::settled(cx), Stores::new("files", files, cx)];
+                all.extend(keeping::settled(cx));
                 if store_now(all, cx) { Event::Done } else { Event::NotAll }
             }
             Step::Works => {
@@ -919,10 +922,10 @@ mod tests {
         cx.update(|cx| {
             let ending = ending(cx);
             ending.budget.left = Duration::ZERO;
-            ending.late.push("running mark");
+            ending.late.push("running mark".into());
             let mark = super::Stores::by("running mark", || {}, cx);
             assert!(store_now(vec![mark], cx));
-            assert_eq!(not_stored(cx), Vec::<&str>::new());
+            assert!(not_stored(cx).is_empty());
         });
     }
 

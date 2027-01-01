@@ -19,6 +19,7 @@ pub mod frame;
 pub mod health;
 pub mod instance;
 pub mod jobs;
+pub mod keeping;
 pub mod layout;
 pub mod logging;
 pub mod login;
