@@ -11,7 +11,7 @@
 //! `tauri*.conf.json` there (the sidecars: services, helpers, workers; without a Tauri configuration every package that builds a
 //! program), and the binaries no app names ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed, and `./dev`).
 //!
-//! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5 (18 released binaries, 0 findings today).
+//! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5.
 //! A probe that cannot see (cargo fails, or a binary's own package is missing from its tree) is `check broken`, never a pass
 //! (ER-33). The positive control is `tests/it/test_features.rs`: a release crate that enables `testing` turns it red.
 //!

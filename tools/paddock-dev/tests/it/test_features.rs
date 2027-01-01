@@ -126,3 +126,13 @@ fn the_setup_program_and_the_developer_tool_are_looked_at_in_a_whole_run() {
         assert_eq!(got, expected, "{section}");
     }
 }
+
+/// What lets every test of the repository wait for a late answer: `paddock-testkit` turns the feature on. `paddock-env`'s own tests can't
+/// show that, because they have the long limit without it; here the test kit is the only one that asks for it.
+#[test]
+fn the_test_kit_turns_the_long_limits_on() {
+    assert_eq!(
+        paddock_env::hang_guard::at_most(std::time::Duration::from_secs(1)),
+        paddock_testkit::HANG_GUARD
+    );
+}
