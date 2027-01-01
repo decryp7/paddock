@@ -622,6 +622,7 @@ fn a_full_run_by_day_leaves_out_on_windows_what_the_contract_says_and_the_nightl
     };
     // An event that nobody gave is not the nightly.
     for (event, said) in [("workflow_dispatch", "workflow_dispatch"), ("", "an event that is not known")] {
+        // per-item: each event is a run of its own
         let (declared, windows, log) = plan(event);
         assert_eq!(windows, BTreeSet::from([by_day.to_string()]), "{log}");
         assert!(!declared.ran.os_full, "{}", declared.line());

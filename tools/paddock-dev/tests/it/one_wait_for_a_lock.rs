@@ -16,6 +16,7 @@ const WAITS: &[&str] = &[
     "tools/paddock-dev/src/ci_dev_tool_store.rs",
     "tools/paddock-dev/src/ci_runs/fix_items.rs",
     "tools/paddock-dev/src/ci_runs/tool_clone.rs",
+    "tools/paddock-dev/src/ci_windows_files.rs",
     "tools/paddock-dev/src/deps_cache.rs",
     "tools/paddock-dev/src/land/real.rs",
     "tools/paddock-dev/src/next/folder.rs",
