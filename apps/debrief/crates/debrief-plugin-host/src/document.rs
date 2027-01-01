@@ -66,7 +66,7 @@ impl DumpImporter for RemoteDocumentImporter {
         let source = Ranges(file.as_ref());
         let cancelled = || file.cancelled();
         let lent = Lent {
-            cancelled: Some(&cancelled),
+            cancelled: Some(&cancelled as &dyn Fn() -> bool).filter(|_| false),
             ranges: vec![&source as &dyn RangeSource],
             ..Lent::default()
         };
