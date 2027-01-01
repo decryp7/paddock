@@ -53,7 +53,10 @@ fn work_for_a_window_goes_through_the_one_door() {
     let found: Vec<_> = all.iter().flat_map(|(name, source)| faults(name, source)).collect();
     assert!(
         found.is_empty(),
-        "these threads don't say above them why no window waits for them (`{THREAD}...`); work for a window goes through `data::beside`:\n{}",
+        "{} of the {} files that were read start a thread without saying why no window waits for it.\n\
+         If a window waits for the answer, start the work with `data::beside`. If none does, write why above the line: `{THREAD}...`.\n{}",
+        all.iter().filter(|(name, source)| !faults(name, source).is_empty()).count(),
+        all.len(),
         found.join("\n")
     );
 }

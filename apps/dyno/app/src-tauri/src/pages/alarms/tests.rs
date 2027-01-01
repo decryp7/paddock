@@ -1291,6 +1291,38 @@ fn each_click_counts_and_a_second_one_on_the_same_waits(cx: &mut TestAppContext)
     stage.until("it can be clicked again", || is_on("acknowledge", ids[2]));
 }
 
+/// Two settings of one alarm are on their way at the same time, in both orders, and a note and the mute of its rule with them.
+#[gpui::test]
+fn quick_changes_of_one_alarm_leave_each_other_alone(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    for (name, row, clicks) in [("mid", MID, ["acknowledge", "shelve"]), ("high", HIGH, ["shelve", "acknowledge"])] {
+        let id = the(&stage, name).id;
+        main.click(row).click("note").type_text("Seen it");
+        let held = stage.cx.update(crate::data::asked::hold::<asks::Open>);
+        for what in clicks {
+            main.click(&format!("{what}-{id}"));
+        }
+        main.click("details-mute").click("add-note");
+        let has_all = || {
+            let alarm = the(&stage, name);
+            alarm.state == AlarmState::Acknowledged
+                && alarm.shelved.is_some()
+                && alarm.notes.iter().any(|n| n.text == "Seen it")
+                && muted(&stage).contains(&alarm.rule)
+        };
+        stage.until("the agent has all four", has_all);
+        assert_eq!(the(&stage, name).notes.len(), 1);
+        drop(held);
+        let is_on = || main.shows("details-unshelve") && main.is_on("details-unshelve") && main.shows("Unmute rule");
+        stage.until("the page shows them", is_on);
+        // Taking one back leaves the others.
+        main.click("details-unshelve");
+        stage.until("it is back", || the(&stage, name).shelved.is_none());
+        let alarm = the(&stage, name);
+        assert!(alarm.state == AlarmState::Acknowledged && alarm.notes.len() == 1 && muted(&stage).contains(&alarm.rule));
+    }
+}
+
 /// So many alarms that the agent doesn't answer all of them.
 #[gpui::test]
 fn an_alarm_that_fell_out_of_a_full_list_is_not_over(cx: &mut TestAppContext) {
