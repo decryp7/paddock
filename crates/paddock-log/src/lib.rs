@@ -18,8 +18,8 @@
 //!   older days are kept.
 //! - `tracing` and `log` in one stream ([`TracingBridge`]); [`ipc_span`] gives commands `Window`, `OperationId` and
 //!   `Command`; [`log_from_webview`] carries the webview's lines with their `Window`.
-//! - Privacy: **never file contents**. The default [`Redactor`] masks secrets, replaces content-like properties by a size and
-//!   bounds every value; apps add [`Redactor::with_hook`] rules. [`fingerprint`] shows equality without writing the value.
+//! - Privacy: **never file contents**. The default [`Redactor`] masks secrets, also inside a longer text, replaces content-like
+//!   properties by a size and bounds every value; apps add [`Redactor::with_hook`] rules. [`fingerprint`] shows equality without writing the value.
 //! - Repeated identical errors are written once per minute and summarised; every error carries the latest [`Breadcrumb`]s
 //!   of its window.
 //! - [`CrashMarker`] and the panic hook: a panic on any thread lands in the file and leaves the marker for the next start.
@@ -62,6 +62,6 @@ pub use redact::{
     Hook, MAX_MESSAGE, MAX_TRUSTED_VALUE, MAX_VALUE, Redact, Redactor, SECRET, fingerprint,
     is_content_key, is_secret_key,
 };
-pub use secrets::{REDACTED, luhn_ok, redact_secrets};
+pub use secrets::{NOT_CHECKED, REDACTED, luhn_ok, redact_secrets};
 pub use settings::{KEEP_FILES_RANGE, LogLevel, LogSettings, MAX_FILE_MB_RANGE};
 pub use webview::{ipc_span, log_from_webview};
