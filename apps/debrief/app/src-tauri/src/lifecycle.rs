@@ -588,7 +588,8 @@ impl Lifecycle {
     /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error when one
     /// cannot be read, and in a separate instance. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
-    pub fn session_sources(&self) -> Result<NeededSources, SessionUnread> {
+    /// An error also while another Debrief may run beside this one: what it has open is not known. `may_run` looks at a process.
+    pub fn session_sources(&self, may_run: &dyn Fn(u32) -> bool) -> Result<NeededSources, SessionUnread> {
         let mut sources: Vec<PathBuf> = self
             .known_sessions()?
             .map_or_else(|| Ok(Vec::new()), SessionStore::saved)?
@@ -599,7 +600,13 @@ impl Lifecycle {
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         sources.sort();
         sources.dedup();
-        Ok(NeededSources(sources))
+        match self.beside(may_run) {
+            Ok(false) => Ok(NeededSources(sources)),
+            Ok(true) => Err(SessionUnread::Beside(
+                "another Debrief runs beside this one, and what it has open is not known. Close it and try again".into(),
+            )),
+            Err(why) => Err(SessionUnread::Beside(why)),
+        }
     }
 
     /// The saved sessions, for whoever removes what none of them needs. A separate instance does not know them: all instances share
@@ -678,6 +685,8 @@ pub enum SessionUnread {
     },
     /// This is a separate instance: the sessions of the main one are not its own.
     OtherInstance,
+    /// Another Debrief runs beside this one, or whether one does is not known: the sentence that says it.
+    Beside(String),
 }
 
 impl SessionUnread {
@@ -696,6 +705,7 @@ impl SessionUnread {
         match self {
             // Nothing is wrong: the next start of the main instance does it.
             SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
+            SessionUnread::Beside(why) => log::info!("No {what} was removed at this start: {why}"),
             SessionUnread::File { .. } | SessionUnread::Folder { .. } => log::warn!("No {what} was removed at this start: {self}"),
         }
     }
@@ -717,6 +727,7 @@ impl std::fmt::Display for SessionUnread {
                  to be restored”",
                 file.display(),
             ),
+            SessionUnread::Beside(why) => f.write_str(why),
             SessionUnread::OtherInstance => f.write_str(
                 "this Debrief runs beside the main one (in safe mode, or as a separate instance) and does not know what the saved sessions \
                  still need. To remove stores and opened bundles, clear them from the other window, or start Debrief the normal way",
@@ -2724,7 +2735,7 @@ mod tests {
             .unwrap()
             .save(MAIN, &project_naming(&[new.to_str().unwrap(), more.to_str().unwrap()]))
             .unwrap();
-        let got = life.session_sources().unwrap();
+        let got = life.session_sources(&|_| false).unwrap();
         assert_eq!(*got, [old, more, new]);
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
@@ -2732,12 +2743,12 @@ mod tests {
         let Some(Kept::NotKnown(store_stays)) = stays(&life, &d.join("stores").join("any")) else {
             panic!("which store a damaged session needs is not known");
         };
-        for said in [life.session_sources().unwrap_err().to_string(), store_stays] {
+        for said in [life.session_sources(&|_| false).unwrap_err().to_string(), store_stays] {
             assert!(said.contains("w-bad") && said.contains("Session backups"), "{said}");
             assert!(!said.contains("private words") && !said.contains(&*d.to_string_lossy()), "{said}");
         }
         assert_eq!(
-            Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(),
+            Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(&|_| false),
             Ok(Vec::new().into())
         );
     }
@@ -2752,7 +2763,7 @@ mod tests {
             stays(&second, &store),
             Some(Kept::NotKnown(SessionUnread::OtherInstance.to_string()))
         );
-        assert_eq!(second.session_sources(), Err(SessionUnread::OtherInstance));
+        assert_eq!(second.session_sources(&|_| false), Err(SessionUnread::OtherInstance));
         let alone = Lifecycle::begin_in(None, true, InstanceScope::Separate);
         assert_eq!(stays(&alone, &store), None);
         std::fs::remove_dir_all(d).unwrap();

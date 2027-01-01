@@ -215,7 +215,7 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     write(&bundle.join("manifest.json"), 40);
     let mut f = log_folders(&d.0);
     f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-    f.bundle_sources = life.session_sources();
+    f.bundle_sources = life.session_sources(&|_| false);
     let ids = [CategoryId::BundleExtracts];
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     let why = r.categories[0].error.clone().unwrap();
@@ -225,7 +225,7 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     for folder in ["sessions", "recovered"] {
         std::fs::remove_dir_all(d.0.join(folder)).unwrap();
     }
-    f.bundle_sources = life.session_sources();
+    f.bundle_sources = life.session_sources(&|_| false);
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
 }
@@ -402,6 +402,26 @@ fn the_main_instance_removes_the_store_a_separate_one_left() {
 }
 
 /// The same for the unpacked bundles, by hand.
+/// The bundles lie in one folder for every Debrief, and only the one that opened one knows it.
+#[test]
+fn while_another_debrief_runs_beside_this_one_no_bundle_is_cleared() {
+    paddock_testkit::only_on_ci!("cleans up folders");
+    let (d, life, _) = data_with_a_named_store("storage-bundles-beside", |_| {});
+    let bundle = d.0.join("bundles").join("old");
+    write(&bundle.join("manifest.json"), 40);
+    std::fs::create_dir_all(d.0.join("instances").join("77")).unwrap();
+    let mut f = log_folders(&d.0);
+    f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+    for (runs, freed) in [(true, 0), (false, 40)] {
+        f.bundle_sources = life.session_sources(&|pid| pid == 77 && runs);
+        let ids = [CategoryId::BundleExtracts];
+        let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
+        assert_eq!(r.categories[0].freed_bytes, freed, "{r:?}");
+        let why = r.categories[0].error.clone().unwrap_or_default();
+        assert_eq!(why.contains("another Debrief runs beside this one"), runs, "{why}");
+    }
+}
+
 #[test]
 fn a_separate_instance_clears_no_bundle() {
     use crate::lifecycle::InstanceScope;
@@ -410,7 +430,7 @@ fn a_separate_instance_clears_no_bundle() {
     write(&bundle.join("manifest.json"), 40);
     let mut f = log_folders(&d.0);
     f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-    f.bundle_sources = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate).session_sources();
+    f.bundle_sources = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate).session_sources(&|_| false);
     let r = clear_all(
         &plan::categories(&f),
         &[CategoryId::BundleExtracts],

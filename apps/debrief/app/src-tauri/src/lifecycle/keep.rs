@@ -314,7 +314,7 @@ impl Lifecycle {
     }
 
     /// Whether another Debrief may run beside this one. Each has a folder with its process id.
-    fn beside(&self, may_run: &dyn Fn(u32) -> bool) -> Result<bool, String> {
+    pub(super) fn beside(&self, may_run: &dyn Fn(u32) -> bool) -> Result<bool, String> {
         let Some(data) = &self.data else { return Ok(false) };
         let unread = |e: std::io::Error| format!("whether another Debrief runs beside this one is not known ({})", reason(&e));
         let instances = match there(std::fs::read_dir(data.join(INSTANCES_DIR))) {
