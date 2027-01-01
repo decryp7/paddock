@@ -9,6 +9,7 @@ pub mod draw;
 pub mod frames;
 pub mod known;
 pub mod lanes;
+pub mod notes;
 pub mod page;
 #[cfg(feature = "test-support")]
 pub mod prepared;
