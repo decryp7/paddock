@@ -10,10 +10,22 @@ use std::time::Duration;
 
 /// Reads the run as soon as its test job has ended. What can't be read yet is looked at again with the next look, and at the latest when the run
 /// has ended.
-struct TestsOver {
+pub(super) struct TestsOver {
     asked: u32,
     report: Option<RunReport>,
-    said_unread: bool,
+    /// Why the last look could read nothing, though the tests may be over.
+    unread: Option<String>,
+}
+
+impl TestsOver {
+    /// For a run that was asked for `asked` iterations.
+    pub(super) fn new(asked: u32) -> TestsOver {
+        TestsOver {
+            asked,
+            report: None,
+            unread: None,
+        }
+    }
 }
 
 impl RunLook for TestsOver {
@@ -26,12 +38,14 @@ impl RunLook for TestsOver {
                 self.report = Some(*report);
                 seen.told = Some(format!("the tests of run {} are over", info.id));
             }
-            Ok(Reading::Going(_)) => {}
-            Err(why) if !self.said_unread => {
-                self.said_unread = true;
-                seen.notes.push(format!("{why}; it is looked at again"));
+            Ok(Reading::Going(_)) => self.unread = None,
+            Err(why) => {
+                // Said again only when it is another reason.
+                if self.unread.as_ref() != Some(&why) {
+                    seen.notes.push(format!("{why}; it is looked at again"));
+                }
+                self.unread = Some(why);
             }
-            Err(_) => {} // said above, once
         }
         seen
     }
@@ -51,18 +65,17 @@ pub fn tests_of(
     log: &mut dyn Write,
 ) -> Result<RunReport, CliError> {
     let again = format!("Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`");
-    let mut over = TestsOver {
-        asked: req.stress,
-        report: None,
-        said_unread: false,
-    };
+    let mut over = TestsOver::new(req.stress);
     let probe = crate::wait::CiRunProbe::new(&mut *http, at.server, at.repo, run, at.token.to_string());
     let mut probe = if req.rehearsal { probe } else { probe.telling(&mut over) };
     match crate::wait::wait_for(&mut probe, clock, max, super::POLL, log) {
         Outcome::Done { .. } | Outcome::Failed { .. } | Outcome::Told { .. } => {}
         Outcome::TimedOut { last, .. } => {
-            return Err(CliError::failure(format!("run {run} did not finish within --max: {last}."))
-                .with_hint(format!("{again}, then read it on the server.")));
+            let why = over.unread.unwrap_or(last);
+            return Err(
+                CliError::failure(format!("the tests of run {run} could not be read within --max: {why}."))
+                    .with_hint(format!("{again}, then read it on the server.")),
+            );
         }
         Outcome::Broken { error, .. } => {
             return Err(CliError::failure(format!("run {run} could not be watched: {error}.")).with_hint(format!("{again}.")));

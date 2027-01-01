@@ -905,7 +905,10 @@ fn the_tests_are_judged_while_the_page_of_the_run_is_still_made() {
         "{}",
         green.text()
     );
-    assert_eq!(green.data()["page_to_come"], page);
+    assert_eq!(
+        (&green.data()["page_to_come"], &green.data()["page_at"]),
+        (&json!(true), &json!(page))
+    );
     let red_log = GREEN.replace("PASS [   0.008s] [2/2]", "FAIL [   0.008s] [2/2]");
     let red = of(&red_log, true, Some((ON_LINUX, "completed", "failure"))).unwrap();
     assert_eq!(red.verdict, Verdict::Red, "{}", red.text());
@@ -994,7 +997,8 @@ fn run_test_answers_when_its_tests_are_over_and_not_when_the_page_is_made() {
     let mut unread = going((ON_LINUX, "completed", "success"));
     unread.forget_log(70);
     let (got, took, said) = waited(&mut unread, false);
-    assert!(got.is_err() && took >= hour, "{took:?}");
+    let error = got.unwrap_err().to_string();
+    assert!(took >= hour && error.contains("its log is not there"), "{took:?}: {error}");
     assert_eq!(said.matches("can't be read yet").count(), 1, "{said}");
     // A rehearsal is for the whole run.
     let (got, took, _) = waited(&mut going((ON_LINUX, "completed", "success")), true);
@@ -1003,6 +1007,28 @@ fn run_test_answers_when_its_tests_are_over_and_not_when_the_page_is_made() {
     let (got, took, _) = waited(&mut served(GREEN, "cancelled", false), false);
     assert!(matches!(got.unwrap().verdict, Verdict::NotMeasured(_)));
     assert_eq!(took, Duration::ZERO);
+}
+
+/// Each reason is said once, and the last one stands: a failed question to the server hides no later answer.
+#[test]
+fn another_reason_why_the_tests_cannot_be_read_is_said_too() {
+    use crate::wait::{OnServer, RunLook};
+    let mut f = page_waits(served(GREEN, "success", false), Some((ON_LINUX, "completed", "success")));
+    let run = json!({"id": 7, "status": "in_progress"});
+    let mut over = super::watch::TestsOver::new(2);
+    let mut look = |f: &mut Fake| {
+        let on = OnServer {
+            http: f,
+            server: "https://gitea.invalid",
+            repo: "example/paddock",
+            token: "t",
+        };
+        over.look(on, &run).notes
+    };
+    assert!(look(&mut f)[0].contains(ARTIFACT));
+    assert!(look(&mut f).is_empty(), "the same reason");
+    f.forget_log(70);
+    assert!(look(&mut f)[0].contains("its log is not there"));
 }
 
 /// A passing test prints an `::error::` line of its own control (the run prints passing output too): the job's first error is the
