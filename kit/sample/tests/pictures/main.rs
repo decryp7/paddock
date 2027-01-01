@@ -18,7 +18,7 @@ use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{crash, layout, login, removal, report, settings, updates, windows};
-use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
+use paddock_sample::{Charts, Editor, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -42,6 +42,7 @@ fn main() {
             ("the_tables_look_as_stored", the_tables_look_as_stored),
             ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
+            ("the_editor_looks_as_stored", the_editor_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_report_of_a_problem_looks_as_stored", the_report_of_a_problem_looks_as_stored),
             ("the_window_with_pages_looks_as_stored", the_window_with_pages_looks_as_stored),
@@ -204,6 +205,20 @@ fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
             events.update(cx, |t, cx| t.select(Some(25_000_005), cx));
         });
         is_as_stored(&format!("tables{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
+/// A file with an error and a warning, and a line with an error.
+fn the_editor_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(800.0, 480.0, |window, cx| cx.new(|cx| Editor::new(window, cx)));
+        studio.picture(window)?;
+        // In the field of the line, above the button.
+        studio.click(window, 300.0, 410.0);
+        studio.press(window, "c o l o r space = space 7");
+        is_as_stored(&format!("editor{end}"), &studio.picture(window)?)?;
     }
     Ok(())
 }

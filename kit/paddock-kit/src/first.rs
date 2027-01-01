@@ -1,16 +1,18 @@
 //! A list that was cut. It can only be had together with the number of all, so nobody takes the part for the whole.
 
+use crate::field::sentence;
 use crate::number::Region;
 use crate::text::t;
-use gpui::{App, SharedString};
+use crate::theme::Theme;
+use gpui::{App, Div, SharedString, Styled};
 
 /// The first of many, and how many there are.
 ///
 /// ```text
 /// let rows = First::of(found, 200);
-/// draw(rows.shown(), rows.words(cx)) // "The first 200 of 5,000. Type on to see fewer."
+/// list.children(rows.shown()).children(rows.below(cx)) // "The first 200 of 5,000. Type on to see fewer."
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct First<T> {
     shown: Vec<T>,
     all: usize,
@@ -35,7 +37,19 @@ impl<T> First<T> {
     }
 
     /// What stands below a list that the person makes shorter by typing. `None`: nothing was left out.
-    pub fn words(&self, cx: &App) -> Option<SharedString> {
+    pub fn below(&self, cx: &App) -> Option<Div> {
+        let look = Theme::get(cx);
+        self.words(cx).map(|words| {
+            sentence(words)
+                .px(look.space.s3)
+                .pt(look.space.s1)
+                .text_size(look.text.label.size)
+                .line_height(look.text.label.line)
+                .text_color(look.colors.text_muted)
+        })
+    }
+
+    fn words(&self, cx: &App) -> Option<SharedString> {
         let number = |n: usize| Region::get(cx).number(n as f64, 0);
         let (shown, all) = (self.shown.len(), self.all);
         (shown < all).then(|| {

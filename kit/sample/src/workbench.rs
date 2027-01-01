@@ -1,4 +1,4 @@
-//! The workbench of the sample: four panels with invented content.
+//! The workbench of the sample: five panels with invented content.
 
 use crate::card::{column, row, text};
 use gpui::button::{Button, Kind as Press};
@@ -16,6 +16,7 @@ pub const NOTES: &str = "sample.notes";
 const FILES: &str = "sample.files";
 const LOG: &str = "sample.log";
 const HINTS: &str = "sample.hints";
+const PROBLEMS: &str = "sample.problems";
 
 const NAMES: [&str; 5] = ["Reports", "archive.zip", "letters.md", "notes.md", "prices.csv"];
 const LINES: [&str; 4] = [
@@ -24,9 +25,10 @@ const LINES: [&str; 4] = [
     "15:04:02  Checked archive.zip",
     "15:04:02  Ready",
 ];
+const WRONG: [&str; 2] = ["prices.csv: row 14 has no price", "archive.zip: one file in it is damaged"];
 const ADVICE: [&str; 3] = [
-    "Drag a tab to another place.",
-    "The menu at the end of the tabs has more places.",
+    "Drag a panel by its title or its tab to another place.",
+    "The menu in the title has more places.",
     "Close a panel, and \"Reset panels\" brings it back with what was in it.",
 ];
 const FIRST: &str = "Prices go up on 4 January. Write to the suppliers before that.";
@@ -57,11 +59,13 @@ pub fn start(cx: &mut App) {
                 _typed: typed,
             }
         })
-    });
+    })
+    .document();
     let kinds = vec![
         list(FILES, "Files", IconName::Folder, &NAMES),
         notes,
         list(LOG, "Log", IconName::SquareTerminal, &LINES),
+        list(PROBLEMS, "Problems", IconName::TriangleAlert, &WRONG),
         list(HINTS, "Hints", IconName::Info, &ADVICE),
     ];
     dock::start(kinds, cx);
@@ -75,17 +79,17 @@ pub struct Workbench {
 impl Workbench {
     /// The page with its panels where they were the last time.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let part = |area, size, panel, hidden| Start {
+        let part = |area, size, panels: &[&'static str], hidden| Start {
             area,
             size,
-            panels: vec![panel],
+            panels: panels.to_vec(),
             hidden,
         };
         let start = vec![
-            part(Area::Left, 220.0, FILES, false),
-            part(Area::Center, 0.0, NOTES, false),
-            part(Area::Bottom, 170.0, LOG, false),
-            part(Area::Right, 280.0, HINTS, true),
+            part(Area::Left, 220.0, &[FILES], false),
+            part(Area::Center, 0.0, &[NOTES], false),
+            part(Area::Bottom, 170.0, &[LOG, PROBLEMS], false),
+            part(Area::Right, 280.0, &[HINTS], true),
         ];
         Self {
             dock: cx.new(|cx| Dock::kept("main", start, window, cx)),

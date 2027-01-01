@@ -127,6 +127,41 @@ pub(crate) fn sends<V: Changes, T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Answer;
+    use gpui::{AppContext, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Value(Changing);
+
+    impl Changes for Value {
+        fn changing(&mut self) -> &mut Changing {
+            &mut self.0
+        }
+        fn after_change(&mut self, _: &mut Context<Self>) -> bool {
+            true
+        }
+    }
+
+    /// The button is off then, so no click shows this one.
+    #[gpui::test]
+    fn the_same_is_not_sent_again_while_it_is_on_its_way(cx: &mut TestAppContext) {
+        let of = cx.update(|cx| cx.new(|_| Value(Changing::default())));
+        let sent = Rc::new(Cell::new(0));
+        let sends = |name: &'static str, cx: &mut TestAppContext| {
+            let work = |_: &App| -> Task<Outcome<()>> {
+                sent.set(sent.get() + 1);
+                Task::ready(Outcome(Answer::new(Ok(()), None)))
+            };
+            cx.update(|cx| turns(&of, name, work, cx).is_some())
+        };
+        assert!(sends("a", cx) && !sends("a", cx) && sends("b", cx));
+        assert_eq!(sent.get(), 2, "the second one of the same was not even begun");
+        cx.run_until_parked();
+        assert!(!sends("a", cx), "it was answered, and the value is being read");
+        cx.update(|cx| of.update(cx, |of, _| of.changing().was_read()));
+        assert!(sends("a", cx));
+    }
 
     #[test]
     fn only_what_changes_waits_and_each_end_leads_back() {

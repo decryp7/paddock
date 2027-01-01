@@ -242,6 +242,25 @@ fn what_matches_nothing_is_said_and_a_typo_is_guessed(cx: &mut TestAppContext) {
     assert_eq!(app.ran(), ["report"]);
 }
 
+/// The rows end with the 50th, and below them stands how many there are.
+#[gpui::test]
+fn a_cut_list_says_how_many_there_are(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    let [all, _] = palette::commands();
+    let many = (0..312).map(|n| Command::new(format!("one-{n}"), format!("Open report {n}"), |_| ()));
+    let menus = vec![Menu::new("view", "View", std::iter::once(all).chain(many).map(Entry::from))];
+    app.cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    app.page.press("secondary-shift-p");
+    let words = "The first 50 of 312. Type on to see fewer.";
+    for typed in ["", "report"] {
+        app.page.type_text(typed);
+        let (words, palette) = (app.page.bounds(words).unwrap(), app.page.bounds("palette").unwrap());
+        assert!(words.top() > palette.top() && words.bottom() <= palette.bottom(), "{typed}");
+    }
+    app.page.type_text(" 311");
+    assert!(app.page.shows("palette-one-311") && !app.page.shows(words));
+}
+
 #[gpui::test]
 fn a_page_of_the_sidebar_is_found(cx: &mut TestAppContext) {
     let app = App::new(cx, true, None);

@@ -49,6 +49,8 @@ impl Stage {
     }
 
     fn finding(cx: &TestAppContext, keys: Keys, program: Result<Program, String>) -> Self {
+        // The answers come from other threads.
+        cx.executor().allow_parking();
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| cx.set_global(news::Gate::default()));
         let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();

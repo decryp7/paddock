@@ -2,7 +2,6 @@
 //! that it dropped a question, and its list shows neither that it was cut nor, but for a faint grey, which row is chosen.
 
 use super::{Code, is_of, positions};
-use crate::field::sentence;
 use crate::first::First;
 use crate::font::MONO;
 use crate::if_there;
@@ -252,7 +251,7 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
     let look = *Theme::get(cx);
     let (c, id) = (look.colors, code.id.clone());
     let list = code.help.now_mut(code.editor.read(cx))?.list()?;
-    let words = list.rows.words(cx);
+    let below = list.rows.below(cx);
     let row = |(i, one): (usize, &Suggestion)| {
         let label = one.label.clone();
         div()
@@ -313,15 +312,7 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
                 .font_family(MONO)
                 .children(list.rows.shown().iter().enumerate().map(row)),
         )
-        .children(words.map(|words| {
-            div()
-                .px(look.space.s3)
-                .pt(look.space.s1)
-                .text_size(look.text.label.size)
-                .line_height(look.text.label.line)
-                .text_color(c.text_muted)
-                .child(sentence(words))
-        }));
+        .children(below);
     Some(all.into_any_element())
 }
 
