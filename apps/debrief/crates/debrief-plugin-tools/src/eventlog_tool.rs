@@ -153,6 +153,7 @@ impl EventLogTool {
             _ => Vec::new(),
         };
         let resumed: Vec<String> = resumed.into_iter().map(str::to_string).collect();
+        let note = bookmarks.as_ref().filter(|_| config.resume).and_then(BookmarkStore::note);
         let xpath = config.live_xpath();
         let sink = Arc::new(ClefFileSink::new(&dir, "eventlog", file_mb * 1024 * 1024, files)?);
         let done = ctx.clone();
@@ -164,7 +165,7 @@ impl EventLogTool {
             self.limits.clone(),
             Box::new(move || done.task_finished(TASK)),
         )?;
-        *reply = json!({ "dir": dir.to_string_lossy(), "xpath": xpath, "resumed": resumed });
+        *reply = json!({ "dir": dir.to_string_lossy(), "xpath": xpath, "resumed": resumed, "note": note });
         Ok((follower, dir))
     }
 

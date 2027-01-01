@@ -1,16 +1,20 @@
 //! Where each channel was last read, persisted so a restarted follower
-//! resumes after the last event it wrote: no gaps, no duplicates.
+//! resumes after the last event it wrote: no gaps.
 //!
 //! A position is the channel's `EventRecordID`, which only grows. The
 //! Windows API takes it as bookmark XML ([`bookmark_xml`]), so the follower
-//! needs no opaque handles to persist. The file is versioned; a missing,
-//! corrupt or newer file is ignored (the follower then starts afresh).
+//! needs no opaque handles to persist. The file is versioned. A damaged one
+//! is kept beside, and the copy of the save before it is used: a few events
+//! may come twice then. One that can't be read or that a newer Debrief wrote
+//! stays as it is: the follower starts afresh, and [`BookmarkStore::problem`]
+//! says why.
 
 use super::query::Channel;
-use anyhow::{Context, Result};
+use paddock_env::{EnvError, Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Version of the bookmark file this build writes and reads.
 pub const VERSION: u32 = 1;
@@ -18,29 +22,55 @@ pub const VERSION: u32 = 1;
 const MAX_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct File {
-    version: u32,
+struct Positions {
     /// Channel name to the last written `EventRecordID`.
     channels: BTreeMap<String, u64>,
 }
 
 /// The last written record per channel, backed by a JSON file.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BookmarkStore {
-    path: PathBuf,
-    data: File,
+    /// The one that was read: it doesn't write over what it could not use.
+    file: Arc<VersionedFile<Positions>>,
+    data: Positions,
+    problem: Option<Problem>,
 }
 
 impl BookmarkStore {
-    /// Loads `path`, or starts empty when it is missing or unusable.
+    /// Loads `path`. Empty when it is missing, and when it can't be used: [`problem`](Self::problem) says so then.
     pub fn load(path: impl Into<PathBuf>) -> BookmarkStore {
-        let path = path.into();
-        let data = read(&path).unwrap_or_default();
-        BookmarkStore { path, data }
+        let file = Arc::new(VersionedFile::<Positions>::new(path, VERSION).max_bytes(MAX_FILE_BYTES));
+        let loaded = file.load();
+        BookmarkStore {
+            file,
+            data: loaded.value,
+            problem: loaded.problem,
+        }
+    }
+
+    /// Why the positions are not those that the file holds.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.problem.as_ref()
+    }
+
+    /// What the user has to know when the last position could not be read: the events written meanwhile are not fetched.
+    pub fn note(&self) -> Option<String> {
+        Some(match self.problem.as_ref()? {
+            Problem::Damaged {
+                recovered_from_backup: true,
+                ..
+            } => "The last position was damaged, so the one before it is used. A few events may come twice.".into(),
+            Problem::Damaged { reason, .. } | Problem::Unreadable { reason } => {
+                format!("The last position can't be read: {reason}. This run starts with new events.")
+            }
+            Problem::Newer { .. } | Problem::MissingMigration { .. } => {
+                "The last position can't be read: another version of Debrief wrote it. This run starts with new events.".into()
+            }
+        })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.file.path()
     }
 
     /// The last written record of `channel`.
@@ -59,28 +89,10 @@ impl BookmarkStore {
         self.data.channels.remove(channel.as_str());
     }
 
-    /// Writes the file atomically (temporary file, then rename).
-    pub fn save(&self) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-        }
-        let file = File {
-            version: VERSION,
-            channels: self.data.channels.clone(),
-        };
-        let text = serde_json::to_vec_pretty(&file)?;
-        paddock_env::write_atomic(&self.path, &text, false).with_context(|| format!("cannot replace {}", self.path.display()))
+    /// Writes the file whole. Refused, with the reason, when it holds something that could not be read.
+    pub fn save(&self) -> Result<(), EnvError> {
+        self.file.save(&self.data)
     }
-}
-
-fn read(path: &Path) -> Option<File> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let file: File = serde_json::from_slice(&bytes).ok()?;
-    (file.version == VERSION).then_some(file)
 }
 
 /// The Event Log bookmark XML for "after record `record_id` of `channel`".
@@ -136,30 +148,61 @@ mod tests {
         assert_eq!(back.get(&app), None);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"version\": 1"), "{text}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn corrupt_newer_or_huge_files_mean_a_fresh_start() {
+    fn a_damaged_file_gives_the_positions_of_the_save_before_it() {
         let dir = temp("bad");
-        std::fs::create_dir_all(&dir).unwrap();
         let system = Channel::parse("System").unwrap();
-        let path = dir.join("b.json");
-        for text in [
+        for (n, text) in [
             "not json".to_string(),
-            r#"{"version": 2, "channels": {"System": 5}}"#.to_string(),
             r#"{"version": 1, "channels": {"System": -5}}"#.to_string(),
             format!("{{\"version\": 1, \"pad\": \"{}\"}}", "x".repeat(MAX_FILE_BYTES as usize)),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.join(format!("{n}.json"));
+            let mut s = BookmarkStore::load(&path);
+            for id in [5, 6] {
+                s.set(&system, id);
+                s.save().unwrap();
+            }
             std::fs::write(&path, text).unwrap();
-            assert_eq!(BookmarkStore::load(&path).get(&system), None);
+            let back = BookmarkStore::load(&path);
+            assert_eq!(back.get(&system), Some(5), "the copy is one save older");
+            assert!(matches!(back.problem(), Some(Problem::Damaged { .. })));
         }
-        std::fs::write(&path, r#"{"version": 1, "channels": {"System": 5}}"#).unwrap();
-        assert_eq!(BookmarkStore::load(&path).get(&system), Some(5));
-        // A folder in the way of the file: saving reports it, nothing panics.
-        let blocked = BookmarkStore::load(dir.clone());
-        assert!(blocked.save().is_err());
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_cannot_be_read_or_is_newer_is_told_and_stays() {
+        let dir = temp("stays");
+        let system = Channel::parse("System").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.json");
+        let newer = r#"{"version": 2, "channels": {"System": 5}}"#;
+        std::fs::write(&path, newer).unwrap();
+        let mut s = BookmarkStore::load(&path);
+        assert_eq!(s.get(&system), None);
+        assert!(matches!(s.problem(), Some(Problem::Newer { .. })));
+        s.set(&system, 9);
+        assert!(s.save().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+        // A folder in the place of the file can't be read on any system.
+        let path = dir.join("folder.json");
+        std::fs::create_dir(&path).unwrap();
+        let mut s = BookmarkStore::load(&path);
+        assert!(matches!(s.problem(), Some(Problem::Unreadable { .. })));
+        // Readable again, and it holds what this run never read.
+        std::fs::remove_dir(&path).unwrap();
+        let good = r#"{"version": 1, "channels": {"System": 5}}"#;
+        std::fs::write(&path, good).unwrap();
+        s.set(&system, 9);
+        assert!(s.save().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), good);
+        let back = BookmarkStore::load(&path);
+        assert_eq!((back.get(&system), back.problem()), (Some(5), None));
     }
 
     #[test]

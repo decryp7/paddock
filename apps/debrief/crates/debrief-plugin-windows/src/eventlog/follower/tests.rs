@@ -385,6 +385,50 @@ fn restarts_resume_after_the_saved_bookmark() {
 }
 
 #[test]
+fn a_position_that_cannot_be_saved_is_told_once_until_it_works_again() {
+    let dir = temp("refused");
+    let path = dir.join("bookmarks.json");
+    let log = FakeLog::with(&[("System", 0)]);
+    let sink = Arc::new(MemSink::default());
+    let f = start(
+        &log,
+        config(json!({ "channels": ["System"] })),
+        &sink,
+        Some(BookmarkStore::load(&path)),
+    )
+    .unwrap();
+    let faults = || {
+        let errors = f.status().errors;
+        errors
+            .iter()
+            .filter(|e| e.message.contains("cannot save the event log positions"))
+            .count()
+    };
+    let written = std::cell::Cell::new(0);
+    let event = || {
+        log.append("System");
+        written.set(written.get() + 1);
+        wait_until("the event", || sink.ids("System").len() == written.get());
+    };
+    // A folder in the place of the file can't be read on any system.
+    std::fs::create_dir(&path).unwrap();
+    // Over many times "save every".
+    (0..30).for_each(|_| event());
+    wait_until("the fault", || faults() > 0);
+    assert_eq!(faults(), 1);
+    std::fs::remove_dir(&path).unwrap();
+    event();
+    let system = Channel::parse("System").unwrap();
+    wait_until("a save", || BookmarkStore::load(&path).get(&system) == Some(31));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    event();
+    wait_until("the next fault", || faults() == 2);
+    // The last save, at the end, is refused too, and the follower ends all the same.
+    f.stop().unwrap();
+}
+
+#[test]
 fn access_denied_fails_the_start_with_the_rights_error() {
     let log = FakeLog::with(&[("System", 1)]);
     log.lock().probe_errors.insert(
