@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sink_that_cannot_begin_a_source_and_unreadable_files_are_reported_not_raised() {
+    fn a_sink_that_cannot_begin_a_source_is_reported_not_raised() {
         let dir = temp();
         let (importers, profile) = env_parts();
         let cancel = AtomicBool::new(false);
@@ -642,22 +642,35 @@ mod tests {
         let log = write(&dir, "a.log", b"2026-10-14 10:00:00 INFO a\n");
         let u = unrecognised(import_path(&env, &log, "a.log", &HashSet::new(), &mut no_space));
         assert_eq!(u.reason, "no space left");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let locked = write(&dir, "locked.log", b"2026-10-14 10:00:00 INFO a\n");
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-            if std::fs::File::open(&locked).is_ok() {
-                // Running as root (a CI container): permissions are not enforced, so the file is readable.
-                std::fs::remove_dir_all(dir).ok();
-                return;
-            }
-            let mut sink = Memory::default();
-            let out = import_path(&env, &locked, "locked.log", &HashSet::new(), &mut sink);
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let u = &unrecognised(out);
-            assert!(u.reason.to_lowercase().contains("permission"), "{}", u.reason);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_reported_not_raised() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
         }
+        let dir = temp();
+        let (importers, profile) = env_parts();
+        let env = ImportEnv {
+            encodings: &Default::default(),
+            importers: &importers,
+            parsers: &profile,
+            schema: Arc::new(EventSchema::plain()),
+            cancel: &AtomicBool::new(false),
+            window: None,
+        };
+        let locked = write(&dir, "locked.log", b"2026-10-14 10:00:00 INFO a\n");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let out = import_path(&env, &locked, "locked.log", &HashSet::new(), &mut Memory::default());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let u = &unrecognised(out);
+        assert!(u.reason.to_lowercase().contains("permission"), "{}", u.reason);
         std::fs::remove_dir_all(dir).ok();
     }
 

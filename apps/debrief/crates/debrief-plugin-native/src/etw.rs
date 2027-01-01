@@ -323,12 +323,14 @@ mod tests {
     use super::*;
 
     /// Without administrator rights the session is refused with `Denied` (the host then shows the
-    /// "Restart as administrator" hint). Skipped when elevated.
+    /// "Restart as administrator" hint). Not measured when elevated.
     #[test]
     fn unelevated_recording_is_denied() {
         if debrief_etw::session::can_record() {
-            eprintln!("skipped: running elevated");
-            return;
+            paddock_testkit::not_measured!(
+                "this user may start a recording, so a refusal cannot be seen",
+                "run the test as a user who is not an administrator"
+            );
         }
         let dir = tempfile::tempdir().unwrap();
         let outputs = debrief_plugin_api::output::FolderOutputs(dir.path().to_path_buf());

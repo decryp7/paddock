@@ -1,5 +1,5 @@
 //! Read benchmark (ADR 0014 budgets): every `Query` and `Analysis` method timed on a large store, with the
-//! peak RSS while querying. Off by default.
+//! peak RSS while querying. Ignored by default.
 //!
 //! - `DEBRIEF_BENCH_READS=<n>` imports n copies of the samples (28k events each; 360 copies ≈ 10M events);
 //!   `DEBRIEF_BENCH_STORE=<folder>` opens the store there (e.g. R2b's 10M-event store), or, when there is none
@@ -9,7 +9,7 @@
 //! - `DEBRIEF_BENCH_ONLY=<a,b>` measures only the operations whose names contain one of these (the cold analyses
 //!   share cached results: measure `anomalies (cold)` and `overview (cold)` one at a time).
 //!
-//! Run with `--release --test bench_reads -- --nocapture`.
+//! Run with `--release --test bench_reads -- --ignored --nocapture`.
 
 mod common;
 
@@ -54,14 +54,15 @@ fn req<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
 }
 
 #[test]
+#[ignore = "a benchmark: run by debrief-bench.yml"]
 fn read_operations_meet_the_budget() {
     debrief_alloc::tune();
     let copies: Option<usize> = std::env::var("DEBRIEF_BENCH_READS").ok().and_then(|v| v.parse().ok());
     let existing = std::env::var("DEBRIEF_BENCH_STORE").ok().map(PathBuf::from);
-    if copies.is_none() && existing.is_none() {
-        eprintln!("skipped: set DEBRIEF_BENCH_READS=<copies> or DEBRIEF_BENCH_STORE=<folder>");
-        return;
-    }
+    assert!(
+        copies.is_some() || existing.is_some(),
+        "set DEBRIEF_BENCH_READS=<copies> or DEBRIEF_BENCH_STORE=<folder>"
+    );
     let strict = std::env::var("DEBRIEF_BENCH_STRICT").is_ok_and(|v| v == "1");
     let data = TempDir::new("reads-data");
     let dir = TempDir::new("reads");
