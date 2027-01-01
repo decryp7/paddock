@@ -1,5 +1,6 @@
 //! What the window knows of one job. Progress never goes backwards, whatever comes in.
 
+use crate::windows::Opening;
 use gpui::SharedString;
 use paddock_jobs::{JobId, JobSnapshot, JobState, PhaseProgress};
 use std::time::{Duration, Instant};
@@ -33,6 +34,12 @@ pub(super) struct Known {
     pub cancel: Cancel,
     /// Why nobody can say how it ended.
     pub lost: Option<Lost>,
+    /// The window whose work it is. None: the whole program's.
+    pub window: Option<Opening>,
+    /// It ended, and the person has not seen that yet.
+    pub unseen: bool,
+    /// Why a button that the person pressed on it did nothing.
+    pub trouble: Option<SharedString>,
 }
 
 /// Why the end of a job is not known.
@@ -42,6 +49,8 @@ pub(super) enum Lost {
     Forgotten,
     /// Its owner began anew.
     BeganAnew,
+    /// The program ended before the job did.
+    CutOff,
 }
 
 fn phase(job: &JobSnapshot) -> Option<&PhaseProgress> {
@@ -60,6 +69,9 @@ impl Known {
             last,
             cancel: Cancel::No,
             lost: None,
+            window: None,
+            unseen: false,
+            trouble: None,
             job,
         }
     }
@@ -85,6 +97,11 @@ impl Known {
         self.heard = now;
         self.lost = None;
         true
+    }
+
+    /// Whether this window lists it.
+    pub fn is_in(&self, window: Option<Opening>) -> bool {
+        self.window.is_none() || self.window == window
     }
 
     pub fn is_running(&self) -> bool {

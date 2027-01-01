@@ -7,7 +7,7 @@ use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
 use jiff::tz::TimeZone;
 use paddock_desktop::frame::Frame;
 use paddock_desktop::health::{self, Cause, Health, RepairAction, ServiceHealth, ServiceState, Snapshot};
-use paddock_desktop::jobs::{self, JobId, JobSnapshot, Jobs};
+use paddock_desktop::jobs::{self, About, JobId, JobSnapshot, Jobs, Place as Line};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster};
 use paddock_jobs::{CancelReason, JobKind, JobState, Phase, PhaseProgress};
 use paddock_sample::health::{Parts, kind};
@@ -36,6 +36,18 @@ impl jobs::Owner for Fixed<Vec<JobSnapshot>> {
 
     fn cancel(&self, _: JobId, _: &mut App) -> Task<Answer<()>> {
         Task::ready(Ok(()))
+    }
+
+    fn about(&self, job: &JobSnapshot, _: &App) -> About {
+        About {
+            cut_off: job.id == JobId(8),
+            unseen: job.id == JobId(6),
+            ..About::default()
+        }
+    }
+
+    fn place(&self, job: &JobSnapshot, _: &App) -> Option<Line> {
+        (job.id == JobId(4)).then_some(Line { at: 0, of: 1 })
     }
 }
 
@@ -107,7 +119,12 @@ fn work() -> Vec<JobSnapshot> {
     let copying = |done| at(Phase::items("copy", "Copying", 40), done);
     let job = |id, title: &str, state| JobSnapshot {
         id: JobId(id),
-        kind: JobKind::new("copy"),
+        kind: JobKind::new(match id {
+            2 => "read",
+            3 => "index",
+            4 => "export",
+            _ => "copy",
+        }),
         title: title.into(),
         subject: None,
         state,
@@ -140,6 +157,7 @@ fn work() -> Vec<JobSnapshot> {
         job(5, "Copy music", JobState::Done),
         job(6, "Copy pictures", full),
         job(7, "Copy notes", user),
+        job(8, "Copy films", copying(31)),
     ]
 }
 
@@ -158,6 +176,26 @@ impl Render for Place {
     }
 }
 
+/// A page with nothing but the jobs.
+struct Alone(Entity<jobs::List>);
+
+impl Render for Alone {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = gpui::theme::Theme::get(cx);
+        let page = div().size_full().p(t.space.s6).bg(t.colors.bg).text_color(t.colors.text);
+        page.child(self.0.clone())
+    }
+}
+
+/// What is said of the jobs; of a copy with the ways to its result and to where it began.
+fn says() -> [jobs::Kind; 4] {
+    let nothing = || jobs::Act::simple(|_, _| {});
+    let from = move |job: &JobSnapshot| (job.id.0 >= 5).then(|| ("the page Recordings".into(), nothing()));
+    let others = [("read", "Logs"), ("index", "Index"), ("export", "Export")].map(|(kind, words)| jobs::Kind::new(kind, words));
+    let [read, index, export] = others;
+    [kind().result(move |_| Some(nothing())).source(from), read, index, export]
+}
+
 fn place(health: Answer<Snapshot>, work: impl jobs::Owner, cx: &mut App) -> Entity<Place> {
     let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
     let program = health::Program {
@@ -171,7 +209,7 @@ fn place(health: Answer<Snapshot>, work: impl jobs::Owner, cx: &mut App) -> Enti
     };
     notices::start(list, Arc::<FakeToaster>::default(), cx);
     let health = cx.new(|cx| Health::new(Fixed(health), program, cx));
-    let jobs = cx.new(|cx| Jobs::new(work, [kind()], cx));
+    let jobs = cx.new(|cx| Jobs::new(work, says(), cx));
     let list = cx.new(|cx| health::List::new(&health, cx).in_zone(TimeZone::UTC));
     cx.new(|cx| Place {
         parts: cx.new(|cx| Parts::new(list, &jobs, cx)),
@@ -189,6 +227,17 @@ pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
         if look.contrast == Contrast::More {
             continue;
         }
+        // The jobs on a page of their own.
+        let list = studio.open(900.0, 900.0, |_, cx| {
+            let jobs = cx.new(|cx| Jobs::new(Fixed(Ok(work())), says(), cx));
+            cx.new(|cx| Alone(cx.new(|cx| jobs::List::new(&jobs, cx))))
+        });
+        is_as_stored(&mut studio, list, &format!("jobs{end}"), "jobs-clear")?;
+        studio
+            .update(|cx| list.update(cx, |_, w, _| w.resize(size(px(420.0), px(900.0)))))
+            .unwrap();
+        is_as_stored(&mut studio, list, &format!("jobs-narrow{end}"), "jobs-clear")?;
+        studio.update(|cx| paddock_desktop::windows::close_window(list, cx));
         // The jobs in the status bar, open.
         studio.click(window, "jobs-status");
         is_as_stored(&mut studio, window, &format!("health-jobs{end}"), "jobs-status-panel")?;

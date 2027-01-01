@@ -245,6 +245,7 @@ fn take_out(goes: impl Fn(&str, &Named) -> bool, cx: &mut App) -> Option<AnyWind
     if !gone.is_empty() {
         let openings: Vec<Opening> = gone.iter().map(|named| named.opening).collect();
         crate::notices::gone(&openings, cx);
+        crate::jobs::gone(&openings, cx);
     }
     gone.into_iter().find_map(|named| named.window)
 }

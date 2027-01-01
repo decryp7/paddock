@@ -78,6 +78,7 @@ pub(super) fn why(lost: Lost) -> SharedString {
     match lost {
         Lost::Forgotten => t("job-lost-forgotten"),
         Lost::BeganAnew => t("job-lost-anew"),
+        Lost::CutOff => t("job-lost-cut-off"),
     }
 }
 
@@ -94,7 +95,10 @@ pub(super) fn say(known: &Known, left: Option<&SharedString>, now: Instant, regi
     let came = |text: SharedString| last.map(|p| text.replace("{place}", &place(p, region)));
     if let Some(lost) = known.lost {
         said.tone = Tone::Unknown;
-        said.phase = t("job-lost");
+        said.phase = match lost {
+            Lost::CutOff => t("job-cut-off"),
+            Lost::Forgotten | Lost::BeganAnew => t("job-lost"),
+        };
         let more = [Some(why(lost).to_string()), came(t("job-last-seen-at"))];
         said.more = Some(more.into_iter().flatten().collect::<Vec<_>>().join(" ").into());
         return said;
