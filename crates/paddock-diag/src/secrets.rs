@@ -236,7 +236,7 @@ mod tests {
             ("Cookie: a=1; b=2", "Cookie: [redacted]", 1),
             (
                 r#"{"Authorization": "Digest a b", "x": 1}"#,
-                r#"{"Authorization": "[redacted]", "x": 1}"#,
+                "[redacted] (sign-in data and what stood beside it, 39 characters)",
                 1,
             ),
             (
