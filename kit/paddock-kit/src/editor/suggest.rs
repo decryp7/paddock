@@ -1,16 +1,32 @@
-//! What can stand at the cursor. The program is asked; GPUI Kit drops an answer when the text, the cursor or the keyboard is elsewhere by
-//! then, and the next question ends the wait for the one before.
+//! What can stand at the cursor. GPUI Kit says when to ask. The question, its answer and the list are the kit's, because GPUI Kit tells nobody
+//! that it dropped a question, and its list shows neither that it was cut nor, but for a faint grey, which row is chosen.
 
 use super::{Code, is_of, positions};
+use crate::field::sentence;
+use crate::first::First;
+use crate::font::MONO;
 use crate::if_there;
-use gpui::{App, AsyncApp, SharedString, Task, WeakEntity, Window};
-use gpui_kit::component::input::{CompletionProvider, Rope};
+use crate::menu::{At, chosen, place};
+use crate::press::Clicks;
+use crate::theme::Theme;
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Context, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, canvas, deferred, div, px, size,
+};
+use gpui_kit::component::input::{CompletionProvider, EditorState, Rope};
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, CompletionTriggerKind, TextEdit};
 use std::ops::Range;
 use std::rc::Rc;
 
-/// A list that a person reads isn't longer. They type on, and it gets shorter.
+/// A list that a person reads isn't longer.
 const MOST: usize = 200;
+/// The height of a row.
+const ROW: Pixels = px(26.0);
+/// So many rows are seen at once.
+const SEEN: f32 = 8.0;
+/// The least and the greatest width.
+const WIDTH: (Pixels, Pixels) = (px(160.0), px(480.0));
 
 /// For which text suggestions are asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +52,9 @@ pub struct Suggestion {
     pub text: String,
 }
 
-type Ask = dyn Fn(Asked, &mut App) -> Task<Result<Vec<Suggestion>, String>>;
+/// What the program answers, or why it can't.
+pub type Answer = Result<Vec<Suggestion>, String>;
+type Ask = dyn Fn(Asked, &mut App) -> Task<Answer>;
 
 pub(super) struct Provider {
     code: WeakEntity<Code>,
@@ -44,12 +62,13 @@ pub(super) struct Provider {
 }
 
 impl Provider {
-    pub(super) fn new(code: WeakEntity<Code>, ask: impl Fn(Asked, &mut App) -> Task<Result<Vec<Suggestion>, String>> + 'static) -> Self {
+    pub(super) fn new(code: WeakEntity<Code>, ask: impl Fn(Asked, &mut App) -> Task<Answer> + 'static) -> Self {
         Self { code, ask: Rc::new(ask) }
     }
 }
 
 impl CompletionProvider for Provider {
+    /// Only tells that it is time to ask. GPUI Kit's own list stays empty, and so it is never open.
     fn completions(
         &self,
         text: &Rope,
@@ -58,25 +77,18 @@ impl CompletionProvider for Provider {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<gpui::Result<CompletionResponse>> {
-        let by_key = why.trigger_kind == CompletionTriggerKind::INVOKED;
-        let (rope, text, code) = (text.clone(), text.to_string(), self.code.clone());
-        let answer = (self.ask)(
-            Asked {
-                text: text.clone(),
-                at,
-                by_key,
-            },
-            cx,
-        );
-        cx.spawn(async move |cx: &mut AsyncApp| {
-            let answer = answer.await;
-            // The editor itself makes an empty list of a failure, so it is said here.
-            let count = answer.as_ref().map(Vec::len).map_err(String::as_str);
-            if_there(code.update(cx, |code, cx| code.answered(by_key, at, count, cx)));
-            // conformance: dropped-error — `answered` has just told the person why; the list itself is then empty.
-            let items = answer.unwrap_or_default();
-            Ok(CompletionResponse::Array(rows(items, &text, &rope)))
-        })
+        let asked = Asked {
+            text: text.to_string(),
+            at,
+            by_key: why.trigger_kind == CompletionTriggerKind::INVOKED,
+        };
+        let (code, ask) = (self.code.clone(), self.ask.clone());
+        // The editor is in the middle of its change.
+        cx.defer(move |cx| {
+            let answer = ask(asked.clone(), cx);
+            if_there(code.update(cx, |code, cx| code.asked(asked, answer, cx)));
+        });
+        Task::ready(Ok(CompletionResponse::Array(Vec::new())))
     }
 
     fn is_completion_trigger(&self, _: usize, typed: &str, _: &mut App) -> bool {
@@ -85,26 +97,199 @@ impl CompletionProvider for Provider {
     }
 }
 
-/// The rows of GPUI Kit's list.
-fn rows(items: Vec<Suggestion>, text: &str, rope: &Rope) -> Vec<CompletionItem> {
-    let all = items.len();
-    let rows: Vec<_> = items.into_iter().filter(|item| is_of(&item.takes, text)).take(MOST).collect();
-    if rows.len() < all {
-        log::warn!(
-            "{} of {all} suggestions are left out: the list has room for {MOST}, and each must lie in the text",
-            all - rows.len()
-        );
+/// What is known for one text and one place of the cursor. It goes with either of them, and a question that is open ends with it.
+pub(super) struct Help {
+    pub(super) asked: Asked,
+    pub(super) knows: Knows,
+}
+
+pub(super) enum Knows {
+    /// Nobody has answered yet.
+    Open { _answer: Task<()> },
+    /// There is nothing.
+    Nothing,
+    /// The person can choose.
+    List(List),
+}
+
+impl Help {
+    /// The open list.
+    pub(super) fn list(&mut self) -> Option<&mut List> {
+        match &mut self.knows {
+            Knows::List(list) => Some(list),
+            Knows::Open { .. } | Knows::Nothing => None,
+        }
     }
-    rows.into_iter()
-        .map(|item| {
-            let at = positions(&item.takes, rope);
-            let edit = TextEdit::new(lsp_types::Range::new(at.start, at.end), item.text);
-            CompletionItem {
-                label: item.label.into(),
-                detail: item.about.map(Into::into),
-                text_edit: Some(CompletionTextEdit::Edit(edit)),
-                ..CompletionItem::default()
-            }
+}
+
+/// The suggestions, and the row that the keyboard or the pointer is on.
+pub(super) struct List {
+    pub(super) rows: First<Suggestion>,
+    now: usize,
+    scroll: ScrollHandle,
+}
+
+impl List {
+    /// Those that lie in the text. `None`: there is none.
+    pub(super) fn new(mut items: Vec<Suggestion>, text: &str) -> Option<Self> {
+        let all = items.len();
+        items.retain(|item| is_of(&item.takes, text));
+        if items.len() < all {
+            log::warn!("{} of {all} suggestions are left out: they lie outside the text", all - items.len());
+        }
+        (!items.is_empty()).then(|| Self {
+            rows: First::of(items, MOST),
+            now: 0,
+            scroll: ScrollHandle::new(),
         })
-        .collect()
+    }
+
+    /// To the row above or below, and round at the ends.
+    pub(super) fn step(&mut self, down: bool) {
+        let many = self.rows.shown().len();
+        self.now = (self.now + if down { 1 } else { many - 1 }) % many;
+        self.scroll.scroll_to_item(self.now);
+    }
+
+    /// The chosen one, as GPUI Kit's editor takes it.
+    pub(super) fn takes(&self, text: &Rope) -> Option<CompletionItem> {
+        let one = self.rows.shown().get(self.now)?;
+        let at = positions(&one.takes, text);
+        let edit = TextEdit::new(lsp_types::Range::new(at.start, at.end), one.text.clone());
+        Some(CompletionItem {
+            label: one.label.to_string(),
+            text_edit: Some(CompletionTextEdit::Edit(edit)),
+            ..CompletionItem::default()
+        })
+    }
+}
+
+/// The open list under the cursor.
+pub(super) fn draw(code: &mut Code, cx: &mut Context<Code>) -> Option<AnyElement> {
+    code.help.as_mut()?.list()?;
+    let (this, editor) = (cx.weak_entity(), code.editor.clone());
+    // Where the cursor is stands fixed only when the editor has its place in this frame.
+    let under = canvas(
+        move |_, window, cx| {
+            let at = caret(editor.read(cx))?;
+            // conformance: dropped-error — a text that is gone has no list
+            let build = |high: Pixels, cx: &mut App| this.update(cx, |code, cx| rows(code, high, cx)).ok().flatten();
+            let mut list = build(ROW * SEEN, cx)?;
+            let wants = list.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let to = place(At::Under(at), wants, window.viewport_size());
+            if to.size.height < wants.height {
+                // Without the line below the rows and the padding.
+                list = build((to.size.height - (wants.height - ROW * SEEN)).max(ROW), cx)?;
+                list.layout_as_root(AvailableSpace::min_size(), window, cx);
+            }
+            list.prepaint_at(to.origin, window, cx);
+            Some(list)
+        },
+        |_, list, window, cx| {
+            if let Some(mut list) = list {
+                list.paint(window, cx);
+            }
+        },
+    );
+    Some(
+        deferred(under.absolute().size_0())
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element(),
+    )
+}
+
+/// The line of the cursor in the window.
+fn caret(editor: &EditorState) -> Option<Bounds<Pixels>> {
+    let caret = editor.prepaint_caret_geometry()?;
+    let mut origin = caret.cursor_bounds().origin;
+    origin.y += caret.scroll_offset().y;
+    Some(Bounds::new(origin, size(px(1.0), caret.line_height())))
+}
+
+fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElement> {
+    let look = *Theme::get(cx);
+    let (c, id) = (look.colors, code.id.clone());
+    let list = code.help.as_mut()?.list()?;
+    let words = list.rows.words(cx);
+    let row = |(i, one): (usize, &Suggestion)| {
+        let label = one.label.clone();
+        div()
+            .id(("suggestion", i))
+            .debug_selector(move || format!("suggestion-{label}"))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(look.space.s3)
+            .h(ROW)
+            .px(look.space.s3)
+            .rounded(look.radius.tag)
+            .when(i == list.now, |d| chosen(d, &look))
+            .on_mouse_move(cx.listener(move |code, _: &MouseMoveEvent, _, cx| code.points(i, cx)))
+            .clicks(
+                format!("{} {i}", one.label),
+                cx.listener(move |code, _, window, cx| {
+                    code.points(i, cx);
+                    code.accepts(window, cx);
+                }),
+            )
+            .child(div().min_w(px(0.0)).truncate().child(one.label.clone()))
+            .children(
+                one.about
+                    .clone()
+                    .map(|about| div().flex_none().text_color(c.text_muted).child(about)),
+            )
+    };
+    let all = div()
+        .id("suggestions")
+        .debug_selector(move || format!("{id}-list"))
+        .min_w(WIDTH.0)
+        .max_w(WIDTH.1)
+        .p(px(4.0))
+        .flex()
+        .flex_col()
+        .occlude()
+        .rounded(look.radius.control)
+        .border_1()
+        .border_color(c.border_strong)
+        .bg(look.menu_fill())
+        .shadow_lg()
+        .text_color(c.text)
+        .text_size(look.text.body.size)
+        .line_height(look.text.body.line)
+        .on_mouse_down_out(cx.listener(|code, _, _, cx| code.unhelp(cx)))
+        .child(
+            div()
+                .id("rows")
+                .max_h(high)
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&list.scroll)
+                .font_family(MONO)
+                .children(list.rows.shown().iter().enumerate().map(row)),
+        )
+        .children(words.map(|words| {
+            div()
+                .px(look.space.s3)
+                .pt(look.space.s1)
+                .text_size(look.text.label.size)
+                .line_height(look.text.label.line)
+                .text_color(c.text_muted)
+                .child(sentence(words))
+        }));
+    Some(all.into_any_element())
+}
+
+impl Code {
+    /// The pointer moved over a row. One that lies where the list opens chooses nothing.
+    fn points(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(list) = self.help.as_mut().and_then(Help::list)
+            && list.now != row
+        {
+            list.now = row;
+            cx.notify();
+        }
+    }
 }

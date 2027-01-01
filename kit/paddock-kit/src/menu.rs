@@ -142,7 +142,7 @@ pub enum At {
 }
 
 /// The place of a menu that wants this size, in a window of that size. It never leaves the window; what is higher scrolls.
-fn place(at: At, wants: Size<Pixels>, window: Size<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn place(at: At, wants: Size<Pixels>, window: Size<Pixels>) -> Bounds<Pixels> {
     let (left, top) = (FREE.0, FREE.0);
     let (right, bottom) = (window.width - FREE.0, window.height - FREE.0);
     let mut size = size(
