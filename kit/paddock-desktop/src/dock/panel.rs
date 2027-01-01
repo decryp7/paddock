@@ -1,5 +1,6 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
+use super::drafts::{Fate, Typed, Way, fate};
 use super::{Changed, Dock, Place};
 use gpui::button::IconButton;
 use gpui::component::IconName;
@@ -25,20 +26,25 @@ pub trait Content: Render + Focusable {
     /// part of it: a log-off, a shutdown and a crash ask nobody. It is stored within 3 seconds after a change, and what opens the panel
     /// ([`Kind::new`]) gets it back.
     ///
-    /// All panels of a window together may be 1 MiB; more isn't stored, and the person is told. Of the closed panels the last one keeps it, and
-    /// the ones before it do as long as there are no more than 64 and they take no more than half of that room together.
+    /// All panels of a window together may be 1 MiB; more isn't stored, and the person is told. What the person typed ([`Content::typed`])
+    /// is kept until the panel opens again. Of the rest, such as how far it was scrolled, the last closed panel keeps it, and the ones
+    /// before it do as long as there are no more than 64 and they take no more than a quarter of that room together.
     fn save(&self, _: &App) -> Value {
         Value::Null
     }
 
-    /// Whether something in it isn't yet where it belongs, such as in the file that it shows. The person is asked about that before it closes,
-    /// once for all panels that close, and again about what changes while they answer. [`Content::save`] has it all the same. A panel whose text
-    /// belongs nowhere else has nothing unsaved: it closes without a question and opens with its text.
-    fn unsaved(&self, _: &App) -> bool {
-        false
+    /// What the person typed here that isn't saved anywhere else. Whoever takes text from the person says so here, tools and documents
+    /// alike: without it that text counts as little as the place of a scroll bar, and is forgotten with it one day. [`Content::save`] has
+    /// the text.
+    ///
+    /// With [`Typed::Unsaved`] the person is asked before the panel closes, once for all panels that close, and again about what changes
+    /// while they answer. With [`Typed::OnlyHere`] it closes without a question and opens with its text. Only when there is no room left to
+    /// keep that, or no file, the person is asked too.
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
     }
 
-    /// The person wants to save that before the panel closes. Whoever has [`Content::unsaved`] has this too. False: it couldn't be saved, and
+    /// The person wants to save that before the panel closes. Whoever has [`Typed::Unsaved`] has this too. False: it couldn't be saved, and
     /// the panel stays and comes to the front. The person must hear why from the panel itself.
     fn write(&mut self, _: &mut Context<Self>) -> Task<bool> {
         log::error!(
@@ -48,11 +54,12 @@ pub trait Content: Render + Focusable {
         Task::ready(false)
     }
 
-    /// The person gives that up. Whoever has [`Content::unsaved`] has this too: after it nothing is unsaved, and [`Content::save`] has nothing
-    /// of it any more. Else it would be there again when the panel opens.
+    /// The person gives that up, and the panel closes in this step. Whoever has [`Content::typed`] has this too: after it that is
+    /// [`Typed::Nothing`], and [`Content::save`] has nothing of it any more. What it still has is kept. Its dock is changing just now, so don't
+    /// call that from here.
     fn discard(&mut self, _: &mut Context<Self>) {
         log::error!(
-            "{} says that it has something unsaved, and can't give it up",
+            "{} says that the person typed something, and can't give it up",
             std::any::type_name::<Self>()
         );
     }
@@ -108,7 +115,7 @@ impl Kind {
 pub(super) trait Body {
     fn view(&self) -> AnyView;
     fn save(&self, cx: &App) -> Value;
-    fn unsaved(&self, cx: &App) -> bool;
+    fn typed(&self, cx: &App) -> Typed;
     fn write(&self, cx: &mut App) -> Task<bool>;
     fn discard(&self, cx: &mut App);
     fn title(&self, cx: &App) -> Option<SharedString>;
@@ -125,8 +132,8 @@ impl<V: Content> Body for Entity<V> {
         self.read(cx).save(cx)
     }
 
-    fn unsaved(&self, cx: &App) -> bool {
-        self.read(cx).unsaved(cx)
+    fn typed(&self, cx: &App) -> Typed {
+        self.read(cx).typed(cx)
     }
 
     fn write(&self, cx: &mut App) -> Task<bool> {
@@ -243,11 +250,11 @@ impl DockPanel {
         self.kind.icon.clone()
     }
 
-    pub(super) fn is_unsaved(&self, cx: &App) -> bool {
-        self.body.unsaved(cx)
+    pub(super) fn typed(&self, cx: &App) -> Typed {
+        self.body.typed(cx)
     }
 
-    /// What saves what is unsaved in it, or gives it up. It is called on its own: what is in the panel may ask the panel.
+    /// What saves what was typed in it, or gives it up. It is called on its own: what is in the panel may ask the panel.
     pub(super) fn body(&self) -> Rc<dyn Body> {
         self.body.clone()
     }
@@ -257,9 +264,14 @@ impl DockPanel {
         self.body.save(cx)
     }
 
-    /// Its part of a saved layout.
+    /// Its part of a saved layout. It says too what the person typed, for a program that has no such panel ([`Way::LeftOut`]).
     pub(super) fn save(&self, cx: &App) -> Value {
-        json!({ "id": self.id.as_ref(), "state": self.state(cx) })
+        let mut saved = json!({ "id": self.id.as_ref(), "state": self.state(cx) });
+        let typed = self.typed(cx);
+        if fate(Way::Unasked, typed) == Fate::Keep {
+            saved["typed"] = json!(typed);
+        }
+        saved
     }
 }
 

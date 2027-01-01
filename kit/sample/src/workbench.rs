@@ -9,7 +9,7 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
     Window, div, px,
 };
-use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start};
+use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start, Typed};
 use serde_json::{Value, json};
 
 /// The panel to write in.
@@ -52,7 +52,11 @@ pub fn start(cx: &mut App) {
                     cx.notify();
                 }
             });
-            Notes { field, _typed: typed }
+            Notes {
+                field,
+                given_up: false,
+                _typed: typed,
+            }
         })
     });
     let kinds = vec![
@@ -146,6 +150,8 @@ impl Content for List {}
 /// A text to change.
 struct Notes {
     field: Entity<TextareaState>,
+    /// The person doesn't want the text any more, and the panel closes.
+    given_up: bool,
     _typed: Subscription,
 }
 
@@ -168,6 +174,22 @@ impl Focusable for Notes {
 
 impl Content for Notes {
     fn save(&self, cx: &App) -> Value {
+        if self.given_up {
+            return Value::Null;
+        }
         json!({ "text": self.field.read(cx).value().as_ref() })
+    }
+
+    /// The notes are in no file, so the panel keeps them.
+    fn typed(&self, cx: &App) -> Typed {
+        if self.given_up || self.field.read(cx).value().as_ref() == FIRST {
+            Typed::Nothing
+        } else {
+            Typed::OnlyHere
+        }
+    }
+
+    fn discard(&mut self, _: &mut Context<Self>) {
+        self.given_up = true;
     }
 }

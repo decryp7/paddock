@@ -148,6 +148,31 @@ pub(crate) fn store(name: &str, value: Value, cx: &mut App) {
     drop(write(BTreeMap::from([(name.to_owned(), value)]), cx));
 }
 
+/// Keeps a part that this program can't use as it is, beside the ones kept before: what somebody typed may be in it. The file has an end,
+/// and when it is full the person is told.
+pub(crate) fn set_aside(name: &str, value: Value, cx: &mut App) {
+    for n in 1.. {
+        let aside = if n == 1 {
+            format!("unread:{name}")
+        } else {
+            format!("unread:{name}:{n}")
+        };
+        match get(&aside, cx) {
+            Some(there) if there == value => return,
+            Some(_) => {}
+            None => {
+                log::info!("{name} as it was stays in the file of the layout as {aside}");
+                return store(&aside, value, cx);
+            }
+        }
+    }
+}
+
+/// Whether the parts are still there after the end of the program.
+pub(crate) fn has_file(cx: &App) -> bool {
+    cx.try_global::<Layout>().is_some_and(|layout| layout.file.is_some())
+}
+
 /// Stores every part as it is now. The task ends when all is written.
 pub(crate) fn settled(cx: &mut App) -> Stores {
     let layout = cx.default_global::<Layout>();

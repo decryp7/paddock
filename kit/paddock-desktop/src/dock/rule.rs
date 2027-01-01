@@ -1,6 +1,7 @@
 //! What is true of every arrangement, without a window: each panel stands exactly once, no group is empty, and every panel is one that the
 //! program has. A file is brought to that before anything is opened ([`keep`]).
 
+use super::drafts::{Drafts, Fate, Typed, Way, fate, size};
 use super::panel::NAME;
 use super::tree::Anchor;
 use super::{Away, MOST_CLOSED, MOST_IN_CLOSED, VERSION};
@@ -27,7 +28,8 @@ impl SavedAway {
     }
 }
 
-/// Where a panel was when it closed, and what was in it. It opens there again, with that.
+/// Where a panel was when it closed, and how it looked. It opens there again, like that. What the person typed in it isn't here, for of
+/// these the oldest are forgotten: [`Drafts`] has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Closed {
     pub(super) id: String,
@@ -50,6 +52,9 @@ pub(super) struct Saved {
     /// The one that closed last stands at the end.
     #[serde(default)]
     pub(super) closed: Vec<Closed>,
+    /// Also of panels that this program doesn't have.
+    #[serde(default, skip_serializing_if = "Drafts::is_empty")]
+    pub(super) drafts: Drafts,
 }
 
 /// Why an arrangement can't be used.
@@ -89,13 +94,22 @@ pub(super) fn read(saved: &Value) -> Result<Saved, Unread> {
     Saved::deserialize(saved).map_err(Unread::Shape)
 }
 
-/// The panels of a file that were not taken. Written out it has their kinds and never their keys: a key can be the name of a file.
+/// What was not taken from a file. Written out it has their kinds and never their keys: a key can be the name of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct LeftOut {
     /// The program doesn't have them: how many there are of each kind.
     pub(super) foreign: BTreeMap<String, usize>,
     /// How many stood there already.
     pub(super) twice: usize,
+    /// How many panels that closed long ago are forgotten.
+    pub(super) forgotten: usize,
+}
+
+impl LeftOut {
+    /// Whether every panel was taken.
+    pub(super) fn is_whole(&self) -> bool {
+        self.foreign.is_empty() && self.twice == 0
+    }
 }
 
 /// The kind of what has no id that can be one.
@@ -113,7 +127,11 @@ impl std::fmt::Display for LeftOut {
         if self.foreign.len() > NAMED {
             f.write_str(" and more kinds")?;
         }
-        write!(f, "; {} that stood there twice", self.twice)
+        write!(
+            f,
+            "; {} that stood there twice; {} that closed long ago",
+            self.twice, self.forgotten
+        )
     }
 }
 
@@ -121,10 +139,22 @@ impl std::fmt::Display for LeftOut {
 struct Taker<'a> {
     known: &'a dyn Fn(&str) -> bool,
     taken: BTreeSet<String>,
+    drafts: &'a mut Drafts,
     out: LeftOut,
 }
 
 impl Taker<'_> {
+    /// Takes a panel as it is in a file. What was typed in one that the program doesn't have stays with the drafts, until a program has it.
+    fn panel(&mut self, panel: &Value) -> bool {
+        let id = id_of(panel);
+        if let Some(id) = id.filter(|id| !(self.known)(id) && Id::parse(id).is_ok())
+            && fate(Way::LeftOut, typed_in(panel)) == Fate::Keep
+        {
+            self.drafts.keep(id, panel["state"].clone());
+        }
+        self.take(id)
+    }
+
     fn take(&mut self, id: Option<&str>) -> bool {
         let Some(id) = id.filter(|id| (self.known)(id)) else {
             // conformance: dropped-error — an id that is none has no kind
@@ -148,7 +178,11 @@ impl Taker<'_> {
                 if is_container(&part.panel_name) {
                     return false;
                 }
-                self.take(if part.panel_name == NAME { id_of(panel) } else { None })
+                if part.panel_name == NAME {
+                    self.panel(panel)
+                } else {
+                    self.take(None)
+                }
             }
             PanelInfo::Tabs { active_index } => {
                 let now = *active_index;
@@ -200,11 +234,20 @@ fn id_of(panel: &Value) -> Option<&str> {
     panel.get("id")?.as_str()
 }
 
+/// What the person typed in this panel of a file.
+fn typed_in(panel: &Value) -> Typed {
+    panel.get("typed").map_or(Typed::Nothing, |typed| {
+        // conformance: dropped-error — a word of a newer program: something was typed, and that is kept
+        Typed::deserialize(typed).unwrap_or(Typed::OnlyHere)
+    })
+}
+
 /// Brings a saved arrangement to the rule. What is in the dock counts before what is outside it, and what is open before what was closed.
 pub(super) fn keep(saved: &mut Saved, known: &dyn Fn(&str) -> bool) -> LeftOut {
     let mut taker = Taker {
         known,
         taken: BTreeSet::new(),
+        drafts: &mut saved.drafts,
         out: LeftOut::default(),
     };
     if !taker.part(&mut saved.dock.center) {
@@ -216,19 +259,19 @@ pub(super) fn keep(saved: &mut Saved, known: &dyn Fn(&str) -> bool) -> LeftOut {
     for edge in [&mut saved.dock.left_dock, &mut saved.dock.right_dock, &mut saved.dock.bottom_dock] {
         taker.edge(edge);
     }
-    saved.away.retain(|away| taker.take(id_of(&away.panel)));
+    saved.away.retain(|away| taker.panel(&away.panel));
     saved.closed.retain(|closed| taker.take(Some(&closed.id)));
-    forget_oldest(&mut saved.closed);
+    taker.out.forgotten = forget_oldest(&mut saved.closed);
     taker.out
 }
 
 /// What is known of closed panels doesn't grow without end: each document that was ever open would leave something. The last one stays in any
-/// case. Says how many went.
+/// case. What the person typed isn't among it. Says how many went.
 pub(super) fn forget_oldest(closed: &mut Vec<Closed>) -> usize {
     let mut room = MOST_IN_CLOSED;
     let newest = closed.iter().rev().take(MOST_CLOSED).enumerate();
     let stay = newest.take_while(|(n, one)| {
-        let takes = one.state.to_string().len();
+        let takes = size(&one.state);
         let fits = *n == 0 || takes <= room;
         room = room.saturating_sub(takes);
         fits
@@ -281,6 +324,7 @@ mod tests {
         LeftOut {
             foreign: foreign.iter().map(|(kind, many)| ((*kind).to_owned(), *many)).collect(),
             twice,
+            forgotten: 0,
         }
     }
 
@@ -321,7 +365,7 @@ mod tests {
             &["old.tree"],
             &[],
         ));
-        let said = "4 that this program doesn't have: 1 x (without an id), 2 x old.text, 1 x old.tree; 0 that stood there twice";
+        let said = "4 that this program doesn't have: 1 x (without an id), 2 x old.text, 1 x old.tree; 0 that stood there twice; 0 that closed long ago";
         assert_eq!(out.to_string(), said);
         let many: Vec<_> = (0..NAMED + 1).map(|n| (format!("old.k{n}"), 1)).collect();
         let many: Vec<_> = many.iter().map(|(kind, many)| (kind.as_str(), *many)).collect();
@@ -330,6 +374,36 @@ mod tests {
             said.contains(", 1 x old.k8 and more kinds; 1 that") && !said.contains("old.k9"),
             "{said}"
         );
+    }
+
+    /// In the dock and beside it, with changes, with text of its own, and with a word of a newer program. A closed one is among the drafts
+    /// already. Once the program has the panel, nothing is foreign, and they are still there.
+    #[test]
+    fn what_was_typed_in_a_foreign_panel_stays() {
+        let with = |id: &str, typed: Value| {
+            let mut one = panel(id);
+            one["info"]["panel"] = json!({ "id": id, "state": id, "typed": typed });
+            one
+        };
+        let four = [
+            with("old.a#1", json!("unsaved")),
+            with("old.a#2", json!("newer")),
+            panel("old.a#3"),
+            panel("a.a"),
+        ];
+        let group = json!({
+            "panel_name": TABS, "children": four,
+            "info": { "tabs": { "active_index": 3 } }
+        });
+        let mut whole = saved(split(&[group], &[1.0]), Value::Null, &["old.b"], &["old.c"]);
+        whole.away[0].panel = json!({ "id": "old.b", "state": "old.b", "typed": "onlyHere" });
+        whole.drafts.keep("old.c", "old.c".into());
+        let (now, out) = kept(whole);
+        assert!(!out.is_whole());
+        let all = json!({ "old.a#1": "old.a#1", "old.a#2": "old.a#2", "old.b": "old.b", "old.c": "old.c" });
+        assert_eq!(json!(now.drafts), all);
+        let (again, out) = kept(read(&json!(now)).unwrap());
+        assert_eq!((json!(again.drafts), out), (all, LeftOut::default()));
     }
 
     /// Which tab shows after one of them went: the same as before, or the next, or the last.
@@ -405,8 +479,9 @@ mod tests {
     fn only_so_many_closed_places_are_kept() {
         let ids: Vec<_> = (0..MOST_CLOSED + 3).map(|n| format!("a.text#{n}")).collect();
         let ids: Vec<_> = ids.iter().map(String::as_str).collect();
-        let (now, _) = kept(saved(split(&[], &[]), Value::Null, &[], &ids));
+        let (now, out) = kept(saved(split(&[], &[]), Value::Null, &[], &ids));
         assert_eq!((now.closed.len(), now.closed[0].id.as_str()), (MOST_CLOSED, "a.text#3"));
+        assert_eq!((out.forgotten, out.is_whole()), (3, true));
     }
 
     /// By the room that they take too. The newest stands at the end, and it stays however large it is.

@@ -7,7 +7,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, Modifiers, MouseButton,
     ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
-use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start};
+use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start, Typed};
 use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -84,8 +84,9 @@ impl Global for Disk {}
 
 const A_WHILE: Duration = Duration::from_millis(100);
 
-/// A text with something unsaved in it, until it is written or given up. Each click on it types an "x".
+/// A text with something unsaved in it, until it is written or given up. Each click on it types an "x". A memo is in no file.
 struct Draft {
+    typed: Typed,
     name: String,
     text: String,
     changed: bool,
@@ -119,8 +120,8 @@ impl Content for Draft {
         if self.changed { json!({ "draft": self.text }) } else { Value::Null }
     }
 
-    fn unsaved(&self, _: &App) -> bool {
-        self.changed
+    fn typed(&self, _: &App) -> Typed {
+        if self.changed { self.typed } else { Typed::Nothing }
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
@@ -158,6 +159,22 @@ impl Content for Draft {
 const COUNTER: &str = "sample.counter";
 const TWO: &str = "sample.counter#two";
 
+const MEMO: &str = "sample.memo";
+
+fn draft(id: &'static str, typed: Typed) -> Kind {
+    Kind::new(id, "Draft", IconName::File, move |key, saved, _, cx| {
+        let name = key.unwrap_or("none").to_owned();
+        let draft = saved["draft"].as_str();
+        cx.new(|cx| Draft {
+            typed,
+            text: draft.unwrap_or_default().to_owned(),
+            changed: draft.is_some() || typed == Typed::Unsaved && !name.starts_with("clean"),
+            name,
+            focus: cx.focus_handle(),
+        })
+    })
+}
+
 fn kinds() -> Vec<Kind> {
     let text = |id, title: &'static str| Kind::new(id, title, IconName::Info, |_, _, _, cx| cx.new(|cx| Text(cx.focus_handle())));
     vec![
@@ -170,17 +187,8 @@ fn kinds() -> Vec<Kind> {
             })
         }),
         // One that begins with "clean" has nothing to lose.
-        Kind::new("sample.draft", "Draft", IconName::File, |key, saved, _, cx| {
-            let name = key.unwrap_or("none").to_owned();
-            let draft = saved["draft"].as_str();
-            cx.new(|cx| Draft {
-                text: draft.unwrap_or_default().to_owned(),
-                changed: draft.is_some() || !name.starts_with("clean"),
-                name,
-                focus: cx.focus_handle(),
-            })
-        })
-        .document(),
+        draft("sample.draft", Typed::Unsaved).document(),
+        draft(MEMO, Typed::OnlyHere),
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
@@ -658,7 +666,7 @@ fn every_way_to_close_asks_once_for_what_is_unsaved(cx: &mut TestAppContext) {
 const CLEAN: &str = "sample.draft#clean";
 
 /// A document that had nothing unsaved when the person was asked about another one. It stands in a window of its own, and the person types in
-/// it before the answer. It is asked about too, and with "no" everything is as it was.
+/// it before the answer. It is asked about too, and with "no" everything is as it was, also what the person wanted to discard at first.
 #[gpui::test]
 fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext) {
     let start = bench(cx);
@@ -669,7 +677,7 @@ fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext)
         "the end of the program",
     ] {
         let b = open(&start.cx, None);
-        b.show(ONE);
+        b.show(ONE).page.click("text-one-");
         let out = b.popped_out(CLEAN);
         let main = b.page.window();
         let go = || match name {
@@ -691,8 +699,7 @@ fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext)
         second.press("escape");
         b.cx.run_until_parked();
         assert_eq!([ONE, CLEAN].map(|id| b.place(id)), [Place::Docked, Place::PoppedOut], "{name}");
-        assert!(out.shows("text-clean-x"), "{name}");
-        // Only that one has something unsaved now.
+        assert!(out.shows("text-clean-x") && b.page.shows("text-one-x"), "{name}: a text went");
         go();
         b.question(main)
             .unwrap_or_else(|| panic!("{name}: no question the next time"))
@@ -795,6 +802,92 @@ fn a_draft_is_saved_until_it_is_given_up(cx: &mut TestAppContext) {
     assert_eq!(again.place(ONE), Place::Closed);
     again.show(ONE);
     assert!(again.page.shows("text-one-"));
+}
+
+/// What the person says is about the text that they saw. What they type in the same panel before they answer is asked about too.
+#[gpui::test]
+fn only_what_was_asked_about_is_discarded(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let main = b.page.window();
+    let out = b.show(OTHER).popped_out(ONE);
+    b.act(|dock, window, cx| dock.close(&[ONE.into(), OTHER.into()], window, cx));
+    let question = b.question(main).expect("they are unsaved");
+    out.click("text-one-");
+    question.click("discard-panels");
+    b.cx.run_until_parked();
+    assert!(out.shows("text-one-x"), "it went without a question");
+    b.question(main).expect("what was typed since is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!([ONE, OTHER].map(|id| b.place(id)), [Place::Closed; 2]);
+    b.show(ONE);
+    assert!(b.cx.windows().iter().all(|w| !Page::new("text", *w, &b.cx).shows("text-one-x")));
+}
+
+/// It closes without a question. Then so many documents close that the dock forgets where the first ones were, and the program starts
+/// again.
+#[gpui::test]
+fn text_of_its_own_outlives_the_limit_of_closed_panels(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(MEMO).page.click("text-none-");
+    b.put(MEMO, Place::Closed);
+    assert_eq!((b.place(MEMO), b.question(b.page.window()).is_none()), (Place::Closed, true));
+    for n in 0..65 {
+        let one = format!("sample.draft#clean{n}");
+        b.show(&one).put(&one, Place::Closed);
+    }
+    let saved = b.save();
+    let closed = saved["closed"].as_array().unwrap();
+    assert!(closed.len() == 64 && closed.iter().all(|one| one["id"] != MEMO), "the limit holds");
+    let again = open(&b.cx, Some(saved));
+    for b in [&b, &again] {
+        b.show(MEMO);
+        assert!(b.page.shows("text-none-x"));
+        // It is in the panel again and nowhere else.
+        assert!(b.save().get("drafts").is_none());
+    }
+}
+
+/// Half a mebibyte of text is there already. The person is asked before the next one closes, and "no" leaves it open.
+#[gpui::test]
+fn text_without_room_is_asked_about(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let mut saved = first.save();
+    saved["drafts"] = json!({ "sample.memo#long": { "draft": "x".repeat(512 * 1024) } });
+    let b = open(&first.cx, Some(saved));
+    let main = b.page.window();
+    b.show(MEMO).page.click("text-none-");
+    for answer in ["escape", "discard-panels"] {
+        b.put(MEMO, Place::Closed);
+        let question = b.question(main).expect("there is no room for it");
+        assert!(!question.shows("save-panels"));
+        match answer {
+            "escape" => drop(question.press("escape")),
+            button => drop(question.click(button)),
+        }
+        b.cx.run_until_parked();
+        let stays = answer == "escape";
+        assert_eq!(
+            (b.place(MEMO) != Place::Closed, b.page.shows("text-none-x")),
+            (stays, stays),
+            "{answer}"
+        );
+    }
+    assert_eq!(b.save()["drafts"].as_object().unwrap().len(), 1);
+    b.show(MEMO);
+    assert!(b.page.shows("text-none-"));
+}
+
+/// A program without the panel keeps its text for one that has it.
+#[gpui::test]
+fn text_of_a_foreign_panel_is_there_when_the_program_has_it_again(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.show(MEMO).page.click("text-none-");
+    let renamed = |b: &Bench, from: &str, to: &str| -> Value { serde_json::from_str(&b.save().to_string().replace(from, to)).unwrap() };
+    let without = open(&first.cx, Some(renamed(&first, MEMO, "old.memo")));
+    assert_eq!(without.place(MEMO), Place::Closed);
+    let again = open(&first.cx, Some(renamed(&without, "old.memo", MEMO)));
+    again.show(MEMO);
+    assert!(again.page.shows("text-none-x"));
 }
 
 #[gpui::test]
