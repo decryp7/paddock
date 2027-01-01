@@ -47,6 +47,9 @@ macro_rules! worker_dispatch {
 debrief_store_client::store_port_table!(worker_dispatch, [Worker]);
 
 impl Worker {
+    fn serve_clear(&self, s: &DuckStore, _: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
+        reply(&Ingest::clear(s)?)
+    }
     fn serve_open(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         let p: Paths = body(b)?;
         reply(&self.session(Ingest::open(s, &p.paths)?))
@@ -118,6 +121,10 @@ impl Worker {
     }
     fn serve_maintain(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         reply(&Maintain::maintain(s, body(b)?)?)
+    }
+
+    fn serve_opened_files(&self, s: &DuckStore, _: serde_json::Value) -> StoreResult<serde_json::Value> {
+        reply(&s.opened_files())
     }
 
     // The import session's handle (no port method).

@@ -55,7 +55,7 @@ use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
 use debrief_core::parser::{ParserSet, ParserSetup};
 use debrief_core::ports::{
-    ImportReport, ImportSession, IndexStatus, Ingest, Search, SearchReply, SearchRequest, StoreError, StoreResult, TailAppend,
+    ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchReply, SearchRequest, StoreError, StoreResult, TailAppend,
 };
 use debrief_core::profile::{CompiledProfile, Profile};
 use debrief_core::wait_log;
@@ -1093,6 +1093,27 @@ impl DuckStore {
         };
         store.inner.folder.opened(&store.inner);
         store
+    }
+
+    /// Which files were opened in the store and which a person removed from it.
+    pub fn opened_files(&self) -> OpenedFiles {
+        let s = read_lock(&self.inner.state);
+        let mut removed: Vec<PathBuf> = s.removed.iter().cloned().collect();
+        removed.sort();
+        OpenedFiles {
+            roots: s.roots.clone(),
+            removed,
+        }
+    }
+
+    /// Gives a store that was opened again the files that it held before. One that knows files already, because it was still open,
+    /// keeps its own.
+    pub fn give_back_files(&self, files: OpenedFiles) {
+        let mut s = write_lock(&self.inner.state);
+        if s.roots.is_empty() && s.removed.is_empty() {
+            s.roots = files.roots;
+            s.removed = files.removed.into_iter().collect();
+        }
     }
 
     /// The store folder.
