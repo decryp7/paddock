@@ -10,7 +10,6 @@ pub mod counters;
 pub(crate) mod cpu;
 pub mod dashboard;
 pub mod disk_map;
-mod earlier;
 pub(crate) mod exports;
 pub mod extras;
 pub mod firewall;

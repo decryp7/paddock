@@ -350,8 +350,6 @@ pub struct Core {
     pub alarms: crate::alarms::AlarmCentre,
     /// The flight recorder.
     pub recorder: crate::recorder::Recorder,
-    /// What became of the earlier Dyno's history at this start.
-    pub old_history: dyno_core::old_history::OldHistory,
     /// The user's local time zone (from the platform): every local day, hour and minute goes through it.
     pub zone: dyno_core::time::Zone,
 }
@@ -692,11 +690,6 @@ impl Shared {
             }
         };
         notes.extend(note);
-        // Before the settings are read, because those of the earlier Dyno come along.
-        let old_history = match store_kind {
-            "file" => crate::old_history::at_start(&dirs, &store, t),
-            _ => dyno_core::old_history::OldHistory::NotLooked,
-        };
         let (settings, warn) = files::load(&dirs.settings(), dyno_core::settings::parse);
         notes.extend(warn);
         let mut settings = settings.unwrap_or_default().normalised();
@@ -750,7 +743,6 @@ impl Shared {
             counter: 0,
             alarms,
             recorder: crate::recorder::Recorder::new(),
-            old_history,
             zone,
         };
         if let Some(damaged) = core.alarms.damaged().map(str::to_owned) {

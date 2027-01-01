@@ -21,7 +21,6 @@ use dyno_core::helper_wire::{HelperMessage, HelperReply, HelperRequest};
 use dyno_core::history::HistoryRange;
 use dyno_core::issues::IssuesQuery;
 use dyno_core::jobs::{JobOutput, JobSpec};
-use dyno_core::old_history::{Failed, FileBecame, NotTaken, OldHistory, SwitchedOff, TableRows, TakenFile, TakenFiles, TakenOver};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::*;
 use dyno_core::settings::Settings;
@@ -268,8 +267,6 @@ fn tag_request(v: &Request) -> &'static str {
         Request::HelperStatus => "HelperStatus",
         Request::PowerState => "PowerState",
         Request::PowerWakes => "PowerWakes",
-        Request::OldHistory => "OldHistory",
-        Request::OldHistorySeen => "OldHistorySeen",
         Request::ImportList { .. } => "ImportList",
         Request::PowerSetWake { .. } => "PowerSetWake",
         Request::PowerCancelWake { .. } => "PowerCancelWake",
@@ -377,7 +374,6 @@ fn tag_reply(v: &Reply) -> &'static str {
         Reply::HelperStatus(_) => "HelperStatus",
         Reply::Power(_) => "Power",
         Reply::PowerWakes(_) => "PowerWakes",
-        Reply::OldHistory(_) => "OldHistory",
         Reply::Wol(_) => "Wol",
         Reply::WolCandidates(_) => "WolCandidates",
         Reply::WolReadiness(_) => "WolReadiness",
@@ -716,8 +712,6 @@ fn request_samples() -> Vec<Request> {
         Request::HelperStatus,
         Request::PowerState,
         Request::PowerWakes,
-        Request::OldHistory,
-        Request::OldHistorySeen,
         Request::ImportList {
             name: "Made up".into(),
             path: "/made/up/list.txt".into(),
@@ -818,20 +812,6 @@ fn wire_job() -> paddock_jobs::wire::WireSnapshot {
     }
 }
 
-fn old_files() -> TakenFiles {
-    TakenFiles {
-        files: vec![TakenFile {
-            name: "settings.json".into(),
-            became: FileBecame::Unusable("damaged".into()),
-        }],
-        switched_off: vec![SwitchedOff::PlannedWakes],
-        critical_heard: true,
-        lists_without_key: 1,
-        plugins: Some(2),
-        plugins_go_to: "/own/plugins".into(),
-    }
-}
-
 fn reply_samples() -> Vec<Reply> {
     use dyno_core::{extras, issues, recorder, report, widgets};
     let index = dyno_core::disk::index::DiskIndex::new("r", dyno_core::disk::index::ScanLimits::default());
@@ -924,29 +904,6 @@ fn reply_samples() -> Vec<Reply> {
         Reply::HelperStatus(Box::new(zero())),
         Reply::Power(Box::default()),
         Reply::PowerWakes(Box::new(zero())),
-        Reply::OldHistory(Box::default()),
-        Reply::OldHistory(Box::new(OldHistory::TakenOver(TakenOver {
-            at: Timestamp(2),
-            until: Some(Timestamp(1)),
-            rows: vec![TableRows {
-                table: "points".into(),
-                rows: 3,
-            }],
-            missing: vec!["power_events".into()],
-            unknown: vec![],
-            folder: "/earlier".into(),
-            set_aside: vec!["dyno.damaged-7".into()],
-            wakes: 2,
-            wol_devices: 3,
-            muted: 4,
-            files: old_files(),
-            seen: true,
-        }))),
-        Reply::OldHistory(Box::new(OldHistory::Failed(Failed {
-            why: NotTaken::Newer(2),
-            folder: "/earlier".into(),
-            files: old_files(),
-        }))),
         Reply::Wol(Box::new(zero())),
         Reply::WolCandidates(Default::default()),
         Reply::WolReadiness(Box::new(zero())),
