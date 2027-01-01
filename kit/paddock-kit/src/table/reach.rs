@@ -315,7 +315,7 @@ impl<R: Rows> Table<R> {
                     cx.notify();
                     table.rows.lines(ask, cx)
                 });
-                // The table is gone, and nobody waits for the rows.
+                // conformance: dropped-error — the table is gone, and nobody waits for the rows
                 let Ok(asked) = asked else { return };
                 let Some(asked) = asked else {
                     break Copied::Failed(t("table-copy-not-here"));
