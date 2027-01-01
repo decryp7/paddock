@@ -247,7 +247,7 @@ fn what_matches_nothing_is_said_and_a_typo_is_guessed(cx: &mut TestAppContext) {
 fn a_cut_list_says_how_many_there_are(cx: &mut TestAppContext) {
     let app = App::new(cx, false, None);
     let [all, _] = palette::commands();
-    let many = (0..312).map(|n| Command::new(&format!("one-{n}"), format!("Open report {n}"), |_| ()));
+    let many = (0..312).map(|n| Command::new(format!("one-{n}"), format!("Open report {n}"), |_| ()));
     let menus = vec![Menu::new("view", "View", std::iter::once(all).chain(many).map(Entry::from))];
     app.cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
     app.page.press("secondary-shift-p");
