@@ -12,6 +12,7 @@ use debrief_core::ports::{
 };
 use debrief_core::profile_change::ChangeClass;
 use debrief_core::query::Query;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{LogStore, Profile, Workspace};
 use serde::de::DeserializeOwned;
@@ -131,6 +132,27 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     assert!(matches!(store.facet(&bad), Err(StoreError::Invalid(_))), "{:?}", store.facet(&bad));
     let index = store.index_status().unwrap();
     assert_eq!((index.total, index.ready), (summary.total as u64, false));
+}
+
+#[test]
+fn the_last_event_of_a_log_is_inside_its_whole_time() {
+    let store = opened(&[samples().join("serilog-clef")]);
+    let summary = store.summary().unwrap();
+    let whole = summary.span().unwrap().unwrap();
+    assert!(whole.contains(summary.to.unwrap()));
+    let count = |from: i64, until: i64| {
+        let mut query = Query::default();
+        query.during(TimeSpan::new(from, until).unwrap());
+        let facet: FacetRequest = req(json!({"field": "@level", "query": query}));
+        store.facet(&facet).unwrap().total
+    };
+    let (from, until) = (whole.from(), whole.until().unwrap());
+    let timed = summary.total - summary.untimed;
+    assert_eq!(count(from, until), timed);
+    // Cut at the last event: it is in the second part only, and nothing is lost.
+    let last = summary.to.unwrap();
+    assert!(count(last, until) > 0);
+    assert_eq!(count(from, last) + count(last, until), timed);
 }
 
 #[test]

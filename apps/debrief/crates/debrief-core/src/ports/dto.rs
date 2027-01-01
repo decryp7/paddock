@@ -6,6 +6,7 @@ use crate::batch::{EventId, SourceId, TsState};
 use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
 use crate::query::Query;
+use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -221,6 +222,16 @@ pub struct SummaryReply {
     /// Marker kinds by bit (bit i of an event's markers = kind i).
     pub marker_kinds: Vec<String>,
     pub profile_name: String,
+}
+
+impl SummaryReply {
+    /// The time of all events, the last one in it. `None`: no event has a time.
+    ///
+    /// # Errors
+    /// [`NotASpan`] when the two times don't fit together; the numbers can't be trusted then.
+    pub fn span(&self) -> Result<Option<TimeSpan>, NotASpan> {
+        TimeSpan::of_log(self.from, self.to)
+    }
 }
 
 /// The result of an import job.
