@@ -1290,7 +1290,6 @@ fn error_queries_use_the_longest_literal_run_and_skip_templates_without_one() {
         r#"level >= warning and @message contains "to write the cache entry""#
     );
     assert_eq!(ql(queries[1]), r#"@template = "Could not open {Path}""#);
-    assert_eq!(propose::ql_quote(r#"a "b" \c"#), r#""a \"b\" \\c""#);
 }
 
 // ---- validate: previews of odd shapes ----

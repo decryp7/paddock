@@ -19,6 +19,7 @@ pub use port::{LogStoreSource, QuerySource, RelatedSource};
 
 use crate::model::Level;
 use crate::ports::{Filter, StoreResult};
+use crate::ql::write;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -284,11 +285,6 @@ pub struct RelatedResult {
     pub examined: usize,
 }
 
-/// Escapes `s` as a quoted text term of the query language (a phrase, case-insensitive).
-pub fn ql_phrase(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 /// Finds the events related to a screenshot: the engine operation behind "Find related logs".
 pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResult<RelatedResult> {
     let clues = req.clues.bounded();
@@ -343,7 +339,7 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
     for term in rank::search_terms(&clues).into_iter().take(MAX_SEARCHES) {
         add(src.events(
             &Filter {
-                ql: ql_phrase(&term),
+                ql: write::quote(&term),
                 ..Filter::default()
             },
             CLUE_EVENTS,

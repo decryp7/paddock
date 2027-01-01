@@ -313,7 +313,6 @@ fn nothing_to_search_and_bounds() {
     let r = find_related(&f, &req).unwrap();
     assert!(r.links.len() <= 1);
     assert!(f.asked.borrow().len() <= 1 + MAX_SEARCHES);
-    assert_eq!(ql_phrase(r#"a "b" \c"#), r#""a \"b\" \\c""#);
 }
 
 #[test]

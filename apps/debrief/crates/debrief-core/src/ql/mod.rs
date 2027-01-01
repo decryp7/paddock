@@ -14,7 +14,8 @@
 //!          | 'exists' '(' field ')' | 'missing' '(' field ')'
 //! op      := '=' | '!=' | '>' | '>=' | '<' | '<='
 //! text    := bare word | "quoted" | 'quoted'      (full-text over message, exception and template)
-//! field   := identifier | @pseudo | `quoted name`   (level, message, exception, source alias @level ...)
+//! field   := identifier | @pseudo | `quoted name`   (level, message, exception, source alias @level ...;
+//!             a backtick in a quoted name is written twice)
 //! stage   := 'where' expr | 'stats' agg (',' agg)* ['by' field (',' field)*]
 //!          | 'sort' field ['asc'|'desc'] (',' ...)* | ('head'|'limit') N | 'fields' field (',' field)*
 //! agg     := ('count' '(' ')' | fn '(' field ')') ['as' name]
@@ -35,15 +36,16 @@ mod lexer;
 mod parser;
 mod stats;
 mod suggest;
+pub mod write;
 
 pub use calc::CalcExpr;
 pub use classify::{classify_input, InputKind, MAX_CLASSIFY_FIELDS, MAX_CLASSIFY_LEN};
-pub use complete::{completions, Completion, CompletionKind};
+pub use complete::{completions, Completion, CompletionKind, AGGS, STAGES};
 pub use control::{CancelHook, Cancelled, HookGuard, QueryControl, QueryProgress, QueryStage, RunError, Watched, BATCH};
 pub use error::QlError;
 pub use exec::{run, run_rows, run_table, run_with};
 pub use expr::{full_text_match, EventRow, Expr, Filter, Literal, NumOp, Operand, Row, TableRow, TextSearch};
-pub use lexer::CmpOp;
+pub use lexer::{lex, CmpOp, Tok, Token};
 pub use parser::{parse, AggFn, AggSpec, FieldRef, Program, SortKeySpec, Stage};
 pub use stats::{json_number, MAX_PERCENTILE_VALUES};
 pub use suggest::{closest, distance, unknown_field, PSEUDO_FIELDS};

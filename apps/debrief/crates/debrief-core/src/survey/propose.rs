@@ -7,6 +7,7 @@ use crate::dashboard::{DashboardCfg, TileCfg, TileKind};
 use crate::patterns::WILDCARD;
 use crate::pipeline::StepCfg;
 use crate::profile::{ChartCfg, ExtractCfg, FieldSpec, FieldType, MarkerCfg};
+use crate::ql::write;
 use crate::spans::{OneOrMany, SpanCfg};
 use crate::Profile;
 use std::collections::{BTreeMap, HashSet};
@@ -566,11 +567,6 @@ fn charts(
     }
 }
 
-/// `"..."` for the query language.
-pub fn ql_quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 /// The longest run of literal words of a mined template (what a `contains` filter can use).
 fn literal_run(template: &str) -> String {
     let mut best: Vec<&str> = Vec::new();
@@ -594,13 +590,13 @@ fn literal_run(template: &str) -> String {
 fn queries(survey: &FolderSurvey, out: &mut Vec<Candidate>) {
     for (i, t) in survey.errors.iter().take(MAX_QUERIES).enumerate() {
         let ql = match t.template_kind {
-            TemplateKind::Serilog => format!("@template = {}", ql_quote(&t.template)),
+            TemplateKind::Serilog => format!("@template = {}", write::quote(&t.template)),
             TemplateKind::Mined => {
                 let lit = literal_run(&t.template);
                 if lit.chars().count() < 4 {
                     continue;
                 }
-                format!("level >= warning and @message contains {}", ql_quote(&lit))
+                format!("level >= warning and @message contains {}", write::quote(&lit))
             }
         };
         out.push(Candidate {
