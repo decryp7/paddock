@@ -35,6 +35,10 @@ pub struct Delegating<'a, S> {
     pub summary_error: Option<StoreError>,
     /// Makes `facet` fail with this error.
     pub facet_error: Option<StoreError>,
+    /// Makes `timeline` fail with this error.
+    pub timeline_error: Option<StoreError>,
+    /// Makes `anomalies` fail with this error.
+    pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
     pub overview: Option<StoreOverview>,
 }
@@ -51,6 +55,8 @@ impl<'a, S> Delegating<'a, S> {
             check_query_error: None,
             summary_error: None,
             facet_error: None,
+            timeline_error: None,
+            anomalies_error: None,
             overview: None,
         }
     }
@@ -139,7 +145,10 @@ impl<S: Query> Query for Delegating<'_, S> {
         self.inner.events(req)
     }
     fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
-        self.inner.timeline(req)
+        match &self.timeline_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.timeline(req),
+        }
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
         match &self.facet_error {
@@ -196,7 +205,10 @@ impl<S: Analysis> Analysis for Delegating<'_, S> {
         self.inner.exception_groups(req)
     }
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
-        self.inner.anomalies(req)
+        match &self.anomalies_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.anomalies(req),
+        }
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
         self.inner.compare(req)

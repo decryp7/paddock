@@ -98,9 +98,12 @@ pub struct TailReport {
     /// Files whose live state changed in this refresh (new files included;
     /// files dropped with `deletedFiles: drop` are listed in `deleted` only).
     pub file_states: Vec<TailFileChange>,
-    /// Number of `debrief://live-alert` alerts raised by this refresh.
+    /// What the live alerts could not look at in this refresh, and why, for a person to read. They look again in the next one.
+    pub not_judged: Vec<String>,
+    /// Number of `debrief://live-alert` alerts in this report.
     pub alerts_raised: usize,
-    /// The alerts themselves (emitted one by one as `debrief://live-alert`).
+    /// All alerts that nobody has taken yet (emitted one by one as `debrief://live-alert`). Whoever shows them says so with
+    /// [`LiveSession::handed_over`](crate::live::LiveSession::handed_over); else they come again with the next refresh.
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
     pub elapsed_ms: f64,
@@ -119,6 +122,7 @@ impl TailReport {
             && self.reimported.is_empty()
             && self.file_states.is_empty()
             && self.alerts.is_empty()
+            && self.not_judged.is_empty()
     }
 
     /// Number of sources (re)imported, appended to or added.
