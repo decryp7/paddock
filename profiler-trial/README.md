@@ -22,12 +22,30 @@ for example "method A is called 1,000,000 times", and compares them with what th
 - Each group runs again with the counting broken on purpose. Every check must go red in one of these controls, else the run is red.
 - `ANSWER` lines are measured facts without right or wrong: what a call costs, and how many calls of small methods are missing. .NET melts
   small methods into their callers in a release build, and then the profiler can't see them.
+- A runtime is `RIGHT` only if every check passed and every control went red. Otherwise the line says `NOT PROVED` and names the control.
+- Tail calls are tested on .NET 10 only; the sample for .NET Framework has none.
 - Exit 0: all right. 1: something is wrong, or a control was not red. 6: nothing wrong, but something was not measured.
 
 ## What it touches on the machine
 
-Only its own folder in the job's temp folder, and it removes that. It needs no administrator rights and writes nothing to the registry. It fetches the
-.NET 10 runtime (37 MB, pinned by SHA-512) only when the machine has none, into the same folder.
+The harness writes only into its own folder in the job's temp folder, and it removes that. It needs no administrator rights and writes nothing to the
+registry. It fetches the .NET 10 runtime (37 MB, pinned by SHA-512) only when the machine has none, into the same folder.
+
+**Windows itself may write something outside that folder, because of the samples.** It stays there, because these places belong to Windows and hold the
+entries of other programs too. The harness doesn't look at them.
+
+| When | What | Where |
+|---|---|---|
+| .NET Framework only, at each start with the profiler (several dozen; the summary gives the number) | one information entry, "The profiler was loaded successfully", source ".NET Runtime" | event log "Application" |
+| .NET Framework only, if the profiler can't be loaded | one error entry at each start, same source | event log "Application" |
+| .NET Framework only, once | most likely a small file `win48.exe.log` | `AppData\Local\Microsoft\CLR_v4.0\UsageLogs` of the runner's account |
+| Both, only if a sample crashes | an error entry, perhaps an error report | event log "Application", Windows' error reports |
+
+None of it was seen on the runner yet. .NET 10 writes no entry for loading a profiler. The workflow's input `only=net10-x64` leaves the
+.NET Framework part out.
+
+The check with a wrong library path runs on .NET 10 only, because .NET Framework would write an error entry for it. Nothing is lost by that: when the
+library doesn't load, no report appears, and then the harness says "not measured" for the whole runtime.
 
 ## The profiler library
 

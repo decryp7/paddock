@@ -6,6 +6,7 @@
 // a check that never did, and a control that could not look, are problems of their own.
 // Exit: 0 all pass and every control was red; 1 something failed or a control was not red; 6 nothing failed, but something was not measured.
 // Starts only its own samples, ends only those, and writes only into its own folder below RUNNER_TEMP, which it removes at the end.
+// What Windows itself may write elsewhere because of the samples stands in README.md, "What it touches on the machine".
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +22,8 @@ const OUT = path.resolve(A.out || path.join(TEMP, "profiler-out"));
 const LIB = path.resolve(A.lib || path.join(HERE, "built", "trialprof.dll"));
 const SAMPLE = path.resolve(A.sample || path.join(HERE, "built", "release", "Sample.dll"));
 const SAMPLE_UNOPTIMISED = path.resolve(A["sample-unoptimised"] || path.join(HERE, "built", "unoptimised", "Sample.dll"));
+// Which runtime: "all", or the name of one (net10-x64, framework-x64).
+const ONLY = A.only ?? process.env.TRIAL_ONLY ?? "all";
 const CLSID = "{11111111-2222-3333-4444-555555555555}";
 const FILTER_NOTHING = { PROF_FILTER_MODULE: "NoSuchModule" };
 // The job ends after 15 minutes. Past this point nothing new starts, and what is left says "not measured".
@@ -43,12 +46,19 @@ const ANY_HOME = /(?:[a-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/"'\s]+/gi;
 const mask = (text) => PRIVATE.reduce((t, re) => t.replace(re, "<hidden>"), String(text)).replace(ANY_HOME, "<hidden>");
 const log = (...x) => console.log(mask(x.join(" ")));
 
+// The library needs Microsoft's Visual C++ runtime. Without it Windows doesn't load the library, and no report says why.
+const NO_VCRUNTIME = WIN && !fs.existsSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "vcruntime140.dll"));
+
 const result = { started: new Date().toISOString(), library_sha256: "", env: {}, cells: {}, problems: [], cleaned_up: null };
 const problem = (text) => { result.problems.push(mask(text)); log("PROBLEM " + text); };
 
 // ---------------------------------------------------------------- running a sample
 /** The harness could not look. `crash`: the program itself ended badly under the profiler, which is an answer, and a bad one. */
 class NotMeasured extends Error { constructor(why, crash = false) { super(why); this.crash = crash; } }
+
+const NOTHING_DROPPED = "the profiler dropped no call and no method";
+/** The library says itself that its counts are not whole: a wrong count, not a missing look. */
+class Dropped extends NotMeasured { constructor(why) { super(why, true); } }
 
 function sh(cmd, args, opt = {}) {
   const left = DEADLINE - Date.now();
@@ -58,11 +68,12 @@ function sh(cmd, args, opt = {}) {
 }
 function cleanEnv() {
   const e = { ...process.env, DOTNET_CLI_HOME: WORK, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" };
-  for (const k of Object.keys(e)) if (/^(CORECLR_|COR_|PROF_|COMPlus_)/i.test(k) || /^DOTNET_(gc|Tiered|TC_|Jit)/i.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^(CORECLR_|COR_|PROF_|COMPlus_)/i.test(k) || /^DOTNET_(gc|Tiered|TC_|Jit|Dbg|CreateDump|EnableCrashReport)/i.test(k)) delete e[k];
   return e;
 }
 function profEnv(cell, lib, out, extra) {
   const p = cell.core ? "CORECLR_" : "COR_";
+  cell.record.starts_with_profiler += 1;
   return { ...cleanEnv(), [p + "ENABLE_PROFILING"]: "1", [p + "PROFILER"]: CLSID, [p + "PROFILER_PATH"]: lib, [p + "PROFILER_PATH_64"]: lib, PROF_MODE: "enterleave", PROF_OUT: out, ...cell.env, ...extra };
 }
 function plain(cell, scenario, args = []) {
@@ -77,8 +88,9 @@ function run(cell, scenario, args = [], env = {}, cmd = cell.cmd, timeout = 120_
   const r = sh(cmd[0], [...cmd.slice(1), scenario, ...args.map(String)], { env: profEnv(cell, LIB, out, env), timeout });
   if (r.error === "ETIMEDOUT") throw new NotMeasured(`the sample "${scenario}" was ended after the longest wait`);
   if (r.error) throw new NotMeasured(`the sample "${scenario}" could not start: ${r.error}`);
+  if (r.rc !== 0) cell.record.ended_badly += 1;
   if (r.rc !== 0 || !r.out.includes("sample done")) throw new NotMeasured(`the sample "${scenario}" ended with exit ${r.rc} ${r.signal ?? ""}: ${r.err.trim().split(/\r?\n/).slice(0, 2).join(" ").slice(0, 300)}`, true);
-  if (!fs.existsSync(out)) throw new NotMeasured(`the profiler wrote no report for "${scenario}"`);
+  if (!fs.existsSync(out)) throw new NotMeasured(`the profiler wrote no report for "${scenario}"${NO_VCRUNTIME ? "; the library needs vcruntime140.dll, and the machine has none in System32" : ""}`);
   const text = fs.readFileSync(out, "utf8"), head = {}, fns = {};
   for (const l of text.split(/\r?\n/)) {
     if (l.startsWith("PROF ")) for (const kv of l.split(" ").slice(1)) { const i = kv.indexOf("="); head[kv.slice(0, i)] = kv.slice(i + 1); }
@@ -88,6 +100,8 @@ function run(cell, scenario, args = [], env = {}, cmd = cell.cmd, timeout = 120_
     ["enter", "leave", "tail", "unwound", "incl", "excl", "active"].forEach((k, i) => { f[k] += +m[i + 2]; });
   }
   if (head.final !== "1") throw new NotMeasured(`the report of "${scenario}" is not the final one`);
+  const dropped = ["functions", "thread_calls", "depth_calls", "edge_calls"].map((k) => [k, Number(head["dropped_" + k] ?? NaN)]).filter(([, v]) => v !== 0);
+  if (dropped.length) throw new Dropped(`the profiler itself says that it dropped something in "${scenario}": ${dropped.map(([k, v]) => `${v} ${k}`).join(", ")}`);
   const snaps = fs.existsSync(out + ".snapshots") ? fs.readFileSync(out + ".snapshots", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   for (const x of [out, out + ".snapshots"]) fs.rmSync(x, { force: true });
   return { stdout: r.out, text, head, fns, snaps };
@@ -95,7 +109,6 @@ function run(cell, scenario, args = [], env = {}, cmd = cell.cmd, timeout = 120_
 const n = (r, name, key) => r.fns["Workload::" + name]?.[key] ?? 0;
 const unbalanced = (r) => Object.entries(r.fns).filter(([, v]) => v.enter !== v.leave + v.tail + v.unwound + v.active).map(([k]) => k);
 const balanceRow = (r) => { const b = unbalanced(r), all = Object.keys(r.fns).length; return ["entered = left + tail call + unwound + still open, for every method", "none off, of more than 0", `${b.length} off of ${all}`, b.length === 0 && all > 0]; };
-const lost = (r) => ["functions", "thread_calls", "depth_calls", "edge_calls"].reduce((s, k) => s + Number(r.head["dropped_" + k] ?? NaN), 0);
 
 // ---------------------------------------------------------------- groups of checks and their controls
 /** Runs `rows` for real and once for each control. A row is [name, expected, measured, ok]. */
@@ -112,7 +125,7 @@ function group(c, name, rows, controls) {
     let state, went = [];
     try { went = broken().filter((x) => !x[3]).map((x) => x[0]); state = went.length ? "RED" : "NOT RED"; } catch (e) {
       if (!(e instanceof NotMeasured)) throw e;
-      state = "NOT MEASURED"; went = [mask(e.message)];
+      [state, went] = e instanceof Dropped ? ["RED", [NOTHING_DROPPED]] : ["NOT MEASURED", [mask(e.message)]];
     }
     if (state === "RED") went.forEach((x) => red.add(x));
     c.controls.push({ group: name, broken: what, state, went_red: went });
@@ -130,9 +143,11 @@ function callGroups(cell, c) {
   const N = 1_000_000;
   const basic = (env) => { const r = run(cell, "basic", [N], env); return [
     ["A entered and left", `${N} / ${N}`, `${n(r, "A", "enter")} / ${n(r, "A", "leave")}`, n(r, "A", "enter") === N && n(r, "A", "leave") === N],
-    ["B entered", 1000, n(r, "B", "enter"), n(r, "B", "enter") === 1000], balanceRow(r)]; };
+    ["B entered", 1000, n(r, "B", "enter"), n(r, "B", "enter") === 1000], balanceRow(r),
+    // `run` refuses every report that says it dropped something, so whoever gets here has seen none.
+    [NOTHING_DROPPED, "nothing", "nothing", true]]; };
   // Without a first report nothing else can be seen either, and the memory samples would each wait minutes for an answer.
-  if (!group(c, "calls", () => basic({}), [["no module matches the filter", () => basic(FILTER_NOTHING)]])) throw new NotMeasured("the first group gave no report, so the others were not started");
+  if (!group(c, "calls", () => basic({}), [["no module matches the filter", () => basic(FILTER_NOTHING)], ["no room for callers", () => basic({ PROF_EDGE_CAP: "0" })]])) throw new NotMeasured("the first group gave nothing to judge, so the others were not started");
 
   const exc = (env) => { const r = run(cell, "exceptions", [], env); const t = (m) => ["enter", "leave", "unwound"].map((k) => n(r, m, k)).join(", "); return [
     ["ExOuter entered, left, unwound", "1000, 1000, 0", t("ExOuter"), t("ExOuter") === "1000, 1000, 0"],
@@ -191,7 +206,7 @@ function meltedMethods(cell, c) {
 function findRegister(cell, c) {
   const names = ["rcx", "rdx", "r8", "r9", "r10", "r11", "r14", "r15"];
   const right = (k) => { const r = run(cell, "basic", [1_000_000], { PROF_IDREG: String(k), PROF_FILTER_TYPE: "Workload" }); return n(r, "A", "enter") === 1_000_000 && n(r, "B", "enter") === 1000; };
-  const tries = names.map((name, k) => { try { return { name, state: right(k) ? "right" : "wrong" }; } catch (e) { if (!(e instanceof NotMeasured)) throw e; return { name, state: e.crash ? "the program ended" : "not measured", why: mask(e.message) }; } });
+  const tries = names.map((name, k) => { try { return { name, state: right(k) ? "right" : "wrong" }; } catch (e) { if (!(e instanceof NotMeasured)) throw e; return { name, state: e instanceof Dropped ? "wrong" : e.crash ? "the program ended" : "not measured", why: mask(e.message) }; } });
   let probe = null;
   try { probe = run(cell, "basic", [1000], { PROF_PROBE: "1" }).text.split(/\r?\n/).find((l) => l.startsWith("PROBE\t"))?.split("\t").slice(1) ?? null; } catch (e) { if (!(e instanceof NotMeasured)) throw e; }
   c.register = { tries, probe };
@@ -206,11 +221,12 @@ function findRegister(cell, c) {
 }
 
 function costAndLoading(cell, c) {
-  // A wrong path must be noticed: the program runs on, and no report appears.
+  // A wrong path must be noticed: the program runs on, and no report appears. Not on .NET Framework: it would write an error into the event log of
+  // Windows for it. The harness reads a missing report the same way there, and a library that didn't load gives no count at all.
   const wrong = (lib) => { const out = path.join(WORK, `o${++counter}.txt`), r = sh(cell.cmd[0], [...cell.cmd.slice(1), "basic", "1000"], { env: profEnv(cell, lib, out, {}) });
     if (r.error) throw new NotMeasured("the sample could not start: " + r.error);
     return [["a wrong library path is noticed", "exit 0, no report", `exit ${r.rc}, ${fs.existsSync(out) ? "a report" : "no report"}`, r.rc === 0 && /sample done/.test(r.out) && !fs.existsSync(out)]]; };
-  group(c, "loading", () => wrong(path.join(WORK, "no-such-library.dll")), [["the path is right", () => wrong(LIB)]]);
+  if (cell.core) group(c, "loading", () => wrong(path.join(WORK, "no-such-library.dll")), [["the path is right", () => wrong(LIB)]]);
 
   const N = 20_000_000, wall = (text) => { const m = text.match(/RESULT batch Empty calls=\d+ wall_ns=(\d+)/); if (!m) throw new NotMeasured("no time in the output"); return +m[1]; };
   const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
@@ -243,7 +259,10 @@ function memoryGroups(cell, c) {
     return rows; };
   group(c, "collections", () => gc({ PROF_MEM: "gc,suspend" }), [["the events are off", () => gc({ PROF_MEM: "alloc" })]]);
 
-  const pictures = (sc, arg, want, env) => { const r = run(cell, sc, [arg], env, cell.cmd, 60_000); if (r.snaps.length !== want || r.snaps.some((s) => s.error || s.force_gc_hr < 0 || s.dropped_objects > 0)) throw new NotMeasured(`${r.snaps.length} of ${want} whole heap pictures: ${JSON.stringify(r.snaps.map((s) => s.error ?? s.force_gc_hr))}`); return r.snaps; };
+  const pictures = (sc, arg, want, env) => { const r = run(cell, sc, [arg], env, cell.cmd, 60_000);
+    // The library writes the 2,000 largest types only; a type that is missing must mean "none", not "cut off".
+    if (r.snaps.some((s) => !s.error && !(s.types_total <= 2000))) throw new NotMeasured(`a heap picture holds ${r.snaps.map((s) => s.types_total).join(", ")} types, and only 2000 are written`);
+    if (r.snaps.length !== want || r.snaps.some((s) => s.error || s.force_gc_hr < 0 || s.dropped_objects > 0)) throw new NotMeasured(`${r.snaps.length} of ${want} whole heap pictures: ${JSON.stringify(r.snaps.map((s) => s.error ?? s.force_gc_hr))}`); return r.snaps; };
   const LIVE = [["Small", 50_001, 24], ["Slot[]", 1000, 88], ["Gen`1<System.Int32>", 10_000, 24], ["Gen`1<System.String>", 5000, 24], ["System.Int64[]", 20, 100_024]];
   const live = (drop) => { const t = Object.fromEntries(pictures("live", drop, 1, { PROF_MEM: "heap" })[0].types.map((x) => [x.n, x]));
     // The runtime may keep a few small long[] of its own; no other type here exists outside the sample.
@@ -274,9 +293,12 @@ async function dotnet10() {
     const r = sh(exe, ["--list-runtimes"], { env: cleanEnv(), timeout: 30_000 });
     if (!r.error && /^Microsoft\.NETCore\.App 10\./m.test(r.out) && /RID:\s+win-x64/.test(sh(exe, ["--info"], { env: cleanEnv(), timeout: 30_000 }).out)) return { exe, from: "already on the machine" };
   }
-  const answer = await fetch(RUNTIME.url, { signal: AbortSignal.timeout(180_000) });
-  if (!answer.ok) throw new NotMeasured(`the .NET ${RUNTIME.version} runtime could not be fetched: HTTP ${answer.status}`);
-  const zip = Buffer.from(await answer.arrayBuffer());
+  let zip;
+  try {
+    const answer = await fetch(RUNTIME.url, { signal: AbortSignal.timeout(180_000) });
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+    zip = Buffer.from(await answer.arrayBuffer());
+  } catch (e) { throw new NotMeasured(`the .NET ${RUNTIME.version} runtime could not be fetched: ${e.message}${e.cause ? ` (${e.cause.code ?? e.cause.message})` : ""}`); }
   if (crypto.createHash("sha512").update(zip).digest("hex") !== RUNTIME.sha512) throw new NotMeasured("the fetched .NET runtime has another SHA-512 than the pinned one; it was not unpacked");
   const dir = path.join(WORK, "dotnet10"), file = path.join(WORK, "runtime.zip");
   fs.mkdirSync(dir); fs.writeFileSync(file, zip);
@@ -307,6 +329,7 @@ async function cells() {
       if (r.rc !== 0) throw new NotMeasured("the Framework sample did not compile: " + (r.error + r.out + r.err).slice(0, 400)); return [exe]; };
     return { core: false, tail: false, entries: "entries", module: "win48", cmd: build("release", ["/optimize+"]), unoptimised: build("unoptimised", ["/optimize-", "/debug+"]) };
   }]);
+  if (ONLY !== "all" && !wanted.some(([name]) => name === ONLY)) throw new Error(`no runtime "${ONLY}" here; known: all, ${wanted.map(([name]) => name).join(", ")}`);
   // The calls of every runtime first, then the objects: a heap picture that never comes may use up the time, and must not cost the other runtime its turn.
   const ready = [];
   const step = async (name, c, what) => {
@@ -317,11 +340,12 @@ async function cells() {
     }
   };
   for (const [name, label, make] of wanted) {
-    if (A.only && A.only !== name) continue;
+    if (ONLY !== "all" && ONLY !== name) continue;
     log(`\n=== ${name}: ${label}: calls`);
-    const c = (result.cells[name] = { label, checks: [], controls: [] });
+    const c = (result.cells[name] = { label, checks: [], controls: [], starts_with_profiler: 0, ended_badly: 0 });
     await step(name, c, async () => {
-      const cell = { ...(await make()), label, env: {} };
+      const cell = { ...(await make()), label, env: {}, record: c };
+      c.core = cell.core; c.tail = cell.tail;
       c.clr = plain(cell, "basic", [1]).match(/clr=(\S+)/)?.[1] ?? null;
       if (WIN && !findRegister(cell, c)) throw new NotMeasured("no register gives the exact counts, so nothing else can be judged");
       callGroups(cell, c); meltedMethods(cell, c); costAndLoading(cell, c);
@@ -334,6 +358,19 @@ async function cells() {
   }
 }
 
+/**
+ * One verdict for several groups. RIGHT needs every check to pass and every control of these groups to have gone red: a control that stayed green,
+ * or that could not look, proves nothing, whatever another control showed.
+ */
+function judge(c, groups) {
+  const checks = c.checks.filter((x) => groups.includes(x.group) || x.group === "cell");
+  if (checks.some((x) => x.state === "FAIL")) return "WRONG";
+  if (!checks.length || checks.some((x) => x.state === "NOT MEASURED")) return "NOT MEASURED";
+  const open = [...c.controls.filter((x) => groups.includes(x.group) && x.state !== "RED").map((x) => `control "${x.broken}" of ${x.group}: ${x.state}`),
+    ...checks.filter((x) => x.control_was_red === false).map((x) => `no control of ${x.group} turned "${x.name}" red`)];
+  return open.length ? `NOT PROVED (${open.join("; ")})` : "RIGHT";
+}
+
 function summary() {
   const lines = []; let failed = 0, blind = 0;
   for (const c of Object.values(result.cells)) {
@@ -341,12 +378,14 @@ function summary() {
     const weak = c.checks.filter((x) => x.state !== "NOT MEASURED" && x.control_was_red === false).length + c.controls.filter((x) => x.state === "NOT RED").length;
     const unseen = count("NOT MEASURED") + c.controls.filter((x) => x.state === "NOT MEASURED").length + Object.values(c.melted ?? { none: { verdict: "NOT MEASURED" } }).filter((x) => x.verdict === "NOT MEASURED").length + (c.cost?.wall_ns ? 0 : 1);
     failed += count("FAIL") + weak; blind += unseen;
-    const counts = ["register", "calls", "exceptions", "threads", "tail calls", "time", "melted methods"], objects = ["allocations", "collections", "live objects", "identity", "leaks", "holders"];
-    const judge = (groups) => { const x = c.checks.filter((y) => groups.includes(y.group) || y.group === "cell"); return x.some((y) => y.state === "FAIL") ? "WRONG" : !x.length || x.some((y) => y.state === "NOT MEASURED") ? "NOT MEASURED" : x.some((y) => y.control_was_red === false) ? "NOT PROVED (a control was not red)" : "RIGHT"; };
-    c.verdict = { calls: judge(counts), objects: judge(objects) };
+    const counts = ["register", "calls", "exceptions", "threads", "tail calls", "time", "melted methods", "loading"], objects = ["allocations", "collections", "live objects", "identity", "leaks", "holders"];
+    c.verdict = { calls: judge(c, counts), objects: judge(c, objects) };
     lines.push(`${c.label}: calls ${c.verdict.calls}, objects ${c.verdict.objects}. ${count("PASS")} checks pass, ${count("FAIL")} fail, ${unseen} not measured, ${weak} without a red control.`);
     for (const [k, v] of Object.entries(c.melted ?? {})) lines.push(`${c.label}: small methods without "never inline", ${k}: ${v.verdict}${v.of ? ` (${v.counted} of ${v.of} calls counted)` : ""}.`);
     lines.push(c.cost?.wall_ns ? `${c.label}: ${c.cost.everything_ns_per_call.toFixed(1)} ns for each call.` : `${c.label}: cost of a call not measured.`);
+    if (c.tail === false) lines.push(`${c.label}: tail calls were NOT TESTED (its sample has none), so "calls" speaks of all the others.`);
+    if (WIN && c.core === false) lines.push(`${c.label}: ${c.starts_with_profiler} starts with the profiler. Windows most likely wrote one entry for each into its event log "Application" (source ".NET Runtime"), and one small file win48.exe.log into AppData\\Local\\Microsoft\\CLR_v4.0\\UsageLogs. Both stay; the harness looks at neither.`);
+    if (WIN && c.ended_badly) lines.push(`${c.label}: ${c.ended_badly} samples ended badly. Windows may have written an entry and an error report for each.`);
   }
   if (!Object.keys(result.cells).length) { blind += 1; lines.push("No runtime was looked at."); }
   return { lines, code: failed || result.problems.length ? 1 : blind ? 6 : 0 };
@@ -356,7 +395,8 @@ let code = 1;
 try {
   result.library_sha256 = crypto.createHash("sha256").update(fs.readFileSync(LIB)).digest("hex");
   result.env.system = `${os.type()} ${os.release()} ${process.arch}, ${os.availableParallelism()} processors, Node ${process.versions.node}`;
-  log(`library SHA-256 ${result.library_sha256}\n${result.env.system}`);
+  if (WIN) result.env.vcruntime140 = NO_VCRUNTIME ? "missing in System32" : "there";
+  log(`library SHA-256 ${result.library_sha256}\n${result.env.system}${NO_VCRUNTIME ? "\nvcruntime140.dll is missing in System32; the library most likely can't be loaded" : ""}`);
   await cells();
 } catch (e) { problem(e.stack ?? String(e)); } finally {
   try { fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { problem("the work folder could not be removed: " + e.message); }

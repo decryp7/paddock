@@ -1,6 +1,7 @@
 # A trial that never lands (roadmap 1051): does our in-process .NET profiler count calls and objects right on 64-bit Windows, on .NET Framework and on
-# .NET 10? By hand only. One small job on the Windows runner, no build, no administrator rights, no registry write; it writes only into the job's own
-# temp folder and removes that again. What it runs and what its results mean: profiler-trial/README.md.
+# .NET 10? By hand only. One small job on the Windows runner, no build, no administrator rights, no registry write. It writes only into the job's own
+# temp folder and removes that again. For .NET Framework Windows itself also writes entries into its event log and most likely one small file:
+# profiler-trial/README.md, "What it touches on the machine". only=net10-x64 leaves that part out.
 name: dotnet-profiler-win
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
@@ -11,6 +12,11 @@ on:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
         default: ""
+      only:
+        description: "all: .NET 10 and .NET Framework; for the second Windows writes into its event log. net10-x64: .NET 10 alone."
+        type: choice
+        options: [all, net10-x64]
+        default: all
 
 permissions:
   contents: read
@@ -57,6 +63,8 @@ jobs:
       # Exit 0: everything right. 1: something counted wrong, or a control was not red. 6: not measured. Node is the runner's own.
       - name: Count calls and objects, and compare
         shell: cmd
+        env:
+          TRIAL_ONLY: ${{ inputs.only }}
         run: |
           @echo off
           node profiler-trial/harness.mjs
