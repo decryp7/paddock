@@ -549,13 +549,15 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
             "run this step in a runner job.",
         );
     };
-    let hooks = temp_root.join(format!("paddock-kept-clone-{}", std::process::id()));
-    if let Err(e) = std::fs::create_dir_all(&hooks) {
-        return step.fail(
-            format!("cannot make the empty hooks folder {}: {e}.", hooks.display()),
-            "make the runner's temp folder writable.",
-        );
-    }
+    let hooks = match paddock_env::new_folder(&temp_root, "paddock-kept-clone-") {
+        Ok(hooks) => hooks,
+        Err(e) => {
+            return step.fail(
+                format!("cannot make the empty hooks folder in {}: {e}.", temp_root.display()),
+                "make the runner's temp folder writable.",
+            );
+        }
+    };
     let kc = Arc::new(Kc {
         env: env.clone(),
         windows,

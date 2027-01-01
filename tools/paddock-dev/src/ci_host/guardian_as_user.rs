@@ -145,18 +145,7 @@ struct Private(PathBuf);
 
 impl Private {
     fn make(base: &Path) -> std::io::Result<Private> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let dir = base.join(format!("guardian-as-user.{}.{nanos}", std::process::id()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        }
-        #[cfg(not(unix))]
-        std::fs::create_dir_all(&dir)?;
-        Ok(Private(dir))
+        paddock_env::new_private_folder(base, "guardian-as-user.").map(Private)
     }
 }
 

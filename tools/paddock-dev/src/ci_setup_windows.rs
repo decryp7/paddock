@@ -697,7 +697,8 @@ pub fn command(a: &SetupWindowsTestsArgs) -> Result<Report, CliError> {
         Step::Clean => clean(&real, &env, os, &mut stdout),
         Step::Prepare => {
             let temp = env.get("RUNNER_TEMP").or_else(|| env.get("TEMP")).cloned().unwrap_or_default();
-            let out_dir = PathBuf::from(temp).join(format!("paddock-setup-tests-{}", std::process::id()));
+            let out_dir = paddock_env::new_folder(Path::new(&temp), "paddock-setup-tests-")
+                .map_err(|e| CliError::failure(format!("a folder in {temp:?} cannot be made: {e}")))?;
             let github_env = env.get("GITHUB_ENV").cloned();
             let mut write_env = |lines: &str| -> Result<(), String> {
                 let file = github_env.as_deref().ok_or("GITHUB_ENV is not set: this step runs in a job")?;
