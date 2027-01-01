@@ -839,6 +839,19 @@ fn a_benchmark_starts_only_by_a_click_and_ends_with_cancel(cx: &mut TestAppConte
     });
 }
 
+/// The run has begun, and the page doesn't know it yet: a second one would only be refused.
+#[gpui::test]
+fn no_second_run_can_be_asked_for_before_the_first_one_is_seen(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = page_with(&stage, Measures::until_stopped());
+    let held = stage.cx.update(crate::data::asked::hold::<super::asks::Measured>);
+    main.click("run-benchmarks");
+    stage.until("the run has begun, and the page asks for it", || held.asked() > 0);
+    assert!(!main.is_on("run-benchmarks"));
+    drop(held);
+    stage.until("the page sees it", || main.shows("cancel-benchmark"));
+}
+
 /// Another page in between doesn't end the run.
 #[gpui::test]
 fn a_run_goes_on_while_another_page_is_open(cx: &mut TestAppContext) {
@@ -1055,16 +1068,14 @@ fn a_folder_is_on_the_drive_that_failed(cx: &mut TestAppContext) {
         "nobody is asked for a folder on a drive that isn't there"
     );
     // The agent tells the page of the other list by itself.
-    stage.agent.drives_with(vec![work.drive.clone()]);
-    stage.until("the dialog is open", || {
-        main.click("folder 0");
-        stage.cx.did_prompt_for_paths()
-    });
+    let system = OnWork::system();
+    stage.agent.drives_with(vec![work.drive.clone(), system.clone()]);
+    stage.until("the page has the other list", || main.shows(&format!("drive {}", system.id)));
+    main.click("folder 0");
+    stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| None);
-    stage.until("another can be opened", || {
-        main.click("folder 0");
-        stage.cx.did_prompt_for_paths()
-    });
+    main.click("folder 0");
+    stage.until("another one is open", || stage.cx.did_prompt_for_paths());
     assert_eq!(runs_of(&stage).len(), 1);
     stage.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
@@ -1083,12 +1094,10 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
     let main = OnWork::page(&stage, true, &system, vec![system.clone()]);
     let measures = Measures::at_once(100.0);
     stage.agent.bench_with(measures.clone());
-    main.click("preset Quick");
     // Before the drives are known the button says so.
-    stage.until("the dialog is open", || {
-        main.click("folder 0");
-        stage.cx.did_prompt_for_paths()
-    });
+    stage.until("the drives are there", || main.shows(&format!("drive {}", system.id)));
+    main.click("preset Quick").click("folder 0");
+    stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
     let result = &runs_of(&stage)[0].results[0];
@@ -1250,10 +1259,8 @@ fn the_runs_are_saved_where_the_person_says(cx: &mut TestAppContext) {
     main.click("export-csv");
     stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
     stage.cx.simulate_new_path_selection(|_| None);
-    stage.until("another can be opened", || {
-        main.click("export-csv");
-        stage.cx.did_prompt_for_new_path()
-    });
+    main.click("export-csv");
+    stage.until("another one is open", || stage.cx.did_prompt_for_new_path());
     assert!(!main.shows("benchmarks-say"), "a closed dialog needs no words");
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("runs.csv");

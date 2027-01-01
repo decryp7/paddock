@@ -7,7 +7,7 @@ pub mod pictures;
 
 pub use image;
 
-pub use page::Page;
+pub use page::{Page, only_looks};
 
 use crate::number::Region;
 use crate::theme::Look;
