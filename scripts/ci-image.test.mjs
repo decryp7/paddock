@@ -111,8 +111,20 @@ describe('the workflow and ci.yml', () => {
     const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/paddock-ci:[\w.-]+/g)].map((m) => m[0]);
     const all = workflowFiles(root).filter((f) => f !== 'ci-image.yml').map((f) => [f, found(read(`.gitea/workflows/${f}`))]);
     for (const [f, refs] of all) for (const r of refs) assert.equal(r, image, f);
+    // A hash goes behind the version, so that this test sees the line; and it is one and the same.
+    const hashes = all.flatMap(([f]) => [...read(`.gitea/workflows/${f}`).matchAll(/decryp7\/paddock-ci(\S*)@(sha256:[0-9a-f]+)/g)]);
+    assert.ok(hashes.length >= 2, 'the jobs that sign and publish name the image by its hash');
+    for (const m of hashes) assert.deepEqual([m[1], m[2]], [`:v${version}`, hashes[0][2]]);
     assert.ok(all.find(([f]) => f === 'ci.yml')[1].length >= 9, 'image references in ci.yml');
     assert.ok(all.filter(([, refs]) => refs.length).length >= 12, 'workflows that name the image');
+  });
+
+  test('a job that runs in garage directly takes the image that ours stands on, with its one Rust', () => {
+    const files = workflowFiles(root).map((f) => [f, read(`.gitea/workflows/${f}`)]);
+    const refs = files.flatMap(([f, text]) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/garage\S*/g)].map((m) => [f, m[0]]));
+    assert.ok(refs.length >= 1, 'workflows that name garage');
+    for (const [f, r] of refs) assert.equal(r, arg('GARAGE_IMAGE'), f);
+    for (const [f, text] of files) assert.doesNotMatch(text, /RUSTUP_TOOLCHAIN: stable/, `${f}: garage has the version of rust-toolchain.toml and no \`stable\``);
   });
 
   // The next app would be forgotten. Should an app ever need an image of its own, its paddock.ci.json says so.

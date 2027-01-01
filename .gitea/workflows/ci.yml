@@ -313,7 +313,7 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
-    # One image for every app. It has GPUI's libraries, which version 3 lacks; run-test.yml says where it comes from.
+    # One image for every app; `ci-image/` builds it.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     strategy:
       fail-fast: false
@@ -827,7 +827,6 @@ jobs:
         # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.kit_legs) }}
     runs-on: ${{ matrix.os }}
-    # Version 4 of the image has the libraries that GPUI needs; run-test.yml says where it comes from.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     defaults:
       run:
