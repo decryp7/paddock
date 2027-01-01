@@ -92,7 +92,7 @@ impl PageQuery {
     pub fn rows_asked(&self) -> StoreResult<usize> {
         let asked = u64::from(self.before) + u64::from(self.after);
         match usize::try_from(asked) {
-            Ok(n) => Ok(n.min(MAX_PAGE_ROWS) + 1),
+            Ok(n) if n <= MAX_PAGE_ROWS => Ok(n + 1),
             _ => Err(StoreError::Invalid(format!(
                 "a page can have at most {MAX_PAGE_ROWS} rows, and {asked} were asked for; ask for the rest with the next page"
             ))),
@@ -135,7 +135,6 @@ impl DataVersion {
 pub struct PageReply {
     pub rows: Vec<EventView>,
     /// The place of the first row, when places are known.
-    #[serde(deserialize_with = "required")]
     pub first: Option<u64>,
     #[serde(deserialize_with = "required")]
     pub anchor: Option<Anchored>,
