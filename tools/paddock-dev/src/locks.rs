@@ -4,7 +4,8 @@
 //! the root `package-lock.json`, and the workspace hack that cargo-hakari generates. [`check_all`] runs the same commands CI does
 //! (`cargo metadata --locked` per workspace, `npm ci --dry-run`, `cargo hakari generate --diff`, `manage-deps --dry-run` and
 //! `verify`; `locks guard` uses it). `sync` runs only cargo, cargo-hakari and npm to regenerate
-//! them; a lockfile is never edited by hand (ER-40). The commands run through a [`Runner`], so the plan is tested without them.
+//! them; a lockfile is never edited by hand (ER-40). Only [`raise`] writes one version into a lockfile itself, lets cargo complete it and compares
+//! the result. The commands run through a [`Runner`], so the plan is tested without them.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod raise;

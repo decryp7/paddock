@@ -109,7 +109,7 @@ fn one_package_is_raised_and_what_cargo_chose_anew_is_left_out() {
     let (said, now, found) = raise(&by_cargo(), &wanted());
     assert_eq!(
         said.unwrap(),
-        "zbus 5.19.2 -> 5.19.3, zbus_macros 5.19.2 -> 5.19.3, gone: zocket 0.2.1"
+        "zbus 5.19.2 -> 5.19.3, zbus_macros 5.19.2 -> 5.19.3, gone: zocket 0.2.1, zbus 5.19.3 uses [] and no longer [zocket 0.2.1]"
     );
     assert_eq!(now, wanted());
     // Cargo was given the old file with the two new versions, without their checksums.
@@ -202,5 +202,44 @@ fn several_changes_of_one_package_are_no_answer() {
         raised(&of(["1.0.0", "2.0.0"]), &of(["1.0.0", "2.0.0-rc.1"]))
             .unwrap_err()
             .contains("not known")
+    );
+}
+
+/// The whole command over three lock files of a repository: the one with the named version is raised, and the one with an older one is named.
+#[test]
+fn a_file_that_keeps_another_older_version_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = lock(&[("zbus", "5.19.1", &[])]);
+    for (folder, text) in [("a", old()), ("b", older.clone()), ("c", wanted())] {
+        std::fs::create_dir(dir.path().join(folder)).unwrap();
+        std::fs::write(dir.path().join(folder).join("Cargo.lock"), text).unwrap();
+        std::fs::write(dir.path().join(folder).join("Cargo.toml"), "[workspace]\n").unwrap();
+    }
+    for args in [vec!["init", "-q"], vec!["add", "-A"]] {
+        let made = crate::git_env::git().args(&args).current_dir(dir.path()).output().unwrap();
+        assert!(made.status.success(), "git {args:?}");
+    }
+    let cargo = Cargo {
+        update: by_cargo(),
+        filled: wanted(),
+        found: std::sync::Mutex::default(),
+    };
+    let ask = |package: &str| command(&cargo, Some(dir.path().to_path_buf()), &Wanted::read(package).unwrap(), "5.19.3");
+    let said = ask("zbus@5.19.2").unwrap().text;
+    assert!(said.contains("a/Cargo.lock: zbus 5.19.2 -> 5.19.3"), "{said}");
+    assert!(
+        said.contains("::warning::b/Cargo.lock keeps zbus 5.19.1, older than 5.19.3"),
+        "{said}"
+    );
+    assert!(!said.contains("c/Cargo.lock"), "{said}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("b/Cargo.lock")).unwrap(), older);
+    // No file has the named version now.
+    let Err(none) = ask("zbus@5.19.2") else {
+        panic!("nothing is left to raise")
+    };
+    let none = format!("{none:?}");
+    assert!(
+        none.contains("has zbus 5.19.2") && none.contains("b/Cargo.lock keeps zbus 5.19.1"),
+        "{none}"
     );
 }

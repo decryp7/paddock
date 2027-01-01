@@ -3,7 +3,8 @@
 //! `cargo update -p <package> --precise <version>` also chooses anew which of several versions other packages use: four times errno, rustix,
 //! tempfile and others went back to an older windows-sys, and cargo says nothing of it. So cargo's answer is used only to learn which
 //! packages need another version. Those versions are written into the old text, `cargo metadata` fills in the rest, and the result is compared
-//! with the old file. When anything else changed, the old file comes back and the command says what it was.
+//! with the old file. When anything else changed, the old file comes back and the command says what it was. A command that is stopped half way
+//! can leave the one file that it is at half changed: `git checkout -- <file>` takes it back.
 
 use super::{Kind, Runner, Target, argv, plan, tracked};
 use crate::plan_cargo_lock::{Entries, Key, entries, resolve};
@@ -90,6 +91,12 @@ fn old_version(lock: &Entries, wanted: &Wanted, to: &str) -> Result<Option<Strin
     }
 }
 
+/// The versions of the package older than `to` that this file keeps when `raised` is raised. One that can't be compared counts as older.
+fn left(lock: &Entries, name: &str, raised: Option<&str>, to: &str) -> Vec<String> {
+    let older = |v: &&str| Some(*v) != raised && numbers(v).is_none_or(|n| Some(n) < numbers(to));
+    versions(lock, name).into_iter().filter(older).map(str::to_string).collect()
+}
+
 /// What cargo gave a newer version. That it took an older one somewhere is its own choice and not wanted; a package with more than one change
 /// can't be told apart.
 fn raised(before: &Entries, after: &Entries) -> Result<Raises, String> {
@@ -154,26 +161,53 @@ fn with_raises(text: &str, raises: &Raises) -> String {
     out
 }
 
+/// The packages that `deps` names in `lock`, each under the name that `back` gives it.
+fn uses(lock: &Entries, deps: &[String], back: &dyn Fn(&Key) -> Key) -> BTreeSet<String> {
+    let named = |line: &String| {
+        // One that names nothing in its file stands as it is, so it differs from every other.
+        resolve(lock, line).map_or_else(
+            || format!("{line} (not in the file)"),
+            |key| {
+                let (name, version) = back(&key);
+                format!("{name} {version}")
+            },
+        )
+    };
+    deps.iter().map(named).collect()
+}
+
+fn only_in(a: &BTreeSet<String>, b: &BTreeSet<String>) -> String {
+    a.difference(b).cloned().collect::<Vec<_>>().join(", ")
+}
+
+/// A key of the new file as it stood in the old one: a raised package has its old version there.
+fn was(raises: &Raises, key: &Key) -> Key {
+    let old = raises.iter().find(|((name, _), new)| *name == key.0 && **new == key.1);
+    old.map_or_else(|| key.clone(), |(old, _)| old.clone())
+}
+
+/// The raised packages that use other packages than before. Their new versions ask for that, so it is said and not refused.
+fn use_others(before: &Entries, after: &Entries, raises: &Raises) -> Vec<String> {
+    let mut out = Vec::new();
+    for ((name, old), new) in raises {
+        let (Some(a), Some(b)) = (before.get(&(name.clone(), old.clone())), after.get(&(name.clone(), new.clone()))) else {
+            continue;
+        };
+        let (a, b) = (uses(before, &a.deps, &Key::clone), uses(after, &b.deps, &|key| was(raises, key)));
+        if a != b {
+            out.push(format!(
+                "{name} {new} uses [{}] and no longer [{}]",
+                only_in(&b, &a),
+                only_in(&a, &b)
+            ));
+        }
+    }
+    out
+}
+
 /// What the new file has that it should not: a package that isn't raised has another source, another content, or uses another package than
 /// before. A raised package under its new version is the same one.
 fn others(before: &Entries, after: &Entries, raises: &Raises) -> Vec<String> {
-    let was = |key: &Key| -> Key {
-        let old = raises.iter().find(|((name, _), new)| *name == key.0 && **new == key.1);
-        old.map_or_else(|| key.clone(), |(old, _)| old.clone())
-    };
-    let uses = |lock: &Entries, deps: &[String], back: &dyn Fn(&Key) -> Key| -> BTreeSet<String> {
-        let named = |line: &String| {
-            // One that names nothing in its file stands as it is, so it differs from every other.
-            resolve(lock, line).map_or_else(
-                || format!("{line} (not in the file)"),
-                |key| {
-                    let (name, version) = back(&key);
-                    format!("{name} {version}")
-                },
-            )
-        };
-        deps.iter().map(named).collect()
-    };
     let mut out = Vec::new();
     for (key, new) in after {
         // One that wasn't there came with a raised package: nothing else uses another package than before.
@@ -184,10 +218,12 @@ fn others(before: &Entries, after: &Entries, raises: &Raises) -> Vec<String> {
         if (&old.source, &old.checksum) != (&new.source, &new.checksum) {
             out.push(format!("{of} has another source or content"));
         }
-        let (a, b) = (uses(before, &old.deps, &Key::clone), uses(after, &new.deps, &was));
+        let (a, b) = (
+            uses(before, &old.deps, &Key::clone),
+            uses(after, &new.deps, &|key| was(raises, key)),
+        );
         if a != b {
-            let list = |x: &BTreeSet<String>, y: &BTreeSet<String>| x.difference(y).cloned().collect::<Vec<_>>().join(", ");
-            out.push(format!("{of} used [{}] and would use [{}]", list(&a, &b), list(&b, &a)));
+            out.push(format!("{of} used [{}] and would use [{}]", only_in(&a, &b), only_in(&b, &a)));
         }
     }
     out
@@ -265,6 +301,7 @@ fn raise_one(runner: &dyn Runner, root: &Path, target: &Target, name: &str, old:
             .filter(|k| !there.contains_key(*k) && !raises.contains_key(*k) && !raised_to(k));
         said.extend(only.map(|(n, v)| format!("{word}: {n} {v}")));
     }
+    said.extend(use_others(&before, &after, &raises));
     Ok(said.join(", "))
 }
 
@@ -273,11 +310,17 @@ pub fn command(runner: &dyn Runner, root: Option<PathBuf>, wanted: &Wanted, to: 
     let root = super::root_of(root)?;
     let targets: Vec<Target> = plan(&tracked(&root)?).into_iter().filter(|t| t.kind == Kind::Cargo).collect();
     // Asked of every file before one of them changes.
-    let (mut todo, mut wrong) = (Vec::new(), Vec::new());
+    let (mut todo, mut wrong, mut older) = (Vec::new(), Vec::new(), Vec::new());
     for target in &targets {
-        match read(&root.join(&target.file)).and_then(|(_, lock)| old_version(&lock, wanted, to)) {
-            Ok(Some(old)) => todo.push((target, old)),
-            Ok(None) => {}
+        let asked = read(&root.join(&target.file)).and_then(|(_, lock)| Ok((old_version(&lock, wanted, to)?, lock)));
+        match asked {
+            Ok((old, lock)) => {
+                let left = left(&lock, &wanted.name, old.as_deref(), to);
+                if !left.is_empty() {
+                    older.push(format!("{} keeps {} {}", target.file, wanted.name, left.join(" and ")));
+                }
+                todo.extend(old.map(|old| (target, old)));
+            }
             Err(why) => wrong.push(format!("{}: {why}", target.file)),
         }
     }
@@ -287,8 +330,12 @@ pub fn command(runner: &dyn Runner, root: Option<PathBuf>, wanted: &Wanted, to: 
         );
     }
     if todo.is_empty() {
-        let none = format!("None of {} Cargo.lock files has an older {} than {to}.", targets.len(), wanted.name);
-        return Err(CliError::failure(none).with_hint("Check the package's name and the version."));
+        let none = match &wanted.version {
+            Some(version) => format!("None of {} Cargo.lock files has {} {version}.", targets.len(), wanted.name),
+            None => format!("None of {} Cargo.lock files has an older {} than {to}.", targets.len(), wanted.name),
+        };
+        let said = std::iter::once(none).chain(older.iter().map(|o| format!("{o}.")));
+        return Err(CliError::failure(said.collect::<Vec<_>>().join(" ")).with_hint("Check the package's name and the version."));
     }
     let (mut text, mut done, mut failed) = (String::new(), Vec::new(), Vec::new());
     for (target, old) in &todo {
@@ -304,13 +351,19 @@ pub fn command(runner: &dyn Runner, root: Option<PathBuf>, wanted: &Wanted, to: 
             }
         }
     }
+    // Not a failure: another version was not asked for. But after a security fix the hole can stay there.
+    for one in &older {
+        text.push_str(&format!(
+            "::warning::{one}, older than {to}. Raise it too, with that version behind an @\n"
+        ));
+    }
     text.push_str(&format!(
         "locks: {} raised, {} left as they were, of {} Cargo.lock files\n",
         done.len(),
         failed.len(),
         targets.len()
     ));
-    let report = Report::new(json!({"raised": done, "failed": failed}), text);
+    let report = Report::new(json!({"raised": done, "failed": failed, "older": older}), text);
     Ok(if failed.is_empty() {
         report
     } else {
