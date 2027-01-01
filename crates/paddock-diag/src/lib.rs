@@ -36,6 +36,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod codes;
 mod error;
 pub mod export;
 mod json;
@@ -50,6 +51,7 @@ mod save;
 mod section;
 pub mod window;
 
+pub use codes::kept::NameList;
 pub use error::{DiagError, Result};
 pub use manifest::{
     AppInfo, FileKind, MANIFEST_KIND, MANIFEST_NAME, Manifest, ManifestError, ManifestFile,
