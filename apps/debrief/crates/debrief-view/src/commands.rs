@@ -50,16 +50,22 @@ const ALL: [Group; 21] = [
             ("analyze.search", "Search events", ""),
             ("analyze.toggleUtc", "Toggle UTC / local time", ""),
             ("analyze.utc", "Time in UTC", ""),
+            ("anomalies.show", "Show anomalies", ""),
             ("compare.beforeAfter", "Compare: before / after selected time", ""),
             ("compare.previous", "Compare: current range vs previous", ""),
+            ("compare.show", "Compare time ranges", ""),
+            ("exceptions.show", "Show exceptions", ""),
             ("fieldstats.show", "Field statistics…", ""),
             ("incident.build", "Report: Incident summary…", ""),
             ("live.resume", "Resume following", ""),
             ("live.rules", "Edit live alert rules…", ""),
             ("moment.analyse", "Analyse this moment", "Mod+Shift+M"),
             ("moment.selected", "Moment: selected range", ""),
+            ("outliers.show", "Show error outliers", ""),
+            ("patterns.show", "Show patterns", ""),
             ("query.clear", "Query: clear applied query", ""),
             ("query.focus", "Query: focus the search field", "Mod+/"),
+            ("query.results", "Query: show results", ""),
             ("query.run", "Query: run", ""),
             ("report.addAnnotations", "Add annotations to report", ""),
             ("report.addAnomalies", "Add anomalies to report as findings", ""),
@@ -71,6 +77,7 @@ const ALL: [Group; 21] = [
             ("report.new", "New incident report", ""),
             ("report.show", "Show report builder", ""),
             ("savedQueries.show", "Show saved queries", ""),
+            ("traces.show", "Show traces and requests", ""),
         ],
     ),
     (
@@ -381,7 +388,15 @@ mod tests {
     #[test]
     fn every_name_stands_once_and_has_its_words() {
         let names: BTreeSet<&str> = all().map(|command| command.id).collect();
-        assert_eq!((names.len(), all().count()), (204, 204));
+        // `commands.txt` holds the names that were ever given, those of Debrief 1 too: saved keys and arrangements know them.
+        let given: BTreeSet<&str> = include_str!("commands.txt").lines().collect();
+        assert_eq!(given.difference(&names).collect::<Vec<_>>(), [&""; 0], "these are missing");
+        assert_eq!(
+            names.difference(&given).collect::<Vec<_>>(),
+            [&""; 0],
+            "these belong into the list too"
+        );
+        assert_eq!(all().count(), names.len());
         for command in all() {
             assert!(!command.title.is_empty() && command.title.trim() == command.title, "{}", command.id);
         }
