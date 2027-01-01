@@ -298,12 +298,12 @@ fn a_session_that_stayed_waits_after_a_clean_end() {
     for list_written in [true, false] {
         let d = TempDir::new("keep-stayed");
         run(&d.0, 1).save_session("w-2", &session("the work", None), Holds::Work).unwrap();
-        // A file where the recovered sessions go, and a folder where the list goes: writing fails on every system.
-        let (recovered, list) = (d.0.join(RECOVERED_DIR), d.0.join(SESSIONS_DIR).join(MANIFEST));
+        // A file where the recovered sessions go, and a folder where the list is: writing fails on every system.
+        let (recovered, list, away) = (d.0.join(RECOVERED_DIR), d.0.join(SESSIONS_DIR).join(MANIFEST), d.0.join("away"));
         std::fs::remove_dir_all(&recovered).unwrap();
         std::fs::write(&recovered, "").unwrap();
         if !list_written {
-            std::fs::remove_file(&list).unwrap();
+            std::fs::rename(&list, &away).unwrap();
             std::fs::create_dir_all(list.join("in the way")).unwrap();
         }
         let life = run(&d.0, 2);
@@ -312,6 +312,7 @@ fn a_session_that_stayed_waits_after_a_clean_end() {
         std::fs::remove_file(&recovered).unwrap();
         if !list_written {
             std::fs::remove_dir_all(&list).unwrap();
+            std::fs::rename(&away, &list).unwrap();
         }
         let next = run(&d.0, 3);
         assert!(offered(&next, "the work").is_some(), "the list was written: {list_written}");

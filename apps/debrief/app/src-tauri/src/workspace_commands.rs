@@ -1402,7 +1402,7 @@ mod tests {
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
-        let file = dir.0.join("session.debriefproj");
+        let file = dir.0.join("last-session.debriefproj");
         session.save(&file).unwrap();
         (app, session, file, dir, total)
     }
