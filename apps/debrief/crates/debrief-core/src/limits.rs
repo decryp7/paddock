@@ -91,6 +91,12 @@ rows! {
     FIELD_VALUES: TopBy = "fields.values", 20;
     /// Different values of a field that are counted.
     FIELD_DISTINCT: Maybe = "fields.distinct", 10_000;
+    /// Values of a field that are listed with their counts, the most frequent ones; a question can ask for fewer.
+    COUNTED_VALUES: TopBy = "facet.values", 1_000;
+    /// Values of a field that are hidden behind a name of their kind, where the same name can stand for more that are not listed.
+    HIDDEN_VALUES: Maybe = "facet.hidden", 1_000;
+    /// Lines of a file shown before an event, and after it.
+    CONTEXT_LINES: Maybe = "context.lines", 500;
     /// Files of the store on one page of their list; a question can ask for fewer.
     SEGMENTS: First = "store.segments", 500;
     /// Logs named for one file of the store.

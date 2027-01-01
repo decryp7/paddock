@@ -252,8 +252,8 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
     out.push(("lanes".into(), json!([timeline.histogram, lanes])));
     for field in ["@level", "Application", "Logger", "Host", "App", "ProcId", "ProcessId"] {
         let f = s.facet(&req(json!({"query": {}, "field": field, "limit": 50}))).unwrap();
-        let values: Vec<Value> = f.values.iter().map(|v| json!([v.value, v.count])).collect();
-        out.push((format!("facet {field}"), json!([f.total, f.distinct, values])));
+        let values: Vec<Value> = f.values.result().iter().map(|v| json!([v.value, v.count])).collect();
+        out.push((format!("facet {field}"), json!([f.total, f.distinct(), values])));
     }
     let page = s.page(&req(json!({"query": {}, "offset": 0, "limit": 5000}))).unwrap();
     let mut rows: Vec<Value> = page

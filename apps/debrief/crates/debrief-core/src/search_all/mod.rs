@@ -385,6 +385,7 @@ fn fields(
             query: Filter::default(),
             field: f.name.clone(),
             limit: MAX_DISTINCT_VALUES,
+            search: String::new(),
         }) {
             Ok(facet) => facet,
             Err(e) => {
@@ -393,7 +394,7 @@ fn fields(
                 break;
             }
         };
-        for v in &facet.values {
+        for v in facet.values.result() {
             if plan.matches(&v.value) {
                 plan.push(&mut hits, || FieldHit {
                     field: f.name.clone(),

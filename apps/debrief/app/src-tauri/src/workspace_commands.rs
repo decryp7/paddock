@@ -1106,7 +1106,8 @@ mod tests {
             .unwrap()
             .is_empty());
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
-        assert_eq!(block(query_facet(st(), facet)).unwrap().json()["distinct"], 2);
+        let values = block(query_facet(st(), facet)).unwrap().values;
+        assert_eq!((values.is_complete(), values.result().len()), (true, 2));
         let chart: ChartRequest = serde_json::from_value(json!({"chartId": "events-by-level"})).unwrap();
         assert!(block(query_chart(st(), chart)).unwrap().json()["series"]["result"].is_array());
         let preview: ExtractPreviewRequest = serde_json::from_value(json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
@@ -1357,7 +1358,7 @@ mod tests {
         assert!(save(&app, "main", &file, "x", Value::Null, Some(vec![json!({})]), Some(true)).is_err());
 
         let ctx: ContextRequest = serde_json::from_value(json!({"recordId": 5, "before": 1, "after": 1})).unwrap();
-        assert!(!block(source_context(st(), ctx)).unwrap().lines.is_empty());
+        assert!(!block(source_context(st(), ctx)).unwrap().lines.result().is_empty());
 
         // The log files go away; the project opens in another window all the same.
         std::fs::remove_dir_all(&logs).unwrap();

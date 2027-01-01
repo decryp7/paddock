@@ -31,19 +31,21 @@ impl Workspace {
             rows.extend(t.finish().into_iter().map(|e| (name.clone(), e)));
         }
         for f in self.fields.iter().filter(|f| !f.numeric && f.distinct > 0) {
-            lacking |= f.distinct > MAX_VALUES_PER_FIELD;
             if f.distinct > MAX_FIELD_DISTINCT {
+                lacking = true;
                 continue;
             }
             let Ok(facet) = self.facet(&FacetRequest {
                 query: Filter::default(),
                 field: f.name.clone(),
                 limit: MAX_VALUES_PER_FIELD,
+                search: String::new(),
             }) else {
                 lacking = true;
                 continue;
             };
-            for v in facet.values {
+            lacking |= !facet.values.is_complete();
+            for v in facet.values.into_result() {
                 rows.push((
                     String::new(),
                     Entry {

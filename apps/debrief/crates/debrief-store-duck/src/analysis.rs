@@ -1614,9 +1614,10 @@ mod tests {
                 query: Filter::default(),
                 field: "Host".into(),
                 limit: 10,
+                search: String::new(),
             })
             .unwrap();
-        assert_eq!((facet.total, facet.distinct), (n, 3));
+        assert_eq!((facet.total, facet.values.is_complete(), facet.values.result().len()), (n, true, 3));
         let select = rows_sql(&inner.schema);
         let schema = || inner.schema.clone();
         // Exact: the first `limit` events, across windows of 500 events (about four minutes); the rest

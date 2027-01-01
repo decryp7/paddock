@@ -133,8 +133,11 @@ fn chart_top_and_alert_tiles_answer_from_the_store() {
     }
     match eval(tile("type = \"top\"\nfield = \"@level\"\nlimit = 2"), Query::default()).unwrap() {
         TileData::Top { facet } => {
-            assert!(facet.values.len() <= 2 && !facet.values.is_empty());
-            assert!(facet.values.windows(2).all(|w| w[0].count >= w[1].count), "most frequent first");
+            assert!(facet.values.result().len() <= 2 && !facet.values.result().is_empty());
+            assert!(
+                facet.values.result().windows(2).all(|w| w[0].count >= w[1].count),
+                "most frequent first"
+            );
         }
         other => panic!("{other:?}"),
     }

@@ -10,7 +10,7 @@ use crate::batch::EventId;
 use crate::limits::{highest, OUTLIERS, OUTLIER_FIELDS, OUTLIER_VALUES};
 use crate::ports::{Bounded, Cut, PageQuery, Query as QueryPort, StoreError, StoreResult};
 use crate::query::Query;
-use paddock_limits::FieldPath;
+use paddock_limits::{FieldPath, Total};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -249,20 +249,22 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
             query: subset_q.clone(),
             field: field.clone(),
             limit: SUBSET_VALUES,
+            search: String::new(),
         })?;
-        if in_subset.values.is_empty() {
+        if in_subset.values.result().is_empty() {
             continue;
         }
         let in_window = store.facet(&FacetRequest {
             query: req.query.clone(),
             field: field.clone(),
             limit: WINDOW_VALUES,
+            search: String::new(),
         })?;
-        if in_window.distinct > MAX_DISTINCT {
+        if matches!(in_window.distinct(), Total::Exact { n } if n > MAX_DISTINCT as u64) {
             continue;
         }
-        let window_counts: HashMap<&str, usize> = in_window.values.iter().map(|v| (v.value.as_str(), v.count)).collect();
-        for v in &in_subset.values {
+        let window_counts: HashMap<&str, usize> = in_window.values.result().iter().map(|v| (v.value.as_str(), v.count)).collect();
+        for v in in_subset.values.result() {
             let a = v.count;
             // A value beyond the window facet's top values has an unknown rest count: it cannot be judged.
             let Some(&all) = window_counts.get(v.value.as_str()) else {
@@ -292,9 +294,12 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
                 sample_ids: Vec::new(),
             });
         }
-        if in_subset.distinct > SUBSET_VALUES {
-            values_shown += in_subset.values.len() as u64;
-            values_all += in_subset.distinct as u64;
+        if let Some(cut) = in_subset.values.cuts().first() {
+            values_shown += cut.shown();
+            values_all += match cut.total() {
+                Total::Exact { n } | Total::AtLeast { n } => n,
+                Total::Unknown => cut.shown(),
+            };
             report.partly_examined.push(field.clone());
         }
     }

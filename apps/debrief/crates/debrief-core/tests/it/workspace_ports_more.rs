@@ -308,6 +308,7 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
         query: filter.clone(),
         field: "CorrelationId".into(),
         limit: 10,
+        search: String::new(),
     };
     refused("facet", store.facet(&facet).map(drop));
     refused("partial matches", store.partial_matches(&filter).map(drop));

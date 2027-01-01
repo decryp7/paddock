@@ -159,10 +159,11 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
             query: ranged.clone(),
             field: "@message".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
     // 22.000–23.000 now holds B 20 (at 22.350) only.
-    assert_eq!(facet.values.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["B 20"]);
+    assert_eq!(facet.values.result().iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["B 20"]);
     let chart = ws.chart(&ChartRequest {
         query: Query::default(),
         chart_id: None,

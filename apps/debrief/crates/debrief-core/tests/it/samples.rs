@@ -284,9 +284,10 @@ fn paging_with_anchor_and_facets() {
             query: Query::default(),
             field: "MachineName".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
-    let names: Vec<&str> = facet.values.iter().map(|v| v.value.as_str()).collect();
+    let names: Vec<&str> = facet.values.result().iter().map(|v| v.value.as_str()).collect();
     for m in ["WEB01", "WEB02", "WORKER01", "GATEWAY"] {
         assert!(names.contains(&m), "{names:?}");
     }

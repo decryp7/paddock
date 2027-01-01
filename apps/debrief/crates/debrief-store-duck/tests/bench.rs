@@ -226,9 +226,11 @@ fn interactive_operations_at_scale() {
                 query: Default::default(),
                 field: "MachineName".into(),
                 limit: 50,
+                search: String::new(),
             })
             .unwrap()
             .values
+            .result()
             .len() as u64
     });
     time("field stats Elapsed (SQL)", &mut || {

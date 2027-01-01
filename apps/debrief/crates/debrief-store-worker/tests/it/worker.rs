@@ -343,9 +343,10 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
             query: Default::default(),
             field: "@level".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
-    assert!(!f.values.is_empty());
+    assert!(!f.values.result().is_empty());
     let hits = store
         .search(&SearchRequest {
             text: "timeout".into(),

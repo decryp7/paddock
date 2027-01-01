@@ -10,11 +10,11 @@ use super::{hits_of, Counts, RedactCfg, Redactor, RuleHits, Salt};
 use crate::api::{Facet, FacetValue, SourceContext};
 use crate::batch::EventId;
 use crate::dashboard::TileData;
-use crate::limits::{REDACTED_EVENTS, REDACTION_SAMPLES};
+use crate::limits::{highest, HIDDEN_VALUES, REDACTED_EVENTS, REDACTION_SAMPLES};
 use crate::model::Record;
 use crate::ports::{Bounded, Cut, EventView, Filter, PageReply, Query, StoreError, StoreResult};
 use crate::ql::QlResult;
-use paddock_limits::FieldPath;
+use paddock_limits::{FieldPath, Selection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -156,10 +156,12 @@ impl Redactor {
         if !self.scope().covers(&facet.field) {
             return;
         }
-        let held = facet.values.len();
+        let values = std::mem::replace(&mut facet.values, Bounded::complete(Vec::new()));
+        let all = values.is_complete();
+        let held = values.result().len();
         let mut merged: Vec<FacetValue> = Vec::with_capacity(held);
         let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(held);
-        for v in facet.values.drain(..) {
+        for v in values.into_result() {
             let value = self
                 .field(&facet.field, Cow::Borrowed(v.value.as_str()), &mut Counts::new())
                 .into_owned();
@@ -173,15 +175,28 @@ impl Redactor {
         }
         // A stable sort keeps the store's order among equal counts.
         merged.sort_by_key(|h| std::cmp::Reverse(h.count));
-        facet.distinct = facet.distinct.saturating_sub(held - merged.len());
-        facet.values = merged;
+        // A value that is not listed can hide behind the same name, so nobody knows how many names there are.
+        let more = (!all).then(|| {
+            let key = highest("count");
+            Cut::maybe(
+                &HIDDEN_VALUES,
+                FieldPath::lit("values"),
+                merged.len() as u64,
+                Selection::TopBy { key, from: 0 },
+            )
+        });
+        facet.values = Bounded::with(merged, more);
     }
 
     /// The original lines around an event (always fully redacted: a line is not split into fields).
     pub fn view_context(&self, context: &mut SourceContext) {
-        for l in &mut context.lines {
-            redact_text(&mut l.text, |t| self.apply(t, &mut Counts::new()));
-        }
+        let lines = std::mem::replace(&mut context.lines, Bounded::complete(Vec::new()));
+        context.lines = lines.map(|mut lines| {
+            for l in &mut lines {
+                redact_text(&mut l.text, |t| self.apply(t, &mut Counts::new()));
+            }
+            lines
+        });
     }
 
     /// A table's cells (strings, and the strings inside lists and objects) in the columns in scope.
@@ -374,24 +389,16 @@ mod tests {
             value: value.into(),
             count,
         };
-        let mut f = Facet {
-            field: "User".into(),
-            values: vec![v("a@b.io", 5), v("bob", 4), v("c@d.io", 2)],
-            distinct: 3,
-            total: 11,
-        };
-        r.view_facet(&mut f);
-        let got: Vec<(&str, usize)> = f.values.iter().map(|v| (v.value.as_str(), v.count)).collect();
-        assert_eq!(got, vec![("<email>", 7), ("bob", 4)]);
-        assert_eq!((f.distinct, f.total), (2, 11));
-        let mut other = Facet {
-            field: "Host".into(),
-            values: vec![v("a@b.io", 1)],
-            distinct: 1,
-            total: 1,
-        };
+        for (distinct, hidden) in [(3, crate::ports::Total::Exact { n: 2 }), (4, crate::ports::Total::Unknown)] {
+            let mut f = Facet::new("User", vec![v("a@b.io", 5), v("bob", 4), v("c@d.io", 2)], distinct, 11);
+            r.view_facet(&mut f);
+            let got: Vec<(&str, usize)> = f.values.result().iter().map(|v| (v.value.as_str(), v.count)).collect();
+            assert_eq!(got, vec![("<email>", 7), ("bob", 4)]);
+            assert_eq!((f.distinct(), f.total), (hidden, 11), "{distinct} values");
+        }
+        let mut other = Facet::new("Host", vec![v("a@b.io", 1)], 1, 1);
         r.view_facet(&mut other);
-        assert_eq!(other.values[0].value, "a@b.io");
+        assert_eq!(other.values.result()[0].value, "a@b.io");
     }
 
     #[test]
@@ -400,21 +407,12 @@ mod tests {
         let mut c = SourceContext {
             source_name: "s".into(),
             line: 1,
-            lines: vec![
-                SourceLine {
-                    line: 1,
-                    text: "from 10.0.0.1".into(),
-                },
-                SourceLine {
-                    line: 2,
-                    text: "plain".into(),
-                },
-            ],
+            lines: Bounded::complete(vec![SourceLine::new(1, "from 10.0.0.1"), SourceLine::new(2, "plain")]),
             note: None,
         };
         r.view_context(&mut c);
-        assert_eq!(c.lines[0].text, "from <ipv4>");
-        assert_eq!(c.lines[1].text, "plain");
+        assert_eq!(c.lines.result()[0].text, "from <ipv4>");
+        assert_eq!(c.lines.result()[1].text, "plain");
         let columns = vec!["User".to_string(), "Host".to_string(), "count()".to_string()];
         let mut ql = QlResult::Table {
             columns: columns.clone(),
@@ -450,18 +448,18 @@ mod tests {
         r.view_tile(&mut stat);
         assert!(matches!(&stat, TileData::Stat { text, .. } if text == "<email>"));
         let mut top = TileData::Top {
-            facet: Facet {
-                field: "User".into(),
-                values: vec![FacetValue {
+            facet: Facet::new(
+                "User",
+                vec![FacetValue {
                     value: "a@b.io".into(),
                     count: 1,
                 }],
-                distinct: 1,
-                total: 1,
-            },
+                1,
+                1,
+            ),
         };
         r.view_tile(&mut top);
-        assert!(matches!(&top, TileData::Top { facet } if facet.values[0].value == "<email>"));
+        assert!(matches!(&top, TileData::Top { facet } if facet.values.result()[0].value == "<email>"));
         let mut alerts = TileData::Alerts { items: Vec::new() };
         r.view_tile(&mut alerts);
     }

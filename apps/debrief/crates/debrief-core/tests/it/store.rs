@@ -63,7 +63,7 @@ fn workspace_answers_context_progress_and_tail_options_through_the_trait() {
         .unwrap();
     assert_eq!(ctx.source_name, "app.clef");
     assert_eq!(ctx.line, 3);
-    assert_eq!(ctx.lines.len(), 3);
+    assert_eq!(ctx.lines.result().len(), 3);
 
     let progress = store.progress().snapshot();
     assert!(!progress.running);

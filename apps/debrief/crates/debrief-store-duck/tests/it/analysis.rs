@@ -258,7 +258,7 @@ fn check_analyses(p: &Pair) {
         .duck
         .facet(&req(json!({"query": all, "field": "MachineName", "limit": 1})))
         .unwrap();
-    if let Some(v) = host.values.first() {
+    if let Some(v) = host.values.result().first() {
         let cr = req(json!({"field": "MachineName", "value": v.value}));
         let w: Vec<String> =
             p.ws.correlate(&cr)

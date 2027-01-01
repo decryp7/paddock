@@ -95,10 +95,15 @@ fn the_redacted_view_masks_pages_facets_and_context() {
             query: Query::default(),
             field: "User".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
     assert_eq!(
-        (facet.values.len(), facet.values[0].value.as_str(), facet.values[0].count),
+        (
+            facet.values.result().len(),
+            facet.values.result()[0].value.as_str(),
+            facet.values.result()[0].count
+        ),
         (1, "<email>", 3)
     );
 
@@ -111,12 +116,13 @@ fn the_redacted_view_masks_pages_facets_and_context() {
         .unwrap();
     assert!(
         ctx.lines
+            .result()
             .iter()
             .all(|l| !l.text.contains("contoso.com") && !l.text.contains("hunter2")),
         "{:?}",
         ctx.lines
     );
-    assert!(ctx.lines.iter().any(|l| l.text.contains("<email>")));
+    assert!(ctx.lines.result().iter().any(|l| l.text.contains("<email>")));
 
     // A profile change keeps the view redacted with the new rules...
     store
@@ -289,7 +295,7 @@ fn every_tile_of_the_sample_dashboard_evaluates() {
             }
             ("p95-latency", TileData::Stat { value, unit, .. }) => assert!(value.unwrap() > 0.0 && unit.as_deref() == Some("ms")),
             ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.result().is_empty(), "{}", tile.id),
-            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.is_empty()),
+            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.result().is_empty()),
             ("slow-endpoints", TileData::Table { columns, rows, .. }) => {
                 assert_eq!(columns, ["RequestPath", "requests", "p95"]);
                 assert!(!rows.is_empty() && rows.len() <= 10);

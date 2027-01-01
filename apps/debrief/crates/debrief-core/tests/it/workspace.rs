@@ -4,6 +4,7 @@ use anyhow::Result;
 use debrief_core::chart::ChartDef;
 use debrief_core::importers::{ImportCtx, Imported, Importer, Importers};
 use debrief_core::model::{Level, Record};
+use debrief_core::ports::Total;
 use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
 use debrief_core::time_span::TimeSpan;
@@ -342,23 +343,25 @@ fn facets() {
     let req: FacetRequest = serde_json::from_str(r#"{"field":"MachineName"}"#).unwrap();
     assert_eq!(req.limit, 50);
     let f = ws.facet(&req).unwrap();
-    assert_eq!((f.distinct, f.total), (2, 6));
-    assert_eq!(f.values[0].value, "WEB01");
-    assert_eq!(f.values[0].count, 4);
+    assert_eq!((f.distinct(), f.total), (Total::Exact { n: 2 }, 6));
+    assert_eq!(f.values.result()[0].value, "WEB01");
+    assert_eq!(f.values.result()[0].count, 4);
     let g = ws
         .facet(&FacetRequest {
             query: Query::default(),
             field: "@group".into(),
             limit: 1,
+            search: String::new(),
         })
         .unwrap();
-    assert_eq!(g.values.len(), 1);
-    assert_eq!(g.distinct, 2);
+    assert_eq!(g.values.result().len(), 1);
+    assert_eq!(g.distinct(), Total::Exact { n: 2 });
     let none = ws
         .facet(&FacetRequest {
             query: Query::default(),
             field: "Nope".into(),
             limit: 5,
+            search: String::new(),
         })
         .unwrap();
     assert_eq!(none.total, 0);
@@ -639,7 +642,7 @@ fn workspace_works_through_the_log_store_trait() {
     let tl: TimelineRequest = serde_json::from_value(serde_json::json!({"buckets": 20})).unwrap();
     assert_eq!(store.timeline(&tl).unwrap().lanes.len(), 2);
     let facet: FacetRequest = serde_json::from_value(serde_json::json!({"field": "MachineName"})).unwrap();
-    assert_eq!(store.facet(&facet).unwrap().distinct, 2);
+    assert_eq!(store.facet(&facet).unwrap().distinct(), Total::Exact { n: 2 });
     let chart: ChartRequest = serde_json::from_value(serde_json::json!({"chartId": "events-by-level"})).unwrap();
     assert!(!store.chart(&chart).unwrap().series.result().is_empty());
     let preview: ExtractPreviewRequest =

@@ -277,18 +277,11 @@ impl SearchSource for Fake {
             "Region" => &["eu-west", "card-us", "ap-south"],
             other => panic!("{other} has too many values (or is numeric) to be searched by value"),
         };
-        Ok(Facet {
-            field: req.field.clone(),
-            values: values
-                .iter()
-                .map(|v| FacetValue {
-                    value: (*v).into(),
-                    count: 4,
-                })
-                .collect(),
-            distinct: values.len(),
-            total: 10,
-        })
+        let counted = values.iter().map(|v| FacetValue {
+            value: (*v).into(),
+            count: 4,
+        });
+        Ok(Facet::new(&req.field, counted.collect(), values.len() as u64, 10))
     }
 }
 
@@ -517,10 +510,11 @@ fn every_query_store_is_a_search_source() {
             query: Default::default(),
             field: "@level".into(),
             limit: 5,
+            search: String::new(),
         },
     )
     .unwrap();
-    assert!(!facet.values.is_empty());
+    assert!(!facet.values.result().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

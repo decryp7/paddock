@@ -465,11 +465,12 @@ fn check_facets(p: &Pair) {
                 query: q.clone(),
                 field: field.into(),
                 limit: 50,
+                search: String::new(),
             };
             let w = p.ws.facet(&req).unwrap();
             let d = p.duck.facet(&req).unwrap();
-            assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{name}: facet {field}");
-            let values = |f: &debrief_core::api::Facet| f.values.iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
+            assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{name}: facet {field}");
+            let values = |f: &debrief_core::api::Facet| f.values.result().iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
             assert_eq!(values(&d), values(&w), "{name}: facet {field}");
         }
     }
@@ -595,12 +596,13 @@ fn check_operators(p: &Pair) {
             query: Filter::default(),
             field: "@group".into(),
             limit: 3,
+            search: String::new(),
         })
         .unwrap();
     cases.push((
         "instance selection".into(),
         Filter {
-            groups: group.values.iter().take(2).map(|v| v.value.clone()).collect(),
+            groups: group.values.result().iter().take(2).map(|v| v.value.clone()).collect(),
             ..Filter::default()
         },
     ));
@@ -714,9 +716,10 @@ fn answers_like_the_workspace_with_the_sample_profile() {
             query: Filter::default(),
             field: field.into(),
             limit: 20,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "declared field {field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "declared field {field}");
         assert!(d.total > 0 || field == "Backlog", "{field} has values");
     }
 }
@@ -741,9 +744,10 @@ fn answers_like_the_workspace_on_a_file_of_several_products() {
             query: Filter::default(),
             field: field.into(),
             limit: 50,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{field}");
     }
     // Lanes per product's process: the per-source instance key (`check_summary` compared the keys).
     let (w, d) = (p.ws.summary(), p.duck.summary().unwrap());
@@ -786,8 +790,17 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
         },
         field: "@group".into(),
         limit: 50,
+        search: String::new(),
     };
-    let lanes: Vec<String> = p.duck.facet(&req).unwrap().values.into_iter().map(|v| v.value).collect();
+    let lanes: Vec<String> = p
+        .duck
+        .facet(&req)
+        .unwrap()
+        .values
+        .into_result()
+        .into_iter()
+        .map(|v| v.value)
+        .collect();
     assert_eq!(lanes, std::slice::from_ref(&source.name), "one lane for the log4net file");
 }
 

@@ -99,7 +99,7 @@ fn every_query_honours_the_source_selection() {
     let facet = |q: &Query| {
         let req: FacetRequest = serde_json::from_value(json!({ "query": q, "field": "Run" })).unwrap();
         let f = ws.facet(&req).unwrap();
-        (f.distinct, f.values.first().map(|v| v.value.clone()))
+        (f.values.result().len(), f.values.result().first().map(|v| v.value.clone()))
     };
     assert_eq!(facet(&run1), (1, Some("run1".to_string())));
     assert_eq!(facet(&run2), (1, Some("run2".to_string())));
