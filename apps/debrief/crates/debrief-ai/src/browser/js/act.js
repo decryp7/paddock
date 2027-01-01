@@ -1,4 +1,4 @@
-// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, op, ref, tag, text, submit, dir }.
+// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, at, op, ref, tag, text, submit, dir }.
 // One agent action; an element is looked up by the ref the snapshot gave it and must still be what Rust
 // approved (same tag), and nothing is ever typed into a password field.
 function (A) {
@@ -8,17 +8,11 @@ function (A) {
     o.url = location.href;
     return JSON.stringify(o);
   }
+  // Debrief's yes is for the page at this address only.
+  if (location.href !== A.at) return ret({ error: 'moved' });
   try {
     if (A.op === 'scroll') {
       window.scrollBy(0, (A.dir === 'up' ? -1 : 1) * Math.round(window.innerHeight * 0.8));
-      return ret({ ok: true });
-    }
-    if (A.op === 'back') {
-      history.back();
-      return ret({ ok: true });
-    }
-    if (A.op === 'forward') {
-      history.forward();
       return ret({ ok: true });
     }
     var el = document.querySelector('[data-debrief-ref="' + String(A.ref).replace(/[^0-9]/g, '') + '"]');

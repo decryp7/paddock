@@ -139,7 +139,7 @@ fn run_research(app: &App, owner: &str, req: &ResearchRequest, ctx: &JobCtx, cac
         lease: Lease::run(),
         ..super::of_window(app, owner).ok_or_else(|| AiCmdError::unavailable("the browser is not available"))?
     };
-    let reader = ChromiumPage::reader(window.clone());
+    let reader = ChromiumPage::of_chat(window.clone(), control.clone(), || false);
     let driver = ReadOnlyDriver {
         page: ChromiumPage::of_chat(window, control.clone(), move || h2.is_driving(&o2, &k2)),
         control: control.clone(),

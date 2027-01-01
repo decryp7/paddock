@@ -22,6 +22,9 @@ pub enum BrowserError {
     PageChanged(String),
     #[error("{0}")]
     Failed(String),
+    /// The chat didn't open this page, and the person didn't let it use the page yet. Nothing was read or done.
+    #[error("the page that is open at {} was not opened by this chat, and the user has not let it use the page", .0.site())]
+    AskFirst(WebUrl),
     /// The browser window was closed (by the user) or the browser ended: this page is gone for good. A later call
     /// opens a new browser; work that was using this one stops instead of carrying on in another.
     #[error("the browser window was closed")]

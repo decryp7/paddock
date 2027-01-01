@@ -16,6 +16,16 @@ const HEAVY: &[&str] = &[
     "*.mp3", "*.ogg",
 ];
 
+/// What a page says about a load ([`Page::loading`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loading {
+    /// Nothing began, or it has ended.
+    Ended,
+    GoesOn,
+    NotKnown,
+}
+
+const ADDRESS: &str = "location.href";
 const LOAD_BEGAN: &str = "Page.frameStartedLoading";
 const LOAD_ENDED: &str = "Page.frameStoppedLoading";
 
@@ -233,20 +243,32 @@ impl Page {
         Ok(self.evaluate_within("document.readyState", wait)?.as_str() == Some("complete"))
     }
 
-    /// The moment from which [`Page::is_loading`] looks.
+    /// The moment from which [`Page::loading`] looks.
     pub fn mark(&self) -> u64 {
         self.conn.mark()
     }
 
-    /// Whether the page began to load something after `since` and has not ended it. The browser says so before the server answers, while
-    /// the old page is still open and complete. The frame of a page has the id of its target.
-    pub fn is_loading(&self, since: u64) -> bool {
+    /// Whether the page began to load something after `since` and has ended it. The browser says so before the server answers, while the old
+    /// page is still open and complete. The frame of a page has the id of its target.
+    pub fn loading(&self, since: u64) -> Loading {
         let ours = |e: &crate::cdp::Event| {
             matches!(e.method.as_str(), LOAD_BEGAN | LOAD_ENDED)
                 && e.session.as_deref() == Some(&self.session)
                 && e.params.get("frameId").and_then(Value::as_str) == Some(&self.target)
         };
-        self.conn.last_event(since, ours).is_some_and(|e| e.method == LOAD_BEGAN)
+        match self.conn.last_event(since, ours) {
+            Ok(Some(e)) if e.method == LOAD_BEGAN => Loading::GoesOn,
+            Ok(_) => Loading::Ended,
+            Err(crate::cdp::Dropped) => Loading::NotKnown,
+        }
+    }
+
+    /// The address as the page itself writes it (`location.href`), its answer waited for at most `wait`.
+    pub fn address_within(&self, wait: Duration) -> Result<String> {
+        match self.evaluate_within(ADDRESS, wait)? {
+            Value::String(at) => Ok(at),
+            _ => Err(Error::Protocol("the page gave no address".into())),
+        }
     }
 
     /// Ends what the page is loading; it stays where it is then.
