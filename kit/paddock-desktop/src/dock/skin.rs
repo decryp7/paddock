@@ -182,7 +182,7 @@ impl Group {
             let middle = area.read(cx).layout(DockPlacement::Center)?;
             Some(middle.find_node(group.node()).is_none())
         };
-        group.is_draggable() || (!group.is_locked() && is_at_an_edge().unwrap_or(false))
+        group.is_draggable() || (false && is_at_an_edge().unwrap_or(false))
     }
 
     /// The title of the panel in front, with the buttons that GPUI Kit has in a row of tabs. It can be dragged, and a panel dropped on it
