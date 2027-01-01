@@ -57,17 +57,32 @@ fn options() -> TailOptions {
     }
 }
 
-/// One refresh whose alerts nobody takes.
-fn refresh_only(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
+/// One refresh: the store reads what was appended, the session raises the alerts.
+fn refresh(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
     let appended = store.append_tail(&[path.to_path_buf()]).unwrap();
     session.after_refresh(store, &appended, &options())
 }
 
-/// One refresh whose alerts the person gets.
-fn refresh(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
-    let report = refresh_only(store, session, path);
-    session.handed_over(&report.alerts);
-    report
+/// One refresh in which the store answers none of the questions in `failing`.
+fn refresh_without_answers(
+    store: &WorkspaceStore,
+    session: &mut LiveSession,
+    path: &Path,
+    fail: impl Fn(&mut Delegating<WorkspaceStore>),
+) -> TailReport {
+    let appended = store.append_tail(&[path.to_path_buf()]).unwrap();
+    let mut failing = Delegating::new(store);
+    fail(&mut failing);
+    session.after_refresh(&failing, &appended, &options())
+}
+
+fn busy() -> Option<debrief_core::ports::StoreError> {
+    Some(debrief_core::ports::StoreError::Busy("reading in".into()))
+}
+
+/// What a report says about alarms that could not look.
+fn told(report: &TailReport) -> Vec<String> {
+    report.not_judged.iter().map(ToString::to_string).collect()
 }
 
 /// Alerts of this kind, by rule or instance.
@@ -350,10 +365,13 @@ fn a_round_that_could_not_look_loses_no_silence() {
     failing.timeline_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
     let round = session.after_refresh(&failing, &appended, &options());
     assert!(round.alerts.is_empty() && !round.is_empty());
-    assert_eq!(round.not_judged, ["instances that fall silent: busy: reading in"]);
+    assert_eq!(
+        told(&round),
+        ["instances that fall silent can't look at the events: busy: reading in"]
+    );
     append(&path, &line(60, "INF", "WEB01", "tick"));
     let next = refresh(&store, &mut session, &path);
-    assert_eq!((of_kind(&next, "silence"), next.not_judged), (vec!["WEB02".to_string()], vec![]));
+    assert_eq!(of_kind(&next, "silence"), ["WEB02"]);
 }
 
 #[test]
@@ -365,13 +383,12 @@ fn detectors_that_fail_take_no_other_alert_with_them() {
     failing.anomalies_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
     let round = session.after_refresh(&failing, &appended, &options());
     assert_eq!(of_kind(&round, "silence"), ["WEB02"]);
-    assert_eq!(round.not_judged, ["the live detectors: busy: reading in"]);
+    assert_eq!(told(&round), ["the live detectors can't look at the events: busy: reading in"]);
     // They look again though nothing new came.
-    let again = session.after_refresh(&failing, &TailAppend::default(), &options());
-    assert_eq!(again.not_judged, ["the live detectors: busy: reading in"]);
+    let again = session.after_refresh(&store, &TailAppend::default(), &options());
     assert_eq!(
-        session.after_refresh(&store, &TailAppend::default(), &options()).not_judged,
-        Vec::<String>::new()
+        told(&again),
+        ["the live detectors can look at the events again, after 1 refreshes without"]
     );
 }
 
@@ -386,21 +403,147 @@ fn a_rule_that_fails_takes_no_other_rule_with_it_and_looks_again() {
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
     let round = session.after_refresh(&Delegating::failing_pages_from(&store, 1), &appended, &options());
     assert_eq!(of_kind(&round, "rule"), ["first"]);
-    assert_eq!(round.not_judged, ["the rule \"second\": busy: paging is unavailable"]);
-    session.handed_over(&round.alerts);
+    assert_eq!(
+        told(&round),
+        ["the rule \"second\" can't look at the events: busy: paging is unavailable"]
+    );
     let next = session.after_refresh(&store, &TailAppend::default(), &options());
     assert_eq!(of_kind(&next, "rule"), ["second"], "the first one has its pause");
 }
 
 #[test]
-fn an_alert_comes_again_until_somebody_has_it() {
-    let (_dir, store, path, mut session) = one_falls_silent("taken");
-    append(&path, &line(45, "INF", "WEB01", "tick"));
-    assert_eq!(of_kind(&refresh_only(&store, &mut session, &path), "silence"), ["WEB02"]);
-    append(&path, &line(50, "INF", "WEB01", "tick"));
-    assert_eq!(of_kind(&refresh(&store, &mut session, &path), "silence"), ["WEB02"]);
-    append(&path, &line(55, "INF", "WEB01", "tick"));
-    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+fn a_rule_makes_up_for_the_time_in_which_it_could_not_look() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
+    let dir = Dir::new("rule-makes-up");
+    let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let errors: String = (20..23).map(|s| line(s, "ERR", "A", "boom")).collect();
+    append(&path, &errors);
+    let round = refresh_without_answers(&store, &mut session, &path, |s| s.page_fails_from = Some(0));
+    assert!(round.alerts.is_empty());
+    // The log moves on by more than the window before the store answers again.
+    append(&path, &line(120, "INF", "A", "tick"));
+    let next = refresh(&store, &mut session, &path);
+    assert_eq!(of_kind(&next, "rule"), ["errors"]);
+    let alert = &next.alerts[0];
+    assert_eq!(alert.span.last() - alert.span.from(), 2_000);
+    assert_eq!(alert.message, "errors: 3 matching events within 10 s up to 10:00:22");
+    assert_eq!(
+        store
+            .page(&debrief_core::ports::PageQuery {
+                query: alert.evidence_query.clone(),
+                offset: 0,
+                limit: 10,
+                descending: false,
+                anchor: None,
+            })
+            .unwrap()
+            .total,
+        3
+    );
+}
+
+#[test]
+fn events_further_apart_than_the_window_are_not_added_up() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
+    let dir = Dir::new("not-added-up");
+    let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let errors: String = [20, 40, 60, 80].iter().map(|s| line(*s, "ERR", "A", "boom")).collect();
+    append(&path, &errors);
+    refresh_without_answers(&store, &mut session, &path, |s| s.page_fails_from = Some(0));
+    append(&path, &line(120, "INF", "A", "tick"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "rule").is_empty());
+}
+
+#[test]
+fn a_rule_says_which_time_it_could_not_judge_when_too_much_has_passed() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 9000\nwindow = \"1s\"\n";
+    let dir = Dir::new("too-much");
+    let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    // 21 000 events, one second with 3000 each: the threshold is never reached, and not all of them are read.
+    let many: String = (10..17).map(|s| line(s * 10, "ERR", "A", "boom").repeat(3_000)).collect();
+    append(&path, &many);
+    append(&path, &line(300, "INF", "A", "tick"));
+    let round = refresh(&store, &mut session, &path);
+    assert!(of_kind(&round, "rule").is_empty());
+    assert_eq!(told(&round).len(), 1, "{:?}", round.not_judged);
+    assert!(
+        told(&round)[0].starts_with("the rule \"errors\" couldn't judge the time from "),
+        "{:?}",
+        told(&round)
+    );
+    append(&path, &line(301, "INF", "A", "tick"));
+    assert!(told(&refresh(&store, &mut session, &path)).is_empty(), "said once");
+}
+
+/// A store whose log has a crash that the detectors see only while it is within their window of a minute.
+fn a_crash_then(tag: &str, fail: bool, moves_on_to: u32) -> (TailReport, TailReport) {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\ncooldown = \"10s\"\n";
+    let dir = Dir::new(tag);
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(
+        &path,
+        &line(20, "FTL", "WEB01", "Unhandled exception. System.InvalidOperationException: boom"),
+    );
+    append(&path, &line(45, "INF", "WEB02", "tick"));
+    let first = refresh_without_answers(&store, &mut session, &path, |s| {
+        if fail {
+            s.anomalies_error = busy();
+        }
+    });
+    append(&path, &line(moves_on_to, "INF", "WEB02", "tick"));
+    let next = refresh(&store, &mut session, &path);
+    (first, next)
+}
+
+#[test]
+fn the_detectors_make_up_for_the_time_in_which_they_could_not_look() {
+    let (answered, _) = a_crash_then("crash-seen", false, 50);
+    assert_eq!(of_kind(&answered, "crash"), ["WEB01"], "the detectors see this crash");
+    let (failed, next) = a_crash_then("crash-made-up", true, 300);
+    assert!(failed.alerts.is_empty());
+    assert_eq!(of_kind(&next, "crash"), ["WEB01"]);
+}
+
+#[test]
+fn the_detectors_say_which_time_they_could_not_judge_when_too_much_has_passed() {
+    let (_, next) = a_crash_then("crash-lost", true, 3_000);
+    assert!(of_kind(&next, "crash").is_empty());
+    let said = told(&next);
+    assert!(
+        said.iter()
+            .any(|s| s.starts_with("the live detectors couldn't judge the time from ")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_fault_that_stays_is_told_when_it_begins_and_when_it_ends() {
+    let (_dir, store, _path, mut session) = one_falls_silent("staying-fault");
+    let nothing = TailAppend::default();
+    let mut failing = Delegating::new(&store);
+    failing.summary_error = busy();
+    let began = session.after_refresh(&failing, &nothing, &options());
+    assert_eq!(told(&began), ["live alerts can't look at the events: busy: reading in"]);
+    for _ in 0..3 {
+        assert!(
+            session.after_refresh(&failing, &nothing, &options()).is_empty(),
+            "no event for the window either"
+        );
+    }
+    let ended = session.after_refresh(&store, &nothing, &options());
+    assert_eq!(
+        told(&ended),
+        ["live alerts can look at the events again, after 4 refreshes without"]
+    );
+    assert!(session.after_refresh(&store, &nothing, &options()).is_empty());
 }
 
 #[test]

@@ -223,13 +223,6 @@ fn watch_settings(debounce: Duration, options: &LiveOptions) -> WatchSettings {
     }
 }
 
-/// Shows a refresh's report ([`emit_report`]) and tells the session that its alerts have arrived. An alert has arrived when it
-/// stands in the notification centre; one that didn't get there comes again with the next refresh.
-fn deliver(app: &App, label: &str, state: &WindowState, report: &TailReport) {
-    emit_report(app, label, report);
-    state.live.session().handed_over(&report.alerts);
-}
-
 /// Tells the owning window what a refresh changed, and raises its alerts
 /// (also as a desktop notification while the window is hidden or minimised).
 pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
@@ -339,7 +332,7 @@ pub(crate) fn set(app: &App, state: &Arc<WindowState>, enabled: bool, options: L
             }
             let Some(state) = weak.upgrade() else { return };
             if let Some(report) = apply_unless_stopped(&state, &paths, &batch_stop) {
-                deliver(&handle, &owner, &state, &report);
+                emit_report(&handle, &owner, &report);
             }
             post_notices(&handle, &owner, &state);
             if state.live.flush_wanted.load(Ordering::SeqCst) {
@@ -478,6 +471,9 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
             state.live.order_wanted.store(true, Ordering::SeqCst);
         }
         let report = state.live.session().after_refresh(&*store, &appended, &options);
+        for alarm in &report.not_judged {
+            log::warn!("Live alerts: {}", not_judged_text(alarm));
+        }
         let annotating_later = {
             let mut a = crate::sync::lock(&state.live.annotating);
             let (pending, last) = &mut *a;
@@ -497,6 +493,11 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
             TailReport::default()
         }
     }
+}
+
+/// What the log says about an alarm that could not look. The reason comes from the store and can name files and quote log lines.
+fn not_judged_text(alarm: &debrief_core::workspace::NotJudged) -> String {
+    crate::activity::privacy::redact(&alarm.to_string())
 }
 
 /// After `carry_flush_ms` (the tail option) asks the store again, with no paths, for the events it held back at the end of idle files
@@ -536,7 +537,7 @@ fn flush_loop(app: &App, state: &Weak<WindowState>, label: &str, first: StopToke
             }
         }
         if let Some(report) = apply_unless_stopped(&win, &[], &stop) {
-            deliver(app, label, &win, &report);
+            emit_report(app, label, &report);
         }
         post_notices(app, label, &win);
         // Read under the lock a request asks under, so a request that came after the refresh is seen here or starts a loop of its own.
@@ -608,6 +609,18 @@ mod tests {
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
     use debrief_core::time_span::TimeSpan;
+
+    #[test]
+    fn the_log_names_an_alarm_that_cannot_look_without_what_the_error_quotes() {
+        let why = "could not read: login of jane.doe@example.com failed, password=Sommer2026".to_string();
+        let what = "the live detectors".to_string();
+        let text = not_judged_text(&debrief_core::workspace::NotJudged::Began { what, why });
+        assert!(
+            text.starts_with("the live detectors can't look at the events: could not read"),
+            "{text}"
+        );
+        assert!(!text.contains("jane.doe") && !text.contains("Sommer2026"), "{text}");
+    }
 
     #[test]
     fn lost_changes_ask_for_a_look_at_everything() {
