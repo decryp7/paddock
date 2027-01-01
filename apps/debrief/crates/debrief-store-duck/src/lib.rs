@@ -1186,6 +1186,12 @@ impl DuckStore {
         self.inner.analysed_at_most.store(events, Ordering::Relaxed);
     }
 
+    /// Tests: the next event that is read gets this number.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_next_event(&self, number: u64) -> StoreResult<()> {
+        writer::set_meta(&*self.inner.conn()?, "next_id", number).map_err(|e| StoreError::Engine(format!("{e:#}")))
+    }
+
     pub fn set_preaggregate_above(&self, events: u64) {
         self.inner.preaggregate_above.store(events, Ordering::Relaxed);
     }
