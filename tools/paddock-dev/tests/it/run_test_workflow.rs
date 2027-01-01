@@ -226,12 +226,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
         "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
         "\"$CARGO_DIR\"",
     ),
-    (
-        ".gitea/workflows/run-test.yml",
-        Some("run-test"),
-        "Tests",
-        "\"$WORKSPACE\"",
-    ),
+    (".gitea/workflows/run-test.yml", Some("run-test"), "Tests", "\"$WORKSPACE\""),
 ];
 
 /// Roadmap 1784: Debrief's tests find in run-test what its own CI gives them. Without the step they linked the image's DuckDB, another
@@ -888,18 +883,16 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
     let input = &doc["on"]["workflow_dispatch"]["inputs"]["rehearsal"];
     want(input["default"].as_bool() == Some(false), "the input is off by default");
     want(
-        job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str()
-            == Some("${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}"),
-        "./dev is built from source",
-    );
-    want(
         job["env"]["PADDOCK_TAG_REHEARSAL"].as_str() == Some("${{ inputs.rehearsal == true && '1' || '' }}"),
         "the job says that it is a rehearsal",
     );
     let steps = job["steps"].as_vec().cloned().unwrap_or_default();
     for s in &steps {
         if let Some(t) = s["env"]["PADDOCK_DEV_TOKEN"].as_str() {
-            want(t.contains("inputs.rehearsal != true &&"), "no step holds the download credential");
+            want(
+                t == "${{ secrets.BUILD_INPUTS_TOKEN }}",
+                "every step that makes ./dev may ask main's store, as a release's does",
+            );
         }
         if s["uses"].as_str().is_some_and(|u| u.ends_with("/kept-clone")) {
             want(
@@ -930,15 +923,18 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish() {
+fn a_rehearsal_takes_the_release_path_and_has_no_credential_to_publish() {
     let real = workflow();
     assert_eq!(rehearsal_problems(&real), Vec::<String>::new());
     // Positive controls: each part taken out is named.
     let cases = [
         ("        default: false\n", "        default: true\n", "off by default"),
-        (" || inputs.rehearsal == true) && '0'", ") && '0'", "from source"),
         ("inputs.rehearsal == true && '1' || ''", "''", "says that it is"),
-        ("inputs.rehearsal != true && secrets", "secrets", "download credential"),
+        (
+            "PADDOCK_DEV_TOKEN: ${{ secrets.",
+            "PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.",
+            "ask main's store",
+        ),
         ("          fresh: ", "          stale: ", "made anew"),
         (
             "success() && inputs.rehearsal == true }}\n        env:",
@@ -1059,7 +1055,7 @@ fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
 #[test]
 fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let step = "The release path was taken";
-    let source = "/h/bin-source/ab/paddock-dev";
+    let source = "/h/bin-release/ab/paddock-dev";
     let linux = [("RUNNER_OS", "Linux"), ("PADDOCK_BUILD_FOLDER", "/t/build-run-test")];
     let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
     let (ok, said) = run_step(step, source, &linux);
@@ -1070,15 +1066,15 @@ fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let (ok, said) = run_step(step, source, &with(&[("PADDOCK_SCCACHE_STATE", "off:start-failed-twice")]));
     assert!(ok && said.contains("cache is off:start-failed-twice"), "{said}");
     let host = |tool| with(&[("RUNNER_OS", "Windows"), ("PADDOCK_DEV", tool)]);
-    let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-source\\ab\\paddock-dev.exe");
+    let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-release\\ab\\paddock-dev.exe");
     assert!(run_step(step, "unused", &own).0);
-    let shared = host("D:\\ci\\tools\\paddock-dev\\bin-source\\ab\\paddock-dev.exe");
+    let shared = host("D:\\ci\\tools\\paddock-dev\\bin-release\\ab\\paddock-dev.exe");
     for (tool, env, want) in [
-        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one of a release alone"),
         (
             source,
             with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
-            "not one built from source",
+            "not one of a release alone",
         ),
         ("unused", shared, "that other jobs write to"),
         (
@@ -1224,7 +1220,7 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
         ("GITHUB_REF", "refs/heads/x"),
     ];
     let with = |more: &[(&'static str, &'static str)]| [&base[..], more].concat();
-    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")];
+    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1")];
     let check = |env: &[(&str, &str)]| run_step("Check the inputs", "unused", env);
     assert!(check(&base).0);
     assert!(check(&with(&[("REHEARSAL", "false")])).0);
@@ -1232,7 +1228,6 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
     assert!(ok && said.contains("REHEARSAL"), "{said}");
     for (more, want) in [
         (vec![on[0]], "not a release's"),
-        (vec![on[0], on[1]], "not a release's"),
         ([&on[..], &[("GITHUB_REF", "refs/tags/v1.0.0")]].concat(), "real tag"),
     ] {
         let (ok, said) = check(&with(&more));

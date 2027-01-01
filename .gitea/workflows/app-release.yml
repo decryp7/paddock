@@ -78,7 +78,6 @@ jobs:
       key: ${{ steps.key.outputs.key }}
     env:
       APP: ${{ inputs.app }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -223,9 +222,7 @@ jobs:
       windows: ${{ matrix.os == 'windows-latest' && steps.sums.outputs.sums || '' }}
       macos: ${{ matrix.os == 'macos-latest' && steps.sums.outputs.sums || '' }}
     env:
-      # A run for a tag, and a rehearsal `as_tag`, builds the tool from source (rule 78).
       APP: ${{ inputs.app }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_TAG_REHEARSAL: ${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}
       CARGO_TERM_COLOR: always
     steps:
@@ -537,7 +534,6 @@ jobs:
       sums: ${{ steps.sums.outputs.sums }}
     env:
       APP: ${{ inputs.app }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_TAG_REHEARSAL: ${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}
       CARGO_TERM_COLOR: always
       VERSION: ${{ needs.plan.outputs.version }}

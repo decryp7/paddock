@@ -63,7 +63,7 @@ on:
         type: string
         default: ""
       release:
-        description: "A release workflow's gates (a rule 54 dispatch counts as a release): ./dev never downloads its tool, whatever the ref"
+        description: "A release workflow's gates (a rule 54 dispatch counts as a release)"
         type: boolean
         default: false
       os_full:
@@ -99,7 +99,7 @@ env:
   DEVKIT_REPEATS: ${{ github.event.inputs.since_run && format('ci-{0}', github.event.inputs.since_run) || '' }}
   # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that landing runs built,
   # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
-  # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
+  # PADDOCK_DEV_DOWNLOAD=0 never downloads at all, and a release asks main's store only. No other workflow names it.
   PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && format('{0}/api/packages/paddock-build-ci/generic', github.server_url) || '' }}
 
 concurrency:
@@ -156,8 +156,6 @@ jobs:
       # is true when any project runs a smoke set or affected tests only (the run is then never complete). A project run in full is not named.
       selection: ${{ steps.plan.outputs.selection }}
       partial: ${{ steps.plan.outputs.partial }}
-    env:
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       # The whole history: the base (a merge base, the last green commit of main) can be any older commit. Every commit and listing, only
       # this commit's file contents (user decision 792a; the checkout was 91 s of a 164 s job without the filter, 38 to 46 s with it in the
@@ -176,7 +174,6 @@ jobs:
           producer: "true"
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
       - uses: ./.gitea/actions/build-jobs
         env:
@@ -239,7 +236,6 @@ jobs:
         env:
           PLAN_TOKEN: ${{ github.token }}
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
           PLAN_BASE: ${{ github.event.inputs.base }}
           # A landing run plans the diff from this commit and stays a full run (plan_ci::choose_base, ADR 0117 WP-8).
           PLAN_LANDING_BASE: ${{ github.event.inputs.landing_base }}
@@ -301,7 +297,6 @@ jobs:
       - name: Job model check
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: ./dev ci job-model check
 
       # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
@@ -344,9 +339,7 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # A run for a tag builds the tool from source (rule 78); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # The read credential of that download is set on the steps that make ./dev only (tools/paddock-dev/tests/it/job_credentials.rs).
+      # The read credential of ./dev's download is set on the steps that make ./dev only (tools/paddock-dev/tests/it/job_credentials.rs).
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
@@ -543,8 +536,6 @@ jobs:
       PADDOCK_AUDIT_BESIDE: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
       # A release, a rehearsal of one too, asks for known holes as strictly as the tag's run (deny_policy::run_kind).
       PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-      # A run for a tag builds the tool from source (rule 78); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
@@ -807,8 +798,6 @@ jobs:
       PADDOCK_AUDIT_BESIDE: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
       # A release, a rehearsal of one too, asks for known holes as strictly as the tag's run (deny_policy::run_kind).
       PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-      # A run for a tag builds the tool from source (rule 78); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Its read credential is set only on the steps that make ./dev and on the one that fetches the packing tools: the kit builds
       # many foreign build scripts (tools/paddock-dev/tests/it/job_credentials.rs).
       CARGO_TERM_COLOR: always
@@ -1042,8 +1031,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1106,7 +1093,6 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The ref the baselines' and allow lists' growth is measured against (ER-21; ADR 0098 amendment): the dispatch's `base` (the
       # trial passes the commit of main the branch is built on), else origin/main. This workflow has no pull_request trigger. One reader:
       # check::baseline::target_ref.
@@ -1185,9 +1171,8 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
+      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1).
       # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # tools/paddock-dev/tests/it/audit_npm.rs measures the npm audit allow list's growth against this (ER-46), as conformance does: the dispatch's
       # `base`, else origin/main; a base it cannot read fails the test as not measured (run 8327: a shallow checkout had none).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
@@ -1275,9 +1260,8 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag run builds the tool from source (a rule-54 run downloads it, decision 383).
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The job runs as root in the container, where Chromium refuses to start with its sandbox (the real-browser test of
       # paddock-chromium); the driver drops the sandbox only for root AND with this opt-in.
       PADDOCK_BROWSER_NO_SANDBOX: "1"
@@ -1408,8 +1392,6 @@ jobs:
         working-directory: crates
         shell: bash
     env:
-      # A run for a tag builds the tool from source (rule 78); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
@@ -1707,8 +1689,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1742,7 +1722,7 @@ jobs:
   # `continue-on-error` as "optional": it needs neither the plan nor its `rerun_jobs`, and no scope line expects it.
   # Placed second to last, before `quick` (tests/it/tree.rs fixes the first jobs after the plan and the last one): a job with no `needs`
   # is waiting from the start whatever its place, so the file order does not delay it.
-  # Not on a tag or a release run (they build the tool from source) and not on a push to main (dev-tool.yml publishes for main).
+  # Not on a tag or a release run (they never read this tier) and not on a push to main (dev-tool.yml publishes for main).
   dev-tool-prebuild:
     name: dev-tool-prebuild (windows-latest)
     if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
@@ -1783,7 +1763,6 @@ jobs:
           # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
           # the tag rule of every place that holds the token says so anyway (conformance/test/ci-actions.test.mjs).
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: |
           # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:
           # `./dev ci build-jobs`, so the launcher builds the tool in the CI home's shared tools folder under the host build lock), and
@@ -1836,16 +1815,13 @@ jobs:
       - name: Run role
         id: role
         if: ${{ !cancelled() }}
-        env:
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: ./dev ci role
 
       - name: Publish the tool to the CI tier (landing runs only; never fails the job)
         if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}
         env:
           CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
-          # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
-          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+          # `./dev --print-binary` finds the tool the step above left.
         run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
 
       - uses: ./.gitea/actions/job-tmpdir
@@ -1878,9 +1854,8 @@ jobs:
       run:
         shell: bash
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag run builds the tool from source (a rule-54 run downloads it, decision 383).
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The merge base's reference: the dispatch's `base` (the commit of main a branch is built on), else origin/main (as the conformance job).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}

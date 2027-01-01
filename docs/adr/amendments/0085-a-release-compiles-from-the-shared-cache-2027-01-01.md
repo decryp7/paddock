@@ -15,7 +15,7 @@
 A run for a tag and a rehearsal `as_tag` read and write the same sccache as every other run: the disk of the job's slot or lane first, the store behind it, in the packages, in the last
 look and in the release's tests, on all three systems. There is no switch. On Linux they also take the crates that the lane keeps, each compared with the SHA-256 in `Cargo.lock`.
 
-Unchanged: the new, empty build folder, `./dev` built from source in the job's own folders and without that cache, the signing in a job that builds nothing, every check of a hash, and that
+Unchanged: the new, empty build folder, `./dev` in the job's own folders and, when it is built there, without that cache ([where it comes from](0022-a-release-takes-the-finished-dev-2027-01-01.md)), the signing in a job that builds nothing, every check of a hash, and that
 the store's key reaches only the step that starts the cache. The shared test-result cache and `actions/cache` stay out of a tag run.
 
 ## What is accepted
@@ -42,7 +42,7 @@ called it, and it would have refused the compile cache. What it was to prove is 
 - the kept crates of a Linux lane: compared with `Cargo.lock` before a build reads them (`ci_cargo_downloads.rs`);
 - on macOS and Windows nothing compares them. A release takes the crates and their unpacked sources from the Cargo folder of the runner's user, where every job can write, and §2.6 shows that
   a changed source there is built without an error. The check was made to find that, and nothing else does. It gets no worse, because the check never ran. A Cargo folder of its own would
-  close it for a release, and every crate would be downloaded again: not decided;
+  close it for a release, and every crate would be downloaded again. Decision of 1 January 2027, 21:09, with this risk named: it stays as it is;
 - nothing checks any more that no cargo, git or npm settings come from outside the tag. Nothing did before either, because the check never ran.
 
 ## What it saves, and what it doesn't yet

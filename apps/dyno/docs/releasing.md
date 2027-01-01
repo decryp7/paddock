@@ -2,7 +2,7 @@
 
 A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). That file only calls [app-release.yml](../../../.gitea/workflows/app-release.yml), which is the same for every app: it tests, builds, signs, checks and publishes.
 Started by hand, the same workflow is a rehearsal: it has a throw-away key, publishes nothing, and builds in the folders that other jobs use as well. With `as_tag=true` it builds the packages as a tag does:
-in new, empty folders and with a `./dev` made in the same job (rule 78). Both compile from the shared compile cache. Without `gates=true` it leaves out the first two jobs of this list.
+in new, empty folders and with a `./dev` that main published, or one made in the same job when there is none (rule 78). Both compile from the shared compile cache. Without `gates=true` it leaves out the first two jobs of this list.
 
 | Job | What it does | What it lacks |
 |---|---|---|

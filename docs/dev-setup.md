@@ -401,7 +401,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   `a_release_does_not_build_in_a_folder_that_holds_something`), so cargo asks the cache for every crate. On Linux it finds what any run stored. On macOS and Windows it
   finds only what an earlier release, a rehearsal with `as_tag` or a local build with the same flags stored: CI's jobs with a kept build folder compile with `CARGO_INCREMENTAL=1`, a new folder has 0, and sccache
   makes that variable part of the key. What counts as a release is asked in one place, `release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`: a tag ref, a tag
-  rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag. A rule-54 run is a branch run (decision 383), and so is a job without a read token. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
+  rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` of the jobs that publish or make a tag. A rule-54 run is a branch run (decision 383), and so is a job without a read token. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
   is cut by the **timeout guard** (`paddock_net::stall_guard`, a localhost proxy `setup-rust` starts in front of the store: a request with no
   byte for 10 s fails, then new connections are refused for 60 s, so sccache uses its local disk; the job log shows what it cut).
@@ -423,7 +423,8 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
 (`paddock-build-ci/generic`, written only by landing runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
-job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+job with `PADDOCK_DEV_DOWNLOAD=0` (the jobs that publish crates or make a tag) never downloads at all; a release (a tag, a rehearsal of one) asks the main store only, keeps the tool in `bin-release` in folders
+of its own job, and builds it there when the store has none (roadmap 2066); a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
 | Variable | Meaning |

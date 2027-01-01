@@ -403,9 +403,6 @@ fn way_problems(release: &str, caller: &str) -> Vec<String> {
         if env["PADDOCK_TAG_REHEARSAL"].as_str() != Some("${{ (inputs.as_tag == true || inputs.as_tag == 'true') && '1' || '' }}") {
             out.push(format!("{job} doesn't know that it builds as a tag does"));
         }
-        if env["PADDOCK_DEV_DOWNLOAD"].as_str() != Some("${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}") {
-            out.push(format!("{job} may download its tool on a tag"));
-        }
     }
     let on = |doc: &Yaml, by: &str| doc["on"][by]["inputs"]["as_tag"]["default"].as_bool();
     if on(&caller, "workflow_dispatch") != Some(false) || on(&release, "workflow_call") != Some(false) {

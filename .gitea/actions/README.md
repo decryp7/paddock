@@ -115,7 +115,7 @@ Windows runner's `runner.timeout` is not verified. Linux jobs run in a container
 
 **Host steps in Rust (WP-4).** `stable-workspace`, `node-caches`, `host-tools`, `sccache-stats`, `build-folder` and
 `host-cleanup` run `./dev ci <step>` (`tools/paddock-dev/src/ci_host`) through `bash dev ci <step> <args>` on every run, a tag and a release included (670: there is no
-shell form any more; the release jobs build `./dev` from source (a host takes its kept source-built copy until `fix/kept-tool-not-writable`), which the `dev` script keeps); the answers `tools/paddock-dev/tests/it/host_steps.rs`
+shell form any more; a release takes `./dev` from main's store alone, else it builds it (roadmap 2066), which the `dev` script keeps); the answers `tools/paddock-dev/tests/it/host_steps.rs`
 records are in `tests/golden/host-steps`. Every deletion in
 them goes through one guarded remove (`ci_host/safe_remove.rs`): under an explicit root, never a home folder or a drive root, a link
 removed as a link. A process is ended through `paddock_proc` after the identity check.
