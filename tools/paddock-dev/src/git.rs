@@ -383,6 +383,12 @@ impl<'a> Git<'a> {
         self.run(args, false)
     }
 
+    /// [`Git::bytes`] with `input` as git's standard input.
+    pub fn bytes_told(&self, args: &[&str], input: String) -> Result<Vec<u8>, GitError> {
+        let out = self.exec_fed(args, Some(input.into_bytes()))?;
+        self.printed(args, &out)
+    }
+
     /// Like [`Git::bytes`], but exit status 1 is an answer too (`git grep` with no match prints nothing and exits 1).
     pub fn bytes_or_none(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         self.run(args, true)
@@ -511,6 +517,11 @@ impl<'a> Git<'a> {
             whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
             return out.stdout().bytes().map(<[u8]>::to_vec).map_err(|cut| self.cut(args, &cut));
         }
+        self.printed(args, &out)
+    }
+
+    /// What a git that ended well printed.
+    fn printed(&self, args: &[&str], out: &paddock_proc::Output) -> Result<Vec<u8>, GitError> {
         if !out.success() {
             let err = out.stderr().shown();
             let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();

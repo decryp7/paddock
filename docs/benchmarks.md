@@ -5813,3 +5813,19 @@ other job ran on Windows; each run started after the one before it had ended.
 - **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
 - **Chosen:** all at the same time. It is no slower and needs no limit.
 - **Not measured:** Linux and Windows.
+
+### 2027-01-01: one look at main for all commits of a branch (roadmap 1960)
+
+- **Question:** where does `./dev plan --ci` of a long branch spend its time, and what does one `git log` over all paths save?
+- **Where:** a Mac with 14 processors, others building at the same time (load 25 to 110), a debug build, a clone without checkout; `dev ci old-versions --base
+  origin/main` of two branches with 987 and 993 commits. 60 of them are looked at, the limit.
+
+| Way | git calls | Time of this step |
+| --- | --- | --- |
+| a `git log` of main for each commit | 52 | 11.1 s, 11.5 s and 8.1 s, of 14.4 s, 12.6 s and 9.1 s for the whole command |
+| one `git log` of main with all paths | 1 | 3.0 s and 2.8 s |
+
+- **The answer is the same:** both ways listed the same 43 older file versions for each of the two branches.
+- **Looked at and left:** one `git log` without paths takes as long (2.1 s of processor time) and prints 159 MB; its output grows with main and would meet the limit of
+  256 MiB for one answer of git.
+- **Not measured:** the Linux runner, where runs 14359 and 14340 had shown 37 and 67 s for the silent stretch.

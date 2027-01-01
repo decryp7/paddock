@@ -18,10 +18,13 @@
 
 use super::Ctx;
 use crate::git::{Git, short};
+use paddock_cli::note;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// At most this many paths of a commit narrow the search for what it undoes; git's own merge then decides over all of them.
 const PATHS: usize = 200;
@@ -150,6 +153,18 @@ impl Commit {
         self.changes.iter().any(|c| paths.iter().all(|p| c.contains_key(p)))
     }
 
+    /// What it changed of `paths` alone, as [`history`] of those paths has it.
+    fn only(&self, paths: &[String]) -> Commit {
+        let of = |c: &BTreeMap<String, Ids>| -> BTreeMap<String, Ids> {
+            paths.iter().filter_map(|p| Some((p.clone(), c.get(p)?.clone()))).collect()
+        };
+        Commit {
+            id: self.id.clone(),
+            parents: self.parents.clone(),
+            changes: self.changes.iter().map(of).filter(|c| !c.is_empty()).collect(),
+        }
+    }
+
     /// Whether it took one file from the state `ids` ends in to the one it starts from: most undos show themselves this way.
     fn reversed(&self, ids: &BTreeMap<String, Ids>) -> bool {
         self.changes
@@ -164,7 +179,7 @@ impl Commit {
 fn history(git: &Git<'_>, range: &str, paths: &[String]) -> Result<Vec<Commit>, String> {
     // `-m` shows a merge against each parent. It also makes git keep a side branch that left these paths as they were, which it leaves out
     // otherwise (tried with git 2.98; `a_commit_of_a_side_branch_that_left_the_list_as_it_was_can_be_undone` holds it).
-    let mut args: Vec<String> = [
+    let args = [
         "log",
         "--topo-order",
         "-m",
@@ -173,13 +188,19 @@ fn history(git: &Git<'_>, range: &str, paths: &[String]) -> Result<Vec<Commit>, 
         "--no-renames",
         "--no-abbrev",
         "--format=%x01%H %P",
-        range,
-        "--",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(paths.iter().map(|p| format!(":(literal){p}")));
-    let text = git.bytes(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        "--stdin",
+    ];
+    // On standard input, one a line: the paths of many commits are longer than a command line may be.
+    let mut asked = format!("{range}\n--\n");
+    for p in paths {
+        if p.contains(['\n', '\r']) {
+            return Err(format!(
+                "the name of the file {p:?} holds a line end, so git can't be asked about it"
+            ));
+        }
+        asked += &format!(":(literal){p}\n");
+    }
+    let text = git.bytes_told(&args, asked)?;
     parse_history(&String::from_utf8_lossy(&text))
 }
 
@@ -468,7 +489,9 @@ fn lists() -> [&'static str; 5] {
 
 /// The object ids of the older file versions that [`comes_back`] reads in a clone that has only this commit's contents: both sides of the
 /// commits of main that a commit of the branch may undo. Empty for a branch that leaves the lists alone.
-pub fn older_versions(root: &Path, base: &str) -> Result<BTreeSet<String>, String> {
+///
+/// It says in `log` when it looks through main's commits and what that took: nobody could tell where a plan of a long branch spent its time.
+pub fn older_versions(root: &Path, base: &str, log: &mut dyn Write) -> Result<BTreeSet<String>, String> {
     let git = Git::new(root);
     let range = format!("{base}..{}", git.known_commit("HEAD")?);
     let mut ids = BTreeSet::new();
@@ -479,17 +502,44 @@ pub fn older_versions(root: &Path, base: &str) -> Result<BTreeSet<String>, Strin
     let listed = |d: &Commit| d.changes.iter().any(|c| lists().iter().any(|l| c.contains_key(*l)));
     branch.retain(|d| d.parents.len() == 1);
     branch.sort_by_key(|d| !listed(d));
-    for d in branch.iter().take(COMMITS) {
-        let Some(own) = d.changes.first() else { continue };
-        let paths: Vec<String> = own.keys().take(PATHS).cloned().collect();
-        // per-item: a git log for each commit of a branch that changes a list, at most COMMITS
-        for u in history(&git, base, &paths)?.iter().filter(|u| u.covers(&paths)).take(TRIES) {
+    let all = branch.len();
+    branch.truncate(COMMITS);
+    note(
+        log,
+        &format!(
+            "undone: looking through main for what the branch may undo: {} of its {all} commits",
+            branch.len()
+        ),
+    );
+    let (started, before) = (Instant::now(), git.starts());
+    let asked: Vec<(&Commit, &BTreeMap<String, Ids>, Vec<String>)> = branch
+        .iter()
+        .filter_map(|d| d.changes.first().map(|own| (d, own, own.keys().take(PATHS).cloned().collect())))
+        .collect();
+    // One look at main for all of them. Without a path git would list everything.
+    let paths: BTreeSet<&String> = asked.iter().flat_map(|(_, _, paths)| paths).collect();
+    let main = match paths.is_empty() {
+        true => Vec::new(),
+        false => history(&git, base, &paths.into_iter().cloned().collect::<Vec<_>>())?,
+    };
+    for (d, own, paths) in &asked {
+        for u in main.iter().filter(|u| u.covers(paths)).take(TRIES).map(|u| u.only(paths)) {
             if listed(d) || u.reversed(own) {
                 ids.extend(u.changes.iter().flatten().flat_map(|(_, (old, new))| [old.clone(), new.clone()]));
             }
         }
     }
     ids.retain(|id| id.bytes().any(|b| b != b'0'));
+    note(
+        log,
+        &format!(
+            "undone: commits looked at: {}, git calls: {}, older file versions: {}, {:.1} s",
+            branch.len(),
+            git.starts() - before,
+            ids.len(),
+            started.elapsed().as_secs_f64()
+        ),
+    );
     Ok(ids)
 }
 
