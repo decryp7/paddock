@@ -11,11 +11,16 @@ import { job as jobOf, loadWorkflow, needsOf } from './lib/workflow.mjs';
 
 const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
+/** An app's contract that names its packages. */
+const contract = (...manifests) => JSON.stringify({ workflow: 'dyno.yml', notices: { manifests } });
 /** The files of Dyno that a tag needs, at the version `v`: laid out as the real ones are. */
 const app = (v) => ({
   'apps/dyno/Cargo.toml': `[workspace]\nmembers = []\n\n[workspace.dependencies]\nversion = "9.9.9"\n\n[workspace.package]\n# One version for all.\nversion = "${v}"\n`,
   'apps/dyno/CHANGELOG.md': `# Changelog\n\n## [Unreleased]\n\n- Later\n\n## [${v}] - 2027-01-31\n\n### Added\n\n- A thing\n\n## [0.0.1] - 2026-01-31\n\n- The first\n`,
+  'apps/dyno/paddock.ci.json': contract('app/src-tauri/Cargo.toml', 'crates/dyno-cli/Cargo.toml'),
+  'apps/dyno/app/src-tauri/Cargo.toml': '',
   'apps/dyno/app/src-tauri/bundle.toml': '',
+  'apps/dyno/crates/dyno-cli/Cargo.toml': '',
 });
 /** A crates/Cargo.toml as the real one is laid out: the shared version, and another version in a table before and one behind it. */
 const SHARED = '[workspace.dependencies]\nversion = "9.9.9"\n\n[workspace.metadata.paddock]\n# Why it is here.\nversion = "0.3.0"\n\n[workspace.package]\nversion = "8.8.8"\n';
@@ -142,7 +147,7 @@ function world(over = {}) {
   return {
     tag: 'dyno-v1.1.0',
     sha: SHA,
-    read: files({ ...app('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
+    read: files({ ...app('1.1.0'), '.gitea/workflows/dyno.yml': CLEAN }),
     git: (a) => (a[0] === 'branch' ? '  origin/main\n' : a[0] === 'log' ? 'feat: x\n' : ''),
     verdict: async () => res(0, { verdict: 'green', run: 1 }),
     ...over,
@@ -168,7 +173,7 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
 
 test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
   const withRelease = (verdict) =>
-    world({ verdict, read: files({ ...app('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
+    world({ verdict, read: files({ ...app('1.1.0'), '.gitea/workflows/dyno-release.yml': CLEAN }) });
   const asked = [];
   const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
   assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
@@ -266,18 +271,33 @@ test('an app without an installer gets no tag, and the one reason is said', asyn
   assert.match((await runChecks(world({ read: () => null }))).at(-1).detail, /^not measured: .*is "dyno" an app/);
   // The real one lies where the check looks.
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  assert.equal(checkInstaller('dyno', real), 'apps/dyno/app/src-tauri/bundle.toml');
+  assert.match(checkInstaller('dyno', real), /^apps\/dyno\/app\/(src-tauri\/)?bundle\.toml$/);
   assert.match(checkVersion('dyno', `dyno-v${/^version = "(.*)"/m.exec(real('apps/dyno/Cargo.toml'))[1]}`, real), /^\d+\.\d+\.\d+/);
   // The shared packages have none and need none.
   const packages = await runChecks(world({ tag: 'v0.3.0', read: files({ 'crates/Cargo.toml': SHARED, '.gitea/workflows/publish.yml': CLEAN }) }));
   assert.ok(packages.every((x) => x.ok), JSON.stringify(packages));
 });
 
+test('the folder of the installer comes from the contract of the commit that is checked, before and after a folder moves', () => {
+  const at = (dir, named = dir, more = {}) => files({ 'apps/dyno/paddock.ci.json': contract(`${named}/Cargo.toml`, 'crates/x/Cargo.toml'), [`apps/dyno/${dir}/Cargo.toml`]: '', 'apps/dyno/crates/x/Cargo.toml': '', ...more });
+  for (const dir of ['app/src-tauri', 'app']) {
+    const file = `apps/dyno/${dir}/bundle.toml`;
+    assert.equal(checkInstaller('dyno', at(dir, dir, { [file]: '' })), file);
+    assert.throws(() => checkInstaller('dyno', at(dir)), /^Error: Dyno has no installer until its GPUI version/, dir);
+  }
+  // A package that isn't where the contract says: nobody looked beside it, so "no installer" would be a guess. Also when another one is there.
+  assert.throws(() => checkInstaller('dyno', at('app', 'app/src-tauri', { 'apps/dyno/app/bundle.toml': '' })), /^Error: not known: folder not found at this commit: apps\/dyno\/paddock\.ci\.json names app\/src-tauri\/Cargo\.toml/);
+  for (const [why, text] of [['no package', '{"workflow":"dyno.yml"}'], ['an empty list', contract()], ['no list', '{"notices":{"manifests":"app/Cargo.toml"}}'], ['not a path', '{"notices":{"manifests":[1]}}'], ['another app', contract('../pitcrew/Cargo.toml')]]) {
+    assert.throws(() => checkInstaller('dyno', files({ 'apps/dyno/paddock.ci.json': text })), /^Error: not known: apps\/dyno\/paddock\.ci\.json names no package/, why);
+  }
+  assert.throws(() => checkInstaller('dyno', files({ 'apps/dyno/paddock.ci.json': '{' })), /^Error: not measured: apps\/dyno\/paddock\.ci\.json can't be read/);
+});
+
 test('each failing check is reported by name, all of them, and the summary says no tag was made', async () => {
   const r = await runChecks(
     world({
       git: (a) => (a[0] === 'branch' ? '' : a[0] === 'log' ? 'x [skip ci]' : 'abc\trefs/tags/dyno-v1.1.0'),
-      read: files({ 'apps/dyno/app/src-tauri/bundle.toml': '' }),
+      read: files({ 'apps/dyno/paddock.ci.json': contract('app/Cargo.toml'), 'apps/dyno/app/Cargo.toml': '', 'apps/dyno/app/bundle.toml': '' }),
       verdict: async () => res(6, { verdict: 'not_measured', detail: 'not measured. HTTP 403' }),
     }),
   );

@@ -75,15 +75,30 @@ export function checkNotes(app, tag, read) {
 }
 
 /**
- * Throws when an app has no installer to release: its `bundle.toml`, which describes it, is missing at the commit. A contract that is
- * missing too says something else: the name is no app, or the commit can't be read.
+ * Throws when an app has no installer to release: no `bundle.toml`, which describes it, lies beside one of its packages at the commit. Where
+ * the packages are says the contract of that commit, because their folders can move. "No installer" is said only when every package that
+ * the contract names was there to look beside.
  */
 export function checkInstaller(app, read) {
   if (!app) return 'the shared packages need none';
-  const file = `apps/${app}/app/src-tauri/bundle.toml`;
-  if (read(file) != null) return file;
-  if (read(`apps/${app}/paddock.ci.json`) == null) throw new Error(`not measured: neither ${file} nor apps/${app}/paddock.ci.json can be read at this commit; is "${app}" an app of this repository, and is the commit on origin?`);
-  throw new Error(`${app[0].toUpperCase()}${app.slice(1)} has no installer until its GPUI version; see 1706. (${file}, which describes the installer, is not in this commit.) Tag it when its GPUI version has landed`);
+  const contract = `apps/${app}/paddock.ci.json`;
+  const text = read(contract);
+  if (text == null) throw new Error(`not measured: ${contract} can't be read at this commit; is "${app}" an app of this repository, and is the commit on origin?`);
+  let packages;
+  try {
+    packages = JSON.parse(text).notices?.manifests;
+  } catch (e) {
+    throw new Error(`not measured: ${contract} can't be read at this commit: ${e.message}. Repair it, land it, then tag that commit`);
+  }
+  const next = `So whether ${app} has an installer is not known. Name its packages in \`notices.manifests\`, land it, then tag that commit`;
+  const own = (p) => typeof p === 'string' && /^([\w.-]+\/)*Cargo\.toml$/.test(p) && !p.split('/').includes('..');
+  if (!Array.isArray(packages) || !packages.length || !packages.every(own)) throw new Error(`not known: ${contract} names no package of the app at this commit. ${next}`);
+  const missing = packages.filter((p) => read(`apps/${app}/${p}`) == null);
+  if (missing.length) throw new Error(`not known: folder not found at this commit: ${contract} names ${missing.join(', ')}. ${next}`);
+  const places = packages.map((p) => `apps/${app}/${p.replace(/Cargo\.toml$/, 'bundle.toml')}`);
+  const found = places.filter((p) => read(p) != null);
+  if (found.length) return found.join(', ');
+  throw new Error(`${app[0].toUpperCase()}${app.slice(1)} has no installer until its GPUI version; see 1706. (None of ${places.join(', ')}, which would describe the installer, is in this commit.) Tag it when its GPUI version has landed`);
 }
 
 /** The workflow that gates an app: `workflow` of its paddock.ci.json, else ci.yml (a leg of ci.yml; also the shared packages). */
