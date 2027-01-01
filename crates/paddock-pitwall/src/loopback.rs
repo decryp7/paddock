@@ -890,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    // clock: expires — the server that holds its answer back
     fn slow_first_byte_and_stalled_body_time_out() {
         let quick = Timeouts {
             connect: PATIENT.connect,
@@ -917,11 +918,6 @@ mod tests {
 
     #[test]
     fn cancel_acts_while_the_server_is_silent() {
-        let slow = Timeouts {
-            connect: PATIENT.connect,
-            first_byte: Duration::from_secs(300),
-            idle: Duration::from_secs(300),
-        };
         let (silent, req, _hold) = serve(vec![], true);
         let cancel = CancelToken::new();
         let c = cancel.clone();
@@ -931,14 +927,14 @@ mod tests {
             c.cancel();
         });
         assert_eq!(
-            send(silent, &Request::get("/"), slow, Some(&cancel)).err(),
+            send(silent, &Request::get("/"), PATIENT, Some(&cancel)).err(),
             Some(HttpError::Cancelled)
         );
         h.join().unwrap();
         // Already cancelled: no socket is opened at all.
         let held = paddock_testkit::net::HeldPort::hang_up();
         assert_eq!(
-            send(held.port(), &Request::get("/"), slow, Some(&cancel)).err(),
+            send(held.port(), &Request::get("/"), PATIENT, Some(&cancel)).err(),
             Some(HttpError::Cancelled)
         );
         // A cancel in the middle of a body.
@@ -947,7 +943,7 @@ mod tests {
             true,
         );
         let live = CancelToken::new();
-        let mut r = send(port, &Request::get("/"), slow, Some(&live)).unwrap();
+        let mut r = send(port, &Request::get("/"), PATIENT, Some(&live)).unwrap();
         let l2 = live.clone();
         let h = std::thread::spawn(move || l2.cancel());
         h.join().unwrap();

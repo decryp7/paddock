@@ -13,7 +13,6 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
 
 /// The routes of Pitwall's router (`crates/pitwall-server/src/http.rs`) that the client contract uses: method and path, with
 /// `{id}` and `{task}` for path parameters. The contract test checks that the fake serves each and that Pitwall's router, when

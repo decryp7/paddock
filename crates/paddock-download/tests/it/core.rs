@@ -119,6 +119,7 @@ fn requests_parse_the_host_and_refuse_unusable_input() {
 }
 
 #[test]
+// clock: data — what a header says
 fn content_range_length_and_retry_after_are_parsed_strictly() {
     assert_eq!(
         parse_content_range("bytes 0-9/100"),
@@ -185,6 +186,7 @@ fn content_range_length_and_retry_after_are_parsed_strictly() {
 }
 
 #[test]
+// clock: data — what is written down for a host; nothing waits for it
 fn host_caps_count_per_host_and_clamp_their_limits() {
     let caps = HostCaps::new(0).with_cap("A.example", 99);
     assert_eq!(
@@ -394,6 +396,7 @@ fn whole(data: &[u8]) -> Answer {
     resp(200, headers, Cursor::new(data.to_vec()))
 }
 
+// clock: data — how long it pauses between two tries; no wait is ended by it
 fn quick() -> Config {
     Config {
         connections: 3,

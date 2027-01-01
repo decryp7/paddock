@@ -11,9 +11,10 @@ use paddock_download::{
 use paddock_jobs::CancelReason;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::{Resp, Server, blob, job, partial, partial_with, sha256_hex};
 
+// clock: data — how long it pauses between two tries; no wait is ended by it
 fn fast() -> Config {
     Config {
         connections: 4,
@@ -351,11 +352,7 @@ fn on_fake_clock() -> (
 
 /// A hang guard around a state the download reaches after an event the test caused (never a timing assertion).
 fn eventually(f: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !f() {
-        assert!(start.elapsed() < Duration::from_secs(60), "never reached");
-        std::thread::yield_now();
-    }
+    paddock_testkit::wait_until_within("the state", paddock_testkit::HANG_GUARD, f);
 }
 
 #[test]
@@ -825,6 +822,7 @@ fn a_stalled_transfer_ends_as_stalled_and_keeps_the_partial_file() {
     let req = request(&server, &dir, &data);
     let (ctx, _) = job();
     let config = Config {
+        // clock: expires — the server that sends 1000 bytes and then nothing
         stall_timeout: Duration::from_millis(300),
         ..fast()
     };
@@ -1032,6 +1030,7 @@ fn transport_failures_are_classified() {
     // No answer in time: retried, then a network error.
     let slow = Server::start(|r, _| partial(r, b"x").hold());
     let d = Downloader::http(HttpConfig {
+        // clock: expires — the server that never answers
         response_timeout: Duration::from_millis(100),
         ..direct()
     })
@@ -1047,15 +1046,16 @@ fn transport_failures_are_classified() {
     std::thread::spawn(move || {
         for mut conn in listener.incoming().flatten() {
             a2.fetch_add(1, Ordering::SeqCst);
-            // Read the client's hello, answer in plain text and keep the connection open a moment, so the client sees the
-            // answer rather than a reset.
+            // Read the client's hello, answer in plain text and keep the connection open until the client closes it, so the
+            // client sees the answer rather than a reset.
             std::thread::spawn(move || {
                 let _ = std::io::Read::read(&mut conn, &mut [0u8; 4096]);
                 let _ = std::io::Write::write_all(
                     &mut conn,
                     b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n",
                 );
-                std::thread::sleep(Duration::from_millis(500));
+                let _ = conn.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
+                let _ = std::io::copy(&mut conn, &mut std::io::sink());
             });
         }
     });

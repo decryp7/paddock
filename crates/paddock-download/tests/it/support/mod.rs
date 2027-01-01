@@ -250,6 +250,7 @@ fn serve(
                 if s.write_all(part).is_err() || stop.load(Ordering::Relaxed) {
                     return;
                 }
+                // clock: data — how fast this server sends
                 std::thread::sleep(Duration::from_secs_f64(part.len() as f64 / rate as f64));
             }
         }
@@ -269,6 +270,7 @@ fn serve(
 /// Waits until the server is dropped.
 fn until_dropped(stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
+        // clock: data — how often it looks
         std::thread::sleep(Duration::from_millis(10));
     }
 }

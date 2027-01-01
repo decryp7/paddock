@@ -313,6 +313,7 @@ fn an_error_event_in_the_stream_is_the_engines_error() {
 }
 
 #[test]
+// clock: expires — the server that holds its answer back
 fn slow_answers_time_out_with_the_limit_that_ran_out() {
     let quick = Timeouts {
         connect: PATIENT.connect,
@@ -370,6 +371,7 @@ fn a_calls_deadline_ends_the_retries() {
 // Errors and retries
 
 #[test]
+// clock: data — what the server asks for; the sleeper only writes it down
 fn overload_is_retried_with_the_servers_retry_after_and_other_errors_are_not() {
     let rec = Arc::new(Recorder::default());
     let fake = FakePitwall::start(FakeState {
@@ -862,7 +864,7 @@ fn every_way_pitwall_can_be_absent_is_a_state_with_a_fix() {
 #[test]
 fn a_pitwall_that_nobody_can_tell_about_is_not_called_not_running() {
     let link_in = |dir: &std::path::Path, port| {
-        let mut cfg = LinkConfig::new(
+        let cfg = LinkConfig::new(
             app(),
             Locator::in_dir(dir, port, Arc::new(|p| p == 42)),
             Arc::new(MemorySecrets::new("Debrief")),
@@ -1233,7 +1235,7 @@ fn discovery_finds_the_fake_through_its_file_and_ignores_a_damaged_one() {
     // The well-known-port guess reaches the same server.
     let guess = Locator::in_dir(r.dir.path(), Some(r.fake.port), Arc::new(|_| false));
     store_key(&r);
-    let mut cfg = LinkConfig::new(app(), guess, r.secrets.clone());
+    let cfg = LinkConfig::new(app(), guess, r.secrets.clone());
     assert!(Link::new(cfg).probe().usable);
 }
 
