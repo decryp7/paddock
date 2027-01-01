@@ -33,10 +33,7 @@ fn the_recorded_run_stands_still_and_one_change_makes_it_another_answer() {
         Standing::No,
         "the next job may still come"
     );
-    let ended = recorded()
-        .iter()
-        .position(|j| j["completed_at"].as_str().is_some_and(|t| us(t).eq(&last())))
-        .unwrap();
+    let ended = recorded().iter().position(|j| j["completed_at"] == "2027-01-01T04:48:06Z").unwrap();
     for status in ["queued", "in_progress", "pending", "a word of tomorrow", ""] {
         let mut jobs = recorded();
         jobs[ended]["status"] = json!(status);
