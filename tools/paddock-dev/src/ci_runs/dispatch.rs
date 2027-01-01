@@ -483,7 +483,7 @@ pub fn run(
         Vec::new()
     });
     // The user's decision of 1 January 2027 (roadmap 2036): warn and go on.
-    for (class, nobody) in missing.into_iter().filter(|(_, n)| matches!(n, Nobody::Offline(_))) {
+    for (class, nobody) in missing {
         let line = match nobody {
             Nobody::NotKnown(why) => not_known(&why),
             Nobody::Offline(runners) => format!(

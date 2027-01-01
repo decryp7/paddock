@@ -92,7 +92,7 @@ fn whole(dir: &Path) -> Result<bool, String> {
         let part = xwin.join(part);
         match there(part.metadata()) {
             There::Yes(m) if m.is_dir() => {}
-            There::Yes(_) | There::No => {}
+            There::Yes(_) | There::No => return Ok(false),
             There::NotKnown(e) => return Err(format!("whether {} is there is not known: {e}", part.display())),
         }
     }
@@ -124,6 +124,8 @@ impl Store<'_> {
         if !whole(version).map_err(Lacks::Place)? {
             return Ok(false);
         }
+        paddock_env::file_time::set_modified(&done_of(version), SystemTime::now())
+            .map_err(|e| Lacks::Place(format!("{} can't be marked as used: {e}", version.display())))?;
         Ok(true)
     }
 
@@ -136,6 +138,7 @@ impl Store<'_> {
         if self.take(&version)? {
             return Ok(version);
         }
+        let _maker = self.lock(&format!(".lock-{name}"))?;
         // Another job may have made it while this one waited.
         if self.take(&version)? {
             return Ok(version);
@@ -154,7 +157,7 @@ impl Store<'_> {
             if let Err(stays) = self.remove(&new) {
                 (self.say)(format!("::warning::windows-files: {stays}"));
             }
-            return Err(Lacks::Place(why));
+            return Err(Lacks::Files(why));
         }
         let _short = self.lock(".lock")?;
         // conformance: write-atomic — a whole folder is published by renaming it into place, not a file written in one piece
@@ -196,7 +199,7 @@ impl Store<'_> {
                 continue;
             };
             match dated.metadata().and_then(|m| m.modified()) {
-                Ok(last) if now.duration_since(last).is_ok() => match self.remove(&path) {
+                Ok(last) if now.duration_since(last).is_ok_and(|unused| unused >= UNUSED) => match self.remove(&path) {
                     Ok(()) => (self.say)(format!("windows-files: deleted {name}, because nobody took it for 7 days")),
                     Err(why) => (self.say)(format!("::warning::windows-files: {why}")),
                 },
@@ -245,6 +248,9 @@ fn fetch(program: &str, env: &HashMap<String, String>, into: &Path, log: &mut dy
         .pass(NETWORK_ENV.iter().copied())
         .env("XWIN_CACHE_DIR", into.to_string_lossy())
         .env("XWIN_HTTP_RETRIES", "5");
+    for (name, value) in settings() {
+        call = call.env(name, value);
+    }
     let ran = call.run(env, log)?;
     if ran.success {
         return Ok(());
