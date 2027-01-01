@@ -2095,6 +2095,45 @@ fn a_panel_docks_where_the_shade_was(cx: &mut TestAppContext) {
     }
 }
 
+/// A part that is folded opens when something is let go at its edge, and there the shade was.
+#[gpui::test]
+fn a_panel_docks_in_a_folded_part_where_the_shade_was(cx: &mut TestAppContext) {
+    for (area, edge) in [(Area::Left, "left"), (Area::Bottom, "bottom")] {
+        let b = with_sides(
+            cx,
+            &[
+                (area, 300.0, &["sample.log"]),
+                (Area::Right, 300.0, &["sample.hints", "sample.files"]),
+            ],
+        );
+        b.page.click(&format!("fold-{edge}"));
+        assert!(!b.page.shows("panel-sample.log"), "{edge}");
+        holds_over(&b, "tab-sample.files", "panel-sample.counter", &format!("guide-edge-{edge}"));
+        let shade = b.page.bounds("shade").unwrap();
+        b.page.release();
+        let now = group_of(&b, "sample.files");
+        assert!(is_there(now, shade), "{edge}: {shade:?} {now:?}");
+        assert!(b.page.shows("panel-sample.log"), "{edge}");
+        b.close();
+    }
+}
+
+/// The program closes the other document while this one is dragged. The middle keeps its last panel then too.
+#[gpui::test]
+fn what_changed_during_the_drag_is_asked_again(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two] = ["sample.draft#clean1", "sample.draft#clean2"];
+    b.show(one).show(two);
+    b.act(|dock, window, cx| dock.close(&["sample.counter".into(), one.into()], window, cx));
+    b.show(one);
+    holds_over(&b, &format!("tab-{one}"), &format!("panel-{one}"), "guide-right");
+    b.act(|dock, window, cx| dock.close(&[two.into()], window, cx));
+    // Beside every guide: it would get a window.
+    moves_on(&b, 60.0, 60.0);
+    b.page.release();
+    assert_eq!(b.place(one), Place::Docked);
+}
+
 #[gpui::test]
 fn a_title_takes_all_its_tabs_along_and_a_tab_goes_alone(cx: &mut TestAppContext) {
     let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", "sample.log", "sample.hints"])]);

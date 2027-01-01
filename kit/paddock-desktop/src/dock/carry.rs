@@ -1,7 +1,7 @@
 //! Dragging a tab, or a title with all its panels. What the place of the pointer means is decided in [`super::guides`]; here the dock is read
 //! for that, the guides are drawn, and the panels go where they are let go. Until then nothing has moved, so Esc has nothing to put back.
 
-use super::guides::{Aim, Edge, Field, Group, Load, share};
+use super::guides::{Aim, Edge, Field, Group, Load, share, slice};
 use super::panel::DockPanel;
 use super::sizes::FLOOR;
 use super::tree::{self, Area, Side};
@@ -228,8 +228,18 @@ impl Dock {
         let middle = of(Area::Center).unwrap_or(all);
         let edge = |side: Side| {
             let one = side.area();
-            let there = of(one).filter(|_| side != Side::Top);
-            let place = there.unwrap_or(if matches!(side, Side::Top | Side::Bottom) { middle } else { all });
+            let at_this_side = match side {
+                Side::Left | Side::Right => all,
+                Side::Top => middle,
+                // What is folded at the bottom leaves a strip.
+                Side::Bottom => Bounds::from_corners(middle.origin, point(middle.right(), all.bottom())),
+            };
+            // A part that is folded opens when something is let go there, as large as it was.
+            let area = self.area.read(cx);
+            let folded = area.dock_size(one.placement()).filter(|_| !area.is_dock_open(one.placement()));
+            let there = of(one).or_else(|| Some(slice(at_this_side, side, folded?.into())));
+            let there = there.filter(|_| side != Side::Top);
+            let place = there.unwrap_or(at_this_side);
             let wish = |wanted: Option<f32>| {
                 if there.is_some() || side == Side::Top {
                     wanted
@@ -289,6 +299,12 @@ impl Dock {
         let Some(mut carry) = self.carry.take().filter(|c| c.loose.is_some()) else {
             return;
         };
+        // Meanwhile the program can have closed a panel, or given it a window.
+        let docked = self.docked(cx);
+        let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
+        if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
+            return log::info!("nothing is docked: the panels changed while they were dragged");
+        }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));
         let Some(Look { field, nodes, load }) = self.look(&carry, cx) else {
             return;
@@ -328,7 +344,7 @@ impl Dock {
                     self.area.update(cx, |area, cx| area.toggle_dock(part, window, cx));
                 }
                 let room = field.edges.iter().find(|e| e.side == side).map(|e| along(e.of, side));
-                takes = room.filter(|_| !is_folded).map(|room| (None, (room, gives.into())));
+                takes = room.map(|room| (None, (room, gives.into())));
                 (beside(root, side, gives.into()), None)
             }
         };
@@ -361,7 +377,8 @@ impl Dock {
         cx.emit(Changed);
     }
 
-    /// Gives the panel a window of its own, with the title bar below the pointer.
+    /// Gives the panel a window of its own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
+    /// doesn't say how the displays lie beside each other.
     fn float(&mut self, carry: &Carry, field: &Field, from: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let size = from.map(|from| field.groups[from].at.size);
         let at = window.bounds().origin + carry.at - point(px(IN_TITLE.0), px(IN_TITLE.1));

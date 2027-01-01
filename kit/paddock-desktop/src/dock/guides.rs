@@ -81,7 +81,7 @@ pub(super) type Guide = (Bounds<Pixels>, Aim);
 const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
 
 /// The part of `at` with this width, or this height, at one of its sides.
-fn slice(at: Bounds<Pixels>, side: Side, gives: f32) -> Bounds<Pixels> {
+pub(super) fn slice(at: Bounds<Pixels>, side: Side, gives: f32) -> Bounds<Pixels> {
     let (wide, high) = (px(gives).min(at.size.width), px(gives).min(at.size.height));
     let origin = match side {
         Side::Left | Side::Top => at.origin,
