@@ -1063,13 +1063,13 @@ fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     assert!(run_step(step, "unused", &own).0);
     let shared = host("D:\\ci\\tools\\paddock-dev\\bin-source\\ab\\paddock-dev.exe");
     for (tool, env, want) in [
-        ("/h/bin/ab/paddock-dev", with(&[]), "not one that this job built"),
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
         (
             source,
             with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
-            "not one that this job built",
+            "not one built from source",
         ),
-        ("unused", shared, "not one that this job built"),
+        ("unused", shared, "that other jobs write to"),
         (source, with(&[("PADDOCK_SCCACHE_STATE", "s3")]), "it has a compile cache"),
         (source, with(&[("PADDOCK_SCCACHE_STATE", "")]), "is not known"),
         (source, with(&[("RUSTC_WRAPPER", "sccache")]), "runs through sccache"),

@@ -266,12 +266,11 @@ jobs:
           bad() { echo "::error::this rehearsal did not take the path of a release: $1. Next: read the step that sets it; a tag takes the same steps"; exit 1; }
           tool="${PADDOCK_DEV:-}"
           [ -n "$tool" ] || tool=$(./dev --print-binary) || bad "./dev names no program"
-          case "$RUNNER_OS:${tool//\\//}" in
-            Linux:*/bin-source/* | *:*/tools/release-*/bin-source/*) ;;
-            *) bad "./dev is $tool, not one that this job built from source (bin-source, on a host in a release-... folder)";;
-          esac
+          tool=${tool//\\//}
+          case "$tool" in */bin-source/*) ;; *) bad "./dev is $tool, not one built from source (bin-source)";; esac
+          [ "$RUNNER_OS" = Linux ] || case "$tool" in */tools/release-*) ;; *) bad "./dev is $tool, from the folder that other jobs write to as well";; esac
           [ "${PADDOCK_SCCACHE_STATE:-}" = off:release ] || bad "it has a compile cache, or whether it has one is not known (PADDOCK_SCCACHE_STATE '${PADDOCK_SCCACHE_STATE:-}')"
-          [ -z "${RUSTC_WRAPPER:-}" ] || bad "the compiler runs through $RUSTC_WRAPPER"
+          for name in RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do [ -z "${!name:-}" ] || bad "the compiler runs through ${!name}"; done
           case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and there is no compile cache"
 
