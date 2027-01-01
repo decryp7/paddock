@@ -31,6 +31,8 @@ pub struct Cell {
     work: TempDir,
     /// Starts with the library. .NET Framework leaves an entry in the event log of Windows for each of them.
     starts: std::cell::Cell<u32>,
+    /// Held until the last look at the event log is done.
+    _turn: Option<paddock_env::held_lock::HeldLock>,
 }
 
 impl Drop for Cell {
@@ -244,7 +246,9 @@ impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
         paddock_testkit::build_cost::charge("the C# compiler");
-        if let Some(guard) = Guard::of_this_run() {
+        let guard = Guard::of_this_run();
+        let turn = guard.as_ref().map(Guard::turn).transpose()?;
+        if let Some(guard) = &guard {
             guard.may_start().map_err(|why| format!("not started: {why}"))?;
         }
         no_windows_of_the_system();
@@ -272,6 +276,7 @@ impl Cell {
             library,
             work,
             starts: std::cell::Cell::new(0),
+            _turn: turn,
         };
         // Without the library first: what fails here is the machine's or the sample's fault, not the library's.
         let plain = cell.plain("basic", 1)?;

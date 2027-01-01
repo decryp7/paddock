@@ -1,9 +1,10 @@
 //! For a run on a machine where each start with .NET Framework leaves an entry in the event log: how many starts there may be, and when to stop.
 //!
-//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited. The tests must then
-//! run one after the other.
+//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited. With it the tests take
+//! turns: a start is counted and its end is looked at before another test starts anything.
 
 use debrief_exact::settings;
+use paddock_env::held_lock::{is_held, HeldLock, Mode};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,16 @@ impl Guard {
 
     fn stopped(&self) -> PathBuf {
         self.folder.join("stopped.txt")
+    }
+
+    /// Waits until no other test has its turn. It ends with the file, also when the test crashes.
+    pub fn turn(&self) -> Result<HeldLock, String> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.folder.join("turn"))
+            .map_err(|e| format!("no turn can be taken: {e}"))?;
+        HeldLock::lock(file, Mode::Exclusive).map_err(|e| format!("no turn can be taken: {e}"))
     }
 
     /// Whether .NET may be started once more. What can't be read is a no.
@@ -234,6 +245,15 @@ fn a_run_ends_at_its_limit_or_at_the_first_fault() {
     }
     assert!(g.may_start().unwrap_err().contains("limit of 2"));
     assert!(g.may_start().unwrap_err().contains("stopped earlier"), "and it stays so");
+
+    let first = g.turn().unwrap();
+    let taken = || {
+        let file = std::fs::OpenOptions::new().append(true).open(limit.path().join("turn"));
+        is_held(file.unwrap(), Mode::Exclusive).unwrap()
+    };
+    assert!(taken(), "another test waits");
+    drop(first);
+    assert!(!taken(), "and then it has its turn");
 
     let fault = tempfile::tempdir().unwrap();
     let g = guard(fault.path());
