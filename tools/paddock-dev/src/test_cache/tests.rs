@@ -855,12 +855,15 @@ fn an_os_build_that_uname_does_not_say_is_not_known() {
     }
 }
 
-/// The answers of a store on this machine that says `200` with `body` to everything.
+/// The answers of a store on this machine that says `200` with `body` to everything. The matter is the answer: run 15219 was red because the
+/// Windows machine stood still for 10 s, longer than a lookup waits.
 fn s3_that_says(body: &str) -> (tempfile::TempDir, paddock_testkit::net::BrokenServer, super::s3::S3Store) {
     let server = paddock_testkit::net::broken_server(paddock_testkit::net::Mode::Answer(body.into()));
     let d = tempfile::tempdir().unwrap();
     let mut s = s3_with(&server.addr().to_string(), None);
     s.scratch = d.path().join("scratch");
+    let patient = paddock_testkit::HANG_GUARD.as_secs();
+    s.read_secs = (patient, patient);
     std::fs::create_dir(&s.scratch).unwrap();
     (d, server, s)
 }
@@ -2360,6 +2363,7 @@ fn a_write_request_has_the_write_limit_and_a_read_request_keeps_the_read_limit()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
     let s3 = S3Store::from_env(&env, d.path().join("scratch")).unwrap();
+    assert_eq!(s3.read_secs, (5, 60), "a lookup that the run waits for");
     let p = |n: &str| d.path().join(n);
     let cfg_of = |m: &'static str| s3.config(&[("http://x/a".to_string(), p("o"), None, m)]);
     assert!(cfg_of("GET").contains(&format!("max-time = {REQUEST_SECS}\n")));

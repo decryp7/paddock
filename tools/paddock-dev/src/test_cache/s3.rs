@@ -65,6 +65,9 @@ pub struct S3Store {
     region: String,
     keys: (Secret, Secret),
     pub(super) scratch: PathBuf,
+    /// The budget in seconds of one read request and of a whole call of reads: [`REQUEST_SECS`] and [`CALL_SECS`]. A test whose matter is
+    /// the answer, not the time, gives more: a machine that stands still is not a store that fails.
+    pub(super) read_secs: (u64, u64),
 }
 
 impl std::fmt::Debug for S3Store {
@@ -103,6 +106,7 @@ impl S3Store {
             region,
             keys: (id, secret),
             scratch,
+            read_secs: (REQUEST_SECS, CALL_SECS),
         })
     }
 
@@ -132,7 +136,7 @@ impl S3Store {
                 "user",
                 &format!("{}:{}", self.keys.0.expose(), self.keys.1.expose()),
             ));
-            let secs = request_secs.unwrap_or(if *method == "GET" { REQUEST_SECS } else { WRITE_REQUEST_SECS });
+            let secs = request_secs.unwrap_or(if *method == "GET" { self.read_secs.0 } else { WRITE_REQUEST_SECS });
             // clock: matter — a record that is not there in time is left out, and the tests run
             out.push_str(&format!("connect-timeout = {secs}\nmax-time = {secs}\nsilent\nshow-error\n"));
             out.push_str(&curl_config::line("output", &file.display().to_string()));
@@ -168,7 +172,7 @@ impl S3Store {
         let (parallel, call_secs) = if writes {
             (WRITE_PARALLEL, WRITE_CALL_SECS)
         } else {
-            (PARALLEL, CALL_SECS)
+            (PARALLEL, self.read_secs.1)
         };
         let (success, stdout, stderr) = self.curl(blocks, parallel, call_secs, WRITE_OUT, None)?;
         let why = self.mask(&format!("curl failed: {}", stderr.trim().chars().take(200).collect::<String>()));
@@ -575,6 +579,7 @@ mod config_tests {
                 Secret::new(String::from("s3cr3t-value")).unwrap(),
             ),
             scratch: PathBuf::from(scratch),
+            read_secs: (REQUEST_SECS, CALL_SECS),
         }
     }
 
