@@ -727,6 +727,31 @@ mod tests {
         }
     }
 
+    /// The folder can be entered and written, only its content can't be listed: what lies in it is not known, not "nothing".
+    #[cfg(unix)]
+    #[test]
+    fn nothing_changes_while_the_folder_cannot_be_listed() {
+        for with_list in [true, false] {
+            let (_t, d) = dir("cannot-be-listed");
+            GlobalKnowledge::open(Some(d.clone())).add("Glossary", "one").unwrap();
+            if !with_list {
+                std::fs::remove_file(d.join(INDEX_FILE)).unwrap();
+            }
+            let before = held(&d);
+            {
+                let _rights = paddock_testkit::shut_folder(&d, 0o300);
+                if std::fs::read_dir(&d).is_ok() {
+                    paddock_testkit::not_measured!("this user (root) reads what nobody may read");
+                }
+                let g = GlobalKnowledge::open(Some(d.clone()));
+                let why = g.read_only().unwrap_or_else(|| panic!("with a list: {with_list}"));
+                assert!(why.contains("The folder"), "{why}");
+                assert!(matches!(g.add("New", "two"), Err(AiError::Refused(_))));
+            }
+            assert_eq!(held(&d), before);
+        }
+    }
+
     #[test]
     fn a_new_text_is_never_written_over_a_file_that_the_list_does_not_know() {
         let (_t, d) = dir("not-listed");
