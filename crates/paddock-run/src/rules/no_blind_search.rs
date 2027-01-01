@@ -57,7 +57,7 @@ fn extended<'a>(args: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     if given.is_empty() {
         given.extend(plain);
     }
-    given.retain(|_| kind == 'E');
+    given.retain(|_| kind != 'X');
     given
 }
 
