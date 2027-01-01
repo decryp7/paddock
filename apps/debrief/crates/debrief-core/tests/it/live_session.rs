@@ -274,16 +274,6 @@ fn the_501st_instance_that_falls_silent_raises_its_alert() {
 }
 
 #[test]
-fn above_its_limit_the_silence_alarm_says_how_many_instances_it_does_not_watch() {
-    // With `alive` that is 2,002 lanes, two more than one timeline answers with; `alive` is among the 2,000.
-    let alerts = silences_of("silence-2002", 2_001);
-    let (named, unnamed): (Vec<_>, Vec<_>) = alerts.iter().partition(|a| a.instance.is_some());
-    assert_eq!(named.len(), 1_999);
-    let messages: Vec<&str> = unnamed.iter().map(|a| a.message.as_str()).collect();
-    assert_eq!(messages, ["Too many instances to watch for silence: 2000 are watched, 2 are not"]);
-}
-
-#[test]
 fn an_empty_store_has_no_newest_time_and_rules_without_a_start_count_the_whole_window() {
     // Nothing loaded: no "now", so no alerts and no newest time.
     let store = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());

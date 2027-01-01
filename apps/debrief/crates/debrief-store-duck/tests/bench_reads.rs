@@ -18,7 +18,7 @@ mod common;
 static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::{log_samples, TempDir};
-use debrief_core::api::{QueryRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::{QueryRequest, TimelineRequest};
 use debrief_core::model::Level;
 use debrief_core::ports::{Analysis, Diagnostics, Filter, PageQuery, Query, Search};
 use debrief_core::{PluginRegistry, Profile};
@@ -200,7 +200,6 @@ fn read_operations_meet_the_budget() {
                 query: words.clone(),
                 buckets: 400,
                 always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
             })
             .map_err(|e| eprintln!("{e}"))
             .is_ok()
@@ -220,7 +219,6 @@ fn read_operations_meet_the_budget() {
                     query: any.clone(),
                     buckets: 400,
                     always_show_lifecycle: true,
-                    lanes: DEFAULT_LANES,
                 })
                 .map_err(|e| eprintln!("{e}"))
                 .is_ok()
@@ -232,7 +230,6 @@ fn read_operations_meet_the_budget() {
                 query: errors.clone(),
                 buckets: 400,
                 always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
             })
             .map_err(|e| eprintln!("{e}"))
             .is_ok()

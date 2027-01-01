@@ -299,7 +299,6 @@ fn timeline_ranges_groups_and_lifecycle() {
             query: q.clone(),
             buckets: 5,
             always_show_lifecycle: false,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(tl.histogram.len(), 10, "buckets are clamped to at least 10");
@@ -312,7 +311,6 @@ fn timeline_ranges_groups_and_lifecycle() {
             query: q,
             buckets: 5,
             always_show_lifecycle: true,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(tl.lanes[0].markers.len(), 2);
@@ -328,7 +326,6 @@ fn timeline_ranges_groups_and_lifecycle() {
             query: empty,
             buckets: 10,
             always_show_lifecycle: true,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     assert!(tl.lanes.is_empty());

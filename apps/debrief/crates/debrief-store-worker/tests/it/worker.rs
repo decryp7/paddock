@@ -8,7 +8,7 @@
 //! `DEBRIEF_BENCH_PARSE_THREADS=<n>` gives the worker n parse threads (`StoreTuning::parse_threads`) instead of its
 //! default (cores - 1, at most 8) in normal mode, so a machine with fewer cores can measure what the CI runner (8) uses.
 
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::{FacetRequest, TimelineRequest};
 use debrief_core::batch::SourceId;
 use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Query, Search, SearchRequest, StoreError};
 use debrief_core::Profile;
@@ -335,7 +335,6 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
             query: Default::default(),
             buckets: 400,
             always_show_lifecycle: true,
-            lanes: DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(t.histogram.len(), 400);

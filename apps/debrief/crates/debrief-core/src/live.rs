@@ -6,8 +6,7 @@
 //!   store, among the events newer than the newest one when the session started (so history opened with the files
 //!   does not alert);
 //! - **silence**: instances (the profile's group-by key) with a few recent events whose last event crossed
-//!   `silence_after` since the previous evaluation (from the timeline's lanes over the recent window). Of more than
-//!   [`MAX_LANES`] instances the rest isn't watched, and an alert says how many that are;
+//!   `silence_after` since the previous evaluation (from the timeline's lanes over the recent window);
 //! - **detectors** (error spike, crash, slow outlier, rate change, memory growth): the store's anomaly analysis
 //!   over the recent window, throttled to `detect_every_ms`, reporting only findings that end after the previous
 //!   run.
@@ -17,7 +16,7 @@
 //! (The in-memory workspace computes the same alerts from its records; this is the store's version of it.)
 
 use crate::analysis::AnomalyKind;
-use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
+use crate::api::{QueryRequest, Severity, TimelineRequest};
 use crate::batch::SourceId;
 use crate::ports::{Analysis, Ingest, PageQuery, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead};
 use crate::query::Query;
@@ -34,6 +33,8 @@ use std::time::{Duration, Instant};
 const MAX_COOLDOWNS: usize = 10_000;
 /// An instance needs this many recent events before its silence is worth reporting.
 const MIN_EVENTS_FOR_SILENCE: usize = 3;
+/// Instances looked at for silence.
+const SILENCE_LANES: usize = 2_000;
 /// Window of the lines-per-second rate.
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 const RATE_SAMPLES: usize = 64;
@@ -385,42 +386,20 @@ impl LiveSession {
         out: &mut Vec<LiveAlert>,
     ) -> Result<()> {
         let Some(prev) = self.prev_now else { return Ok(()) };
-        let start = now.saturating_sub(rules.silence_after.saturating_add(rules.window));
         let timeline = store.timeline(&TimelineRequest {
             query: Query {
-                from: Some(start),
+                from: Some(now.saturating_sub(rules.silence_after.saturating_add(rules.window))),
                 to: Some(now),
                 group_by: group_by.to_vec(),
                 ..Query::default()
             },
             buckets: 1,
             always_show_lifecycle: false,
-            lanes: MAX_LANES,
         })?;
-        if timeline.truncated_lanes > 0 && self.cooled("silence", None, now, rules.cooldown) {
-            out.push(LiveAlert {
-                id: String::new(),
-                kind: "silence".into(),
-                rule: None,
-                instance: None,
-                severity: kind_severity(AnomalyKind::Silence),
-                from: start,
-                to: now,
-                message: format!(
-                    "Too many instances to watch for silence: {} are watched, {} are not",
-                    timeline.lanes.len(),
-                    timeline.truncated_lanes
-                ),
-                evidence_query: Query {
-                    from: Some(start),
-                    to: Some(now),
-                    ..Query::default()
-                },
-            });
-        }
         let mut silent: Vec<(String, i64)> = timeline
             .lanes
             .into_iter()
+            .take(SILENCE_LANES)
             .filter(|l| l.total >= MIN_EVENTS_FOR_SILENCE)
             .filter(|l| now - l.last >= rules.silence_after && prev - l.last < rules.silence_after)
             .map(|l| (l.key, l.last))

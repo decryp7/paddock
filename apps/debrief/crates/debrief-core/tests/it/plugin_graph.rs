@@ -954,7 +954,6 @@ fn mark_is_restricted_to_the_plugins_own_kinds_and_quarantine_hides_them() {
                 query: Query::default(),
                 buckets: 10,
                 always_show_lifecycle: true,
-                lanes: debrief_core::api::DEFAULT_LANES,
             })
             .unwrap();
         assert!(tl.lanes.iter().all(|l| l.markers.is_empty()));

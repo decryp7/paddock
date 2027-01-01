@@ -10,7 +10,7 @@ static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::rss::{current, Sampler};
 use common::TempDir;
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::{FacetRequest, TimelineRequest};
 use debrief_core::model::Level;
 use debrief_core::ports::{Ingest, PageQuery, Positions, Query, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
@@ -214,7 +214,6 @@ fn interactive_operations_at_scale() {
                 query: Default::default(),
                 buckets: 1000,
                 always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
             })
             .unwrap()
             .histogram

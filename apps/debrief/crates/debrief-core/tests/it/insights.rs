@@ -4,7 +4,7 @@
 use debrief_core::analysis::AnomalyKind;
 use debrief_core::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest,
-    TimelineRequest, TraceRequest, DEFAULT_LANES,
+    TimelineRequest, TraceRequest,
 };
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
@@ -62,7 +62,6 @@ fn query_language_filters_everything_and_runs_stats() {
             query: q("level = fatal and MachineName = WEB02"),
             buckets: 50,
             always_show_lifecycle: false,
-            lanes: DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(tl.histogram.iter().map(|b| b.iter().sum::<u32>()).sum::<u32>(), 1);

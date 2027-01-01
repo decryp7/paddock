@@ -1060,7 +1060,6 @@ fn a_case_workspace_shows_only_the_files_of_its_own_case() {
             query: q,
             buckets: 10,
             always_show_lifecycle: true,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     });
@@ -1087,7 +1086,6 @@ fn a_case_workspace_shows_only_the_files_of_its_own_case() {
                 query: Query::default(),
                 buckets: 10,
                 always_show_lifecycle: true,
-                lanes: debrief_core::api::DEFAULT_LANES,
             })
             .unwrap();
         assert_eq!(tl.histogram.iter().flat_map(|b| b.iter()).map(|n| *n as u64).sum::<u64>(), 1);
@@ -1142,7 +1140,7 @@ proptest! {
             ws.open(std::slice::from_ref(&dir.0)).unwrap();
             let matching = ws.matching(&q).unwrap();
             let with_ts = matching.iter().filter(|id| ws.records()[**id as usize].ts.is_some()).count();
-            let tl = ws.timeline(&TimelineRequest { query: q.clone(), buckets, always_show_lifecycle: true, lanes: debrief_core::api::DEFAULT_LANES, }).unwrap();
+            let tl = ws.timeline(&TimelineRequest { query: q.clone(), buckets, always_show_lifecycle: true }).unwrap();
             let total: u64 = tl.histogram.iter().flat_map(|b| b.iter()).map(|n| *n as u64).sum();
             prop_assert_eq!(total, with_ts as u64);
             prop_assert_eq!(tl.histogram.len(), buckets);

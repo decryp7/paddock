@@ -276,7 +276,7 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
 /// stands for "looked in the fields and found nothing".
 #[test]
 fn a_search_in_the_fields_is_refused_by_every_question() {
-    use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
+    use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest};
     use debrief_core::ports::{Analysis, Filter, PageQuery, StoreError};
     use debrief_core::query::TextIn;
     let logs = TempDir::new("fields-logs");
@@ -309,7 +309,6 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
         query: filter.clone(),
         buckets: 10,
         always_show_lifecycle: false,
-        lanes: DEFAULT_LANES,
     };
     refused("timeline", store.timeline(&timeline).map(drop));
     let facet = FacetRequest {

@@ -11,6 +11,9 @@ use duckdb::Connection;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
+/// Most timeline lanes returned.
+const MAX_LANES: usize = 500;
+
 /// One timed event that belongs to a visible instance, as the timeline aggregates it.
 struct Candidate {
     ts: i64,
@@ -38,15 +41,15 @@ fn cluster_message(m: &str) -> String {
 }
 
 /// Lanes from their parts, sorted and truncated as the in-memory timeline does.
-fn finish_lanes(mut lanes: Vec<Lane>, clusters: Vec<HashMap<(usize, usize), Cluster>>, limit: usize) -> (Vec<Lane>, usize) {
+fn finish_lanes(mut lanes: Vec<Lane>, clusters: Vec<HashMap<(usize, usize), Cluster>>) -> (Vec<Lane>, usize) {
     for (lane, c) in lanes.iter_mut().zip(clusters) {
         lane.markers = c.into_values().map(|c| c.cluster).collect();
         lane.markers.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.kind.cmp(&b.kind)));
         lane.sources.sort_unstable();
     }
     lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
-    let truncated = lanes.len().saturating_sub(limit);
-    lanes.truncate(limit);
+    let truncated = lanes.len().saturating_sub(MAX_LANES);
+    lanes.truncate(MAX_LANES);
     (lanes, truncated)
 }
 
@@ -427,7 +430,7 @@ impl Inner {
                 }
             }
         }
-        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
+        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters);
         Ok(Some(Timeline {
             from,
             to,
@@ -593,7 +596,7 @@ impl Inner {
                 }
             }
         }
-        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
+        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters);
         Ok(Timeline {
             from,
             to,
@@ -705,7 +708,7 @@ impl Inner {
                 );
             }
         }
-        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
+        let (lanes, truncated_lanes) = finish_lanes(lanes, clusters);
         Ok(Timeline {
             from,
             to,
