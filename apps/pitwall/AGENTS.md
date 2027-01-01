@@ -6,7 +6,7 @@ the part of the app that is not its window (`app/src-tauri`). The web window is 
 to start, and `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
-<!-- paddock:block rules rev=3ea31cef -->
+<!-- paddock:block rules rev=a6fa1a21 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -477,10 +477,12 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
     the one step of `dyno-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
+    (d) `./dev ci setup-rust`: a release has no compile cache, neither the shared one nor the one of its computer.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
     reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
-    Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
+    Not yet enforced: `CARGO_HOME`, the kept clone of a host runner and cargo build
     scripts that still run with the key inside the command that packs and signs the app; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`
