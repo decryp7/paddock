@@ -11,8 +11,8 @@ use crate::press::Clicks;
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, canvas, deferred, div, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, canvas, deferred, div, px, size,
 };
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope};
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, CompletionTriggerKind, TextEdit};
