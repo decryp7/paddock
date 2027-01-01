@@ -259,7 +259,7 @@ Captures are cancellable jobs with size and duration caps.
 | Sampling | none (your own processes) | the plugin suspends one target thread at a time, copies its registers and the top 64 KiB of its stack, resumes it (an RAII guard resumes on every path) and walks the copy with DbgHelp `StackWalkEx`; 100 Hz per thread by default, 1 kHz at most | CPU samples where a thread's CPU time advanced since its previous sample, `wait` events otherwise (one interval each; the reason is read from the leaf frames: sleep, lock, I/O completion, object wait). Wall clock, approximate |
 | ETW | administrator (the plugin's elevated process, started through the administrator prompt) | a system-logger session: kernel `PROFILE` (1 ms) and `CSWITCH`/`DISPATCHER` with stack walks, image loads; optionally the heap provider for the target (allocations with stacks); the CLR providers when the target runs .NET (mixed stacks) | every CPU sample, waits with the thread that ended them, heap allocations and unfreed memory by stack |
 
-Both write NetTrace through `debrief-etw`'s writer; after recording, `debrief-symbols` names the distinct code addresses
+Both write NetTrace through `debrief-nettrace-writer`; after recording, `debrief-symbols` names the distinct code addresses
 (symbol path from the dialog or *Settings ▸ Native profiling*, the cache `<app data>/symbols` in symstore layout,
 and, only when enabled, the Microsoft symbol server) and the capture ends with `NativeSymbol` events. Kernel image
 paths (`\Device\HarddiskVolumeN\…`) are mapped to drive paths first. A finished capture opens on *Profile

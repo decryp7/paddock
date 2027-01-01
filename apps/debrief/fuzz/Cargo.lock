@@ -635,6 +635,7 @@ dependencies = [
 name = "debrief-etw"
 version = "0.1.0"
 dependencies = [
+ "debrief-nettrace-writer",
  "debrief-plugin-profiling",
  "debrief-profile",
  "paddock-proc",
@@ -697,6 +698,10 @@ dependencies = [
  "tokio",
  "windows",
 ]
+
+[[package]]
+name = "debrief-nettrace-writer"
+version = "0.1.0"
 
 [[package]]
 name = "debrief-notes"

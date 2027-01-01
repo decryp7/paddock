@@ -1,0 +1,20 @@
+[package]
+name = "debrief-nettrace-writer"
+license.workspace = true
+repository.workspace = true
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The streaming NetTrace writer that every capture of Debrief goes through (ADR 0019); nothing but Rust's standard library"
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# What is written is read back with Debrief's own importer.
+debrief-plugin-profiling = { path = "../debrief-plugin-profiling", default-features = false }
+debrief-profile = { path = "../debrief-profile" }

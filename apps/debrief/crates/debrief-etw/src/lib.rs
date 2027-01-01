@@ -16,9 +16,10 @@ pub mod clr;
 pub mod convert;
 pub mod heap;
 pub mod kernel;
-pub mod nettrace;
 pub mod orphan;
 pub mod scan;
+
+pub use debrief_nettrace_writer as nettrace;
 
 #[cfg(windows)]
 pub mod etl;

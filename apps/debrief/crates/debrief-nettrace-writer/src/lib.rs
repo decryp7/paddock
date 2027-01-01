@@ -9,6 +9,8 @@
 //! rows are flushed in blocks of about [`BLOCK_BYTES`], and the stack table is
 //! reset at a sequence point every [`STACKS_PER_REGION`] distinct stacks.
 
+#![cfg_attr(test, allow(clippy::unwrap_used, reason = "a test may stop at the first surprise"))]
+
 use std::collections::HashMap;
 use std::io::{self, Write};
 
@@ -47,10 +49,13 @@ pub struct TraceHeader {
     pub sync_time: [u16; 8],
     /// Timestamp (in `ticks_per_second` units) at `sync_time`.
     pub sync_ticks: i64,
+    /// How many ticks make one second.
     pub ticks_per_second: i64,
     /// The target's pointer size (4 or 8): pointer-sized payload fields and stack addresses use it.
     pub pointer_size: u32,
+    /// The process that the events are about.
     pub process_id: u32,
+    /// How many processors it may use.
     pub processors: u32,
     /// CPU sampling interval in nanoseconds.
     pub sampling_ns: u32,
@@ -59,9 +64,13 @@ pub struct TraceHeader {
 /// Identity of an event type (one metadata record each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventType<'a> {
+    /// Who sends it, for example `Microsoft-Windows-DotNETRuntime`.
     pub provider: &'a str,
+    /// Its number at this provider.
     pub id: u32,
+    /// The version of its payload.
     pub version: u32,
+    /// Its name, for a reader that doesn't know the number; may be empty.
     pub name: &'a str,
 }
 

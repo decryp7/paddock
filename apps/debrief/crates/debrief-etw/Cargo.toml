@@ -12,6 +12,7 @@ description = "ETW for Debrief's profilers: kernel and heap event decoders, the 
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+debrief-nettrace-writer = { path = "../debrief-nettrace-writer" }
 # Only the encoders of Debrief's NetTrace extension events (no plugin adapter).
 debrief-plugin-profiling = { path = "../debrief-plugin-profiling", default-features = false }
 debrief-profile = { path = "../debrief-profile" }

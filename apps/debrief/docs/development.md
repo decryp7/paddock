@@ -298,7 +298,8 @@ scope). Dependencies are updated by Renovate, which also pins CI actions to comm
 │   │                              heapsnapshot
 │   ├── debrief-plugin-dotnet/         .NET profiling by ETW and EventPipe (ADR 0019)
 │   ├── debrief-plugin-native/         native profiling by ETW or suspend-and-sample (ADR 0022)
-│   ├── debrief-etw/, debrief-symbols/     ETW decoders and the NetTrace writer; PDBs by identity, symbol servers, cache (ADR 0036)
+│   ├── debrief-nettrace-writer/       the NetTrace writer, nothing but the standard library (ADR 0019)
+│   ├── debrief-etw/, debrief-symbols/     ETW decoders; PDBs by identity, symbol servers, cache (ADR 0036)
 │   ├── debrief-video/                 video sources: FFmpeg runtime, sandboxed runs, frame selection, alignment (ADR 0033)
 │   ├── debrief-dump/                  dump and UMDH engine (ADR 0023); `debrief-plugin-dumps` holds the readers
 │   ├── debrief-notes/                 notes anchored to events, times, sources and image regions (ADR 0021)
