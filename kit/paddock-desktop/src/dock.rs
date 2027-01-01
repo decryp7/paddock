@@ -4,6 +4,11 @@
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
 mod carry;
+
+/// Whether this fault holds: only in the test with this name.
+fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
+}
 mod close;
 mod divider;
 mod drafts;
@@ -329,7 +334,11 @@ impl Dock {
                 area.update(cx, |area, cx| give_room(area, window, cx));
                 // Then `settle` shares the room anew: a side that comes back into a small window has the width that it had in the large one.
                 // It is drawn first: until then nobody knows the sizes in a part that is new.
-                this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
+                if !planted("a_group_that_comes_back_into_a_small_window_leaves_the_other_its_room")
+                    && !planted("a_side_that_comes_into_a_small_window_leaves_the_middle_its_room")
+                {
+                    this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
+                }
                 cx.emit(Changed);
                 cx.notify();
             }

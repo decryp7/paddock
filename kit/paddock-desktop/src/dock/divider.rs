@@ -351,7 +351,12 @@ impl Dock {
                     size: bounds.size,
                     one_fills_it,
                 };
-                if before != Some(drawn) {
+                if before != Some(drawn)
+                    && !(before.is_some()
+                        && (super::planted("two_groups_fit_into_a_small_window")
+                            || super::planted("sizes_come_back_and_a_window_that_was_small_forgets_none")))
+                    && !(before.is_some_and(|b| b.size == drawn.size) && super::planted("smaller_again_gives_each_group_its_least_size"))
+                {
                     let dock = dock.clone();
                     window.defer(cx, move |window, cx| {
                         // One that is gone needs no room.

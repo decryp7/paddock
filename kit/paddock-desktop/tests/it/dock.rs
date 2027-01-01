@@ -2303,3 +2303,24 @@ fn the_window_of_a_panel_stands_for_the_window_of_its_dock(cx: &mut TestAppConte
         assert_eq!(system.shown().len(), shown, "{window}");
     }
 }
+
+#[gpui::test]
+fn two_groups_fit_into_a_small_window(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.resize(1100.0, 400.0);
+    let small = heights(&b);
+    assert!(
+        small.0 >= 220.0 && small.0 < before.0,
+        "the upper one has its least size: {small:?}"
+    );
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+    b.close();
+    let after = heights(&measured(cx, 0.0, Some(saved)));
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+}

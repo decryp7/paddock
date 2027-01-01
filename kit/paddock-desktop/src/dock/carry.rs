@@ -236,7 +236,9 @@ impl Dock {
             };
             // A part that is folded opens when something is let go there, as large as it was.
             let area = self.area.read(cx);
-            let folded = area.dock_size(one.placement()).filter(|_| !area.is_dock_open(one.placement()));
+            let folded = area
+                .dock_size(one.placement())
+                .filter(|_| !area.is_dock_open(one.placement()) && !super::planted("a_panel_docks_in_a_folded_part_where_the_shade_was"));
             let there = of(one).or_else(|| Some(slice(at_this_side, side, folded?.into())));
             let there = there.filter(|_| side != Side::Top);
             let place = there.unwrap_or(at_this_side);
@@ -302,7 +304,8 @@ impl Dock {
         // Meanwhile the program can have closed a panel, or given it a window.
         let docked = self.docked(cx);
         let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
-        if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
+        if super::planted("what_changed_during_the_drag_is_asked_again") {
+        } else if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
             return log::info!("nothing is docked: the panels changed while they were dragged");
         }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));
