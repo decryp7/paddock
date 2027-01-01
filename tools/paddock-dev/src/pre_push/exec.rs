@@ -848,7 +848,7 @@ impl Turns {
 }
 
 /// [`run_all_with`], and the waiting and run time of every row that went through `run`. A row's run time is its own: the rows share
-/// no total, and what a step queued for the slot is reported apart and never counted as run time.
+/// no total, and how long a step waited for a free machine is reported apart and never counted as run time.
 pub fn run_all_timed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> (Vec<(String, Row)>, BTreeMap<String, Timing>) {
     let d = run_all_detailed(planned, exec, opts);
     (d.rows, d.timings)
