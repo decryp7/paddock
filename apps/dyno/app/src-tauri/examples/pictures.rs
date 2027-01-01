@@ -1,8 +1,8 @@
 //! Pictures of Dyno's pages for people to look at, light and dark: the real window, drawn in memory, and the real agent in this process.
 //! The agent measures a computer that is made up here, and its history has thirty days.
 //!
-//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop|--full] [<id of a page>[:[<width>x]<height>][@<x>,<y>]...]...`, by default the dashboard.
-//! `settings/<id>` is a section of the settings. The points are clicked first, one after the other, such as a tab. With `--laptop` the
+//! `cargo run -p dyno-app --example pictures -- <out folder> [--laptop|--full] [<id of a page>[:[<width>x]<height>][@<name>]...]...`, by default the dashboard.
+//! `settings/<id>` is a section of the settings. What is named is clicked first, one after the other, such as a tab, by its id or its words. With `--laptop` the
 //! computer is another one: its memory is soldered, its benchmarks went wrong, its history is short and nobody can say how busy its
 //! disk is. With `--full` one program keeps the processor full. A page that needs more of the computer gets it in [`computer`], [`TOOLS`],
 //! [`past`], [`hardware`] or [`issues`].
@@ -1125,7 +1125,7 @@ fn main() {
                 }
                 let mut said = id.split('@');
                 let id = said.next().unwrap_or_default();
-                let points: Vec<_> = said.map(|at| at.split_once(',').expect("a place as x,y")).collect();
+                let names: Vec<_> = said.collect();
                 let (id, height) = id.split_once(':').unwrap_or((id, "1000"));
                 let (own_width, height) = height
                     .split_once('x')
@@ -1157,17 +1157,16 @@ fn main() {
                 let id = id.replace('/', "-");
                 let id = own_width.map_or(id.clone(), |width| format!("{id}-{width}"));
                 let mut file = format!("{id}-{look}.png");
-                if !points.is_empty() {
+                if !names.is_empty() {
                     // What is clicked may first have to come from the agent.
                     lives(studio, 6);
                 }
-                for (x, y) in points {
-                    let number = |n: &str| n.parse().expect("a place in the window");
-                    studio.click(window, number(x), number(y));
+                for name in names {
+                    studio.click(window, name);
                     lives(studio, 1);
                     // What came by the click is there only once it was drawn.
                     drop(studio.picture(window));
-                    file = format!("{id}-{x}-{y}-{look}.png");
+                    file = format!("{id}-{}-{look}.png", name.replace([' ', '/'], "-"));
                 }
                 lives(studio, 6);
                 let file = Path::new(&out).join(file);
