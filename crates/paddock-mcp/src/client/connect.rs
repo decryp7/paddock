@@ -460,12 +460,19 @@ fn connect_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_program_waits_5_seconds_for_the_connect_and_10_for_the_key_answer() {
         assert_eq!((CONNECT.as_secs(), ANSWER.as_secs()), (5, 10));
+        let test = ConnectLimits::default();
+        assert_eq!(
+            (test.connect, test.answer),
+            (HANG_GUARD, HANG_GUARD),
+            "a test waits for a late answer"
+        );
     }
 
     /// A live owner that is busy: its answer comes only after the client has looked at its process several times, so the

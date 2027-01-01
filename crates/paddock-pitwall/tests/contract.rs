@@ -1838,3 +1838,9 @@ fn a_killed_fake_refuses_connections_at_once() {
         );
     }
 }
+
+#[test]
+fn a_late_answer_is_waited_for_in_a_test() {
+    let tuning = paddock_pitwall::Tuning::default();
+    assert_eq!((tuning.quick, tuning.chat), (PATIENT, PATIENT));
+}

@@ -804,6 +804,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_late_answer_is_waited_for_in_a_test() {
+        assert_eq!(
+            Limits::default().default_timeout,
+            paddock_testkit::HANG_GUARD
+        );
+    }
+
+    #[test]
     fn text_is_cut_on_a_character_boundary() {
         assert_eq!(cut("héllo", 2), "h");
         assert_eq!(cut("héllo", 3), "hé");

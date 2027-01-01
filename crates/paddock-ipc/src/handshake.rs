@@ -32,6 +32,11 @@ use std::time::Duration;
 /// How long a client has for its `Hello` and a host for its `Welcome`.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// [`HANDSHAKE_TIMEOUT`] in a program; a test waits for a late peer ([`at_most`]).
+pub(crate) const fn handshake_limit() -> Duration {
+    at_most(HANDSHAKE_TIMEOUT)
+}
+
 /// How long one OS accept waits before the accept loop looks at its clock and its `alive` check again.
 pub(crate) const ACCEPT_SLICE: Duration = Duration::from_millis(50);
 
@@ -451,7 +456,7 @@ impl Host {
                 protocol,
                 name: "app".into(),
                 clock: Arc::new(SystemClock),
-                timeout: at_most(HANDSHAKE_TIMEOUT),
+                timeout: handshake_limit(),
                 same_account: false,
                 #[cfg(any(test, feature = "test-support"))]
                 act_gate: None,
@@ -613,14 +618,7 @@ impl Client {
         protocol: ProtocolVersion,
     ) -> Result<Connection, IpcError> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        Client::connect_on(
-            endpoint,
-            token,
-            limit,
-            protocol,
-            &clock,
-            at_most(HANDSHAKE_TIMEOUT),
-        )
+        Client::connect_on(endpoint, token, limit, protocol, &clock, handshake_limit())
     }
 
     /// [`Client::connect`] with the handshake limited to `timeout` on `clock`. A host that refuses with a code other
@@ -693,6 +691,13 @@ fn refusal_error(error: RemoteError) -> IpcError {
     } else {
         IpcError::Remote(error)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_waits_10_seconds_for_a_handshake_and_a_test_as_long_as_the_hang_guard() {
+    assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(handshake_limit(), paddock_env::hang_guard::HANG_GUARD);
 }
 
 #[cfg(test)]

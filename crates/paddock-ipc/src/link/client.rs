@@ -16,7 +16,6 @@ use crate::error::IpcError;
 use crate::frame::{FrameLimit, ProtocolVersion};
 use crate::handshake::Client;
 use crate::peer::{Handler, NoCalls, Peer, PeerOptions};
-use paddock_env::hang_guard::at_most;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Backoff, BackoffPolicy, Clock, Retry, SystemClock};
 use std::path::PathBuf;
@@ -394,7 +393,7 @@ impl Runner {
             self.config.limit,
             self.config.protocol,
             &self.config.clock,
-            at_most(crate::handshake::HANDSHAKE_TIMEOUT),
+            crate::handshake::handshake_limit(),
         )
         .map_err(|e| format!("{} did not answer ({e})", self.config.peer.label))?;
         Peer::start(conn, self.handler.clone(), self.config.peer.clone()).map_err(|e| e.to_string())

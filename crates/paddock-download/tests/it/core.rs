@@ -332,6 +332,23 @@ fn the_config_is_clamped_and_exposed() {
     assert_eq!(Config::default().connections, 4);
 }
 
+#[test]
+fn a_late_answer_is_waited_for_in_a_test() {
+    let http = paddock_download::HttpConfig::default();
+    assert_eq!(
+        (
+            http.connect_timeout,
+            http.response_timeout,
+            Config::default().stall_timeout
+        ),
+        (
+            paddock_testkit::HANG_GUARD,
+            paddock_testkit::HANG_GUARD,
+            paddock_testkit::HANG_GUARD
+        )
+    );
+}
+
 // ---- the engine over a scripted transport ----
 
 type Answer = Result<Response, TransportError>;

@@ -1266,6 +1266,11 @@ impl Accepting {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_late_answer_is_waited_for_in_a_test() {
+        assert_eq!(Bounds::serving().handshake, paddock_testkit::HANG_GUARD);
+    }
+
     /// A connected pair on loopback: (the server's end, the client's end).
     fn pair() -> (TcpStream, TcpStream) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

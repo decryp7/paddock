@@ -999,5 +999,10 @@ mod tests {
             assert!(!e.to_string().is_empty() && !e.kind().is_empty());
         }
         assert_eq!(SETUP, Duration::from_secs(30));
+        assert_eq!(
+            ConnectionConfig::default().setup_timeout,
+            paddock_testkit::HANG_GUARD,
+            "a test waits for a late answer"
+        );
     }
 }

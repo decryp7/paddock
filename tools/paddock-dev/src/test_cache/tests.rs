@@ -2361,6 +2361,8 @@ fn a_write_request_has_the_write_limit_and_a_read_request_keeps_the_read_limit()
     .collect();
     assert_eq!((REQUEST_SECS, CALL_SECS), (5, 60), "a lookup that the run waits for");
     let mut s3 = S3Store::from_env(&env, d.path().join("scratch")).unwrap();
+    let guard = paddock_testkit::HANG_GUARD.as_secs();
+    assert_eq!(s3.read_secs, (guard, guard), "a test waits for a late answer");
     s3.read_secs = (REQUEST_SECS, CALL_SECS);
     let p = |n: &str| d.path().join(n);
     let cfg_of = |m: &'static str| s3.config(&[("http://x/a".to_string(), p("o"), None, m)]);

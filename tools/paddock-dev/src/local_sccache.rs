@@ -2524,7 +2524,7 @@ mod tests {
         }
     }
 
-    /// A [`Look`] of fakes for a test: no idle wait, the real listener lookup and the real probe times.
+    /// A [`Look`] of fakes for a test: no idle wait, the real listener lookup and the probe times of a test.
     #[cfg(unix)]
     fn test_look<'a>(
         program_of: &'a dyn Fn(u16) -> Option<String>,
