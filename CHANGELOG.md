@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The first install on Windows works, and the app starts at its end (roadmap 2048)
+
+- `paddock-setup` 1.3.1: `check-dir` accepts a folder that isn't there yet and makes nothing in it. Before, every first install of an app packed by `paddock-bundle` was refused.
+- `start-as-user --dir <dir> --program <exe>` (breaking: `--dir` is new) starts the app with a copy of the token of the person at the desktop. Before, Windows refused every
+  start with error 1375. It says `started`, or why not, and writes that into `setup.log`.
+- `setup.log` names the command in each line with an exit code. `note` no longer says that it wrote something when there is no log.
+- The installer (include 17) shows the reason that `check-dir` gives, and says so when the app did not start.
+- `paddock-proc`: `stop_all` reads the list of programs again, at most three times together, when one is still there at the end: a window may start its agent again before it is ended
+  itself. A program that ends by itself meanwhile counts as ended.
+- `paddock-service`: an elevated program that Windows gives no process for is an error, no longer exit code 0.
+
 ### Two more known holes in D-Bus crates are repaired for Dyno and the kit (roadmap 937)
 
 - In the lock files of `crates`, the kit, Dyno and its fuzz tests: `zbus` 5.19.3, and for the kit and Dyno also `zbus` 6.12.0 and `zgvariant` 2.1.0. On Linux, a deadlock could stop a D-Bus service from answering

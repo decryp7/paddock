@@ -1495,6 +1495,26 @@ fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() 
     assert!(log.contains("phase=exit code=0"), "{log}");
 }
 
+/// `check-version` reads the version that this program is built with, and says when it is another.
+#[test]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
+fn check_version_knows_the_program_that_was_not_replaced() {
+    let site = Site::with_exe("version", "PADDOCK_SETUP_EXE");
+    let dir = site.0.to_string_lossy().into_owned();
+    for (expected, code, said) in [
+        (
+            paddock_setup::PROGRAM_VERSION,
+            0,
+            "has the expected version.",
+        ),
+        ("0.0.1", 12, "not 0.0.1: the installer could not replace it"),
+    ] {
+        let args = ["check-version", "--dir", &dir, "--expect", expected];
+        assert_eq!(run(&site.setup(), &args).0, code, "{}", site.log());
+        assert!(site.log().contains(said), "{}", site.log());
+    }
+}
+
 /// `guard`: a per-user uninstall key in the installer account's hive blocks a fresh install (exit 2, the message on the
 /// first stdout line); without the key, or when an HKLM key exists, it does not.
 #[test]

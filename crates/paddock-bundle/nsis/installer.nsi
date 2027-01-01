@@ -420,6 +420,7 @@ Section Install
   ; First the names, then the files. When this install stops half way, the next one and the uninstall know what it had written.
   File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
   SetOutPath "$INSTDIR"
+  ; The first call that finds the folder: it makes updates\ with the log in it.
   !insertmacro _PADDOCK_RUN 'add-files --dir "$R5" --list "$PLUGINSDIR\${APP_LIST}"' ANSWERED_BELOW
   ${If} $0 != 0
     StrCpy $R0 "$INSTDIR\${APP_LIST}"

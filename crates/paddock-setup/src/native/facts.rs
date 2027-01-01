@@ -5,7 +5,7 @@ use super::registry::{self, Root, View};
 use super::wide::{from_wide, to_wide};
 use crate::checkdir::{self, DirFacts, DirInspect, UpdatesInspect, components};
 use crate::guard::{self, InstallFacts, UninstallEntry, expand_local_app_data};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FileBasicInfo,
     GetFileAttributesW, GetFileInformationByHandleEx, INVALID_FILE_ATTRIBUTES,
@@ -14,15 +14,13 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory,
     WTSQuerySessionInformationW, WTSUserName,
 };
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
-/// The shell process of the installer's session, opened for its token; `None` when no shell runs there.
-pub(super) fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
+/// The shell process of the installer's session; `None` when no shell runs there.
+pub(super) fn shell_process() -> Result<Option<Owned>, String> {
     let failed = |what: &str| {
         format!(
             "the user of the desktop could not be read: {what} (error {})",
@@ -44,11 +42,7 @@ pub(super) fn shell_process_token(access: u32) -> Result<Option<Owned>, String> 
         if process.0.is_null() {
             return Err(failed("the shell could not be opened"));
         }
-        let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(process.0, access, &mut token) == 0 {
-            return Err(failed("the shell's token could not be opened"));
-        }
-        Ok(Some(Owned(token)))
+        Ok(Some(process))
     }
 }
 

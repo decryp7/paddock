@@ -17,6 +17,10 @@
   `clean-files` removes only what the older list names, below the app's folder, and follows no link.
 - **§5, the user at the desktop** is asked of Windows (`WTSQuerySessionInformation`) and no longer read from the shell's process, which another person's
   administrator may not open. Not known is said and never taken for "nobody".
+- **§2.3, a refused first install leaves nothing** (roadmap 2048). Our template makes the app's folder only after every check, so there is no folder before a
+  refusal and no `setup.log` after it. `check-dir` accepts a folder that isn't there and makes nothing. The message shows the reason that the tool gives.
+- **The app is started for the person at the desktop with a copy of that person's token** (roadmap 2048). Windows starts no program with the token of one
+  that runs (error 1375). When it can't be started, the last page says so and `setup.log` holds the reason.
 - **§6.3, "Delete the application data"** becomes "Delete my data too", empty at first. It deletes `%LOCALAPPDATA%\<name of the app>` of the
   person at the desktop, and that person's rights do it: `remove-data` starts the installed program as that person. A silent uninstall has no box and
   keeps the data.

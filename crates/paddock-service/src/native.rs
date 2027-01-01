@@ -295,8 +295,12 @@ mod win {
                     ))
                 });
             }
+            // Without it nobody knows how the program ended.
             if info.hProcess.is_invalid() {
-                return Ok(0);
+                return Err(RegisterError::Refused(format!(
+                    "{} was started, but Windows gave no process for it",
+                    program.display()
+                )));
             }
             // Waits in slices so a long run is said to be still working (ER-19); only the ceiling or a failed wait ends it,
             // and a program still running then is reported as such, not as failed.

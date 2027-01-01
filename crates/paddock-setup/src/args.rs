@@ -129,9 +129,11 @@ pub enum Command {
         /// The version being installed.
         version: Version,
     },
-    /// `start-as-user --program <exe>`: starts the app as the user at the desktop. The installer runs as an administrator, who may be
-    /// another person.
+    /// `start-as-user --dir <install folder> --program <exe>`: starts the app as the user at the desktop. The installer runs as an
+    /// administrator, who may be another person. When Windows doesn't start it, the reason stands on stdout and in `setup.log`.
     StartAsUser {
+        /// `$INSTDIR`, for the log only.
+        dir: String,
         /// The program.
         program: LocalPath,
     },
@@ -411,6 +413,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
             version: o.version("--version")?,
         },
         "start-as-user" => Command::StartAsUser {
+            dir: o.required("--dir")?,
             program: o.local_path("--program")?,
         },
         "remove-data" => Command::RemoveData {
@@ -477,14 +480,20 @@ mod tests {
         );
         assert!(p("add-files|--dir|D").is_err());
         assert_eq!(
-            p(&format!("start-as-user|--program|{program}")),
+            p(&format!("start-as-user|--dir|D|--program|{program}")),
             Ok(Command::StartAsUser {
+                dir: "D".into(),
                 program: LocalPath::parse(program).unwrap()
             })
         );
-        assert!(p(r"start-as-user|--program|\\server\share\dyno.exe").is_err());
+        assert!(p(r"start-as-user|--dir|D|--program|\\server\share\dyno.exe").is_err());
         // The app gets nothing on its command line.
-        assert!(p(&format!("start-as-user|--program|{program}|/ARGS|x")).is_err());
+        assert!(
+            p(&format!(
+                "start-as-user|--dir|D|--program|{program}|/ARGS|x"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

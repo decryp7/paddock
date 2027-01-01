@@ -1410,6 +1410,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `tests/vm/windows.rs`.
 - **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
   `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
+  With `PADDOCK_SETUP_TEST_ACCOUNT=1` the user plays Administrators and the person at the desktop. `paddock-bundle-test-setup` is the whole program with the seams, for `paddock-bundle`'s tests of a whole install.
   `self-test` prints `seams=present` with it and `seams=absent` without; a release
   must refuse a program that says anything but `seams=absent`, which `paddock-bundle` does. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
