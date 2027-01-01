@@ -194,18 +194,7 @@ impl DuckStore {
             // can name them. The copy says `redacted/<name>` instead.
             {
                 let conn = copy.inner.conn()?;
-                let prefix = format!("{}/", files.to_string_lossy().trim_end_matches('/'));
-                let cut = prefix.chars().count() as i64 + 1;
-                for table in ["sources", "source_encodings", "clock_offsets"] {
-                    conn.execute(
-                        &format!("UPDATE {table} SET path = 'redacted/' || substr(path, ?) WHERE path LIKE ? ESCAPE '\\'"),
-                        params![
-                            cut,
-                            format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
-                        ],
-                    )
-                    .map_err(engine)?;
-                }
+                crate::paths::hide_folder(&conn, &files.to_string_lossy(), "redacted")?;
             }
             // The events view names the segment files by absolute path (inside the user's data folder); it is
             // recreated whenever a store opens, so the copy is written with the empty one.
