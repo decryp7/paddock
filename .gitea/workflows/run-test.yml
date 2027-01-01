@@ -292,39 +292,27 @@ jobs:
           MAY_RUN: ${{ inputs.may_run }}
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/run-test-results"
-          # The workspace's build flags from its contract (`nextestArgs`), the ones CI's leg of
-          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
-          args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE") || exit 1
-          read -ra nextest_args <<< "$args"
-          tool=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" self hash | sed -n 's/^embedded //p')
-          whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"
-          [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ] || whose="main's tool $tool"
-          echo "::notice::run-test: ./dev is $whose"
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
-          # A report of an earlier run on this host must never be taken for this run's: remove it first.
-          rm -f target/nextest/ci/junit.xml
-          # nextest counts a test that could not look as passed. It says so in this file, and `Collect the results` reads it.
-          export PADDOCK_NOT_MEASURED_FILE="$RUNNER_TEMP/run-test-results/not-measured.jsonl"
-          : > "$PADDOCK_NOT_MEASURED_FILE"
-          set -o pipefail
-          # What this system builds, in nextest's own words: `ci run-test --new` tells a test that is not built or ignored here from one that is
-          # missing. `ci step` writes no line of its own to this output.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
-          # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
-          # first: one whose brackets don't match has failed by now and can't open the ones here.
-          [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
-          # Debrief's tests run on a virtual display, as in debrief.yml.
-          # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
-          wrap=(); rights=()
-          case "$WORKSPACE:$RUNNER_OS" in
-            apps/debrief:Linux) wrap=(xvfb-run -a);;
-            tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;
-          esac
-          # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
-          # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          # This branch only (roadmap 1686, never lands): prints what the Linux container is like. It runs no test and changes nothing.
+          [ "$RUNNER_OS" = Linux ] && [ -f /.dockerenv ] || { echo "::error::this only looks at a Linux container"; exit 1; }
+          echo "== mounts"; cat /proc/self/mountinfo
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}; rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+          echo "== folders: mode, owner, group, name, real place"
+          for d in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${TMPDIR:-/tmp}" "$cargo_home" "$rustup_home" "$HOME"; do stat -c '%a %u %g %N' -- "$d"; realpath -- "$d"; done
+          echo "== the way to the checkout, the temp folder and cargo's home"; namei -l "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$cargo_home"
+          echo "== in cargo's home"; find "$cargo_home" -maxdepth 1 -printf '%m %u %y %f -> %l\n'
+          echo "== the cache server's socket"
+          if [ -S "${SCCACHE_SERVER_UDS:-}" ]; then
+            case "$SCCACHE_SERVER_UDS" in "${PADDOCK_SOCKET_BASE:-/nowhere}"/*) echo "a socket in the job's socket folder";; "$RUNNER_TEMP"/*) echo "a socket in the temp folder";; *) echo "a socket elsewhere";; esac
+          else echo "no socket is named, or it isn't there"; fi
+          echo "== names of the variables"; compgen -e | sort | tr '\n' ' '; echo
+          echo "== programs"; for p in setpriv node curl git find sccache cargo; do command -v "$p" || echo "$p is missing"; done
+          echo "== who runs this"; id; grep -E '^(Uid|Gid|Groups|Cap[A-Z][a-z]+|NoNewPrivs):' /proc/self/status
+          echo "== the other user starts cargo"
+          as=(setpriv --reuid=65534 --regid=65534 --clear-groups --bounding-set=-all --inh-caps=-all --no-new-privs -- env -i "PATH=$PATH" HOME=/nowhere "CARGO_HOME=$cargo_home" "RUSTUP_HOME=$rustup_home" RUSTUP_AUTO_INSTALL=0 ${RUSTUP_TOOLCHAIN:+"RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN"})
+          "${as[@]}" grep -E '^(Uid|Gid|Groups|Cap[A-Z][a-z]+|NoNewPrivs):' /proc/self/status || echo "ended with $?"
+          "${as[@]}" cargo --version || echo "cargo ended with $?"
+          "${as[@]}" cargo nextest --version || echo "cargo nextest ended with $?"
+          "${as[@]}" node --version || echo "node ended with $?"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
