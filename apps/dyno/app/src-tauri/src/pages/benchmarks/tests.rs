@@ -1250,7 +1250,7 @@ fn another_agent_is_asked_for_the_adapters_too(cx: &mut TestAppContext) {
     another_agent(&stage);
     // The page offers it also before it asks: as long as no agent answers, and until it hears of the new one. Only the answer to that one
     // question leaves the button there.
-    stage.until("the page asked the other agent", || asked() == 1);
+    stage.until("the page asked the other agent", || asked() > 0);
     stage.rests();
     assert!(main.shows("adapters-again"), "the page says why it can't list them");
     assert_eq!(asked(), 1, "it asks a new agent once");
