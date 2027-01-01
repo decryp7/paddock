@@ -451,7 +451,11 @@ impl<'a> Git<'a> {
             .take_while(|t| !t.is_empty())
             .filter_map(|t| t.split_once('\t').map(|(_, path)| path.to_string()))
             .collect();
-        Ok(MergeProbe { clean, tree, conflicted })
+        Ok(MergeProbe {
+            clean: clean || conflicted.is_empty(),
+            tree,
+            conflicted,
+        })
     }
 
     /// Git's own merge of two commits: the files of the tree it writes, and the paths it lists as conflicted. A conflicted path's blob
