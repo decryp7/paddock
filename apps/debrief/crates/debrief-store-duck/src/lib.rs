@@ -251,8 +251,16 @@ pub(crate) const STORAGE_VERSION: &str = "v1.5.0";
 /// Idle connections kept for reuse.
 const POOL: usize = 8;
 
+/// A failure of the database as a [`StoreError`]. Every one of them passes here. When the person has cancelled the question of
+/// this thread, the failure is that cancel (the statement was interrupted), and it is called so.
 pub(crate) fn engine(e: impl std::fmt::Display) -> StoreError {
-    classify(e.to_string())
+    match classify(e.to_string()) {
+        StoreError::Engine(message) if debrief_core::ql::QueryControl::current().is_some_and(|c| c.is_cancelled()) => {
+            log::debug!("a cancelled question ended with: {message}");
+            StoreError::Cancelled
+        }
+        other => other,
+    }
 }
 
 /// A database failure as the typed error it is: a lock held by another process, a damaged data file, or an
