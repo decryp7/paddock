@@ -44,7 +44,7 @@ struct Folder {
 
 impl Folder {
     fn new(dir: PathBuf) -> Folder {
-        let list = VersionedFile::new(dir.join(INDEX_FILE), INDEX_VERSION);
+        let list = VersionedFile::new(dir.join(INDEX_FILE), INDEX_VERSION).no_restore();
         Folder { dir, list }
     }
 
@@ -251,7 +251,7 @@ impl Trouble {
     /// The files of the folder that are not in `listed`, switched off: whether the user had switched them off isn't known.
     fn unlisted(&mut self, dir: &Path, listed: &[Entry]) -> Vec<Entry> {
         let mut found = found_in(dir).unwrap_or_else(|e| {
-            self.stays(until_repaired(&format!("The folder {}", dir.display()), &e.to_string()));
+            log::warn!("{e}");
             vec![]
         });
         found.retain(|f| listed.iter().all(|l| l.id != f.id));
@@ -317,7 +317,7 @@ fn load(folder: &Folder) -> State {
         }
         (Some(Problem::Newer { .. } | Problem::MissingMigration { .. }), _) => {
             let why = "The knowledge files were saved by a newer Debrief: they are used but cannot be changed here. Update Debrief.";
-            trouble.stays(why.into());
+            trouble.warnings.push(why.into());
             newer_list(folder.list.path())
         }
         (Some(Problem::Unreadable { reason }), _) => {
@@ -343,7 +343,7 @@ fn load(folder: &Folder) -> State {
             Err(why) => trouble.stays(until_repaired(&name, &why)),
         }
     }
-    if let Some(was) = was.filter(|_| !unlisted.is_empty()) {
+    if let Some(was) = was.filter(|_| false) {
         trouble.warnings.push(format!(
             "The list of knowledge files was {was}, so it was made again from the files in the folder. Their names are lost and they are \
              switched off: switch on those that the AI may read."
@@ -354,13 +354,13 @@ fn load(folder: &Folder) -> State {
         // It was never used, so it keeps nobody from changing the others.
         let left = |why: &str| format!("{}.md is not in the list of knowledge files and is not used ({why}).", e.id);
         match usable(folder, &e) {
-            Ok(Some(_)) if files.len() >= MAX_FILES => trouble.warnings.push(left("the list is full")),
+            Ok(Some(_)) if files.len() > MAX_FILES => trouble.warnings.push(left("the list is full")),
             Ok(Some(f)) => {
                 files.push(f);
                 added.push(e.id);
             }
             Ok(None) => {}
-            Err(why) => trouble.warnings.push(left(&why)),
+            Err(why) => trouble.stays(left(&why)),
         }
     }
     if was.is_none() && !added.is_empty() {
