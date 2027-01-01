@@ -1,10 +1,22 @@
-//! What the timeline asks the store, and what it gets back (the form of roadmap 2072, `debrief-timeline-data`, points 6 and 7).
+//! What the timeline asks the store about events, and what it gets back: the bars of `debrief-core-forms`.
+//!
+//! What the store's forms have and the window doesn't need yet, and whose work it is:
+//! - `query` and the choice "always show starts and ends" come with the page (B2); the source holds them.
+//! - `since` and `version`: here only the tiles that changed are asked for again, so a part of a tile is never sent.
+//! - a number for each of six levels: the source makes one [`Tone`] of them. The line under the pointer needs the numbers, and brings them.
+//! - a mark's event and message, and the sources of a lane: with the line under the pointer too.
 
 use super::step::Step;
 use super::view::Span;
 use std::ops::Range;
 
-/// A lane, by its number in the list of lanes. A new list has new numbers.
+/// So many lanes a question may name.
+pub const LANES_AT_ONCE: usize = 200;
+/// So many bars a question may ask for a lane.
+pub const BARS_AT_ONCE: i64 = 4_000;
+
+/// A lane, by the number that the window gave its name when it first saw it. It isn't its place in the list: that changes with the order and
+/// a search. Another rule gives new numbers ([`super::lanes::Lanes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Lane(pub u32);
 
@@ -66,13 +78,13 @@ impl Question {
     }
 }
 
-/// How far an answer can be trusted.
+/// How far the counts of a lane can be trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// The counts are right, in the step that was asked for.
+    /// They are right, in the step that was asked for.
     Exact,
-    /// The counts are right, in the longer step that the answer names. There is no finer one.
-    Coarser,
+    /// They are right, in this longer step. There is no finer one.
+    Coarser(Step),
     /// So many of so many events were looked at; another answer follows.
     Counting {
         /// Looked at.
@@ -80,30 +92,33 @@ pub enum State {
         /// In all.
         of: u64,
     },
-    /// There is no answer, and why.
+    /// The store has no lane of this name any more.
+    NoSuchLane,
+    /// They are not known, and why.
     NotKnown(String),
 }
 
-/// The counts of one lane, in the order of time. A lane without events has none.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Counts {
+/// The counts of one lane. One without events has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// How far they can be trusted.
+    pub state: State,
     /// The bars.
     pub bars: Vec<Bar>,
     /// The marks.
     pub marks: Vec<Mark>,
+    /// The store had more marks than it could send.
+    pub more_marks: bool,
 }
 
-/// An answer. A lane that was asked for and isn't in it has no events.
+/// Why a whole question has no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    /// The number of its question.
-    pub question: u64,
-    /// The version of the data that was counted.
-    pub version: u64,
-    /// How far it can be trusted.
-    pub state: State,
-    /// The length of its bars.
-    pub step: Step,
-    /// The counts.
-    pub lanes: Vec<(Lane, Counts)>,
+pub enum Refused {
+    /// Lanes are made by another rule now. The list has to be asked for again.
+    RuleChanged,
+    /// Another reason, in words for a person.
+    NotKnown(String),
 }
+
+/// An answer: a row for each lane that was asked for, in that order.
+pub type Answer = Result<Vec<Row>, Refused>;

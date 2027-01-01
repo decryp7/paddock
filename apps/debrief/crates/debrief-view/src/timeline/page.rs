@@ -3,11 +3,12 @@
 //! Dragging moves the time, Shift and dragging chooses a part, as in the kit's charts. The wheel scrolls the lanes; with Ctrl or Command it
 //! zooms around the pointer, sideways or with Shift it moves the time.
 
-use super::ask::{Asking, Shown};
-use super::counts::{Answer, Lane, Tone, ALL};
+use super::ask::{Asking, Shown, Took};
+use super::counts::{Lane, Question, Tone, ALL};
 use super::draw::{with_room, Block, LanePicture, Pen};
 use super::frames::{Frame, Frames};
-use super::source::Source;
+use super::lanes::{self, LaneOrder, Lanes};
+use super::source::{BarsOf, BarsRequest, Heard, Reply, Source};
 use super::step::Step;
 use super::tiles::Tiles;
 use super::view::{Hold, Span, View};
@@ -22,7 +23,7 @@ use gpui::theme::Theme;
 use gpui::{
     canvas, div, fill, point, px, size, App, Bounds, ContentMask, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, Render,
-    ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, Window,
+    ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task, TextAlign, TruncateFrom, Window,
 };
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -42,8 +43,10 @@ const APART: f32 = 96.0;
 const EDGE: f32 = 6.0;
 /// A shorter way of the pointer is a click.
 const CLICK: f32 = 4.0;
-/// The counts that are kept, in bytes.
-const KEPT: usize = 64 << 20;
+/// The counts that are kept, in bytes and in tiles: about eight times what 200 lanes need at once.
+const KEPT: (usize, usize) = (64 << 20, 32_768);
+/// So many characters of a name are looked at. A longer one has no room in any case.
+const LETTERS: usize = 120;
 
 /// What the pointer holds.
 #[derive(Debug, Clone, Copy)]
@@ -87,62 +90,59 @@ impl Places {
     }
 }
 
+/// How much is kept, and what keeping it in bounds did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    /// The tiles.
+    pub tiles: usize,
+    /// Their bytes.
+    pub bytes: usize,
+    /// The clean-up.
+    pub cleaned: super::tiles::Cleaned,
+}
+
 /// The timeline.
 pub struct Timeline {
     source: Box<dyn Source>,
+    /// The time. Before the first list of lanes nobody knows it, and nothing is drawn by it.
     view: View,
+    lanes: Lanes,
     tiles: Tiles,
     asking: Asking,
-    /// The question at work. Whoever lets go of it stops it.
-    work: Option<Task<()>>,
-    answers: UnboundedSender<Answer>,
-    /// The store's ends of questions: a question that ended without an answer has failed.
-    ends: UnboundedSender<u64>,
-    _listening: [Task<()>; 2],
+    /// The questions at work, for lanes and for bars. Whoever lets go of one stops it.
+    work: [Option<Task<()>>; 2],
+    heard: UnboundedSender<Heard>,
+    _listening: Task<()>,
     scroll: Scroll,
     places: Places,
     drag: Option<Drag>,
     focus: FocusHandle,
     frames: Frames,
-    /// What answers cost since the last frame.
+    /// What answers and changes cost since the last frame.
     took_in: Duration,
 }
 
 impl Timeline {
     /// The timeline of this source.
     pub fn new(source: impl Source, cx: &mut Context<Self>) -> Self {
-        let (answers, mut heard) = unbounded::<Answer>();
-        let (ends, mut ended) = unbounded::<u64>();
-        let answered = cx.spawn(async move |this, cx| {
-            while let Some(answer) = heard.next().await {
-                if this.update(cx, |this, cx| this.answered(answer, cx)).is_err() {
+        let (heard, mut news) = unbounded::<Heard>();
+        let listening = cx.spawn(async move |this, cx| {
+            while let Some(heard) = news.next().await {
+                if this.update(cx, |this, cx| this.hear(heard, cx)).is_err() {
                     break;
                 }
             }
         });
-        let finished = cx.spawn(async move |this, cx| {
-            while let Some(number) = ended.next().await {
-                let told = this.update(cx, |this, cx| {
-                    this.asking.ended(number);
-                    cx.notify();
-                });
-                if told.is_err() {
-                    break;
-                }
-            }
-        });
-        let mut scroll = Scroll::new(f64::from(ROW));
-        scroll.count = u64::from(source.lanes());
         Self {
-            view: View::new(source.whole()),
             source: Box::new(source),
-            tiles: Tiles::new(KEPT),
+            view: View::new(Span::new(0, 1)),
+            lanes: Lanes::default(),
+            tiles: Tiles::new(KEPT.0, KEPT.1),
             asking: Asking::default(),
-            work: None,
-            answers,
-            ends,
-            _listening: [answered, finished],
-            scroll,
+            work: [None, None],
+            heard,
+            _listening: listening,
+            scroll: Scroll::new(f64::from(ROW)),
             places: Places::default(),
             drag: None,
             focus: cx.focus_handle(),
@@ -176,56 +176,115 @@ impl Timeline {
         &mut self.frames
     }
 
-    /// New rows came, or old ones changed, within this time.
-    pub fn changed(&mut self, span: Span, cx: &mut Context<Self>) {
-        self.view.set_whole(self.source.whole());
-        self.scroll.count = u64::from(self.source.lanes());
-        self.asking.changed(span, &mut self.tiles);
+    /// The whole names of the lanes in view.
+    pub fn names(&self) -> Vec<String> {
+        let (seen, _) = self.places();
+        let names = seen.into_iter().filter_map(|(_, lane)| self.lanes.name(lane?));
+        names.map(|name| name.0.to_string()).collect()
+    }
+
+    /// How much is kept.
+    pub fn kept(&self) -> Kept {
+        Kept {
+            tiles: self.tiles.many(),
+            bytes: self.tiles.bytes(),
+            cleaned: self.tiles.cleaned(),
+        }
+    }
+
+    /// Only the lanes whose names hold this, in this order.
+    pub fn choose(&mut self, search: Option<std::sync::Arc<str>>, order: LaneOrder, cx: &mut Context<Self>) {
+        self.lanes.choose(search, order);
+        self.scroll.to(0.0);
         cx.notify();
     }
 
-    fn lanes(&self) -> [Vec<Lane>; 2] {
+    /// New rows came, or old ones changed, within this time.
+    pub fn changed(&mut self, span: Span, cx: &mut Context<Self>) {
+        let began = Instant::now();
+        self.lanes.changed();
+        self.asking.changed(span, &mut self.tiles);
+        self.took_in += began.elapsed();
+        cx.notify();
+    }
+
+    /// The lanes in view, each with its place as far as it is known, and those just above and below.
+    fn places(&self) -> (Vec<(u64, Option<Lane>)>, Vec<Lane>) {
         let visible = self.scroll.visible();
         let many = visible.end - visible.start;
         let near = visible.start.saturating_sub(many / 2)..(visible.end + many / 2).min(self.scroll.count);
-        let lane = |n: u64| Lane(u32::try_from(n).unwrap_or(u32::MAX - 1));
-        let seen = visible.clone().map(lane).collect();
-        [seen, near.filter(|n| !visible.contains(n)).map(lane).collect()]
+        let seen = visible.clone().map(|place| (place, self.lanes.at(place))).collect();
+        let near = near.filter(|n| !visible.contains(n)).filter_map(|place| self.lanes.at(place));
+        (seen, near.collect())
     }
 
-    fn answered(&mut self, answer: Answer, cx: &mut Context<Self>) {
+    fn hear(&mut self, heard: Heard, cx: &mut Context<Self>) {
         let began = Instant::now();
-        let [lanes, near] = self.lanes();
-        let shown = Shown {
-            view: self.view,
-            width: self.places.width(),
-            lanes: &lanes,
-            near: &near,
-        };
-        if self.asking.answered(answer, &mut self.tiles, &shown) {
-            cx.notify();
+        match heard {
+            Heard::List(number, list) => {
+                let whole = match &list {
+                    Some(Ok(list)) => Some(list.whole),
+                    _ => None,
+                };
+                let took = self.lanes.answered(number, list);
+                if took == lanes::Took::Nothing {
+                    return;
+                }
+                if took == lanes::Took::NewNumbers {
+                    // All counts belong to lanes that are gone. The question at work goes with its task.
+                    self.asking.forget();
+                    self.tiles.clear();
+                    self.work[1] = None;
+                }
+                if let Some(whole) = whole {
+                    self.view.set_whole(whole);
+                }
+            }
+            Heard::Bars(number, answer) => match self.asking.answered(number, answer, &mut self.tiles) {
+                Took::Nothing => return,
+                Took::News => {}
+                Took::OtherLanes => self.lanes.changed(),
+            },
         }
+        cx.notify();
         self.took_in += began.elapsed();
     }
 
-    /// Asks for what is missing, if the question at work doesn't bring it.
+    /// Asks for what is missing, if the questions at work don't bring it.
     fn ask(&mut self, lanes: &[Lane], near: &[Lane], cx: &mut Context<Self>) {
+        if let Some(wanted) = self.lanes.next(self.scroll.visible()) {
+            let reply = Reply::new(wanted.number, Heard::List, self.heard.clone());
+            // The old task goes here, and its work with it.
+            self.work[0] = Some(self.source.lanes(wanted, reply, cx));
+        }
+        let Some(rule) = self.lanes.rule() else { return };
         let shown = Shown {
             view: self.view,
             width: self.places.width(),
             lanes,
             near,
         };
-        let Some(question) = self.asking.next(&self.tiles, &shown) else {
-            return;
-        };
-        let (number, ends) = (question.number, self.ends.clone());
-        let work = self.source.ask(question, self.answers.clone(), cx);
-        // The old task goes here, and its work with it.
-        self.work = Some(cx.spawn(async move |_, _| {
-            work.await;
-            gpui::if_there(ends.unbounded_send(number));
-        }));
+        // A clean-up that isn't ready goes on here, a portion in each frame.
+        self.tiles.trim(shown.look());
+        if let Some(question) = self.asking.next(&self.tiles, &shown) {
+            let reply = Reply::new(question.number, Heard::Bars, self.heard.clone());
+            let request = self.request(&question, rule);
+            self.work[1] = Some(self.source.bars(request, reply, cx));
+        }
+    }
+
+    fn request(&self, question: &Question, rule: u64) -> BarsRequest {
+        let names = question.lanes.iter().filter_map(|lane| self.lanes.name(*lane).cloned());
+        BarsRequest {
+            of: if question.lanes == [ALL] {
+                BarsOf::Together
+            } else {
+                BarsOf::Each(names.collect())
+            },
+            rule,
+            step: question.step,
+            span: question.span(),
+        }
     }
 
     /// Makes the picture for these bounds. It never waits: what isn't there yet is drawn from what is.
@@ -234,7 +293,12 @@ impl Timeline {
         self.places = Places::of(all);
         self.scroll.view = f64::from(f32::from(self.places.lanes.size.height));
         self.scroll.to(self.scroll.top);
-        let [lanes, near] = self.lanes();
+        // As long as nobody knows how many lanes there are, the whole height says "loading".
+        let screen = (self.scroll.view / f64::from(ROW)).ceil() as u64;
+        self.scroll.count = self.lanes.found().unwrap_or(screen);
+        self.scroll.to(self.scroll.top);
+        let (seen, near) = self.places();
+        let lanes: Vec<Lane> = seen.iter().filter_map(|(_, lane)| *lane).collect();
         self.ask(&lanes, &near, cx);
         let (view, width, scale) = (self.view, self.places.width(), window.scale_factor());
         let shown = Shown {
@@ -256,13 +320,29 @@ impl Timeline {
             high: MAP - 4.0,
             ..pen
         };
-        let rows = lanes.iter().map(|lane| Row {
-            top: self.scroll.y(u64::from(lane.0)),
-            name: self.source.name(*lane),
-            picture: pen.lane(&self.tiles, *lane),
+        let (muted, failed) = (Theme::get(cx).colors.text_muted, self.failed().is_some());
+        let rows = seen.iter().map(|(place, lane)| {
+            let mut picture = match lane {
+                Some(lane) => pen.lane(&self.tiles, *lane),
+                None => LanePicture {
+                    gaps: vec![(0.0, width)],
+                    ..LanePicture::default()
+                },
+            };
+            if failed {
+                // Nothing is on its way any more.
+                picture.unknown.append(&mut picture.gaps);
+            }
+            let name = lane.and_then(|lane| self.lanes.name(lane));
+            Row {
+                top: self.scroll.y(*place),
+                name: name.map(|name| short(&name.0, muted, window, cx)),
+                picture,
+            }
         });
         let rows: Vec<Row> = rows.collect();
         let sum = |of: fn(&LanePicture) -> usize| rows.iter().map(|row| of(&row.picture)).sum();
+        let names = rows.iter().filter_map(|row| row.name.as_ref()).map(|name| f32::from(name.width()));
         let frame = Frame {
             drew: Duration::ZERO,
             took_in: std::mem::take(&mut self.took_in),
@@ -271,6 +351,8 @@ impl Timeline {
             rough: sum(|p| p.blocks.iter().filter(|b| b.rough).count()),
             signs: sum(|p| p.signs.len()),
             gaps: sum(|p| p.gaps.len()),
+            unknown: sum(|p| p.unknown.len()),
+            names: names.fold(0.0, f32::max),
             step: pen.step.micros(),
         };
         Picture {
@@ -281,11 +363,19 @@ impl Timeline {
                 Some(Drag::Part(a, b)) => Some((a.min(b), a.max(b))),
                 _ => None,
             },
-            times: times(&view, width, Region::get(cx)),
+            times: match self.lanes.rule() {
+                Some(_) => times(&view, width, Region::get(cx)),
+                None => Vec::new(),
+            },
             rows,
             frame,
             began,
         }
+    }
+
+    /// Why nothing is asked any more.
+    fn failed(&self) -> Option<&str> {
+        self.lanes.failed().or(self.asking.failed())
     }
 
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -329,6 +419,8 @@ impl Timeline {
                 cx.notify();
             }
             Some(Drag::Map(hold, before, from)) => {
+                // New rows can have come since.
+                before.set_whole(self.view.whole());
                 let now = before.dragged(*hold, f64::from((x - *from) / width.max(1.0)));
                 self.turn(cx, |view| *view = now);
             }
@@ -392,13 +484,24 @@ impl Timeline {
     /// Why the picture isn't up to date, when it isn't.
     fn news(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = Theme::get(cx);
-        let (words, retry) = match (self.asking.failed(), self.asking.counting()) {
-            (Some(why), _) => (format!("Not up to date. {why}"), true),
+        let broken = self.failed().map(|why| format!("Not up to date. {why}"));
+        let broken = broken.or_else(|| self.asking.unknown().map(|why| format!("Some lanes are not known. {why}")));
+        let (words, retry) = match (broken, self.asking.counting()) {
+            (Some(words), _) => (words, true),
             (None, Some((done, of))) => (format!("Counting: {} %", done.min(of) * 100 / of.max(1)), false),
-            (None, None) => return None,
+            // "10 of 2,341", as soon as somebody searches.
+            (None, None) => {
+                let (number, all) = (|n: u64| Region::get(cx).number(n as f64, 0), self.lanes.all());
+                let words = match self.lanes.found()? {
+                    found if found == all => format!("{} lanes", number(all)),
+                    found => format!("{} of {} lanes", number(found), number(all)),
+                };
+                (words, false)
+            }
         };
         let again = cx.listener(|this: &mut Self, _, _, cx| {
-            this.asking.retry();
+            this.lanes.retry();
+            this.asking.retry(&mut this.tiles);
             cx.notify();
         });
         let words: SharedString = words.into();
@@ -421,9 +524,26 @@ impl Timeline {
     }
 }
 
+/// A name as it fits into its column. In a long one the middle is left out: paths and hosts differ at their ends.
+fn short(name: &str, color: Hsla, window: &Window, cx: &App) -> ShapedLine {
+    let most = name.char_indices().rev().nth(LETTERS / 2);
+    let ends = name.char_indices().nth(LETTERS / 2).zip(most);
+    let name: SharedString = match ends {
+        Some(((first, _), (last, _))) if first < last => format!("{}…{}", &name[..first], &name[last..]).into(),
+        _ => name.to_owned().into(),
+    };
+    let (style, text) = (window.text_style(), Theme::get(cx).text.caption);
+    let mut wrapper = window.text_system().line_wrapper(style.font(), text.size);
+    let (name, _) = wrapper.truncate_line(name, px(NAMES - 16.0), "…", &[], TruncateFrom::Middle);
+    let mut run = style.to_run(name.len());
+    run.color = color;
+    window.text_system().shape_line(name, text.size, &[run], None)
+}
+
 struct Row {
     top: f32,
-    name: SharedString,
+    /// None: its page isn't there yet.
+    name: Option<ShapedLine>,
     picture: LanePicture,
 }
 
@@ -504,22 +624,20 @@ impl Picture {
             for row in &self.rows {
                 let top = lanes.top() + px(row.top);
                 let (floor, middle) = (top + px(ROW - 1.0), top + px(ROW / 2.0));
-                say(
-                    &word(row.name.clone(), c.text_muted, window),
-                    point(all.left() + px(8.0), middle),
-                    window,
-                    cx,
-                );
+                if let Some(name) = &row.name {
+                    say(name, point(all.left() + px(8.0), middle), window, cx);
+                }
                 window.paint_quad(fill(
                     Bounds::new(point(lanes.left(), floor), size(lanes.size.width, px(1.0))),
                     c.hairline,
                 ));
-                for (from, to) in &row.picture.gaps {
+                let gaps = row.picture.gaps.iter().map(|gap| (gap, "loading"));
+                for ((from, to), says) in gaps.chain(row.picture.unknown.iter().map(|gap| (gap, "no data"))) {
                     let gap = Bounds::new(point(lanes.left() + px(*from), top + px(4.0)), size(px(to - from), px(ROW - 8.0)));
                     window.paint_quad(fill(gap, c.skeleton));
                     if to - from > 60.0 {
                         say(
-                            &word("loading".into(), c.text_subtle, window),
+                            &word(says.into(), c.text_subtle, window),
                             point(gap.left() + px(4.0), middle),
                             window,
                             cx,
@@ -666,6 +784,16 @@ impl Render for Timeline {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.released(cx)))
             .on_scroll(cx.listener(Self::wheel))
             .child(picture.size_full())
+            .child(
+                // Nothing to see: it gives the minimap a name.
+                div()
+                    .debug_selector(|| "timeline-map".into())
+                    .absolute()
+                    .left(px(NAMES))
+                    .right(px(0.0))
+                    .top(px(0.0))
+                    .h(px(MAP)),
+            )
             .children(news)
             .children(focus_ring(&self.focus, px(0.0), window, cx))
     }

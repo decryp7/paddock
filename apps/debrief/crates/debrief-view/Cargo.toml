@@ -20,14 +20,9 @@ log.workspace = true
 paddock-desktop = { path = "../../../../kit/paddock-desktop" }
 paddock-kit = { path = "../../../../kit/paddock-kit" }
 
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-required-features = ["test-support"]
-
-[[example]]
-name = "frames"
-required-features = ["test-support"]
+[dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own tests and examples (rule 99). Without it CI leaves them out.
+debrief-view = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

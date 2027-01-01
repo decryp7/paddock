@@ -7,7 +7,7 @@ use super::view::{Span, View};
 
 /// The most tiles of a finer step that are added up for one longer tile.
 const FOLD: usize = 16;
-/// Marks that stand closer than this become one, in points.
+/// Marks within a time that is at least so many points wide become one.
 const MERGE: f32 = 12.0;
 /// Half the width of a mark's sign, and the room between it and its number.
 const SIGN: f32 = 8.0;
@@ -51,8 +51,10 @@ pub struct LanePicture {
     pub blocks: Vec<Block>,
     /// The marks.
     pub signs: Vec<Sign>,
-    /// Where nothing is known yet: these parts say "loading".
+    /// Where nothing is there yet.
     pub gaps: Vec<(f32, f32)>,
+    /// Where the store could not say what there is.
+    pub unknown: Vec<(f32, f32)>,
     /// The tiles that were looked up.
     pub looked: usize,
 }
@@ -87,13 +89,19 @@ impl Pen {
             drawing.tile(number);
         }
         let Drawing { marks, mut picture, .. } = drawing;
-        picture.signs = signs(marks, self.width);
+        let cell = Step::at_least(self.view.long() * f64::from(MERGE) / f64::from(self.width.max(1.0)));
+        picture.signs = signs(marks, cell, self.width);
         picture
     }
 
     /// A place on a whole pixel. Otherwise the edges of the bars shimmer while the picture moves.
     fn snap(&self, at: i64) -> f32 {
         (self.view.x(at, self.width) * self.scale).round() / self.scale
+    }
+
+    /// The left and the right side of a time.
+    fn piece(&self, span: Span) -> (f32, f32) {
+        (self.snap(span.from()).max(0.0), self.snap(span.to()).min(self.width))
     }
 
     /// The height of a bar: by the logarithm, so that one event is seen beside ten thousand.
@@ -140,10 +148,10 @@ impl Drawing<'_> {
             if numbers.clone().count() > FOLD {
                 return false;
             }
-            if !numbers
-                .clone()
-                .all(|n| self.get(finer, n).is_some_and(|tile| tile.has <= step && !tile.counting))
-            {
+            if !numbers.clone().all(|n| {
+                self.get(finer, n)
+                    .is_some_and(|tile| tile.has <= step && !tile.counting && !tile.unknown)
+            }) {
                 continue;
             }
             let mut sums: Vec<Bar> = Vec::new();
@@ -179,11 +187,7 @@ impl Drawing<'_> {
     fn longer(&mut self, span: Span, than: Step) {
         let tiles = self.tiles;
         let Some(longer) = tiles.longer(than).next() else {
-            let gap = (self.pen.snap(span.from()).max(0.0), self.pen.snap(span.to()).min(self.pen.width));
-            match self.picture.gaps.last_mut() {
-                Some(last) if last.1 >= gap.0 => last.1 = gap.1,
-                _ => self.picture.gaps.push(gap),
-            }
+            join(&mut self.picture.gaps, self.pen.piece(span));
             return;
         };
         for number in longer.tiles(span) {
@@ -197,6 +201,10 @@ impl Drawing<'_> {
     }
 
     fn put(&mut self, tile: &Tile, span: Span, rough: bool) {
+        if tile.unknown {
+            join(&mut self.picture.unknown, self.pen.piece(span));
+            return;
+        }
         let highest = (self.tiles.highest(self.lane, tile.has) as f32).ln();
         let first = tile.bars.partition_point(|bar| bar.from + tile.has.micros() <= span.from());
         for bar in tile.bars[first..].iter().take_while(|bar| bar.from < span.to()) {
@@ -236,22 +244,29 @@ impl Drawing<'_> {
     }
 }
 
-/// Makes one sign of marks that stand too close. It shows the most important kind, at the place of the first of that kind. Marks come in the
-/// order of time.
-fn signs(marks: Vec<(f32, u8, u32, i64)>, width: f32) -> Vec<Sign> {
+/// Adds a piece. One that touches the last one makes it longer.
+fn join(pieces: &mut Vec<(f32, f32)>, piece: (f32, f32)) {
+    match pieces.last_mut() {
+        Some(last) if last.1 >= piece.0 => last.1 = piece.1,
+        _ => pieces.push(piece),
+    }
+}
+
+/// Makes one sign of the marks within a cell of time. Cells begin at whole steps, so the signs hold still while the picture moves. A sign shows
+/// the most important kind, at the place of the first of that kind. Marks come in the order of time.
+fn signs(marks: Vec<(f32, u8, u32, i64)>, cell: Step, width: f32) -> Vec<Sign> {
     let mut signs: Vec<Sign> = Vec::new();
-    // Where the first mark of the last sign stands.
-    let mut begins = f32::MIN;
+    let mut ends = i64::MIN;
     for (x, kind, n, at) in marks {
         match signs.last_mut() {
-            Some(last) if x - begins < MERGE => {
+            Some(last) if at < ends => {
                 last.n = last.n.saturating_add(n);
                 if kind < last.kind {
                     (last.kind, last.x, last.at) = (kind, x, at);
                 }
             }
             _ => {
-                begins = x;
+                ends = cell.bar(at).to();
                 signs.push(Sign {
                     x,
                     kind,
@@ -264,7 +279,7 @@ fn signs(marks: Vec<(f32, u8, u32, i64)>, width: f32) -> Vec<Sign> {
     }
     for i in 0..signs.len() {
         let Sign { x, n, .. } = signs[i];
-        let ends = x + SIGN + (n.ilog10().saturating_add(1)) as f32 * DIGIT;
+        let ends = x + SIGN + (n.max(1).ilog10() + 1) as f32 * DIGIT;
         let next = signs.get(i + 1).map_or(width, |next| next.x - SIGN);
         signs[i].says = n > 1 && ends <= next;
     }
@@ -287,7 +302,7 @@ pub fn with_room(words: &[(f32, f32)], apart: f32) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::super::ask::MOST;
-    use super::super::counts::{Answer, Counts, Mark, Question, State};
+    use super::super::counts::{Mark, Question, Row, State};
     use super::*;
 
     const SECOND: i64 = 1_000_000;
@@ -321,22 +336,17 @@ mod tests {
             n: *n,
             tone: if *n == 7 { Tone::Error } else { Tone::Plain },
         };
-        let counts = Counts {
+        let row = Row {
+            state: State::Exact,
             bars: bars.iter().map(bar).collect(),
             marks: marks.to_vec(),
+            more_marks: false,
         };
-        let answer = Answer {
-            question: 1,
-            version: 1,
-            state: State::Exact,
-            step,
-            lanes: vec![(LANE, counts)],
-        };
-        tiles.take(&question, answer, None);
+        tiles.take(&question, vec![row], 0);
     }
 
     fn tiles() -> Tiles {
-        Tiles::new(1 << 24)
+        Tiles::new(1 << 24, 10_000)
     }
 
     fn places(picture: &LanePicture) -> Vec<(f32, f32)> {
@@ -434,17 +444,18 @@ mod tests {
 
     #[test]
     fn a_sign_shows_its_most_important_kind_and_its_number_when_there_is_room() {
-        let signs = signs(
-            vec![
-                (10.0, 2, 1, 1),
-                (15.0, 0, 1, 2),
-                (20.0, 1, 1, 3),
-                (60.0, 1, 1, 4),
-                (80.0, 1, 1234, 5),
-                (100.0, 1, 1, 6),
-            ],
-            200.0,
-        );
+        // A point is a second, and a cell has 20.
+        let marks = [
+            (1, 2, 1),
+            (15, 0, 1),
+            (19, 1, 1),
+            (60, 1, 1),
+            (80, 1, 1234),
+            (100, 1, 1),
+            (150, 1, 0),
+        ];
+        let marks = marks.map(|(s, kind, n)| (s as f32, kind, n, s * SECOND));
+        let signs = signs(marks.to_vec(), step(20), 200.0);
         let got: Vec<_> = signs.iter().map(|s| (s.x, s.kind, s.n, s.says)).collect();
         assert_eq!(
             got,
@@ -452,9 +463,60 @@ mod tests {
                 (15.0, 0, 3, true),
                 (60.0, 1, 1, false),
                 (80.0, 1, 1234, false),
-                (100.0, 1, 1, false)
+                (100.0, 1, 1, false),
+                // A mark without a number comes from a fault in the store; it must not end the window.
+                (150.0, 1, 0, false)
             ]
         );
+    }
+
+    #[test]
+    fn signs_hold_still_while_the_picture_moves() {
+        let marks: Vec<Mark> = (0..200)
+            .map(|n| Mark {
+                at: n * 5 * SECOND,
+                kind: 1,
+                n: 1,
+            })
+            .collect();
+        let mut tiles = tiles();
+        fill(&mut tiles, step(1), 0..4, &[], &marks);
+        let mut view = View::new(Span::new(0, 1000 * SECOND));
+        view.show(Span::new(100 * SECOND, 600 * SECOND));
+        let times = |view: View| -> Vec<i64> {
+            let signs = Pen { view, ..pen() }.lane(&tiles, LANE).signs;
+            signs
+                .iter()
+                .map(|s| s.at)
+                .filter(|at| (200 * SECOND..500 * SECOND).contains(at))
+                .collect()
+        };
+        let before = times(view);
+        assert!(before.len() > 10);
+        for _ in 0..20 {
+            view.pan(3.0, 1000.0);
+            assert_eq!(times(view), before);
+        }
+    }
+
+    #[test]
+    fn what_the_store_does_not_know_is_told_apart_from_what_is_still_coming() {
+        let mut tiles = tiles();
+        let question = Question {
+            number: 1,
+            step: step(1),
+            tiles: 0..2,
+            lanes: vec![LANE],
+        };
+        let row = Row {
+            state: State::NotKnown("No".into()),
+            bars: vec![],
+            marks: vec![],
+            more_marks: false,
+        };
+        tiles.take(&question, vec![row], 0);
+        let picture = pen().lane(&tiles, LANE);
+        assert_eq!((picture.unknown, picture.gaps), (vec![(0.0, 512.0)], vec![(512.0, 1000.0)]));
     }
 
     #[test]

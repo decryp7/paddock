@@ -3,4 +3,5 @@
 
 extern crate paddock_kit as gpui;
 
+mod table;
 mod timeline;

@@ -1,9 +1,11 @@
+use debrief_view::timeline::lanes::LaneOrder;
 use debrief_view::timeline::page::Timeline;
 use debrief_view::timeline::prepared::{Delay, Prepared, FROM, LONG};
+use debrief_view::timeline::step::Step;
 use debrief_view::timeline::view::Span;
 use gpui::test_support::{start, Page};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Entity, Modifiers, TestAppContext, WindowOptions};
+use gpui::{point, px, AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowOptions};
 use std::time::Duration;
 
 const SOON: Delay = Delay::After(Duration::from_millis(50));
@@ -50,6 +52,20 @@ impl Shown {
         self.page.point_at("timeline", 0.0, 0.0);
     }
 
+    fn scroll(&self, points: f64) {
+        self.cx.update(|cx| self.line.update(cx, |line, cx| line.scroll_by(points, cx)));
+        self.draw();
+    }
+
+    fn changed(&self, span: Span) {
+        self.cx.update(|cx| self.line.update(cx, |line, cx| line.changed(span, cx)));
+    }
+
+    /// The whole names of the lanes in view.
+    fn names(&self) -> Vec<String> {
+        self.cx.read(|cx| self.line.read(cx).names())
+    }
+
     fn seen(&self) -> Span {
         self.cx.read(|cx| self.line.read(cx).view().seen())
     }
@@ -67,26 +83,28 @@ impl Shown {
     }
 }
 
+/// One that has its picture.
+fn ready(cx: &TestAppContext) -> Shown {
+    let s = shown(cx, SOON);
+    s.wait(400);
+    let frame = s.frame();
+    assert_eq!((frame.gaps, frame.rough), (0, 0));
+    assert!(frame.blocks > 1_000, "{frame:?}");
+    s
+}
+
 #[gpui::test]
-fn every_lane_says_loading_and_then_shows_its_bars(cx: &mut TestAppContext) {
+fn the_whole_height_says_loading_until_the_lanes_and_their_bars_are_there(cx: &mut TestAppContext) {
     let s = shown(cx, SOON);
     let first = s.frame();
-    assert_eq!(
-        (first.blocks, first.gaps),
-        (0, first.lanes),
-        "a gap in every lane, and no lane is empty"
-    );
+    assert_eq!((first.blocks, first.gaps), (0, first.lanes), "no lane is empty");
     assert!((30..40).contains(&first.lanes), "{first:?}");
-    s.wait(300);
-    let then = s.frame();
-    assert_eq!((then.gaps, then.rough), (0, 0));
-    assert!(then.blocks > 1_000, "{then:?}");
+    assert_eq!(ready(cx).frame().lanes, first.lanes);
 }
 
 #[gpui::test]
 fn a_zoom_shows_the_coarse_picture_at_once_and_the_fine_one_when_it_comes(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
-    s.wait(300);
+    let s = ready(cx);
     s.show(FROM + LONG / 2, FROM + LONG / 2 + HOUR);
     let at_once = s.frame();
     assert!(at_once.blocks > 0 && at_once.gaps == 0, "{at_once:?}");
@@ -99,8 +117,7 @@ fn a_zoom_shows_the_coarse_picture_at_once_and_the_fine_one_when_it_comes(cx: &m
 
 #[gpui::test]
 fn a_store_that_never_answers_keeps_the_old_picture(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
-    s.wait(300);
+    let s = ready(cx);
     s.store.delay.set(Delay::Never);
     for n in 0..20 {
         s.show(FROM + n * 8 * HOUR, FROM + n * 8 * HOUR + HOUR / 2);
@@ -116,10 +133,8 @@ fn a_store_that_never_answers_keeps_the_old_picture(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn lanes_that_come_into_view_have_their_row_at_once(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
-    s.wait(300);
-    s.cx.update(|cx| s.line.update(cx, |line, cx| line.scroll_by(40_000.0, cx)));
-    s.draw();
+    let s = ready(cx);
+    s.scroll(40_000.0);
     let frame = s.frame();
     assert_eq!(frame.gaps, frame.lanes, "{frame:?}");
     s.wait(300);
@@ -128,7 +143,7 @@ fn lanes_that_come_into_view_have_their_row_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_hand_moves_the_time_chooses_a_part_and_zooms(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
+    let s = ready(cx);
     s.show(FROM + LONG / 2, FROM + LONG / 2 + HOUR);
     let point = HOUR / PLOT as i64;
     s.page.drag("timeline", -100.0, 0.0);
@@ -151,7 +166,7 @@ fn the_hand_moves_the_time_chooses_a_part_and_zooms(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_minimap_moves_the_time_by_its_window(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
+    let s = ready(cx);
     s.show(FROM + LONG / 2, FROM + LONG / 2 + 12 * HOUR);
     let before = s.seen();
     // From the middle of the window to the minimap's window: it begins in the middle of the plot, at 700.
@@ -167,13 +182,16 @@ fn the_minimap_moves_the_time_by_its_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_failure_is_said_and_asked_again(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
-    s.wait(300);
+    let s = ready(cx);
     s.store.fails.set(Some("The disk is full."));
     s.show(FROM + HOUR, FROM + 2 * HOUR);
     s.wait(100);
     assert!(s.page.shows("Not up to date. The disk is full."));
     assert!(s.frame().blocks > 0, "the old picture stays");
+    // Lanes that come into view now: nothing is on its way, so nothing says "loading".
+    s.scroll(20_000.0);
+    let frame = s.frame();
+    assert_eq!((frame.gaps, frame.unknown), (0, frame.lanes), "{frame:?}");
     s.page.click("timeline-retry");
     s.wait(200);
     assert!(!s.page.shows("Not up to date. The disk is full."));
@@ -182,12 +200,12 @@ fn a_failure_is_said_and_asked_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn new_rows_go_along_at_the_end_and_move_nothing_elsewhere(cx: &mut TestAppContext) {
-    let s = shown(cx, SOON);
+    let s = ready(cx);
     let end = FROM + LONG;
     let grow = |by: i64| {
         let until = s.store.until.get();
         s.store.until.set(until + by);
-        s.cx.update(|cx| s.line.update(cx, |line, cx| line.changed(Span::new(until, until + by), cx)));
+        s.changed(Span::new(until, until + by));
         s.wait(100);
     };
     s.show(end - HOUR, end);
@@ -199,4 +217,132 @@ fn new_rows_go_along_at_the_end_and_move_nothing_elsewhere(cx: &mut TestAppConte
     let before = s.seen();
     grow(HOUR / 6);
     assert_eq!(s.seen(), before);
+}
+
+#[gpui::test]
+fn another_rule_shows_no_count_under_a_wrong_name(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    // The lanes change while a question is at work.
+    s.show(FROM + HOUR, FROM + 2 * HOUR);
+    s.store.rule.set(2);
+    s.changed(Span::new(FROM, FROM + 1));
+    let mut seen = false;
+    for _ in 0..40 {
+        let before = s.names();
+        s.wait(10);
+        let (now, frame) = (s.names(), s.frame());
+        if before != now {
+            assert!(before[0].starts_with("Shop") && now[0].starts_with("host"), "{before:?} {now:?}");
+            assert_eq!(
+                (frame.blocks, frame.gaps),
+                (0, frame.lanes),
+                "the old counts are gone with the old names"
+            );
+            seen = true;
+        }
+    }
+    assert!(seen);
+    let frame = s.frame();
+    assert!(frame.gaps == 0 && frame.rough == 0 && frame.blocks > 0, "{frame:?}");
+}
+
+#[gpui::test]
+fn a_search_and_an_order_are_the_stores_work_and_keep_the_counts(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    assert!(s.page.shows("5,000 lanes"));
+    let choose = |search: Option<&str>, order| {
+        let search = search.map(Into::into);
+        s.cx.update(|cx| s.line.update(cx, |line, cx| line.choose(search, order, cx)));
+        s.wait(60);
+    };
+    choose(Some("Worker00 · WEB00"), LaneOrder::Name);
+    assert!(s.page.shows("5 of 5,000 lanes"));
+    let names = s.names();
+    assert!(names.len() == 5 && names[0].contains("WEB00 · 4000"), "{names:?}");
+    assert!(s.frame().gaps < 5, "the counts of a lane that was in view are still there");
+    choose(None, LaneOrder::Name);
+    s.wait(300);
+    let names = s.names();
+    assert!(names.windows(2).all(|two| two[0] <= two[1]), "{names:?}");
+    assert_eq!(s.frame().gaps, 0);
+}
+
+#[gpui::test]
+fn longer_bars_and_counting_in_parts_are_shown_as_rough(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    s.store.finest.set(Some(Step::at_least(60e6)));
+    s.show(FROM + LONG / 2, FROM + LONG / 2 + HOUR);
+    s.wait(300);
+    let frame = s.frame();
+    assert!(frame.rough == frame.blocks && frame.blocks > 0 && frame.gaps == 0, "{frame:?}");
+    let asked = s.store.asked.get();
+    s.wait(200);
+    assert_eq!(s.store.asked.get(), asked, "there is no finer one, so nobody asks again");
+    s.store.finest.set(None);
+    s.store.parts.set(3);
+    s.show(FROM + LONG / 4, FROM + LONG / 4 + HOUR);
+    s.wait(70);
+    assert!(s.page.shows("Counting: 25 %"));
+    assert!(s.frame().rough > 0);
+    s.wait(900);
+    assert!(!s.page.shows("Counting: 25 %"));
+    assert_eq!(s.frame().rough, 0);
+}
+
+#[gpui::test]
+fn a_lane_that_the_store_can_not_read_says_so_and_the_others_go_on(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    s.store.damaged.set(Some(5));
+    s.wait(400);
+    let frame = s.frame();
+    assert_eq!((frame.gaps, frame.unknown), (0, 1), "{frame:?}");
+    assert!(s.page.shows("Some lanes are not known. A file of this lane is damaged."));
+    s.store.damaged.set(None);
+    s.page.click("timeline-retry");
+    s.wait(300);
+    assert_eq!((s.frame().gaps, s.frame().unknown), (0, 0));
+}
+
+#[gpui::test]
+fn new_rows_stay_while_the_minimap_is_dragged(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    s.show(FROM + LONG / 2 - 6 * HOUR, FROM + LONG / 2 + 6 * HOUR);
+    s.page.hold("timeline-map", 50.0, 0.0);
+    let (until, moved) = (s.store.until.get(), s.seen());
+    assert!(moved.from() > FROM + LONG / 2, "the hand has its window");
+    s.store.until.set(until + 12 * HOUR);
+    s.changed(Span::new(until, until + 12 * HOUR));
+    for _ in 0..10 {
+        s.cx.executor().advance_clock(Duration::from_millis(10));
+        s.cx.run_until_parked();
+    }
+    let whole = || s.cx.read(|cx| s.line.read(cx).view().whole().to());
+    assert_eq!(whole(), until + 12 * HOUR);
+    let to = s.page.bounds("timeline-map").unwrap().center() + point(px(60.0), px(0.0));
+    let mut hand = VisualTestContext::from_window(s.page.window(), &s.cx);
+    hand.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+    assert!(s.seen().from() > moved.from(), "it moved on");
+    assert_eq!(whole(), until + 12 * HOUR);
+    s.page.release();
+}
+
+#[gpui::test]
+fn a_long_name_stays_in_its_column(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    assert!(s.names().iter().any(|name| name.len() > 200), "the stand-in has one");
+    let names = s.frame().names;
+    assert!(names > 100.0 && names <= 184.0, "{names}");
+}
+
+#[gpui::test]
+fn many_lanes_with_few_events_stay_within_the_limit(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    s.show(FROM, FROM + 2 * HOUR);
+    for _ in 0..145 {
+        s.scroll(600.0);
+        s.wait(250);
+    }
+    let kept = s.cx.read(|cx| s.line.read(cx).kept());
+    assert!(kept.cleaned.gone > 0, "the clean-up ran: {kept:?}");
+    assert!(kept.tiles <= 32_768, "{kept:?}");
 }

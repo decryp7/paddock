@@ -23,6 +23,10 @@ pub struct Frame {
     pub signs: usize,
     /// The parts that say "loading".
     pub gaps: usize,
+    /// The parts that say that there is no data, because the store could not give any.
+    pub unknown: usize,
+    /// The width of the longest name that was drawn, in points.
+    pub names: f32,
     /// The length of a bar, in microseconds.
     pub step: i64,
 }

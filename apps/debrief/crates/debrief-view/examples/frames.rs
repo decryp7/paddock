@@ -1,7 +1,8 @@
 //! What a frame of the timeline costs: 5,000 lanes, 50 million events, 50 lanes in view, 1,000 frames while a hand moves it, with a store that
-//! answers after 50 ms, after 500 ms and never. Windows in memory; nothing is shown.
+//! answers after 50 ms, after 500 ms and never, and once more with a full cache of thin lanes while new rows come. Windows in memory; nothing
+//! is shown.
 //!
-//! `cargo run --release --example frames --features test-support [-- <folder for pictures>]`
+//! `cargo run --release --example frames [-- <folder for pictures>]`
 //!
 //! The counts are a formula (`prepared`). With the store's own counts this has to run again.
 
@@ -9,7 +10,7 @@
 
 extern crate paddock_kit as gpui;
 
-use debrief_view::timeline::page::Timeline;
+use debrief_view::timeline::page::{Kept, Timeline};
 use debrief_view::timeline::prepared::{Delay, Prepared, FROM, LONG};
 use debrief_view::timeline::view::{Hold, Span, View};
 use gpui::test::TestWindowExt as _;
@@ -112,25 +113,62 @@ impl Stage {
             self.draw();
         }
     }
+
+    fn kept(&mut self) -> Kept {
+        self.with(|line, _| line.kept())
+    }
+
+    /// Goes through lanes with few events until the cache is full and the clean-up has begun.
+    fn fill(&mut self) {
+        self.with(|line, cx| line.turn(cx, |view| view.show(Span::new(FROM, FROM + 2 * HOUR))));
+        for _ in 0..400 {
+            if self.kept().cleaned.gone > 0 {
+                return;
+            }
+            self.with(|line, cx| line.scroll_by(800.0, cx));
+            for _ in 0..40 {
+                self.wait();
+                self.draw();
+            }
+        }
+        panic!("the cache never got full: {:?}", self.kept());
+    }
+
+    /// An hour of new rows at the end.
+    fn grow(&mut self) {
+        let until = self.store.until.get();
+        self.store.until.set(until + HOUR);
+        self.with(|line, cx| line.changed(Span::new(until, until + HOUR), cx));
+    }
 }
 
 fn main() {
     let pictures = std::env::args().nth(1).map(PathBuf::from);
-    println!("ms of the window's thread for a frame, with the answers that came in");
-    println!("the hand          answers       median  99 of 100  slowest  the slowest drew");
-    for (delay, name) in [
-        (Delay::After(Duration::from_millis(50)), "after 50 ms"),
-        (Delay::After(Duration::from_millis(500)), "after 500 ms"),
-        (Delay::Never, "never"),
+    println!("ms of the window's thread for a frame, with the answers and changes that came in");
+    println!("the hand          answers            median  99 of 100  slowest  the slowest drew");
+    let soon = Delay::After(Duration::from_millis(50));
+    for (delay, name, full) in [
+        (soon, "after 50 ms", false),
+        (Delay::After(Duration::from_millis(500)), "after 500 ms", false),
+        (Delay::Never, "never", false),
+        (soon, "50 ms, full cache", true),
     ] {
         let mut stage = Stage::new();
+        stage.settle();
+        if full {
+            stage.fill();
+        }
         for (what, hand) in HANDS {
             stage.with(|line, cx| line.turn(cx, |view: &mut View| view.show(middle())));
             stage.settle();
             stage.store.delay.set(delay);
             stage.with(|line, _| line.frames().clear());
+            let before = stage.kept();
             let (began, mut clock) = (Instant::now(), Duration::ZERO);
             for n in 0..250 {
+                if full && n % 30 == 15 {
+                    stage.grow();
+                }
                 stage.with(|line, cx| hand(n, line, cx));
                 let frame = Instant::now();
                 stage.draw();
@@ -147,7 +185,7 @@ fn main() {
             });
             let slowest = slowest.expect("frames were drawn");
             println!(
-                "{what:<17} {name:<12} {median:>7.2} {most:>10.2} {:>8.2}  {} lanes, {} blocks ({} rough), {} signs, {} gaps, answers {:.2} ms",
+                "{what:<17} {name:<17} {median:>7.2} {most:>10.2} {:>8.2}  {} lanes, {} blocks ({} rough), {} signs, {} gaps, answers {:.2} ms",
                 ms(Some(slowest.cost())),
                 slowest.lanes,
                 slowest.blocks,
@@ -156,15 +194,20 @@ fn main() {
                 slowest.gaps,
                 ms(Some(slowest.took_in)),
             );
+            let kept = stage.kept();
             println!(
-                "{:<31}all of GPUI's frame, slowest: {:.2} ms; the 250 took {:.1} s",
+                "{:<36}{} tiles, {:.1} MB; the clean-up looked at {} and let {} go; all of GPUI's frame, slowest: {:.2} ms; {:.1} s",
                 "",
+                kept.tiles,
+                kept.bytes as f64 / 1e6,
+                kept.cleaned.looked - before.cleaned.looked,
+                kept.cleaned.gone - before.cleaned.gone,
                 ms(Some(clock)),
                 began.elapsed().as_secs_f64()
             );
         }
         let (asked, stopped) = stage.store.asked.get();
-        println!("{:<31}{asked} questions, {stopped} of them stopped", "");
+        println!("{:<36}{asked} questions, {stopped} of them stopped", "");
     }
 }
 

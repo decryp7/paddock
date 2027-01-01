@@ -2,31 +2,23 @@
 
 use super::view::Span;
 
-const SECOND: i64 = 1_000_000;
+const MILLI: i64 = 1_000;
+const SECOND: i64 = 1_000 * MILLI;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-/// From a second on, each is a multiple of a step that the store keeps (1 s, 10 s, 1 min, 10 min, 1 h), or of 1 s.
-const STEPS: [i64; 38] = [
-    1,
-    2,
-    5,
-    10,
-    20,
-    50,
-    100,
-    200,
-    500,
-    1_000,
-    2_000,
-    5_000,
-    10_000,
-    20_000,
-    50_000,
-    100_000,
-    200_000,
-    500_000,
+/// The steps of the store. From a second on, each is a multiple of one for which it keeps counts (1 s, 10 s, 1 min, 10 min, 1 h).
+const STEPS: [i64; 32] = [
+    MILLI,
+    2 * MILLI,
+    5 * MILLI,
+    10 * MILLI,
+    20 * MILLI,
+    50 * MILLI,
+    100 * MILLI,
+    200 * MILLI,
+    500 * MILLI,
     SECOND,
     2 * SECOND,
     5 * SECOND,
@@ -41,12 +33,15 @@ const STEPS: [i64; 38] = [
     30 * MINUTE,
     HOUR,
     2 * HOUR,
+    3 * HOUR,
     6 * HOUR,
     12 * HOUR,
     DAY,
-    7 * DAY,
-    30 * DAY,
-    365 * DAY,
+    2 * DAY,
+    5 * DAY,
+    10 * DAY,
+    20 * DAY,
+    50 * DAY,
 ];
 
 /// The bars that a tile holds: the piece in which counts are asked for and kept.
@@ -57,7 +52,7 @@ pub const TILE: i64 = 256;
 pub struct Step(i64);
 
 impl Step {
-    /// The shortest one that is this long. Above a year each is twice the one before.
+    /// The shortest one that is this long. Above 50 days each is twice the one before: for times longer than a store can hold, about 540 years.
     pub fn at_least(micros: f64) -> Self {
         let listed = STEPS.into_iter().find(|s| *s as f64 >= micros);
         let mut step = listed.unwrap_or(STEPS[STEPS.len() - 1]);
@@ -106,7 +101,7 @@ mod tests {
     #[test]
     fn a_bar_is_at_least_a_point_wide_and_there_are_never_too_many() {
         for (len, width, lanes) in [
-            (500.0, 1000.0, 50),
+            (1e6, 1000.0, 50),
             (1e9, 1000.0, 50),
             (6e11, 1800.0, 50),
             (6e11, 3000.0, 120),
