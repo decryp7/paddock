@@ -58,7 +58,7 @@ pub struct Lines<K> {
     pub rows: Vec<Vec<SharedString>>,
     /// When there are more rows: up to this one the program has looked. The next question begins below it.
     pub more: Option<K>,
-    /// Some of the chosen rows don't exist any more.
+    /// Some of the chosen rows are no longer in the list: they were deleted, or a filter hides them.
     pub gone: bool,
 }
 
@@ -89,7 +89,7 @@ impl Work {
 /// On the way to a row that the program brings.
 pub(super) struct Going<K> {
     to: To<K>,
-    extend: bool,
+    how: How,
     work: Work,
 }
 
@@ -128,7 +128,7 @@ impl<R: Rows> Table<R> {
 
     /// Goes to a row, chooses it and shows it, whether it is loaded or not.
     pub fn go(&mut self, to: To<R::Key>, cx: &mut Context<Self>) {
-        self.way(to, false, cx);
+        self.way(to, How::Only, cx);
     }
 
     /// The row that [`Rows::go`] was asked for is here, at this place. When the person did something else meanwhile, nothing happens.
@@ -140,7 +140,7 @@ impl<R: Rows> Table<R> {
         };
         let at = place.saturating_add_signed(going.to.by).min(last);
         if self.rows.key(at).is_some() {
-            return self.reach(at, going.extend, cx);
+            return self.reach(at, going.how, cx);
         }
         // The steps lead out of what came with it. What was asked for by its place and isn't there won't come.
         let to = To {
@@ -151,7 +151,7 @@ impl<R: Rows> Table<R> {
             self.said = Some(Said::Words(t("table-not-there")));
             cx.notify();
         } else {
-            self.way(to, going.extend, cx);
+            self.way(to, going.how, cx);
         }
     }
 
@@ -171,8 +171,9 @@ impl<R: Rows> Table<R> {
         }
     }
 
-    /// Escape or "Cancel". Whether there was something to stop.
-    pub(super) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Stops what goes on in the background: a way to a row, and copying. The answer is whether there was something to stop. A person does it with
+    /// Escape or "Cancel", and a program before its rows become others, such as by a filter.
+    pub fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.going.is_some() || self.copying.is_some();
         self.stop_going(cx);
         self.copying = None;
@@ -182,8 +183,8 @@ impl<R: Rows> Table<R> {
         was
     }
 
-    /// Goes to a row. `extend` chooses all up to it.
-    pub(super) fn way(&mut self, mut to: To<R::Key>, extend: bool, cx: &mut Context<Self>) {
+    /// Goes to a row and chooses it, as `how` says.
+    pub(super) fn way(&mut self, mut to: To<R::Key>, how: How, cx: &mut Context<Self>) {
         // Another step while the row isn't here yet goes on from there.
         if let (Some(going), Origin::Row(key)) = (&self.going, &to.from)
             && self.focused() == Some(key)
@@ -208,26 +209,34 @@ impl<R: Rows> Table<R> {
             _ => None,
         };
         if let Some(at) = here {
-            self.going = None;
-            return self.reach(at, extend, cx);
+            self.stop_going(cx);
+            return self.reach(at, how, cx);
         }
         if self.rows.go(&to, cx) {
             let before = self.going.take().map(|going| going.work);
             let work = before.unwrap_or_else(|| Work::new(|table| table.going.as_mut().map(|g| &mut g.work), cx));
             self.said = None;
-            self.going = Some(Going { to, extend, work });
+            self.going = Some(Going { to, how, work });
             return cx.notify();
         }
-        self.going = None;
-        // What is here is all there is, so the way ends at its edge.
-        if let (Some(begins), Some(last)) = (begins, last) {
-            self.reach(begins.saturating_add_signed(to.by).min(last), extend, cx);
+        self.stop_going(cx);
+        // What is here is all there is, so the way ends at its edge. A row that is gone leads nowhere: then it begins at what is in view.
+        let Some(last) = last else { return };
+        let at = match begins {
+            Some(begins) => begins.saturating_add_signed(to.by).min(last),
+            None => self.scroll.visible().start.min(last),
+        };
+        if self.rows.key(at).is_some() {
+            self.reach(at, how, cx);
+        } else {
+            self.said = Some(Said::Words(t("table-not-there")));
+            cx.notify();
         }
     }
 
     /// Chooses the row at a place, and shows it.
-    fn reach(&mut self, place: u64, extend: bool, cx: &mut Context<Self>) {
-        self.choose(place, if extend { How::UpTo } else { How::Only }, cx);
+    fn reach(&mut self, place: u64, how: How, cx: &mut Context<Self>) {
+        self.choose(place, how, cx);
         let near = self.scroll.visible();
         if place + 1 < near.start.saturating_sub(near.end - near.start) || place > near.end + (near.end - near.start) {
             self.scroll.centre(place);
@@ -252,7 +261,7 @@ impl<R: Rows> Table<R> {
             .iter()
             .map(|part| part.end.saturating_sub(part.start))
             .sum::<u64>()
-            .saturating_sub(choice.without.len() as u64);
+            .saturating_sub(choice.without.iter().filter(|key| self.rows.place(key).is_some()).count() as u64);
         if count > COPY_MOST {
             return self.too_many(Some(count), cx);
         }
@@ -322,6 +331,8 @@ impl<R: Rows> Table<R> {
         match end {
             Copied::TooMany => self.too_many(None, cx),
             Copied::Failed(why) => self.said = Some(Said::Words(t("table-copy-failed").replace("{why}", &why).into())),
+            // All was chosen, and each row taken out again.
+            Copied::Lines { rows, gone: false } if rows.is_empty() => {}
             Copied::Lines { rows, .. } if rows.is_empty() => self.said = Some(Said::Words(t("table-copy-gone"))),
             Copied::Lines { rows, gone } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(rows.join("\n")));

@@ -3,7 +3,9 @@ mod unloaded;
 
 use crate::open;
 use gpui::menu;
-use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side};
+use gpui::table::{
+    Branch, COPY_MOST, Choice, Column, Event, Order, PAD, Part, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side,
+};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::tip::tip;
@@ -166,6 +168,12 @@ impl Rows for Numbers {
     }
     fn sort(&mut self, by: Sort, _: &mut App) {
         self.down = by.order == Order::Down;
+    }
+    fn menu_of(&self, key: &u64, choice: &Choice<u64>, cx: &App) -> Vec<menu::Entry> {
+        match choice.parts[..] {
+            [Part::Between(a, b)] => vec![menu::Entry::new(format!("menu-of-{a}-to-{b}"), |_, _| {})],
+            _ => self.menu(key, cx),
+        }
     }
     fn menu(&self, key: &u64, _: &App) -> Vec<menu::Entry> {
         // One row without a menu.
@@ -521,7 +529,7 @@ fn a_page_key_goes_on_from_the_view(cx: &mut TestAppContext) {
 fn the_button_of_a_row_keeps_the_selected_rows(cx: &mut TestAppContext) {
     let s = show(cx, 100, Table::ranges);
     s.page.click("row-3").click_with("row-6", Modifiers::shift()).click("more-4");
-    assert!(s.page.shows("menu-of-4"));
+    assert!(s.page.shows("menu-of-3-to-6"));
     assert_eq!(s.read(Table::range), Some(3..=6));
 }
 

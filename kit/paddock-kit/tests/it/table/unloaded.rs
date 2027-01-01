@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::Task;
-use gpui::table::{Ask, COPY_AT_ONCE, Choice, Lines, Origin, Part, To};
+use gpui::table::{Ask, COPY_AT_ONCE, Lines, Origin, To};
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::time::Duration;
@@ -32,6 +32,7 @@ struct Paged {
 
 impl Rows for Paged {
     type Key = u64;
+    const MENU: bool = true;
     fn count(&self) -> u64 {
         MANY
     }
@@ -44,6 +45,9 @@ impl Rows for Paged {
     fn text(&self, place: u64, column: &'static str, _: &App) -> SharedString {
         self.asked.borrow_mut().push(place);
         format!("{column} {place}").into()
+    }
+    fn menu(&self, key: &u64, _: &App) -> Vec<menu::Entry> {
+        vec![menu::Entry::new(format!("menu-of-{key}"), |_, _| {})]
     }
     fn order(&self, a: &u64, b: &u64) -> Option<Ordering> {
         Some(a.cmp(b))
@@ -272,6 +276,7 @@ fn a_program_that_has_all_there_is_ends_the_way_at_the_edge(cx: &mut TestAppCont
     assert_eq!(s.selected(), Some(MANY - 1));
     s.page.press("down");
     assert_eq!(s.selected(), Some(MANY - 1));
+    assert!(!s.page.shows("table-said"), "the edge is no fault");
 }
 
 #[gpui::test]
@@ -298,6 +303,50 @@ fn a_choice_covers_rows_that_are_not_loaded(cx: &mut TestAppContext) {
     assert_eq!(s.went(), Some(way(Origin::Place(25_000_002), 0)));
     s.arrives(25_000_002);
     assert_eq!(s.read(Table::choice).parts, [Part::Between(25_000_000, 25_000_002)]);
+    // Ctrl or Cmd with such a click adds it to what was chosen with much work.
+    s.rows(|r| r.loaded = 0..PAGE);
+    s.page.click_with("row-25000004", s.cx.read(Modifiers::secondary_key));
+    s.arrives(25_000_004);
+    let parts = [Part::Between(25_000_000, 25_000_002), Part::Row(25_000_004)];
+    assert_eq!(s.read(Table::choice).parts, parts);
+}
+
+#[gpui::test]
+fn the_keys_act_when_the_row_with_the_focus_is_not_loaded(cx: &mut TestAppContext) {
+    let s = far(cx);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let heard = opened.clone();
+    s.cx.clone().update(|cx| {
+        let hears = cx.subscribe(&s.table, move |_, e: &Event<u64>, _| {
+            if let Event::Opened(key) = e {
+                heard.borrow_mut().push(*key);
+            }
+        });
+        hears.detach();
+    });
+    s.page.click("row-3");
+    s.rows(|r| r.loaded = 4_000_000..4_000_000 + PAGE);
+    s.page.press("enter");
+    assert_eq!(opened.borrow()[..], [3]);
+    s.page.press("shift-f10");
+    assert!(s.page.shows("menu-of-3"));
+    // That row is gone, and the program has no other ones: the keys begin at what is in view, when that is here.
+    s.page.press("escape");
+    s.rows(|r| r.more = false);
+    s.page.press("down");
+    assert!(s.page.shows("table-said"), "nobody waits for a row that nobody brings");
+    s.rows(|r| r.loaded = 0..1);
+    s.page.press("down");
+    assert_eq!(s.selected(), Some(0));
+}
+
+#[gpui::test]
+fn a_program_hears_that_a_loaded_row_took_the_place_of_the_awaited_one(cx: &mut TestAppContext) {
+    let s = far(cx);
+    s.page.click("row-3").press("end");
+    s.rows(|r| r.stopped = 0);
+    s.update(|t, cx| t.go(way(Origin::Row(5), 0), cx));
+    assert_eq!((s.selected(), s.read(|t| t.rows().stopped)), (Some(5), 1));
 }
 
 #[gpui::test]
@@ -343,6 +392,43 @@ fn chosen_rows_that_are_not_loaded_are_copied_page_by_page(cx: &mut TestAppConte
         s.page.shows("table-said") && !s.page.shows("table-cancel"),
         "who waited hears that it is done"
     );
+}
+
+/// The next question would begin below a row that now stands somewhere else.
+#[gpui::test]
+fn another_order_ends_the_copying(cx: &mut TestAppContext) {
+    let s = far(cx);
+    s.cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    s.rows(|r| r.takes = Duration::from_secs(1));
+    s.page.click("row-3").press("shift-end");
+    s.arrives(1_202);
+    s.page.press("secondary-c");
+    s.later(1_400);
+    assert_eq!(s.read(|t| t.rows().questions.len()), 2, "the first answer is here");
+    s.page.click("title-name");
+    s.later(9_000);
+    assert_eq!(s.read(|t| t.rows().questions.len()), 2);
+    assert_eq!(s.copied().as_deref(), Some("before"));
+    assert!(!s.page.shows("table-said"));
+}
+
+#[gpui::test]
+fn as_many_rows_as_can_be_copied_are_copied_and_one_more_is_too_many(cx: &mut TestAppContext) {
+    let s = far(cx);
+    for (last, want) in [(COPY_MOST - 1, Some(COPY_MOST as usize)), (COPY_MOST, None)] {
+        s.cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        s.rows(|r| r.loaded = 0..PAGE);
+        s.update(|t, cx| t.select(Some(0), cx));
+        s.page.click("row-0").press("shift-end");
+        s.arrives(last);
+        s.page.press("secondary-c");
+        for _ in 0..COPY_MOST / 500 + 2 {
+            s.later(1);
+        }
+        let lines = s.copied().unwrap_or_default().lines().count();
+        assert_eq!(lines, want.unwrap_or(0), "up to row {last}");
+        assert_eq!(s.page.shows("table-said"), want.is_none());
+    }
 }
 
 #[gpui::test]

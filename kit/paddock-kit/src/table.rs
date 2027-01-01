@@ -109,7 +109,9 @@ pub trait Rows: Sized + 'static {
     }
     /// Nobody waits for that row any more.
     fn stop(&mut self, _cx: &mut Context<Table<Self>>) {}
-    /// The texts of chosen rows that are to be copied, when not all rows are here. `None`: the program can't say them.
+    /// The texts of chosen rows that are to be copied, when not all rows are here. `None`: the program can't say them. Each answer but the last
+    /// is followed by a question for the rows below it. A program that changes its filter calls [`Table::stop`] first, else rows would be
+    /// copied twice or never.
     fn lines(&mut self, _ask: Ask<Self::Key>, _cx: &mut Context<Table<Self>>) -> Option<Task<Result<Lines<Self::Key>, SharedString>>> {
         None
     }
@@ -136,7 +138,7 @@ pub trait Rows: Sized + 'static {
 /// What the program may want to know.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event<K> {
-    /// Another row has the selection.
+    /// Another row has the selection. It doesn't come for a row that was only taken out of what is chosen.
     Selected(K),
     /// In a table with [`Table::ranges`]: other rows are chosen. [`Table::choice`] says which.
     Chosen,
@@ -454,7 +456,7 @@ impl<R: Rows> Table<R> {
             };
             // Without a program that brings it, the way would end here again.
             if !self.rows.whole() {
-                self.way(to, how == How::UpTo, cx);
+                self.way(to, how, cx);
             }
             return;
         };
@@ -465,7 +467,9 @@ impl<R: Rows> Table<R> {
             _ => self.hand = Hand::one(key.clone()),
         }
         self.said = None;
-        cx.emit(Event::Selected(key));
+        if self.is_chosen(&key) {
+            cx.emit(Event::Selected(key));
+        }
         self.chosen(cx);
     }
 
@@ -582,16 +586,23 @@ impl<R: Rows> Table<R> {
                 from: if key == "home" { Origin::Start } else { Origin::End },
                 by: 0,
             },
-            ("enter" | "space", Some(place)) => {
-                if let Some(key) = self.rows.key(place) {
-                    cx.emit(Event::Opened(key));
-                }
+            // The row may be one that isn't loaded: its key is enough.
+            ("enter" | "space", _) => {
+                let Some(key) = focus.filter(|_| now.is_some() || !whole) else {
+                    return;
+                };
+                cx.emit(Event::Opened(key));
                 return cx.stop_propagation();
             }
             ("f10", Some(place)) if held.shift => {
                 self.scroll.reveal(place);
                 let y = HEAD + self.scroll.y(place + 1);
                 return self.open_row_menu(place, self.bounds.get().origin + point(px(PAD), px(y)), window, cx);
+            }
+            ("f10", None) if held.shift && !whole && R::MENU => {
+                let Some(key) = focus else { return };
+                let at = self.bounds.get().origin + point(px(PAD), px(HEAD));
+                return self.open_menu(self.rows.menu_of(&key, &self.choice(), cx), at, window, cx);
             }
             ("left" | "right", _) if self.sideways && (held.shift || branch.is_none()) => {
                 self.next_column(key == "right");
@@ -616,7 +627,7 @@ impl<R: Rows> Table<R> {
             },
             _ => return,
         };
-        self.way(to, held.shift, cx);
+        self.way(to, if held.shift { How::UpTo } else { How::Only }, cx);
         cx.stop_propagation();
     }
 
@@ -746,6 +757,8 @@ impl<R: Rows> Table<R> {
     fn sort_by(&mut self, column: &'static str, first: Order, cx: &mut Context<Self>) {
         let order = self.sort.filter(|s| s.column == column).map_or(first, |s| s.order.turned());
         let by = Sort { column, order };
+        // What is copied goes on "below this row", and that means other rows now.
+        self.stop(cx);
         self.sort = Some(by);
         self.said = None;
         self.change(cx, |_| {});
@@ -871,6 +884,13 @@ impl<R: Rows> Table<R> {
                 .children(before)
                 .child(div().min_w(px(0.0)).truncate().child(column.title.clone()))
                 .children(behind)
+                .when_some(first, |d, first| {
+                    let sorts = cx.listener(move |table: &mut Self, _: &ClickEvent, _, cx| table.sort_by(id, first, cx));
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(c.text))
+                        .clicks(format!("{order:?}"), sorts)
+                })
+                // Behind the title's own click: what is added last hears a press first.
                 .children(column.removable.then(|| {
                     let removes = cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Event::Remove(id)));
                     let name = t("table-remove").replace("{name}", &column.title);
@@ -879,12 +899,6 @@ impl<R: Rows> Table<R> {
                         .debug_selector(move || format!("remove-{id}"))
                         .child(IconButton::new("remove", IconName::Close, name).small().on_click(removes))
                 }))
-                .when_some(first, |d, first| {
-                    let sorts = cx.listener(move |table: &mut Self, _: &ClickEvent, _, cx| table.sort_by(id, first, cx));
-                    d.cursor_pointer()
-                        .hover(|s| s.text_color(c.text))
-                        .clicks(format!("{order:?}"), sorts)
-                })
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
                 .into_any_element()
         });

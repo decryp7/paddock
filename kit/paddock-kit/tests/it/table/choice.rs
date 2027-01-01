@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::select::selectable;
-use gpui::table::{Choice, Dragged, Mark, Part};
+use gpui::table::{Dragged, Mark};
 use gpui::{Pixels, red};
 
 impl Shown {
@@ -46,6 +46,9 @@ fn rows_are_chosen_one_by_one_and_in_parts(cx: &mut TestAppContext) {
         s.page.click_with(row, with);
         assert_eq!((s.chosen().as_str(), s.selected()), (want, focus), "{row} {with:?}");
         assert!(s.said.borrow().contains(&Event::Chosen), "{row} {with:?}");
+        // A row that was only taken out isn't shown anywhere as the selected one.
+        let selected = s.said.borrow().iter().any(|e| matches!(e, Event::Selected(_)));
+        assert_eq!(selected, focus.is_some(), "{row} {with:?}");
     }
     for (keys, want) in [
         ("shift-down", "1-2"),
@@ -118,9 +121,23 @@ fn a_menu_acts_on_all_chosen_rows_or_on_the_one_outside(cx: &mut TestAppContext)
     s.page.click("row-2").click_with("row-4", Modifiers::shift());
     s.page.click_other("row-3");
     assert_eq!(s.chosen(), "2-4");
-    assert!(s.page.shows("menu-of-3 and 2 parts") || s.page.shows("menu-of-3"));
+    assert!(s.page.shows("menu-of-2-to-4") && !s.page.shows("menu-of-3"));
     s.page.press("escape").click_other("row-6");
     assert_eq!(s.chosen(), "6");
+    assert!(s.page.shows("menu-of-6"));
+}
+
+#[gpui::test]
+fn a_list_of_which_every_row_was_taken_out_again_copies_nothing(cx: &mut TestAppContext) {
+    let s = show(cx, 1, Table::ranges);
+    let turns = s.cx.read(Modifiers::secondary_key);
+    s.page
+        .click("row-0")
+        .press("secondary-a")
+        .click_with("row-0", turns)
+        .press("secondary-c");
+    assert_eq!(s.copied(), "");
+    assert!(!s.page.shows("table-said"), "no row is missing");
 }
 
 #[gpui::test]
@@ -128,7 +145,7 @@ fn a_person_adds_columns_and_takes_them_away(cx: &mut TestAppContext) {
     let s = show(cx, 100, |t| t);
     let with = |name: &str| {
         let mut all = columns();
-        all.push(Column::named(name, name.to_string()).removable());
+        all.push(Column::named(name, name.to_string()).sorts(Order::Up).removable());
         all
     };
     s.page.click("table-columns").press("down").press("enter");
