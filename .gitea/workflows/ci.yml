@@ -542,7 +542,7 @@ jobs:
   # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
   # Second, after the apps' jobs (`app` above says why, and how the order works): it is the longest on Linux, and it waited 5.5 to 12.8 min behind
   # short jobs when it came last (speed audit, 2026-11-25).
-  # The Linux tests run as 3 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/3`; the plan's
+  # The Linux tests run as 2 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/2`; the plan's
   # `plan_ci::partition_nextest_legs`; user decision 107a, 2026-11-27); Windows and macOS stay one leg each. The once-only steps
   # (lockfile, format, Clippy, Deny) run on partition 1 alone (`matrix.part_extra`).
   # A partition's log holds part of the package's tests, so the test-cache record (a whole package's pass) runs on unsplit legs only.
@@ -709,7 +709,7 @@ jobs:
           TEST_SKIP: ${{ matrix.test_skip }}
           # The packages whose pass of the same key the test cache reuses (ADR 0116): see the crates job's step.
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
-          # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
+          # The Linux partition (`, 2/2`, empty on the other legs): nextest's hash partition of the whole package's tests.
           PART_LABEL: ${{ matrix.part_label }}
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
           # A run with since_run: each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
