@@ -1,6 +1,7 @@
 //! Personal data in text: user names, home folders, profile paths, the machine's name, e-mail and IP addresses. Ported from
 //! Dyno's `diagnostics.rs`; [`Personal`] is one layer of the [`Redactor`](crate::Redactor).
 
+use paddock_log::mask_emails;
 use serde::{Deserialize, Serialize};
 
 /// What redaction removed, by kind.
@@ -23,6 +24,9 @@ pub struct RedactionCounts {
     pub emails: u32,
     /// IPv4 addresses.
     pub ip_addresses: u32,
+    /// Names of files and folders, each time that one stood there.
+    #[serde(default)]
+    pub names: u32,
 }
 
 impl RedactionCounts {
@@ -36,6 +40,7 @@ impl RedactionCounts {
             + self.user_names
             + self.emails
             + self.ip_addresses
+            + self.names
     }
 
     /// Adds `o` to these counts, kind by kind.
@@ -48,6 +53,7 @@ impl RedactionCounts {
         self.user_names += o.user_names;
         self.emails += o.emails;
         self.ip_addresses += o.ip_addresses;
+        self.names += o.names;
     }
 }
 
@@ -290,31 +296,6 @@ fn replace_macs(text: &str) -> (String, u32) {
     (re.replace_all(text, "<mac>").into_owned(), n)
 }
 
-fn replace_emails(text: &str) -> (String, u32) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0;
-    for token in text.split_inclusive(|c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')')
-    }) {
-        let body = token.trim_end_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')')
-        });
-        let tail = &token[body.len()..];
-        let looks = body.matches('@').count() == 1
-            && body.split_once('@').is_some_and(|(l, d)| {
-                !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')
-            });
-        if looks {
-            out.push_str("<email>");
-            count += 1;
-        } else {
-            out.push_str(body);
-        }
-        out.push_str(tail);
-    }
-    (out, count)
-}
-
 /// Loopback, unspecified and private (RFC 1918) IPv4 addresses: they say how a machine is set up, not who owns it.
 fn is_local_v4(ip: std::net::Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || ip.is_private()
@@ -472,7 +453,7 @@ impl Personal {
         let (t, n) = replace_profiles(&s);
         s = t;
         c.profile_paths += n;
-        let (t, n) = replace_emails(&s);
+        let (t, n) = mask_emails(&s);
         s = t;
         c.emails += n;
         for m in &self.machine_names {
