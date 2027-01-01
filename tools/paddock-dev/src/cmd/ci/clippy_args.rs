@@ -5,7 +5,8 @@ use crate::cmd::{Flow, Io};
 pub const ORDER: u32 = 153;
 
 /// The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own
-/// (`clippy_forms`), with the findings as messages for a program. What the look for Windows needs is not there on Linux yet, so it is not among them.
+/// (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a
+/// finding. What the look for Windows needs is not there on Linux yet, so it is not among them.
 /// Exit 2 when the packages can't be read.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -21,7 +22,7 @@ pub(crate) struct Args {
 fn lines(ws: &str, packages: &Packages) -> String {
     let of = |f: clippy_forms::Form| {
         let mut args = clippy_forms::arguments(f.every_feature, packages, System::Here);
-        args.insert(1, "--message-format=json".into());
+        args.splice(1..1, ["--message-format=json", "--keep-going"].map(String::from));
         format!("{} {}", f.name, args.join(" "))
     };
     clippy_forms::of(ws).into_iter().map(of).collect::<Vec<_>>().join("\n")
@@ -55,12 +56,12 @@ mod tests {
     fn each_look_is_the_push_checks_with_findings_for_a_program() {
         assert_eq!(
             lines("kit", &Packages::All),
-            "clippy clippy --message-format=json --workspace --all-targets --all-features --locked -- -D warnings\n\
-             clippy-default clippy --message-format=json --workspace --all-targets --locked -- -D warnings"
+            "clippy clippy --message-format=json --keep-going --workspace --all-targets --all-features --locked -- -D warnings\n\
+             clippy-default clippy --message-format=json --keep-going --workspace --all-targets --locked -- -D warnings"
         );
         assert_eq!(
             lines("apps/dyno", &Packages::Named(vec!["a".into(), "b".into()])),
-            "clippy clippy --message-format=json -p a -p b --all-targets --locked -- -D warnings"
+            "clippy clippy --message-format=json --keep-going -p a -p b --all-targets --locked -- -D warnings"
         );
     }
 }

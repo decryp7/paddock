@@ -320,6 +320,8 @@ jobs:
           dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
           results="$RUNNER_TEMP/run-test-results"
           mkdir -p "$results"
+          # no launcher: it reads the manifests of the workspace and builds nothing
+          cargo metadata --locked --no-deps --format-version 1 > "$results/clippy-members.json" || exit 1
           "$dev" ci clippy-args --workspace "$WORKSPACE" --packages "$CLIPPY" > "$results/clippy-looks.txt" || exit 1
           tool=$("$dev" self hash | sed -n 's/^embedded //p')
           whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"

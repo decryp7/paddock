@@ -7,9 +7,11 @@ use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_cli::Exit;
 use std::time::Duration;
 
-/// What cargo printed for a small crate (Rust 1.100), its folder replaced: a finding that the library and its tests both name, and a clean look.
+/// What cargo printed for a small workspace of four packages (Rust 1.100, `--keep-going`), its folder replaced. In the first look `a` and `b` have a
+/// finding, which the library and its tests both name, `c` needs `a`, and `d` has a build script. In the second all is well.
 const RED: &str = include_str!("../../../../tests/clippy/red.json");
 const GREEN: &str = include_str!("../../../../tests/clippy/green.json");
+const OF_FOUR: File = (MEMBERS, include_str!("../../../../tests/clippy/members.json"));
 
 fn asked(ws: &str, packages: &[&str]) -> RunTestArgs {
     let mut a = args(Os::Linux, ws, "", 1, "fix/x", "1h");
@@ -33,10 +35,15 @@ fn ran(files: &[(&str, &str)], conclusion: &str) -> Fake {
     f
 }
 
-fn report(f: &mut Fake) -> ClippyReport {
+/// The report of `f`, when Clippy was asked for these packages of the kit (none: for all).
+fn report_of(f: &mut Fake, packages: &[&str]) -> ClippyReport {
     let mut c = client(f);
     let info = c.run(7).unwrap().unwrap();
-    reading(&mut c, &info, "kit").unwrap().known()
+    reading(&mut c, &info, &parse(&asked("kit", packages)).unwrap()).unwrap().known()
+}
+
+fn report(f: &mut Fake) -> ClippyReport {
+    report_of(f, &[])
 }
 
 /// A file of the run's results: its name and its text.
@@ -46,16 +53,18 @@ const TWO: (&str, &str) = (LOOKS, "clippy clippy --workspace\nclippy-default cli
 
 #[test]
 fn a_finding_comes_back_once_with_its_file_and_line() {
-    let r = report(&mut ran(&[TWO, ("clippy.json", RED), ("clippy-default.json", RED)], "failure"));
+    let r = report(&mut ran(
+        &[OF_FOUR, TWO, ("clippy.json", RED), ("clippy-default.json", RED)],
+        "failure",
+    ));
     assert_eq!((&r.verdict, r.verdict.exit()), (&Verdict::Red, Exit::Findings));
-    let text = r.text(&Packages::All);
+    let text = r.text();
     for want in [
         "\nkit/a/src/lib.rs:1:13\nerror: writing `&Vec` instead of `&[_]`",
-        "clippy: 1 errors, 0 warnings; 1 packages",
-        "clippy-default: 1 errors, 0 warnings; 1 packages",
-        "not looked at: the code as Windows builds it",
+        "\nkit/b/src/lib.rs:1:13\n",
         "tool: main's tool ab12",
-        "verdict: red",
+        "\njob failed: ",
+        "verdict: red, 2 errors and 0 warnings. There can be more",
     ] {
         assert!(text.contains(want), "{want:?} is not in:\n{text}");
     }
@@ -66,47 +75,88 @@ fn a_finding_comes_back_once_with_its_file_and_line() {
     );
 }
 
+/// Every system, look and package that was asked for has its answer in the head of the report.
+#[test]
+fn the_report_names_what_it_looked_at_and_what_it_left_out() {
+    let head = |r: &ClippyReport| r.asked.iter().map(Asked::line).collect::<Vec<_>>();
+    let r = report(&mut ran(
+        &[OF_FOUR, TWO, ("clippy.json", RED), ("clippy-default.json", GREEN)],
+        "failure",
+    ));
+    let lines = head(&r);
+    assert_eq!(
+        lines[..3],
+        [
+            "looked at      Linux, clippy: a, b, d",
+            "not reached    Linux, clippy: c (it needs something that has an error)",
+            "looked at      Linux, clippy-default: every package of kit",
+        ]
+    );
+    assert!(
+        lines[3].starts_with("not looked at  Windows: every package of kit (Microsoft's files"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[4].starts_with("not looked at  macOS: every package of kit (only a Mac"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| r.text().contains(l.as_str())), "{}", r.text());
+    // A package that was named and not built is no green look, whatever else cargo built. A build script alone is no look either.
+    let one = (LOOKS, "clippy clippy\n");
+    let of_d = |keep: &dyn Fn(&str) -> bool| GREEN.lines().filter(|l| keep(l)).collect::<Vec<_>>().join("\n");
+    let script_alone = of_d(&|l| !l.contains("/d#0.1.0") || l.contains("custom-build"));
+    assert!(script_alone.contains("/d#0.1.0"));
+    let r = report_of(&mut ran(&[OF_FOUR, one, ("clippy.json", &script_alone)], "success"), &["d"]);
+    assert_eq!(
+        head(&r)[0],
+        "not reached    Linux, clippy: d (cargo ended well and built nothing of it)"
+    );
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);
+    let r = report_of(&mut ran(&[OF_FOUR, one, ("clippy.json", GREEN)], "success"), &["d"]);
+    assert_eq!(
+        (head(&r)[0].as_str(), r.verdict),
+        ("looked at      Linux, clippy: d", Verdict::Green)
+    );
+}
+
 #[test]
 fn clippy_is_green_only_when_every_look_has_ended_well() {
     let broken = GREEN.replace("\"success\":true", "\"success\":false");
     let cut = GREEN.lines().next().unwrap();
-    let other = (LOOKS, "clippy clippy\n");
-    let cases: [(&[File], &str, &str); 8] = [
+    let one = (LOOKS, "clippy clippy\n");
+    let cases: [(&[File], &str, &str); 9] = [
         (
-            &[TWO, ("clippy.json", GREEN), ("clippy-default.json", GREEN)],
+            &[OF_FOUR, TWO, ("clippy.json", GREEN), ("clippy-default.json", GREEN)],
             "success",
-            "verdict: green",
+            "verdict: nothing found in what was looked at",
         ),
-        (&[TWO, ("clippy.json", GREEN)], "success", "not measured: clippy-default: "),
-        (&[TWO, ("clippy.json", RED)], "failure", "verdict: red"),
-        (&[other, ("clippy.json", cut)], "success", "its answer stops before the end"),
-        (&[other, ("clippy.json", "error: no space\n")], "failure", "is no message of cargo"),
         (
-            &[other, ("clippy.json", "{\"reason\":\"build-finished\",\"success\":true}")],
+            &[OF_FOUR, TWO, ("clippy.json", GREEN)],
             "success",
-            "looked at no package",
+            "not measured: Linux, clippy-default: every package of kit: ",
         ),
-        (&[(LOOKS, "")], "success", "names no look"),
-        (&[("clippy.json", GREEN)], "success", "which looks were asked for is not known"),
+        (&[OF_FOUR, TWO, ("clippy.json", RED)], "failure", "verdict: red"),
+        (&[OF_FOUR, one, ("clippy.json", cut)], "success", "its answer stops before the end"),
+        (
+            &[OF_FOUR, one, ("clippy.json", "error: no space\n")],
+            "failure",
+            "is no message of cargo",
+        ),
+        (&[OF_FOUR, one, ("clippy.json", &broken)], "failure", "named no finding"),
+        (&[OF_FOUR, one, ("clippy.json", GREEN)], "failure", "didn't end well"),
+        (&[OF_FOUR, (LOOKS, "")], "success", "names no look"),
+        (
+            &[one, ("clippy.json", GREEN)],
+            "success",
+            "which packages and looks were asked for is not known",
+        ),
     ];
     for (files, conclusion, want) in cases {
         let r = report(&mut ran(files, conclusion));
-        let text = r.text(&Packages::All);
+        let text = r.text();
         assert!(text.contains(want), "{want:?} is not in:\n{text}");
-        assert_eq!(r.verdict == Verdict::Green, want.contains("green"), "{text}");
+        assert_eq!(r.verdict == Verdict::Green, want.contains("nothing found"), "{text}");
     }
-    let r = report(&mut ran(&[other, ("clippy.json", &broken)], "failure"));
-    assert!(
-        matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("named no finding")),
-        "{:?}",
-        r.verdict
-    );
-    let r = report(&mut ran(&[other, ("clippy.json", GREEN)], "failure"));
-    assert!(
-        matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("didn't end well")),
-        "{:?}",
-        r.verdict
-    );
 }
 
 #[test]
@@ -119,7 +169,7 @@ fn the_command_answers_when_the_job_is_over() {
     };
     let other = (LOOKS, "clippy clippy\n");
     let mut f = page_waits(
-        ran(&[other, ("clippy.json", RED)], "failure"),
+        ran(&[OF_FOUR, other, ("clippy.json", RED)], "failure"),
         Some((ON_LINUX, "completed", "failure")),
     );
     let (mut clock, mut said) = (Looks(Duration::ZERO), Vec::new());

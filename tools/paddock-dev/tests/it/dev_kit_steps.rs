@@ -31,6 +31,8 @@ const NOT_KIT: &[&str] = &[
     "test-results",
     "deny-flags",
     "nextest-args",
+    "clippy-args",
+    "windows-files",
     "old-versions",
     "dev-tool-store",
     "boot-volume",

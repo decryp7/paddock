@@ -113,7 +113,7 @@ pub fn clippy_of(
     req: &Request,
     log: &mut dyn Write,
 ) -> Result<ClippyReport, CliError> {
-    let ask = |client: &mut Client<'_>, info: &RunInfo| super::clippy::reading(client, info, &req.workspace);
+    let ask = |client: &mut Client<'_>, info: &RunInfo| super::clippy::reading(client, info, req);
     follow(http, clock, max, at, run, ("the findings", true), &ask, log)
 }
 

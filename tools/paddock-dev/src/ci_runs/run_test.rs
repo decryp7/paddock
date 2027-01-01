@@ -1511,9 +1511,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     if a.clippy {
         let (req, tool, report) = start(a, watch::clippy_of, |r| &r.verdict)?;
-        let packages = req.clippy.as_ref().unwrap_or(&Packages::All);
-        let report_of = paddock_cli::Report::new(report.data(&req, &tool, packages), report.text(packages));
-        return Ok(report_of.with_exit(report.verdict.exit()));
+        return Ok(paddock_cli::Report::new(report.data(&req, &tool), report.text()).with_exit(report.verdict.exit()));
     }
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);

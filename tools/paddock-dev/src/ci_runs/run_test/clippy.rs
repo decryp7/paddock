@@ -15,9 +15,17 @@ use std::collections::BTreeSet;
 /// The entry of [`ARTIFACT`] that names the looks, one on a line (`ci clippy-args`). The answer of each lies beside it as `<its name>.json`.
 pub const LOOKS: &str = "clippy-looks.txt";
 
-/// What the run leaves out, said in every report.
-const NOT_WINDOWS: &str = "not looked at: the code as Windows builds it. Microsoft's files are not on the Linux machine for this yet. Next step: nothing for \
-                           now, the push check on the Mac looks at it";
+/// The entry of [`ARTIFACT`] with `cargo metadata` of the workspace: its packages, as the messages of Clippy name them.
+pub const MEMBERS: &str = "clippy-members.json";
+
+/// The systems whose code this run does not look at, and who does. Said in every report.
+const OTHER_SYSTEMS: [(&str, &str); 2] = [
+    (
+        "Windows",
+        "Microsoft's files are not in the image of this job yet. CI looks at it, and for the crates, the kit, the tool and some apps the push check too",
+    ),
+    ("macOS", "only a Mac can build it. The push check on the Mac and CI look at it"),
+];
 
 /// What Clippy or the compiler said, once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,7 +43,7 @@ pub struct Look {
     pub errors: BTreeSet<Finding>,
     /// Its other findings.
     pub warnings: BTreeSet<Finding>,
-    /// The packages of this repository that it built or said something about.
+    /// The ids of the packages that it built or said something about. A build script alone is no look at its package.
     pub packages: BTreeSet<String>,
     /// Whether the build ended well; `None`: its answer has no end.
     pub ended_well: Option<bool>,
@@ -50,9 +58,10 @@ impl Look {
         let mut look = Look::default();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let message: Value = serde_json::from_str(line).map_err(|why| format!("line {} is no message of cargo: {why}", n + 1))?;
-            // A package from a folder has that folder as its id; a foreign one has its registry.
-            let ours = message["package_id"].as_str().filter(|id| id.starts_with("path+"));
-            look.packages.extend(ours.map(str::to_string));
+            let script = message["target"]["kind"][0] == "custom-build";
+            let built = matches!(message["reason"].as_str(), Some("compiler-artifact" | "compiler-message"));
+            look.packages
+                .extend(message["package_id"].as_str().filter(|_| built && !script).map(str::to_string));
             match message["reason"].as_str() {
                 Some("build-finished") => look.ended_well = message["success"].as_bool(),
                 Some("compiler-message") => {
@@ -82,8 +91,103 @@ fn place(ws: &str, said: &Value) -> Option<String> {
     Some(format!("{file}:{}:{}", span["line_start"], span["column_start"]))
 }
 
-/// Each look by its name, with its answer or why there is none.
-pub type Looks = Vec<(String, Result<Look, String>)>;
+/// What became of something that was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Clippy read it.
+    LookedAt,
+    /// Clippy did not get to it: why.
+    NotReached(String),
+    /// It was left out: why, and who looks at it.
+    NotLookedAt(String),
+}
+
+/// One part of what was asked for, with its answer. Together they are the head of the report, and the verdict comes from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The system whose code it is.
+    pub system: &'static str,
+    /// The look ([`crate::clippy_forms::Form`]); `None`: every one.
+    pub form: Option<String>,
+    /// The packages, in words.
+    pub packages: String,
+    /// The answer.
+    pub answer: Answer,
+}
+
+/// What the looks of the job say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Said {
+    /// The name of each package of the workspace, by its id.
+    members: std::collections::BTreeMap<String, String>,
+    /// Each look by its name, with its answer or why there is none.
+    looks: Vec<(String, Result<Look, String>)>,
+}
+
+/// The system that the job runs on.
+const HERE: &str = "Linux";
+
+/// What was asked for in `req`, each part with its answer.
+fn asked_for(said: &Result<Said, String>, req: &Request) -> Vec<Asked> {
+    let here = |form: Option<&String>, packages: String, answer| Asked {
+        system: HERE,
+        form: form.cloned(),
+        packages,
+        answer,
+    };
+    let (every, wanted) = wanted(said.as_ref().ok(), req);
+    let mut out = Vec::new();
+    match said {
+        Err(why) => out.push(here(None, every.clone(), Answer::NotLookedAt(why.clone()))),
+        Ok(s) if s.looks.is_empty() => out.push(here(None, every.clone(), Answer::NotLookedAt("the run names no look".into()))),
+        Ok(s) => {
+            for (name, look) in &s.looks {
+                let look = match answer(look) {
+                    Ok(look) => look,
+                    Err(why) => {
+                        out.push(here(Some(name), every.clone(), Answer::NotLookedAt(why)));
+                        continue;
+                    }
+                };
+                let read: BTreeSet<&String> = look.packages.iter().filter_map(|id| s.members.get(id)).collect();
+                let (there, not): (Vec<&String>, Vec<&String>) = wanted.iter().partition(|n| read.contains(n));
+                if !there.is_empty() || not.is_empty() {
+                    let names = if not.is_empty() { every.clone() } else { joined(&there) };
+                    out.push(here(Some(name), names, Answer::LookedAt));
+                }
+                if !not.is_empty() {
+                    let why = match look.ended_well {
+                        Some(true) => "cargo ended well and built nothing of it",
+                        Some(false) => "it needs something that has an error",
+                        None => "the answer stops before the end",
+                    };
+                    out.push(here(Some(name), joined(&not), Answer::NotReached(why.into())));
+                }
+            }
+        }
+    }
+    out.extend(OTHER_SYSTEMS.map(|(system, why)| Asked {
+        system,
+        form: None,
+        packages: every.clone(),
+        answer: Answer::NotLookedAt(why.into()),
+    }));
+    out
+}
+
+/// The packages that were asked for, in words and by name.
+fn wanted(said: Option<&Said>, req: &Request) -> (String, BTreeSet<String>) {
+    if let Some(Packages::Named(names)) = &req.clippy {
+        return (names.join(", "), names.iter().cloned().collect());
+    }
+    let all: BTreeSet<String> = said.map(|s| s.members.values().cloned().collect()).unwrap_or_default();
+    (format!("every package of {}", req.workspace), all)
+}
+
+/// Names in one line.
+fn joined(names: &[&String]) -> String {
+    names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+}
 
 /// What a run of Clippy says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,23 +202,41 @@ pub struct ClippyReport {
     pub head: String,
     /// Whose `./dev` the job started, as its log says.
     pub tool: Option<String>,
-    /// What each look said.
-    pub looks: Looks,
+    /// What was asked for, each part with its answer.
+    pub asked: Vec<Asked>,
+    /// The findings that end a look red. The library and its tests are built apart, and a second look reads the same code: each finding is here once.
+    pub errors: BTreeSet<Finding>,
+    /// The other findings.
+    pub warnings: BTreeSet<Finding>,
     /// The verdict.
     pub verdict: Verdict,
 }
 
-/// The looks that the results in `zip` name, in the folder `ws`.
-fn looks_of(zip: &[u8], ws: &str) -> Result<Looks, String> {
+/// What the results in `zip` hold of the looks in the folder `ws`.
+fn said_in(zip: &[u8], ws: &str) -> Result<Said, String> {
     use crate::ci_runs::{artifact::unzip_one, results::MAX_FILE_BYTES};
     let text = |name: &str| unzip_one(zip, name, MAX_FILE_BYTES).map(|b| String::from_utf8_lossy(&b).into_owned());
-    let names = text(LOOKS).map_err(|why| format!("which looks were asked for is not known: {why}"))?;
+    let unknown = |why: String| format!("which packages and looks were asked for is not known: {why}");
+    let workspace: Value = serde_json::from_str(&text(MEMBERS).map_err(unknown)?).map_err(|e| unknown(format!("{MEMBERS}: {e}")))?;
+    let list = |key: &str| {
+        workspace[key]
+            .as_array()
+            .ok_or_else(|| unknown(format!("{MEMBERS} has no `{key}`")))
+    };
+    let own = list("workspace_members")?;
+    let name_of = |p: &Value| Some((p["id"].as_str()?.to_string(), p["name"].as_str()?.to_string()));
+    let members = list("packages")?
+        .iter()
+        .filter(|p| own.contains(&p["id"]))
+        .filter_map(name_of)
+        .collect();
     let look = |line: &str| {
         let name = line.split_whitespace().next()?.to_string();
         let answer = text(&format!("{name}.json")).and_then(|t| Look::read(ws, &t));
         Some((name, answer))
     };
-    Ok(names.lines().filter_map(look).collect())
+    let looks = text(LOOKS).map_err(unknown)?.lines().filter_map(look).collect();
+    Ok(Said { members, looks })
 }
 
 /// The look, when it is an answer, red or green; else why it is none.
@@ -124,27 +246,23 @@ fn answer(look: &Result<Look, String>) -> Result<&Look, String> {
         _ if !look.errors.is_empty() => Ok(look),
         None => Err("its answer stops before the end".into()),
         Some(false) => Err("cargo failed and named no finding".into()),
-        Some(true) if look.packages.is_empty() => Err("it looked at no package of this repository".into()),
         Some(true) => Ok(look),
     }
 }
 
-/// The verdict of the looks of a job. A finding is red, whatever became of the other looks; green needs the end of every look and of the job.
-fn judge(looks: &Result<Looks, String>, job: &JobOutcome) -> Verdict {
-    let looks = match looks {
-        Ok(looks) if !looks.is_empty() => looks,
-        Ok(_) => return Verdict::NotMeasured("the run names no look".into()),
-        Err(why) => return Verdict::NotMeasured(why.clone()),
-    };
-    if looks.iter().any(|(_, l)| l.as_ref().is_ok_and(|l| !l.errors.is_empty())) {
+/// The verdict of a job. A finding is red, whatever became of the rest; without one every part that was asked of this system must have been looked at.
+fn judge(asked: &[Asked], errors: &BTreeSet<Finding>, job: &JobOutcome) -> Verdict {
+    if !errors.is_empty() {
         return Verdict::Red;
     }
-    if let Some((name, why)) = looks.iter().find_map(|(name, l)| Some((name, answer(l).err()?))) {
-        return Verdict::NotMeasured(format!("{name}: {why}"));
-    }
-    match job {
-        JobOutcome::Passed => Verdict::Green,
-        other => Verdict::NotMeasured(format!("the looks found nothing, and the job didn't end well ({other:?})")),
+    let open = asked.iter().filter(|a| a.system == HERE).find_map(|a| match &a.answer {
+        Answer::LookedAt => None,
+        Answer::NotReached(why) | Answer::NotLookedAt(why) => Some(format!("{}: {why}", a.what())),
+    });
+    match (open, job) {
+        (Some(why), _) => Verdict::NotMeasured(why),
+        (None, JobOutcome::Passed) => Verdict::Green,
+        (None, other) => Verdict::NotMeasured(format!("the looks found nothing, and the job didn't end well ({other:?})")),
     }
 }
 
@@ -152,7 +270,7 @@ fn judge(looks: &Result<Looks, String>, job: &JobOutcome) -> Verdict {
 ///
 /// # Errors
 /// The server could not be asked, or the job has ended and its results can't be read yet.
-pub(super) fn reading(client: &mut Client, info: &RunInfo, ws: &str) -> Result<Reading<ClippyReport>, String> {
+pub(super) fn reading(client: &mut Client, info: &RunInfo, req: &Request) -> Result<Reading<ClippyReport>, String> {
     let run = info.id;
     let mut report = Box::new(ClippyReport {
         run,
@@ -160,7 +278,9 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, ws: &str) -> Result<R
         job_error: None,
         head: info.head_sha.clone(),
         tool: None,
-        looks: Vec::new(),
+        asked: Vec::new(),
+        errors: BTreeSet::new(),
+        warnings: BTreeSet::new(),
         verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
     });
     let jobs = client
@@ -186,9 +306,13 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, ws: &str) -> Result<R
             return Err(format!("Clippy has ended in run {run}, and what it said can't be read yet: {why}"));
         }
     }
-    let looks = results.and_then(|zip| looks_of(&zip, ws));
-    report.verdict = judge(&looks, &job.outcome);
-    report.looks = crate::log_text::or_warn(looks, &format!("what Clippy said in run {run} is not known")).unwrap_or_default();
+    let said = results.and_then(|zip| said_in(&zip, &req.workspace));
+    report.asked = asked_for(&said, req);
+    for look in said.iter().flat_map(|s| &s.looks).flat_map(|(_, l)| l) {
+        report.errors.extend(look.errors.iter().cloned());
+        report.warnings.extend(look.warnings.iter().cloned());
+    }
+    report.verdict = judge(&report.asked, &report.errors, &job.outcome);
     report.job_url = Some(job.html_url.clone()).filter(|u| !u.is_empty());
     report.tool = log.as_deref().and_then(tool_line);
     report.job_error = (job.outcome == JobOutcome::Failed)
@@ -196,56 +320,61 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, ws: &str) -> Result<R
     Ok(Reading::Over(report))
 }
 
+impl Asked {
+    /// Its system, look and packages, in words.
+    fn what(&self) -> String {
+        let form = self.form.as_deref().map_or(String::new(), |f| format!(", {f}"));
+        format!("{}{form}: {}", self.system, self.packages)
+    }
+
+    /// Its line in the head of the report.
+    fn line(&self) -> String {
+        match &self.answer {
+            Answer::LookedAt => format!("looked at      {}", self.what()),
+            Answer::NotReached(why) => format!("not reached    {} ({why})", self.what()),
+            Answer::NotLookedAt(why) => format!("not looked at  {} ({why})", self.what()),
+        }
+    }
+}
+
 impl ClippyReport {
-    /// The text lines: each finding with its place first, then what was looked at and the verdict.
-    pub fn text(&self, packages: &Packages) -> String {
+    /// The text lines: what was asked for with its answers, then each finding with its place first, then the verdict.
+    pub fn text(&self) -> String {
         let mut out = vec![format!("run {}: log {}", self.run, self.job_url.as_deref().unwrap_or("not there"))];
         out.push(format!("tool: {}", self.tool.as_deref().unwrap_or("not named in the log")));
-        // The library and its tests are built apart, so one place is often named twice, and in a second look again.
-        let mut said = BTreeSet::new();
-        for look in self.looks.iter().filter_map(|(_, l)| l.as_ref().ok()) {
-            for f in look.errors.iter().chain(&look.warnings).filter(|f| said.insert(*f)) {
-                out.push(format!("\n{}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
-            }
+        out.extend(self.asked.iter().map(Asked::line));
+        for f in self.errors.iter().chain(&self.warnings) {
+            out.push(format!("\n{}\n{}", f.at.as_deref().unwrap_or("(no place)"), f.text));
         }
         out.push(String::new());
-        for (name, look) in &self.looks {
-            out.push(match answer(look) {
-                Ok(l) => format!(
-                    "{name}: {} errors, {} warnings; {} packages of this repository were read",
-                    l.errors.len(),
-                    l.warnings.len(),
-                    l.packages.len()
-                ),
-                Err(why) => format!("{name}: no answer: {why}"),
-            });
-        }
-        out.push(NOT_WINDOWS.into());
-        if let Packages::Named(names) = packages {
-            out.push(format!(
-                "looked at {} alone; the push check looks at the whole workspace",
-                names.join(", ")
-            ));
-        }
-        if let (Some(e), Verdict::NotMeasured(_)) = (&self.job_error, &self.verdict) {
-            out.push(format!("job failed: {e}"));
-        }
+        out.extend(self.job_error.as_ref().map(|e| format!("job failed: {e}")));
         out.push(match &self.verdict {
-            Verdict::Green => "verdict: green. It counts for no push and no landing".into(),
-            Verdict::Red => "verdict: red".into(),
+            // Never "clean": the code of the other systems is not looked at here.
+            Verdict::Green => format!(
+                "verdict: nothing found in what was looked at, {} warnings. It counts for no push and no landing",
+                self.warnings.len()
+            ),
+            Verdict::Red => format!(
+                "verdict: red, {} errors and {} warnings. There can be more: what needs a package with an error is not looked at. Next step: repair these and \
+                 look again",
+                self.errors.len(),
+                self.warnings.len()
+            ),
             Verdict::NotMeasured(why) => format!("verdict: not measured: {why}"),
         });
         out.join("\n")
     }
 
     /// The JSON data.
-    pub fn data(&self, req: &Request, tool: &Tool, packages: &Packages) -> Value {
+    pub fn data(&self, req: &Request, tool: &Tool) -> Value {
         let found = |all: &BTreeSet<Finding>| all.iter().map(|f| json!({"at": f.at, "text": f.text})).collect::<Vec<_>>();
-        let looks = self.looks.iter().map(|(name, look)| match answer(look) {
-            Ok(l) => {
-                json!({"name": name, "errors": found(&l.errors), "warnings": found(&l.warnings), "packages": l.packages.len()})
-            }
-            Err(why) => json!({"name": name, "no_answer": why}),
+        let asked = self.asked.iter().map(|a| {
+            let (answer, why) = match &a.answer {
+                Answer::LookedAt => ("looked at", None),
+                Answer::NotReached(why) => ("not reached", Some(why)),
+                Answer::NotLookedAt(why) => ("not looked at", Some(why)),
+            };
+            json!({"system": a.system, "look": a.form, "packages": a.packages, "answer": answer, "why": why})
         });
         json!({
             "run": self.run,
@@ -253,15 +382,17 @@ impl ClippyReport {
             "job_error": self.job_error,
             "head": self.head,
             "tool": self.tool,
-            "looks": looks.collect::<Vec<_>>(),
-            "windows": NOT_WINDOWS,
+            "asked": asked.collect::<Vec<_>>(),
+            "errors": found(&self.errors),
+            "warnings": found(&self.warnings),
             "results": ARTIFACT,
             "verdict": match &self.verdict {
                 Verdict::Green => json!("green"),
                 Verdict::Red => json!("red"),
                 Verdict::NotMeasured(why) => json!({"not_measured": why}),
             },
-            "request": {"os": req.os.input(), "workspace": req.workspace, "packages": packages.to_string(), "ref": req.git_ref, "tool": tool.to_string()},
+            "request": {"os": req.os.input(), "workspace": req.workspace, "packages": req.clippy.as_ref().map(Packages::to_string),
+                "ref": req.git_ref, "tool": tool.to_string()},
         })
     }
 }

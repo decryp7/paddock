@@ -3,7 +3,10 @@
 //! under the `ci` profile with no retry, and the artifact has the name the report looks for. Read through the YAML parser, not text
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, TEST_JOB, WORKFLOW, clippy::LOOKS};
+use paddock_dev::ci_runs::run_test::{
+    ARTIFACT, INPUTS, TEST_JOB, WORKFLOW,
+    clippy::{LOOKS, MEMBERS},
+};
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -360,6 +363,12 @@ fn clippy_problems(text: &str) -> Vec<String> {
             script.contains("ci clippy-args --workspace \"$WORKSPACE\" --packages \"$CLIPPY\""),
         ),
         (
+            "the packages are not where the command reads them",
+            script.contains(&format!(
+                "cargo metadata --locked --no-deps --format-version 1 > \"$results/{MEMBERS}\" || exit 1"
+            )),
+        ),
+        (
             "the looks are not where the command reads them",
             script.contains(&format!("> \"$results/{LOOKS}\" || exit 1")),
         ),
@@ -397,6 +406,7 @@ fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command
     for (part, without) in [
         ("ci clippy-args --workspace", "ci other-args --workspace"),
         (LOOKS, "x.txt"),
+        (MEMBERS, "x.json"),
         ("$look.json\" < /dev/null || red=1", "$look.json\" < /dev/null"),
         ("exit \"$red\"", "exit 0"),
         ("\"$dev\" ci step --name \"Clippy", "X=1 \"$dev\" ci step --name \"Clippy"),
