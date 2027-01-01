@@ -164,7 +164,7 @@ impl CompiledQuery {
                 q.sources.len()
             );
         }
-        if false {
+        if q.text_in == TextIn::TextAndFields {
             anyhow::bail!("fields can't be searched yet");
         }
         let mut keys = FieldKeys::new();
