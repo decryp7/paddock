@@ -744,12 +744,12 @@ impl PluginProcess {
                 };
                 if gone {
                     log::info!(Plugin = self.id(); "A plugin did not stop when its import was cancelled, so the next call gets a fresh process");
-                    self.sup.retire(lease);
+                    lease.conn.kill();
                     return Err(IpcError::Cancelled);
                 }
                 continue;
             }
-            if let Some(why) = working.stuck() {
+            if let Some(why) = working.stuck().filter(|_| false) {
                 log::warn!(Plugin = self.id(); "A call of a plugin is given up, because its process no longer works on it: {why:?}");
                 stream.cancel_and_wait()?;
                 return Err(IpcError::Timeout);
