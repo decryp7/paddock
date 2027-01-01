@@ -455,11 +455,13 @@ fn a_question_without_an_answer_is_asked_again() {
     assert!(s.shell.popover_refresh_wanted(), "there is no agent yet");
     let agent = s.asks(|_| None);
     s.shell.popover_shown(true);
-    s.shell.live(update(6.0));
-    wait_until("the agent was asked", || agent.asked().len() == 1);
     wait_until("the wish is back", || s.shell.popover_refresh_wanted());
-    s.shell.live(update(7.0));
-    wait_until("and it is asked again", || agent.asked().len() == 2);
+    assert_eq!(agent.asked().len(), 1, "only a tick asks again");
+    // The wish is back a moment before the first question is over, and a tick in between asks nobody. The next one does.
+    wait_until("a tick asks again", || {
+        s.shell.live(update(6.0));
+        agent.asked().len() > 1
+    });
 }
 
 // ------------------------------------------------------------------------------------------------------- pages and readings
