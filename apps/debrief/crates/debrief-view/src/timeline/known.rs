@@ -538,7 +538,7 @@ mod tests {
                 .map(|says| says.words(|n| n.to_string()))
                 .collect::<Vec<_>>();
             let failure = self.failure().map(|why| format!(" || {why}")).unwrap_or_default();
-            words.join(" | ") + &failure
+            words.join(" | ") + failure.as_str()
         }
 
         fn page(&self) -> List {

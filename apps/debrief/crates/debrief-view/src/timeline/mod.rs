@@ -1,8 +1,7 @@
 //! The timeline: thousands of lanes over any length of time. What is drawn depends on the picture and not on the store, and no frame waits for
 //! an answer: it shows what is there, stretched or added up, and marks it as rough.
 //!
-//! `view`, `step`, `counts`, `lanes`, `tiles`, `ask`, `known`, `draw` and `frames` are pure: they know neither the kit nor a clock. `page` is the window's side, and
-//! `source` is where the counts come from.
+//! `page` is the window's side, and `source` is where the counts come from. All others are pure: they know neither the kit nor a clock.
 
 pub mod ask;
 pub mod counts;
@@ -13,6 +12,7 @@ pub mod lanes;
 pub mod page;
 #[cfg(feature = "test-support")]
 pub mod prepared;
+pub mod rows;
 pub mod source;
 pub mod step;
 pub mod tiles;

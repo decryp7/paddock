@@ -47,6 +47,34 @@ impl Span {
     }
 }
 
+/// The engine counts milliseconds, the picture microseconds. This is the one place that turns them.
+pub fn micros(millis: i64) -> i64 {
+    millis.saturating_mul(1_000).clamp(-FAR, FAR)
+}
+
+/// Something that takes time, as it stands in a plot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    /// Its left edge, in points.
+    pub from: f32,
+    /// Its right edge. A moment has both at one place.
+    pub to: f32,
+    /// Whether it began before the part that is seen, and whether it goes on after it.
+    pub cut: (bool, bool),
+}
+
+impl Band {
+    /// Whether it is a moment.
+    pub fn is_moment(&self) -> bool {
+        self.from == self.to
+    }
+
+    /// How wide it is.
+    pub fn wide(&self) -> f32 {
+        self.to - self.from
+    }
+}
+
 /// Which edge of the minimap's window is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
@@ -113,6 +141,25 @@ impl View {
     /// 2027 would be lost.
     pub fn x(&self, at: i64, width: f32) -> f32 {
         (((at - self.from) as f64 - self.part) / self.len * f64::from(width)) as f32
+    }
+
+    /// Where something stands that goes from one time to another, when anything of it is seen. It is at least `least` points wide, so that a hand
+    /// finds it; only what begins and ends at once is a moment.
+    pub fn band(&self, from: i64, to: i64, width: f32, least: f32) -> Option<Band> {
+        let seen = self.seen();
+        if to < seen.from || from >= seen.to {
+            return None;
+        }
+        let (left, right) = (self.x(from, width), self.x(to, width));
+        let cut = (left < 0.0, right > width);
+        let (left, right) = (left.clamp(0.0, width), right.clamp(0.0, width));
+        let (from, to) = if from == to {
+            (left, left)
+        } else {
+            let left = left.min(width - least).max(0.0);
+            (left, right.max(left + least))
+        };
+        Some(Band { from, to, cut })
     }
 
     /// The time at a place.

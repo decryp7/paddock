@@ -2760,12 +2760,15 @@ dependencies = [
 name = "debrief-view"
 version = "0.1.0"
 dependencies = [
+ "debrief-core",
+ "debrief-plugin-api",
  "debrief-view",
  "futures",
  "jiff 0.2.38",
  "log",
  "paddock-desktop",
  "paddock-kit",
+ "serde_json",
 ]
 
 [[package]]
