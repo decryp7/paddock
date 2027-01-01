@@ -152,10 +152,11 @@ jobs:
       - name: Install cargo-fuzz
         run: command -v cargo-fuzz || ./dev ci step --name "Install cargo-fuzz" --kind setup -- cargo install cargo-fuzz --locked
 
+      # Its target is named: cargo-fuzz takes the one it was built for itself, and its published program is built for musl (run 15614).
       - name: Build every fuzz target
         working-directory: ${{ inputs.fuzz-dir }}
         run: |
-          "$GITHUB_WORKSPACE/dev" ci step --name "Build every fuzz target" --kind compile -- cargo "+$FUZZ_TOOLCHAIN" fuzz build
+          "$GITHUB_WORKSPACE/dev" ci step --name "Build every fuzz target" --kind compile -- cargo "+$FUZZ_TOOLCHAIN" fuzz build --target x86_64-unknown-linux-gnu
 
       # Every target of the shard runs even after one crashes; the step fails at the end if any did.
       - name: Fuzz ${{ matrix.targets }}
@@ -170,7 +171,7 @@ jobs:
           for target in $TARGETS; do
             echo "::group::$target"
             mkdir -p "work/$target" "corpus/$target"
-            if ! "$GITHUB_WORKSPACE/dev" ci step --name "Fuzz $target" --kind test -- cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" "corpus/$target" "work/$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -max_len="$MAX_LEN" -timeout=20; then
+            if ! "$GITHUB_WORKSPACE/dev" ci step --name "Fuzz $target" --kind test -- cargo "+$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu "$target" "corpus/$target" "work/$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -max_len="$MAX_LEN" -timeout=20; then
               failed+=("$target")
             fi
             echo "::endgroup::"

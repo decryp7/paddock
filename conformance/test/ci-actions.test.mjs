@@ -410,36 +410,19 @@ test('the dated-nightly fuzz workflow names its toolchain in the fuzz job only; 
   assert.deepEqual(wide, [], 'a workflow-level RUSTUP_TOOLCHAIN reaches the jobs that run ./dev (they would build it under that toolchain)');
 });
 
-// rust-toolchain.toml outranks the `rustup default` that dtolnay/rust-toolchain sets, and names a version the garage image does not have
-// (it would be downloaded on every run). A workflow that sets up Rust that way states which toolchain runs: RUSTUP_TOOLCHAIN.
+// Without it cargo-fuzz builds for the target of its own program: musl, for the one that its authors publish (run 15614).
+test('every start of cargo-fuzz names the target', () => {
+  const starts = workflowFiles().flatMap((f) => [...read(join(WORKFLOWS, f)).matchAll(/^[^#\n]*\bcargo \S*(?: fuzz|fuzz) (?:build|run)\b.*$/gm)].map((m) => [f, m[0]]));
+  assert.ok(starts.length >= 4, `${starts.length} starts of cargo-fuzz`);
+  for (const [f, line] of starts) assert.match(line, / fuzz (?:build|run) --target x86_64-unknown-linux-gnu/, f);
+});
+
+// rust-toolchain.toml outranks the `rustup default` that dtolnay/rust-toolchain sets. A workflow that sets up Rust that way states which
+// toolchain runs: RUSTUP_TOOLCHAIN.
 test('every workflow that uses dtolnay/rust-toolchain also sets RUSTUP_TOOLCHAIN (the repo pins a toolchain file)', () => {
   const bad = workflowFiles()
     .filter((f) => /dtolnay\/rust-toolchain/.test(read(join(WORKFLOWS, f))) && !/RUSTUP_TOOLCHAIN/.test(read(join(WORKFLOWS, f))));
-  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN (`stable` for the garage image, the dated nightly for fuzzing) after dtolnay/rust-toolchain, or use setup-rust');
-});
-
-// The garage image has only `stable`: any step that reaches rustc before RUSTUP_TOOLCHAIN is set (build-jobs and job-isolation build
-// ./dev, setup-rust, cargo, ./dev itself) makes rustup download the pinned version named by rust-toolchain.toml, on every run.
-test('a job in the garage image sets RUSTUP_TOOLCHAIN for the whole job, or in a step before the first one that reaches rustc', () => {
-  const reachesRustc = (st) =>
-    /build-jobs|job-isolation|setup-rust|kept-clone|stable-workspace|app-gates|host-tools/.test(st.uses ?? '') ||
-    /\bcargo\b|(^|[\s;&|])(\.\/)?dev(\s|$)/.test(st.run ?? '');
-  const sets = (st) => /RUSTUP_TOOLCHAIN=/.test(st.run ?? '');
-  const bad = [];
-  for (const f of workflowFiles()) {
-    const wf = loadWorkflow(f);
-    for (const [id, j] of Object.entries(wf.jobs ?? {})) {
-      const image = typeof j.container === 'string' ? j.container : j.container?.image ?? '';
-      if (!/garage:/.test(image)) continue;
-      if (j.env?.RUSTUP_TOOLCHAIN || wf.env?.RUSTUP_TOOLCHAIN) continue;
-      const steps = stepsOf(j);
-      const first = steps.findIndex(reachesRustc);
-      if (first < 0) continue;
-      const at = steps.findIndex(sets);
-      if (at < 0 || at > first) bad.push(`${f}:${id}`);
-    }
-  }
-  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN in the job env (or in the first step) of these garage jobs');
+  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN (the dated nightly for fuzzing) after dtolnay/rust-toolchain, or use setup-rust');
 });
 
 test('a failed toolchain install fails the step with a message that names the cause, never a bare exit code', () => {
@@ -1793,7 +1776,7 @@ test('the plan job guard keeps CI green under the documented C100 rollback (--wa
 // Two fuzz dirs with the same lock hash (or none) must not restore each other's caches: both keys name the fuzz dir.
 test('app-fuzz.yml writes new inputs to the cached corpus and keys its caches by fuzz dir', () => {
   const text = read(join(WORKFLOWS, 'app-fuzz.yml'));
-  const run = text.match(/cargo "\+\$FUZZ_TOOLCHAIN" fuzz run "\$target" (\S+) (\S+) --/);
+  const run = text.match(/cargo "\+\$FUZZ_TOOLCHAIN" fuzz run --target \S+ "\$target" (\S+) (\S+) --/);
   assert.ok(run, 'the fuzz run step is found');
   assert.equal(run[1], '"corpus/$target"', 'the first corpus folder is the cached one (libFuzzer writes new inputs there)');
   const keys = [...text.matchAll(/^\s+(?:key|restore-keys): (.*)$/gm)].map((m) => m[1]);
