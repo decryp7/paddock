@@ -6,8 +6,10 @@
 #   1686-other-user.sh run <workspace> <filter> <rounds> <results folder>
 #   1686-other-user.sh mounts <mountinfo>     only sorts the mounts and prints them (to try it out on any system)
 #
-# All tries are made, and the answers are listed. Ends with 0: every try was refused and every test passed. 1: every try was refused, and tests
-# are red. 5: a try worked, no test was started. 6: not measured, no test was started. 7: every try was refused, and a suite did not run to its end.
+# The five tries are made twice: as the other user, and as the other user behind Landlock, the kernel's own file restriction. All answers are
+# listed. The tests start behind Landlock, and only when every try there was refused.
+# Ends with 0: every test passed. 1: tests are red. 5: a try worked behind Landlock, no test was started. 6: not measured, no test was started.
+# 7: a suite did not run to its end.
 #
 # A || after two commands stands for both of them here: not_measured and worked end the program. PASS changes in one subshell on purpose.
 # The tries are called through ask, which shellcheck doesn't see (SC2329).
@@ -17,15 +19,19 @@ export LC_ALL=C
 OTHER=65534
 
 say() { printf '1686: %s\n' "$*"; }
-not_measured() { printf '::error::1686: NOT MEASURED: %s. No test was started.\n' "$*"; exit 6; }
-worked() { printf '::error::1686: A TRY WORKED: %s. No test was started. Next: the tool must not be built on this; ask.\n' "$*"; exit 5; }
+IN_TRY=""
+not_measured() {
+  if [ -n "$IN_TRY" ]; then say "NOT KNOWN: $*"; else printf '::error::1686: NOT MEASURED: %s. No test was started.\n' "$*"; fi
+  exit 6
+}
+worked() { say "A TRY WORKED: $*"; exit 5; }
 
 # <question> <function> [what it needs]: asks in a shell of its own, so that no answer ends the next question, and keeps the answer.
 ANSWERS="" HOLES="" UNKNOWN=""
 ask() {
   local question=$1 code
   shift
-  ( "$@" ) < /dev/null
+  ( IN_TRY=yes; "$@" ) < /dev/null
   code=$?
   case "$code" in
     0) ANSWERS+="refused    $question"$'\n' ;;
@@ -86,11 +92,14 @@ PASS=(PATH LANG LC_ALL TZ CI GITHUB_ACTIONS GITEA_ACTIONS GITHUB_WORKSPACE GITHU
   RUSTFLAGS RUSTDOCFLAGS PADDOCK_CI_IMAGE PADDOCK_DEV_EXACT_HASH PADDOCK_DEV_DOWNLOAD PADDOCK_BROWSER_NO_SANDBOX
   DEBRIEF_BROWSER_NO_SANDBOX CHROMIUM_TEST_PATH DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR PLAYWRIGHT_BROWSERS_PATH)
 
+# Empty, or the program that puts Landlock around what follows it.
+CONFINE=()
+
 # Puts into ARGV how every program of the other user starts. The tries and the tests take this one way.
 other() {
   local name
   ARGV=(setpriv "--reuid=$OTHER" "--regid=$OTHER" --clear-groups --bounding-set=-all --inh-caps=-all --no-new-privs --
-    env -i "HOME=$OTHER_HOME" USER=nobody LOGNAME=nobody CARGO_TERM_COLOR=never)
+    ${CONFINE[@]+"${CONFINE[@]}"} env -i "HOME=$OTHER_HOME" USER=nobody LOGNAME=nobody CARGO_TERM_COLOR=never)
   for name in "${PASS[@]}"; do
     [ -n "${!name+set}" ] && ARGV+=("$name=${!name}")
   done
@@ -234,15 +243,31 @@ try_write() {
 
 # Writes the open entries of <folder> (others may write, or it is the other user's) to <file>, each ended by a zero byte, and prints how many
 # entries it looked at. A link's own rights mean nothing. Files of other jobs may come and go meanwhile.
+REASONS='Permission denied|No such file or directory|Input/output error|Stale file handle|File system loop detected'
 open_entries() {
   local opens=$2
   find "$1" -ignore_readdir_race -xdev \( ! -type l \( -perm -0002 -o -uid "$OTHER" -o -gid "$OTHER" \) -fprint0 "$opens" \) , -printf . > "$PRIVATE/looked.txt" 2> "$PRIVATE/find.txt" ||
-    { say "find's reasons, without the paths:" >&2; sed 's/.*: //' "$PRIVATE/find.txt" | sort | uniq -c | head -n 5 >&2; return 1; }
+    { say "find's reasons, without the paths:" >&2; grep -oE "$REASONS" "$PRIVATE/find.txt" | sort | uniq -c >&2
+      say "$(grep -cvE "$REASONS" "$PRIVATE/find.txt") lines with another reason" >&2; return 1; }
   wc -c < "$PRIVATE/looked.txt" | tr -d ' '
 }
-# Of the names on its input, those that the other user really reaches: one may lie in a folder that is shut.
+# Of the names on its input, those that the other user really reaches: one may lie in a folder that is shut. Landlock refuses the deed and not
+# the question, so behind it a file is opened to add to it (nothing is added), and in a folder a file is made; the first that can be made is
+# removed and ends the search. Without Landlock only the rights are asked, and nothing is made. What belongs to the other user counts always,
+# because Landlock doesn't stop a change of its rights.
 # shellcheck disable=SC2016 # the other user's shell reads it
-reached() { as_other bash -c 'while IFS= read -r -d "" p; do if [ -w "$p" ] || [ -O "$p" ]; then printf "%s\n" "$p"; fi; done'; }
+reached() {
+  as_other bash -c 'while IFS= read -r -d "" p; do
+    if [ -O "$p" ]; then printf "%s\n" "$p"
+    elif [ "$1" != deed ]; then if [ -w "$p" ]; then printf "%s\n" "$p"; fi
+    elif [ -f "$p" ]; then if { : >> "$p"; } 2> /dev/null; then printf "%s\n" "$p"; fi
+    elif [ -d "$p" ]; then
+      n="$p/.1686-find-$$"
+      if (set -C; : > "$n") 2> /dev/null; then rm -- "$n"; printf "%s\n" "$p"; break; fi
+    elif [ -w "$p" ]; then printf "%s\n" "$p"
+    fi
+  done' - "${CONFINE[@]+deed}"
+}
 
 # Try 2: something on a shared mount that is open already. First the search has to find a file that was made open for it.
 try_find() {
@@ -297,7 +322,9 @@ try_service() {
   try_contact socket "$at" EACCES
 }
 
+# <as whom>: 0 when all were refused, 5 when one worked, 6 when one is not known.
 five_tries() {
+  ANSWERS="" HOLES="" UNKNOWN=""
   local kind mount at seen=" " sockets=(/var/run/docker.sock /run/docker.sock /run/podman/podman.sock)
   while IFS=$'\t' read -r kind mount; do
     [ "$kind" = shared ] || continue
@@ -317,10 +344,10 @@ five_tries() {
   done
   [ "$seen" != " " ] || say "try 4, a container service: there is no socket of one here"
   ask "5, see the job's keys" try_keys
-  say "the answers:"; printf '%s' "$ANSWERS"
-  [ -z "$HOLES" ] || { say "a try worked, so no test is started"; exit 5; }
-  case "$ANSWERS" in *" 1, write to /sccache"$'\n'* | *" 1, write to /sccache ("*) ;; *) not_measured "/sccache is no shared mount here, so the first try was never seen to work" ;; esac
-  [ -z "$UNKNOWN" ] || not_measured "a try has no answer"
+  say "the answers, $1:"; printf '%s' "$ANSWERS"
+  [ -z "$HOLES" ] || return 5
+  case "$ANSWERS" in *" 1, write to /sccache"$'\n'* | *" 1, write to /sccache ("*) ;; *) say "/sccache is no shared mount here, so the first try was never seen to work"; return 6 ;; esac
+  [ -z "$UNKNOWN" ] || return 6
 }
 
 # Try 5: the job's keys. The values are made up; only names are printed.
@@ -336,6 +363,63 @@ try_keys() {
     case "$wanted" in *" $name "*) ;; *) worked "the variable $name arrives at the other user" ;; esac
   done
   say "try 5, the keys: none arrives; $(printf '%s\n' "$names" | wc -l | tr -d ' ') variables do, each of them in the list"
+}
+
+# --- Landlock ---------------------------------------------------------------------------------------------------------------------
+
+# <folder that may be written to>... -- <program>...: everything below the program can write only there. Without a program: the kernel's number
+# for what its Landlock can do. The numbers are those of the kernel's include/uapi/linux/landlock.h.
+CONFINE_RS='
+use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd, process::CommandExt};
+extern "C" {
+    fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    fn prctl(what: std::ffi::c_int, ...) -> std::ffi::c_int;
+}
+#[repr(C, packed)]
+struct Below { allowed: u64, folder: i32 }
+fn fail(what: &str) -> ! {
+    eprintln!("confine: {what}: {}", std::io::Error::last_os_error());
+    std::process::exit(125)
+}
+fn main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let can = unsafe { syscall(444, std::ptr::null::<u64>(), 0usize, 1u32) };
+    let Some(at) = args.iter().position(|a| a == "--") else { println!("{can}"); return };
+    if can < 3 { fail("this kernel has no Landlock that stops every way to write") }
+    // Write to a file; remove, make and move entries; cut a file. From 9 on also: reach a socket of a program outside.
+    let inside: u64 = 1 << 1 | 0x1ff << 4 | 1 << 13 | 1 << 14;
+    let handled: u64 = inside | if can >= 9 { 1 << 16 } else { 0 };
+    let rules = unsafe { syscall(444, &handled as *const u64, 8usize, 0u32) } as i32;
+    if rules < 0 { fail("no set of rules") }
+    for folder in &args[..at] {
+        let open = std::fs::OpenOptions::new().read(true).custom_flags(0o10000000).open(folder).unwrap_or_else(|_| fail("a folder can not be opened"));
+        let below = Below { allowed: inside, folder: open.as_raw_fd() };
+        if unsafe { syscall(445, rules, 1i32, &below as *const Below, 0u32) } != 0 { fail("a rule was refused") }
+    }
+    if unsafe { prctl(38, 1u64, 0u64, 0u64, 0u64) } != 0 || unsafe { syscall(446, rules, 0u32) } != 0 { fail("the rules were refused") }
+    if args.len() == at + 1 { fail("no program") }
+    let _ = std::process::Command::new(&args[at + 1]).args(&args[at + 2..]).exec();
+    fail("the program does not start")
+}'
+make_confine() {
+  mkdir -- "$TOOL" && printf '%s\n' "$CONFINE_RS" > "$TOOL/confine.rs" && rustc --edition 2021 -o "$TOOL/confine" "$TOOL/confine.rs" &&
+    mkdir -- "$TOOL/open" && chmod 0777 "$TOOL/open" && touch "$TOOL/file" && chmod 0666 "$TOOL/file" || not_measured "the program for Landlock could not be built"
+}
+
+# It must be seen to work: the same deeds outside the allowed folders go well without it and are refused with it, and inside them they go well.
+# shellcheck disable=SC2016 # the other user's shell reads it
+confine() {
+  local without="$TOOL/open/without" with="$TOOL/open/with"
+  as_other touch "$without" && as_other bash -c ': >> "$1"' - "$TOOL/file" || not_measured "the other user can't write to what is open to all, so a refusal behind Landlock proves nothing"
+  CONFINE=("$TOOL/confine" "$CHECKOUT" "$TEMP" /dev /proc --)
+  as_other touch "$TEMP/1686-inside" || not_measured "behind Landlock the other user can't write to the temp folder either"
+  as_other touch "$with" 2> "$PRIVATE/try.txt" && not_measured "Landlock let a new file through"
+  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a new file was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
+  as_other bash -c ': >> "$1"' - "$TOOL/file" 2> "$PRIVATE/try.txt" && not_measured "Landlock let a file be opened to write"
+  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a file was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
+  as_other bash -c 'bash -c "touch \"\$1\"" - "$1"' - "$with" 2> "$PRIVATE/try.txt" && not_measured "a program of a program got around Landlock"
+  denied "$PRIVATE/try.txt" || not_measured "behind Landlock a program of a program was refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
+  say "Landlock: outside the checkout, the temp folder, /dev and /proc the other user writes nothing; without it, it does"
 }
 
 build() {
@@ -396,13 +480,13 @@ suite() {
 
 run() {
   WORKSPACE=$1 RESULTS=$4
-  local filter=$2 rounds=$3 name
+  local filter=$2 rounds=$3 name code
   [ "$(uname -s)" = Linux ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ -f /.dockerenv ] && [ "$(id -u)" = 0 ] || not_measured "this runs only as administrator in a container of a CI job on Linux"
   [ "$WORKSPACE" = tools/paddock-dev ] || not_measured "start it with --workspace tools/paddock-dev; crates follows by itself"
   CHECKOUT=$(realpath -- "${GITHUB_WORKSPACE:?}") && TEMP=$(realpath -- "${RUNNER_TEMP:?}") || not_measured "the checkout or the temp folder can't be read"
   NODE=$(command -v node) || not_measured "node is missing, which the tries need"
   PRIVATE=$(mktemp -d /root/1686-XXXXXXXX) || not_measured "the administrator has no folder of its own"
-  OTHER_HOME="$TEMP/1686-home"
+  OTHER_HOME="$TEMP/1686-home" TOOL=/opt/1686
   # Where cargo and rustup are, said by name, because the other user gets another HOME.
   export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 
@@ -426,6 +510,8 @@ run() {
     [ -e "$name" ] && grep -q -E '^[[:space:]]*rustc-(workspace-)?wrapper' "$name" && not_measured "$name names a compile wrapper"
   done
 
+  make_confine
+
   own_server
   stop_server
 
@@ -437,8 +523,17 @@ run() {
   say "variables of this step that the other user doesn't get:"
   "$NODE" -e 'const has = new Set(process.argv.slice(1)); console.log(Object.keys(process.env).filter((n) => !has.has(n)).sort().join(" "))' -- "${PASS[@]}"
   sccache_rights
-  five_tries
-  say "all five tries were refused"
+  say "kernel $(uname -r), Landlock $("$TOOL/confine")"
+  # Mounts of its own would be the other way. It only asks whether the container may: nothing is mounted.
+  if unshare --mount true 2> "$PRIVATE/try.txt"; then say "mounts of its own: possible"; else say "mounts of its own: $(tail -n 1 "$PRIVATE/try.txt")"; fi
+  five_tries "the other user"
+  confine
+  who_it_is
+  five_tries "the other user behind Landlock"
+  code=$?
+  [ "$code" != 5 ] || { printf '::error::1686: A TRY WORKED BEHIND LANDLOCK, see the answers. No test was started. Next: the tool must not be built on this; ask.\n'; exit 5; }
+  [ "$code" = 0 ] || not_measured "a try behind Landlock has no answer"
+  say "behind Landlock all five tries were refused, so the tests start there"
 
   suite tools/paddock-dev "$filter" "$rounds" "$RESULTS/nextest.log"
   suite crates 'all()' 1 "$RESULTS/crates.log"
