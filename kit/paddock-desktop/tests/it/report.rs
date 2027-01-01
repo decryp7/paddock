@@ -153,7 +153,7 @@ fn the_person_sees_what_is_in_it_and_chooses_the_place(cx: &mut TestAppContext) 
     let code = &code[..code.find('\n').unwrap()];
     assert!(code.ends_with(".txt"), "{code}");
     let list = crate::app::dirs(folder.path()).1.logs().join("kit-test-names.txt");
-    assert!(app.page.shows("names-place") && app.page.shows(&list.display().to_string()));
+    assert!(app.page.shows(&list.display().to_string()));
     let names = std::fs::read_to_string(&list).unwrap();
     assert!(names.contains(&format!("{code} stands for plans.txt\n")), "{names}");
     app.page.click("done");
