@@ -49,9 +49,7 @@ fn checked(dir: &str) -> Result<Checked, checkdir::DirRefusal> {
     let updates = PathBuf::from(proof.path()).join("updates");
     // Before a first install there is no folder. Then nothing is made, so that a refused install leaves nothing, and there is no log.
     // The first command after the installer made the folder makes `updates\`.
-    let made = proof
-        .exists()
-        .then(|| folders::ensure_updates(&updates.to_string_lossy()));
+    let made = Some(folders::ensure_updates(&updates.to_string_lossy()));
     let (place, updates_unsafe) = match made {
         None => (None, None),
         Some(Ok(_)) => (Some(FileLog::new(updates.join("setup.log"))), None),
