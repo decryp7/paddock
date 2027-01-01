@@ -147,6 +147,7 @@ mod repo_graph_net;
 mod report_only_ends;
 mod roadmap_sample;
 mod role_single_reader;
+mod room_in_ci;
 mod rules_number;
 mod run;
 mod run_test_workflow;

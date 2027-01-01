@@ -11,6 +11,7 @@ pub use admission::{Admission, Asks};
 
 use crate::clock::Clock;
 use crate::machine::LoadSource;
+use crate::programs::Work;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -436,6 +437,11 @@ pub fn is_heavy(args: &[String]) -> bool {
     threads(args).is_some()
         || names_a_build(args)
         || (crate::quiet::classify(args) == crate::quiet::Class::Npm && args.iter().any(script))
+}
+
+/// Whether a step waits for room: `work` is what its caller says it is for, `args` its command. The one place that decides it.
+pub fn waits_for_room(work: Option<Work>, args: &[String]) -> bool {
+    matches!(work, Some(Work::Compile | Work::Test)) || is_heavy(args)
 }
 
 /// `args` with `n` threads, its own numbers taken out. `None`: a command that takes no such option, or an unknown one.

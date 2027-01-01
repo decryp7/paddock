@@ -1,7 +1,7 @@
 //! How a step starts: the one place that says whether it waits for room, how many threads its command gets, what is said about both, what
 //! its record keeps of it, and that nothing below it waits again. A `run` and a step of a CI job both ask here.
 
-use super::{PASSED_VAR, Room, World, idle_text, is_heavy, with_threads};
+use super::{PASSED_VAR, Room, World, idle_text, waits_for_room, with_threads};
 use crate::log::Field;
 use crate::programs::{AnswerWord, Fact, Service, Work};
 use crate::running::RunMark;
@@ -37,7 +37,7 @@ impl Admission {
     /// Waits for room when this step has to, as a part of the run `h`. Without a run it belongs to work that does not wait.
     pub fn of(h: Option<&Session>, asks: &Asks<'_>, stopped: &dyn Fn() -> bool) -> Admission {
         let waits = h.filter(|h| !asks.settled && !h.cfg.waited);
-        let heavy = matches!(asks.work, Some(Work::Compile | Work::Test)) || is_heavy(asks.words);
+        let heavy = waits_for_room(asks.work, asks.words);
         let room = waits.filter(|_| heavy).map(|h| look(h, asks.name, stopped));
         let late = room.as_ref().is_some_and(|r| r.late.is_some());
         let threads = if late { Some(1) } else { asks.threads };
