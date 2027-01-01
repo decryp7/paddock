@@ -1,6 +1,7 @@
 //! What the pages of the analyses show, made ready from the engine's answers: words, signs and percentages, the two times of a comparison, and the
 //! order of a table.
 
+use crate::order::AsRead;
 use crate::timeline::view::{micros, Span};
 use debrief_core::analysis::{Anomaly, AnomalyKind};
 use debrief_core::export::cell;
@@ -165,61 +166,41 @@ pub fn moment(at: i64, chosen: Option<Span>, long: i64) -> Span {
         .unwrap_or_else(|| Span::new(at.saturating_sub(half), at.saturating_add(half)))
 }
 
-/// Compares two texts as a person sorts them: "web2" before "web10", and "a" beside "A".
-fn as_read(a: &str, b: &str) -> Ordering {
-    fn number(text: &str) -> (&str, &str) {
-        let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
-        let (number, rest) = text.split_at(end);
-        (number.trim_start_matches('0'), rest)
-    }
-    let (mut x, mut y) = (a, b);
-    loop {
-        let (Some(p), Some(q)) = (x.chars().next(), y.chars().next()) else {
-            // Texts that read the same still have one order, always the same.
-            return x.len().cmp(&y.len()).then_with(|| a.cmp(b));
-        };
-        let order = if p.is_ascii_digit() && q.is_ascii_digit() {
-            let ((n, rest), (m, other)) = (number(x), number(y));
-            (x, y) = (rest, other);
-            n.len().cmp(&m.len()).then_with(|| n.cmp(m))
-        } else {
-            (x, y) = (&x[p.len_utf8()..], &y[q.len_utf8()..]);
-            p.to_lowercase().cmp(q.to_lowercase())
-        };
-        if order.is_ne() {
-            return order;
-        }
-    }
+/// What a row is sorted by.
+enum Key {
+    Number(f64),
+    Text(AsRead),
+    Empty,
 }
 
-/// The order of a table's rows by one column: numbers by their value, then texts as a person sorts them, and empty cells always last. Rows that are
-/// equal stay as they are. The answer names the rows, and the table itself isn't changed.
-pub fn sorted(rows: &[Vec<Value>], column: usize, down: bool) -> Vec<usize> {
-    enum Key<'a> {
-        Number(f64),
-        Text(std::borrow::Cow<'a, str>),
-        Empty,
-    }
-    let key = |row: &'_ Vec<Value>| match row.get(column) {
-        None | Some(Value::Null) => Key::Empty,
-        Some(Value::String(text)) if text.is_empty() => Key::Empty,
-        Some(Value::Number(n)) => Key::Number(n.as_f64().unwrap_or(f64::MAX)),
-        Some(other) => Key::Text(cell(other).into_owned().into()),
-    };
-    let keys: Vec<Key<'_>> = rows.iter().map(key).collect();
+/// The places of the rows in order: numbers by their value, then texts as a person sorts them, and empty ones always last. Rows that are equal stay
+/// as they are.
+fn places(keys: &[Key], down: bool) -> Vec<usize> {
     let turn = |order: Ordering| if down { order.reverse() } else { order };
     let compare = |a: &usize, b: &usize| match (&keys[*a], &keys[*b]) {
         (Key::Empty, Key::Empty) => Ordering::Equal,
         (Key::Empty, _) => Ordering::Greater,
         (_, Key::Empty) => Ordering::Less,
         (Key::Number(a), Key::Number(b)) => turn(a.total_cmp(b)),
-        (Key::Text(a), Key::Text(b)) => turn(as_read(a, b)),
+        (Key::Text(a), Key::Text(b)) => turn(a.cmp(b)),
         (Key::Number(_), Key::Text(_)) => turn(Ordering::Less),
         (Key::Text(_), Key::Number(_)) => turn(Ordering::Greater),
     };
-    let mut order: Vec<usize> = (0..rows.len()).collect();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
     order.sort_by(compare);
     order
+}
+
+/// The order of a table's rows by one column: numbers by their value, then texts as a person sorts them, and empty cells always last. Rows that are
+/// equal stay as they are. The answer names the rows, and the table itself isn't changed.
+pub fn sorted(rows: &[Vec<Value>], column: usize, down: bool) -> Vec<usize> {
+    let key = |row: &Vec<Value>| match row.get(column) {
+        None | Some(Value::Null) => Key::Empty,
+        Some(Value::String(text)) if text.is_empty() => Key::Empty,
+        Some(Value::Number(n)) => Key::Number(n.as_f64().unwrap_or(f64::MAX)),
+        Some(other) => Key::Text(AsRead::new(&cell(other))),
+    };
+    places(&rows.iter().map(key).collect::<Vec<_>>(), down)
 }
 
 /// A column of the table of anomalies.
@@ -246,24 +227,15 @@ impl By {
 
 /// The order of the anomalies. Equal ones stay as they are.
 pub fn order(all: &[Anomaly], by: By, down: bool) -> Vec<usize> {
-    let compare = |a: &usize, b: &usize| {
-        let (a, b) = (&all[*a], &all[*b]);
-        let order = match by {
-            By::Kind => words(a.kind).cmp(words(b.kind)),
-            By::Instance => as_read(a.instance.as_deref().unwrap_or(""), b.instance.as_deref().unwrap_or("")),
-            By::Time => a.from.cmp(&b.from),
-            By::Message => as_read(&a.message, &b.message),
-            By::Score => a.score.total_cmp(&b.score),
-        };
-        if down {
-            order.reverse()
-        } else {
-            order
-        }
+    let key = |one: &Anomaly| match by {
+        By::Kind => Key::Text(AsRead::new(words(one.kind))),
+        // One that belongs to no instance stands first.
+        By::Instance => Key::Text(AsRead::new(one.instance.as_deref().unwrap_or_default())),
+        By::Time => Key::Number(one.from as f64),
+        By::Message => Key::Text(AsRead::new(&one.message)),
+        By::Score => Key::Number(one.score),
     };
-    let mut order: Vec<usize> = (0..all.len()).collect();
-    order.sort_by(compare);
-    order
+    places(&all.iter().map(key).collect::<Vec<_>>(), down)
 }
 
 #[cfg(test)]

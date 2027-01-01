@@ -1,8 +1,8 @@
 //! The form in which somebody says what starts and what stops a run. `debrief-core` checks what it says and plans the change of the profile.
 
+use crate::order::plain;
 use debrief_core::profile::{MarkerCfg, Profile};
 use debrief_core::spans::{SpanCfg, SpanDraft, SpanPlan, Trigger};
-use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// What starts or stops a run. The form keeps both answers, so nothing is lost when somebody looks at the other one.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -149,12 +149,11 @@ impl Form {
 
 /// The name of a rule from what it is called: small letters, digits and dashes, without accents.
 pub fn name(label: &str) -> String {
-    let plain = DecomposingNormalizerBorrowed::new_nfkd().normalize(label);
     let mut name = String::new();
-    for c in plain.chars() {
+    for c in plain(label).chars() {
         if c.is_ascii_alphanumeric() {
             name.push(c.to_ascii_lowercase());
-        } else if !('\u{300}'..='\u{36f}').contains(&c) && !name.is_empty() && !name.ends_with('-') {
+        } else if !name.is_empty() && !name.ends_with('-') {
             name.push('-');
         }
     }

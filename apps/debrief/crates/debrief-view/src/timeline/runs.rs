@@ -2,6 +2,7 @@
 
 use super::rows::pack;
 use super::view::{micros, Band, View};
+use crate::order::AsRead;
 use debrief_core::plugin::annotate::AnnotationDto;
 use debrief_core::spans::{RunInfo, RunStatus};
 use debrief_plugin_api::units;
@@ -182,7 +183,7 @@ pub fn kinds(notes: &[AnnotationDto]) -> Vec<Kind> {
         kind.anomalies += usize::from(anomaly(run).is_some());
     }
     let mut kinds: Vec<Kind> = by.into_values().collect();
-    kinds.sort_by_cached_key(|kind| kind.label.to_lowercase());
+    kinds.sort_by_cached_key(|kind| AsRead::new(&kind.label));
     kinds
 }
 

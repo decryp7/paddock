@@ -1,6 +1,7 @@
 //! Notes: what a plugin found in the events, such as a time without power. A note stands in its lane, in every lane of its machine, or over all.
 
 use super::view::{micros, Band, View};
+use crate::order::AsRead;
 use debrief_core::api::Severity;
 use debrief_core::plugin::annotate::{AnnotationDto, FieldMatch};
 use debrief_core::query::GROUP_SEPARATOR;
@@ -114,7 +115,7 @@ pub fn kinds<'a>(notes: &[AnnotationDto], name: impl Fn(&str) -> Option<&'a str>
         kind.severity = kind.severity.min(note.severity);
     }
     let mut kinds: Vec<Kind> = by.into_values().collect();
-    kinds.sort_by_cached_key(|kind| kind.label.to_lowercase());
+    kinds.sort_by_cached_key(|kind| AsRead::new(&kind.label));
     kinds
 }
 
