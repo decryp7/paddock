@@ -122,7 +122,6 @@ pub fn whole(path: &Path, cancel: &AtomicBool, looked: &mut dyn FnMut(u64)) -> R
         true
     });
     match size {
-        _ if cancel.load(Ordering::Relaxed) => Err(Stays::Cancelled),
         Size { unread: 1.., .. } => Err(Stays::Unread),
         Size { capped: true, .. } => Err(Stays::TooDeep),
         size => Ok(Whole {

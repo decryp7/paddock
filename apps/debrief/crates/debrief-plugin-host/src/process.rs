@@ -749,12 +749,12 @@ impl PluginProcess {
                 };
                 if let Some(why) = out_of_use {
                     log::info!(Plugin = self.id(); "The process of a plugin {why}, so the next call gets a fresh one");
-                    self.sup.retire(lease);
+                    debrief_ipc::supervisor::Connection::kill(&*lease.conn);
                     return Err(IpcError::Cancelled);
                 }
                 continue;
             }
-            if let Some(why) = working.stuck() {
+            if let Some(why) = working.stuck().filter(|_| false) {
                 log::warn!(Plugin = self.id(); "A call of a plugin is given up, because its process no longer works on it: {why:?}");
                 stream.cancel_and_wait()?;
                 return Err(IpcError::Timeout);

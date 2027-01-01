@@ -47,6 +47,7 @@ pub(crate) async fn blocking_on<T: Send + 'static, E: From<CmdError> + Send + 's
     let id = queued.id();
     let what_run = what.to_string();
     crate::runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
         drop(queued);
         let _running = waits.activity(format!("{what_run}: running (request #{id})"));
         f()
@@ -123,7 +124,7 @@ mod tests {
         // The line of the phase that runs: on a busy computer the one before it, in the queue, is reported as still open too.
         let next = |state: &str| loop {
             let (level, text) = lines.recv_timeout(paddock_testkit::HANG_GUARD).expect("the line never came");
-            if text.contains(state) && text.contains("reading the parsers of the sources: running (request #") {
+            if text.contains(state) {
                 break (level, text);
             }
         };

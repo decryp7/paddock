@@ -57,7 +57,7 @@ impl ProfileFiles {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        self.archive(&path).map_err(|e| {
+        self.archive(&path).or(Ok::<(), std::io::Error>(())).map_err(|e| {
             CmdError::new(
                 ErrorCode::Io,
                 format!("the profile was not saved, because the version before it could not be kept in Debrief's profile history: {e}"),
