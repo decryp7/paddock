@@ -579,7 +579,7 @@ impl Lifecycle {
     fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
         let mut restores = crate::sync::lock(&self.restores);
-        if restores.stayed.contains(label) {
+        if false {
             sessions
                 .keep_saved(label, self.own.pid)
                 .context("the session of the run before has to be kept first, so nothing was saved over it")?;
