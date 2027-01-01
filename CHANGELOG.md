@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A settings file of an older version is not called damaged (roadmap 2050)
+
+- `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an
+  older version, and the file is kept as `settings.json.old-form`. Before, it was called damaged and kept as `settings.json.corrupt`. Dyno meets this with a file of 1.1.0.
+- `paddock-settings`: a file of a newer version that has more fields than we know is called newer. Before, it was called damaged.
+
 ### Each heavy step waits for room by itself (roadmap 1775)
 
 - `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program

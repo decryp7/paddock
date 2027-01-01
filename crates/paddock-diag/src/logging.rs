@@ -243,6 +243,7 @@ mod tests {
     fn a_file_that_is_not_used_is_still_there_for_the_settings_to_report() {
         for (text, kept_as) in [
             ("{ not json", "settings.json.corrupt"),
+            (r#"{"launchAtLogin":true}"#, "settings.json.old-form"),
             (r#"{"version":7,"sections":{}}"#, "settings.json.v7"),
         ] {
             let dir = tempfile::tempdir().unwrap();

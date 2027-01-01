@@ -484,6 +484,7 @@ let models: ModelsSettings = settings.decode("pw.models")?;                     
   `decode::<T>()`.
 - File: `settings.json` `{ version: 1, sections: { id: { key: value } } }`, at most 1 MiB, read once. Missing: defaults.
   Damaged (not JSON, wrong shape, too large): defaults, kept as `settings.json.corrupt` (five slots), one `LoadProblem`.
+  Another form (a field besides these two, as an older version of an app wrote it): defaults, kept as `settings.json.old-form`.
   Newer format: defaults, kept as `settings.json.v<N>`. Unreadable: defaults, left alone. Sections nobody registers are
   kept and written back. Writes are atomic (temp file, `sync_all`, rename, folder sync on Unix) and serialised.
 - `Settings::set(id, changes)` lays changes over the current values (`null` = default), validates, applies (a failing or

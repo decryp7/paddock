@@ -1359,7 +1359,9 @@ fn a_settings_file_of_dyno_1_1_0_is_kept_aside_and_the_defaults_hold() {
     std::fs::write(&file, theirs).unwrap();
     let settings = paddock_desktop::settings::store::Settings::open(file.clone());
     let problem = settings.overview().problem.expect("the person is told");
+    assert!(problem.message.contains("probably from an older version"), "{}", problem.message);
     let kept = problem.kept_as.expect("nothing is deleted");
+    assert_eq!(kept, "settings.json.old-form");
     assert_eq!(std::fs::read_to_string(home.path().join(&kept)).unwrap(), theirs);
     assert!(!file.exists(), "the next save writes a new one");
 }
