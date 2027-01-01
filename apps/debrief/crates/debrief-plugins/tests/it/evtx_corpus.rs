@@ -161,7 +161,6 @@ fn check(path: &Path) -> Option<String> {
 }
 
 #[test]
-#[ignore = "downloads the EVTX-ATTACK-SAMPLES corpus: run by debrief-corpus.yml"]
 fn every_real_world_evtx_file_imports() {
     let dir = TempDir(tempfile::Builder::new().prefix("debrief-evtx-corpus-").tempdir().unwrap().keep());
     let files = extract(&archive(), &dir.0);
