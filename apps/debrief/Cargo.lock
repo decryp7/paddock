@@ -1536,6 +1536,7 @@ dependencies = [
  "paddock-testkit",
  "proptest",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
