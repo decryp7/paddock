@@ -4,6 +4,10 @@
 //!
 //! One set of rules, used in two ways ([`Use`]): a report leaves the machine, and a log line has to tell what went wrong.
 
+mod named;
+
+pub use named::{is_secret_key, is_signature_key};
+
 use paddock_env::secret_names::mask_sign_in;
 use regex::{Captures, Regex};
 use std::borrow::Cow;
@@ -25,18 +29,11 @@ pub enum Use {
     Log,
 }
 
-/// The names whose value is a secret.
-const NAMES: &str = "token|password|passwd|pwd|secret|passphrase|credential|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|cookie";
-
 struct Patterns {
     /// Something that each rule of [`Use::Log`] needs: a quick look before all of them.
     hint: Regex,
-    /// `password="correct horse"`: keeps the key (group 1) and the quotes, drops all between them.
-    quoted: Regex,
-    /// `token=abc`, `"password": "x"`, `--api-key x`, `Authorization: Bearer x`: keeps the key (group 1), drops the value.
-    keyed: Regex,
-    /// The same, but a space counts only behind a flag.
-    keyed_log: Regex,
+    /// A name and what stands between it and its value ([`named`]).
+    names: Regex,
     /// `Bearer abcdef12`, `Negotiate YII...`, `NTLM TlRM...` without the name of their header.
     bearer: Regex,
     /// `AccountKey=...`, `SharedAccessKey=...`.
@@ -44,12 +41,10 @@ struct Patterns {
     /// Gitea-style 40 hex digit tokens and the like.
     long_hex: Regex,
     jwt: Regex,
-    /// `https://user:pass@host`: keeps the scheme (group 1).
+    /// `https://user:pass@host`, `https://token@host`: keeps the scheme (group 1).
     url_credentials: Regex,
     /// 13 to 19 digits that pass the Luhn check.
     card: Regex,
-    /// `pass=x`, `pw: x`, `&sig=x`: short key names that need `=` or `:` and a word boundary.
-    keyed_short: Regex,
     /// `password: correct horse`: the rest of the line after a colon.
     password_line: Regex,
     /// A PEM private key block (or the rest of the text when its end is missing).
@@ -67,20 +62,11 @@ fn patterns() -> Option<&'static Patterns> {
 
 fn build() -> Result<Patterns, regex::Error> {
     let compile = Regex::new;
-    let value = r#"(?:(?:bearer|token|basic)\s+)?[^\s"',;&]+"#;
     Ok(Patterns {
         hint: compile(
-            r"(?i)token|pass|pw|secret|credential|key|authorization|cookie|bearer|sharedaccess|eyj|-----begin|gh[pousr]_|akia|asia|sk-|sig|@|pmk_|negotiate|ntlm|authenticate",
+            r"(?i)token|pass|pw|secret|credential|key|auth|cookie|bearer|otp|pat(?:[^a-z]|$)|(?-i:[Pp]at[A-Z])|redis|git_config|sharedaccess|eyj|-----begin|gh[pousr]_|akia|asia|sk-|sig|@|pmk_|negotiate|ntlm|authenticate",
         )?,
-        quoted: compile(&format!(
-            r#"(?i)((?:{NAMES}|\bpass|\bpw)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])+"|'[^'\r\n]+')"#
-        ))?,
-        keyed: compile(&format!(
-            r#"(?i)((?:{NAMES})["']?\s*(?:[:=]\s*["']?|\s+)){value}"#
-        ))?,
-        keyed_log: compile(&format!(
-            r#"(?i)((?:{NAMES})["']?\s*[:=]\s*["']?|(?:^|\s)--?[\w-]*(?:{NAMES})\s+){value}"#
-        ))?,
+        names: compile(named::NAME)?,
         bearer: compile(
             r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}|(\b(?:Negotiate|NTLM)\s+)[A-Za-z0-9._~+/=-]{16,}",
         )?,
@@ -89,11 +75,10 @@ fn build() -> Result<Patterns, regex::Error> {
         )?,
         long_hex: compile(r"\b[0-9A-Fa-f]{32,}\b")?,
         jwt: compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")?,
-        url_credentials: compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")?,
-        card: compile(r"\b\d(?:[ -]?\d){12,18}\b")?,
-        keyed_short: compile(
-            r#"(?i)(\b(?:pass|pw|sig|signature)["']?\s*[:=]\s*["']?)[^\s"',;&]+"#,
+        url_credentials: compile(
+            r#"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^/\s:@]+:[^/\s@]+|[^/\s:@?#"']+)@"#,
         )?,
+        card: compile(r"\b\d(?:[ -]?\d){12,18}\b")?,
         password_line: compile(
             r#"(?i)(\b(?:password|passwd)\s*:\s*\[redacted\])[ \t]+[^\r\n"']+"#,
         )?,
@@ -173,10 +158,6 @@ fn for_log_by<'a>(rules: Option<&Patterns>, text: &'a str) -> Cow<'a, str> {
 fn redact(p: &Patterns, text: &str, goes_to: Use) -> (String, u32) {
     let mut n = 0;
     let mut out = text.to_string();
-    let keyed = match goes_to {
-        Use::Report => &p.keyed,
-        Use::Log => &p.keyed_log,
-    };
     let after_key =
         |c: &Captures<'_>| (!c[0].ends_with(REDACTED)).then(|| format!("{}{REDACTED}", &c[1]));
     out = replace(&p.url_credentials, out, &mut n, |c| {
@@ -189,12 +170,8 @@ fn redact(p: &Patterns, text: &str, goes_to: Use) -> (String, u32) {
         let scheme = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
         Some(format!("{scheme}{REDACTED}"))
     });
-    out = replace(&p.quoted, out, &mut n, |c| {
-        let quote = &c[0][c[0].len() - 1..];
-        Some(format!("{}{quote}{REDACTED}{quote}", &c[1]))
-    });
-    out = replace(keyed, out, &mut n, after_key);
-    out = replace(&p.keyed_short, out, &mut n, after_key);
+    let (masked, named) = named::mask(&p.names, &out, goes_to);
+    (out, n) = (masked, n + named);
     out = replace(&p.password_line, out, &mut n, |c| Some(c[1].to_string()));
     out = replace(&p.pem, out, &mut n, |_| Some(REDACTED.into()));
     out = replace(&p.prefixed, out, &mut n, |_| Some(REDACTED.into()));
@@ -214,6 +191,274 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// What goes into a log and into a report, line by line: `HIDE` is where a secret stood. `None`: the same as in the log.
+    const LINES: &[(&str, &str, Option<&str>)] = &[
+        // Plain.
+        ("token=abc123 other=1", "token=HIDE other=1", None),
+        ("password=\"correct horse\" x", "password=\"HIDE\" x", None),
+        ("password='it stays', x", "password='HIDE', x", None),
+        ("password: correct horse", "password: HIDE", None),
+        ("password=\"never closed", "password=\"HIDE", None),
+        ("dbPassword = abc; x", "dbPassword = HIDE; x", None),
+        (
+            "token refresh failed",
+            "token refresh failed",
+            Some("token HIDE failed"),
+        ),
+        ("key=build-7 read", "key=build-7 read", None),
+        (
+            "read 812 of maxTokens=4096",
+            "read 812 of maxTokens=4096",
+            None,
+        ),
+        (
+            "the auth failed, no pass left",
+            "the auth failed, no pass left",
+            None,
+        ),
+        ("hotkey pressed, 3 keys", "hotkey pressed, 3 keys", None),
+        // JSON, and JSON as a text inside another.
+        (
+            r#"{"password":"hunter2","user":"x"}"#,
+            r#"{"password":"HIDE","user":"x"}"#,
+            None,
+        ),
+        (
+            r#"{"password":"a\"b","user":"x"}"#,
+            r#"{"password":"HIDE","user":"x"}"#,
+            None,
+        ),
+        (
+            r#"{\"password\":\"hunter2\",\"user\":\"x\"}"#,
+            r#"{\"password\":\"HIDE\",\"user\":\"x\"}"#,
+            None,
+        ),
+        (
+            r#"{\"password\": \"a\\\"b\", \"user\": 1}"#,
+            r#"{\"password\": \"HIDE\", \"user\": 1}"#,
+            None,
+        ),
+        (
+            r#"{\"password\":\"ends\\\\\",\"user\":1}"#,
+            r#"{\"password\":\"HIDE\",\"user\":1}"#,
+            None,
+        ),
+        (
+            r#"{\\\"password\\\":\\\"hunter2\\\",\\\"user\\\":1}"#,
+            r#"{\\\"password\\\":\\\"HIDE\\\",\\\"user\\\":1}"#,
+            None,
+        ),
+        (
+            r#"{"tokens":[1,2],"user":1}"#,
+            r#"{"tokens":HIDE,"user":1}"#,
+            None,
+        ),
+        (
+            r#"{"token":["a","b"],"user":1}"#,
+            r#"{"token":HIDE,"user":1}"#,
+            None,
+        ),
+        (
+            r#"{"token":{"v":"a}b"},"user":1}"#,
+            r#"{"token":HIDE,"user":1}"#,
+            None,
+        ),
+        // What `{:?}` writes of a structure and of a command.
+        (
+            r#"Login { token: Some("hunter2"), user: 1 }"#,
+            r#"Login { token: HIDE, user: 1 }"#,
+            None,
+        ),
+        (
+            r#""tool" "--token" "hunter2" "-v""#,
+            r#""tool" "--token" "HIDE" "-v""#,
+            None,
+        ),
+        (
+            r#"["--token", "hunter2", "-v"]"#,
+            r#"["--token", "HIDE", "-v"]"#,
+            None,
+        ),
+        (
+            r#"[\"--token\", \"hunter2\", \"-v\"]"#,
+            r#"[\"--token\", \"HIDE\", \"-v\"]"#,
+            None,
+        ),
+        (
+            r#""tool" "--token=hunter2" "-v""#,
+            r#""tool" "--token=HIDE" "-v""#,
+            None,
+        ),
+        // A flag.
+        ("tool --token hunter2 -v", "tool --token HIDE -v", None),
+        (
+            "tool --token \"hunter 2\" -v",
+            "tool --token \"HIDE\" -v",
+            None,
+        ),
+        (
+            "tool --api-key='hunter 2' -v",
+            "tool --api-key='HIDE' -v",
+            None,
+        ),
+        ("tool --storepass x -v", "tool --storepass HIDE -v", None),
+        (
+            "needs --token, and --user",
+            "needs --token, and --user",
+            None,
+        ),
+        // An address.
+        (
+            "GET https://me:hunter2@host/x",
+            "GET https://HIDE@host/x",
+            None,
+        ),
+        (
+            "GET https://hunter2@host/x",
+            "GET https://HIDE@host/x",
+            None,
+        ),
+        (
+            "GET https://host/x?token=a&page=2",
+            "GET https://host/x?token=HIDE&page=2",
+            None,
+        ),
+        (
+            "GET https://host/x?sig=a&page=2",
+            "GET https://host/x?sig=HIDE&page=2",
+            None,
+        ),
+        (
+            "GET https://host/x?mail=a@b",
+            "GET https://host/x?mail=a@b",
+            None,
+        ),
+        // A value that tells by itself what it is: no word of the quick look beside it.
+        ("got AKIAIOSFODNN7EXAMPL1", "got HIDE", None),
+        ("got ASIAIOSFODNN7EXAMPL1", "got HIDE", None),
+        ("got sk-abcdefgh12345678", "got HIDE", None),
+        ("got pmk_abcdefgh", "got HIDE", None),
+        ("got pw_abcdefgh", "got HIDE", None),
+        ("got ghp_abcdefghij0123456789", "got HIDE", None),
+        ("got ghs_abcdefghij0123456789", "got HIDE", None),
+        ("got eyJhbGciOiJI.eyJzdWIiOiIx.abc", "got HIDE", None),
+        ("got Bearer abcdefgh", "got Bearer HIDE", None),
+        ("got NTLM TlRMTVNTUAABAAAAB4II", "got NTLM HIDE", None),
+        (
+            "got Negotiate TlRMTVNTUAABAAAAB4II",
+            "got Negotiate HIDE",
+            None,
+        ),
+        (
+            "SharedAccessSignature=sr;x",
+            "SharedAccessSignature=HIDE;x",
+            None,
+        ),
+        ("got -----BEGIN PRIVATE KEY-----\nabc", "got HIDE", None),
+        (
+            "WWW-Authenticate: Invented a b",
+            "WWW-Authenticate: HIDE",
+            None,
+        ),
+        // What a log needs and a report doesn't.
+        (
+            "at 0123456789abcdef0123456789abcdef01234567",
+            "at 0123456789abcdef0123456789abcdef01234567",
+            Some("at HIDE"),
+        ),
+        (
+            "size 4111111111111111",
+            "size 4111111111111111",
+            Some("size HIDE"),
+        ),
+    ];
+
+    #[test]
+    fn each_line_loses_its_secret_and_nothing_else() {
+        for (line, log, report) in LINES {
+            let shown = |want: &str| want.replace("HIDE", REDACTED);
+            assert_eq!(for_log(line), shown(log), "log: {line}");
+            assert_eq!(
+                redact_secrets(line).0,
+                shown(report.unwrap_or(log)),
+                "report: {line}"
+            );
+        }
+    }
+
+    /// Names that say secret. Each stands alone in its line, so that the quick look has to know it.
+    const SECRET_NAMES: &[&str] = &[
+        "Token",
+        "Password",
+        "Passwd",
+        "Passphrase",
+        "Pwd",
+        "Pw",
+        "Pass",
+        "Secret",
+        "Credential",
+        "Credentials",
+        "ApiKey",
+        "api_key",
+        "x-access-key",
+        "PrivateKey",
+        "SessionKey",
+        "Auth",
+        "Authorization",
+        "Cookie",
+        "Set-Cookie",
+        "WWW-Authenticate",
+        "Otp",
+        "Pat",
+        "gitPat",
+        "PatOfGit",
+        "storepass",
+        "SSH_AUTH_SOCK",
+        "SCCACHE_REDIS",
+        "GIT_CONFIG_COUNT",
+    ];
+
+    #[test]
+    fn a_name_that_says_secret_says_it_in_a_field_and_in_a_text() {
+        for name in SECRET_NAMES {
+            assert!(is_secret_key(name), "{name}");
+            let text = format!("{name}=hunter2");
+            assert_eq!(for_log(&text), format!("{name}={REDACTED}"));
+            assert_eq!(redact_secrets(&text).0, format!("{name}={REDACTED}"));
+        }
+        for name in [
+            "Keys",
+            "Keybinding",
+            "Path",
+            "Passed",
+            "Author",
+            "Count",
+            "Signature",
+        ] {
+            assert!(!is_secret_key(name), "{name}");
+        }
+    }
+
+    /// The quick look may say "look" too often, never too seldom.
+    #[test]
+    fn the_quick_look_sees_each_line_that_a_rule_would_change() {
+        let rules = build().unwrap();
+        let named = SECRET_NAMES.iter().map(|name| format!("{name}=hunter2"));
+        let (mut changed, mut kept) = (0, 0);
+        for line in LINES.iter().map(|l| l.0.to_string()).chain(named) {
+            if redact(&rules, &line, Use::Log).0 == line {
+                kept += 1;
+                continue;
+            }
+            changed += 1;
+            assert!(rules.hint.is_match(&line), "{line}");
+        }
+        assert!(changed > 60 && kept > 5, "{changed} changed, {kept} kept");
+        for plain in ["Opened C:\\Path\\to\\file in 12 ms", "a hot path"] {
+            assert!(!rules.hint.is_match(plain), "{plain}");
+        }
+    }
 
     #[test]
     fn pitcrews_cases_still_pass() {

@@ -282,7 +282,7 @@ impl WalkHooks for Meta {
             End::Cancelled => "cancelled",
             End::Failed(_) => "failed",
         };
-        log::info!(Scan = self.scan, Outcome = outcome, Seq = seq, PassMs = pass_ms, Retry = !first_pass; "Disk scan pass ended");
+        log::info!(Scan = self.scan, Outcome = outcome, Seq = seq, TookMs = pass_ms, Retry = !first_pass; "Disk scan pass ended");
         let status = self.current(walk);
         let (me, told_status) = (self.this.clone(), status.clone());
         self.keeper.save_pass(

@@ -223,7 +223,8 @@ again. This section is the rule for what reaches the disk.
   paddock-log (one implementation, rule 55; paddock-diag calls it). Every text written to disk passes it: the message,
   string properties, `ErrorChain`, stderr tails, child output and command lines. At rest the scanner applies the keyed,
   bearer, JWT, URL-credential and connection patterns to string values only; the long-hex and card heuristics run only in
-  the bundle layer. WP-10 measures its cost per line.
+  the bundle layer. Its cost per line stands in [benchmarks.md](../benchmarks.md#results-of-shared-tooling) (2027-01-02); WP-10 measures
+  bursts.
 - **Spawns:** `Program` (file name) at info; arguments at debug only, each scanned, user paths through `path_hint`.
 - **Stderr tails and child output:** debug only, scanned.
 - **Paths:** an app-owned path (its data, log, config folders, its binaries) is written as is; the bundle's personal
