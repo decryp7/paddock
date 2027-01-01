@@ -39,6 +39,10 @@ struct Proc {
     closes_on_request: bool,
     /// The second open (to end) is refused.
     denied_on_end: bool,
+    /// What the end of another program makes this one start: `(that one's pid, its new pid)`.
+    starts_again: Option<(u32, u32)>,
+    /// It ends by itself just before `TerminateProcess`, which then fails.
+    ends_before: bool,
 }
 
 /// The file name of a Windows path (the host may not split on a backslash).
@@ -68,6 +72,8 @@ fn proc(pid: u32, session: u32, image: &str) -> Proc {
         has_window: false,
         closes_on_request: false,
         denied_on_end: false,
+        starts_again: None,
+        ends_before: false,
     }
 }
 
@@ -239,12 +245,18 @@ impl Machine for Fake {
             self.privilege_on,
             "terminate runs with the privilege enabled"
         );
-        if self
-            .procs
-            .iter()
-            .any(|p| p.id.pid() == held.id.pid() && p.terminate_fails)
+        let asked = |p: &&mut Proc| p.id.pid() == held.id.pid();
+        if let Some(p) = self.procs.iter_mut().find(asked)
+            && (p.terminate_fails || p.ends_before)
         {
+            p.alive = p.terminate_fails;
             return Err(StopError::Terminate(5));
+        }
+        let again = |p: &Proc| p.starts_again.filter(|(of, _)| *of == held.id.pid());
+        if let Some((_, pid)) = self.procs.iter().filter(|p| p.alive).find_map(again) {
+            let mut new = self.procs.iter().find(|p| p.id == held.id).unwrap().clone();
+            new.id = id(pid);
+            self.procs.push(new);
         }
         for p in &mut self.procs {
             if p.id.pid() == held.id.pid() && !p.immune {
@@ -322,6 +334,45 @@ fn every_sessions_programs_are_ended_by_handle_whatever_restart_manager_does() {
     ));
     assert!((10..=12).all(|p| !f.alive(p)));
     assert!(f.events.iter().all(|e| e != "rm_shutdown"));
+}
+
+/// The window is asked to close only after its agent was ended, and starts a new one at once.
+#[test]
+fn an_agent_that_a_window_starts_again_is_ended_too() {
+    let agent = proc(12, 1, r"C:\Program Files\Dyno\dyno-agent.exe");
+    let mut window = dyno(20, 1);
+    window.starts_again = Some((12, 21));
+    let mut f = Fake::new(vec![agent, window]);
+    let r = run(&mut f);
+    assert_eq!(r.exit_code(), 0, "{r:?}");
+    assert!([12, 20, 21].iter().all(|pid| !f.alive(*pid)));
+    assert_eq!(r.actions.len(), 3);
+    assert_eq!(f.count("processes"), 2);
+}
+
+/// Somebody starts a new one whenever one ends. That stops after the third look, and is no success.
+#[test]
+fn a_program_that_always_comes_back_still_runs() {
+    let agent = proc(10, 1, r"C:\Program Files\Dyno\dyno-agent.exe");
+    let mut f = Fake::new(vec![agent]);
+    for n in 0..8 {
+        let mut other = proc(100 + n, 1, r"C:\Windows\other.exe");
+        other.starts_again = Some((10 + n, 11 + n));
+        f.procs.push(other);
+    }
+    let r = run(&mut f);
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING);
+    assert_eq!(r.still_running, ["dyno-agent.exe"]);
+    assert_eq!(f.count("processes"), 3);
+}
+
+#[test]
+fn a_program_that_ends_by_itself_in_between_has_ended() {
+    let mut f = Fake::new(vec![dyno(10, 1)]);
+    f.procs[0].ends_before = true;
+    let r = run(&mut f);
+    assert_eq!((r.exit_code(), f.alive(10)), (0, false), "{r:?}");
+    assert_eq!(r.actions[0].outcome, Outcome::Ended);
 }
 
 #[test]

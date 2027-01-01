@@ -11,7 +11,8 @@
 //! starts with `Dyno`) is left alone and logged; otherwise a second handle opened for termination must be the same process
 //! (rule 53), it is terminated and waited for within [`Bounds::end_each`], and the privilege is dropped again at once.
 //! Restart Manager is only the check afterwards: one listing over the full path of every listed program names anything
-//! that still uses them, in any session.
+//! that still uses them, in any session. When it names one, the process table is read again, at most [`ROUNDS`] times together: a window
+//! that loses its agent may start a new one before it is ended itself.
 //!
 //! The report names every process acted on (image, identity, session, outcome) so the installer's `setup.log` can show the
 //! whole flow (ER-27). The caller is never ended: its identity is excluded and its own image is left out of the registration.
@@ -24,10 +25,13 @@ use crate::ProcessId;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub use native::{HeldProcess, WindowsMachine, stop_all_here};
+pub use native::{HeldProcess, WindowsMachine, stop_all_here, stop_all_with};
 
 /// The exit code of `paddock-setup stop-all` when something listed still runs from the folder.
 pub const EXIT_STILL_RUNNING: i32 = 11;
+
+/// How often the process table is read at most.
+const ROUNDS: usize = 3;
 
 /// How long each step may take. These are an installer's bounds, not a UI's (ER-19 is about the app's own jobs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,6 +288,47 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
         files.len()
     );
 
+    let mut spent = Duration::ZERO;
+    let mut left = Vec::new();
+    for round in 1..=ROUNDS {
+        let found = end_listed(machine, req, bounds, &wanted, &mut report, &mut spent);
+        // Nothing new since the last check, so its answer stands.
+        if round > 1 && found == 0 {
+            break;
+        }
+        left = still_used(machine, req, &files, &wanted, &mut report);
+        if left.is_empty() || report.privilege_error.is_some() || spent >= bounds.end_total {
+            break;
+        }
+    }
+    for image in &left {
+        remember(&mut report, image);
+    }
+    log::info!(
+        "stop-all: done in {:?}: {} acted on, {} still running",
+        started.elapsed(),
+        report.actions.len(),
+        report.still_running.len()
+    );
+    report
+}
+
+/// Ends each listed program that the process table names now. One that was left alone or could not be ended before isn't tried again. Gives
+/// how many there were.
+fn end_listed<M: Machine>(
+    machine: &mut M,
+    req: &Request<'_>,
+    bounds: &Bounds,
+    wanted: &[String],
+    report: &mut StopReport,
+    spent: &mut Duration,
+) -> usize {
+    let done: Vec<u32> = report
+        .actions
+        .iter()
+        .filter(|a| a.outcome != Outcome::Ended)
+        .filter_map(|a| Some(a.id?.pid()))
+        .collect();
     let table = machine.processes();
     let candidates: Vec<Candidate> = match table {
         Ok(t) => t
@@ -291,6 +336,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
             .filter(|c| {
                 c.pid != req.own.pid()
                     && !req.spare.contains(&c.pid)
+                    && !done.contains(&c.pid)
                     && wanted.contains(&c.image.to_lowercase())
             })
             .collect(),
@@ -301,31 +347,39 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
             Vec::new()
         }
     };
-    let mut spent = Duration::ZERO;
-    let mut privilege_lost = false;
+    let found = candidates.len();
     for c in candidates {
-        if privilege_lost {
-            remember(&mut report, &c.image);
+        if report.privilege_error.is_some() {
+            remember(report, &c.image);
             continue;
         }
         if let Err(e) = machine.enable_privilege() {
             log::warn!("stop-all: {e}");
             report.privilege_error = Some(e);
-            privilege_lost = true;
-            remember(&mut report, &c.image);
+            remember(report, &c.image);
             continue;
         }
-        let action = end_by_handle(machine, req, bounds, &c, &mut spent);
+        let action = end_by_handle(machine, req, bounds, &c, spent);
         machine.drop_privilege();
         if matches!(action.outcome, Outcome::Failed(_)) {
-            remember(&mut report, &c.image);
+            remember(report, &c.image);
         }
-        note(&mut report, action);
+        note(report, action);
     }
+    found
+}
 
-    // The check: Restart Manager names whatever still uses the files, in any session. Reading another user's process
-    // needs the privilege, so it is enabled around the listing too.
-    let checking = !privilege_lost
+/// The check: Restart Manager names whatever still uses the files, in any session. Gives the names of the listed programs among them.
+fn still_used<M: Machine>(
+    machine: &mut M,
+    req: &Request<'_>,
+    files: &[PathBuf],
+    wanted: &[String],
+    report: &mut StopReport,
+) -> Vec<String> {
+    let mut left = Vec::new();
+    // Reading another user's process needs the privilege, so it is enabled around the listing too.
+    let checking = report.privilege_error.is_none()
         && match machine.enable_privilege() {
             Ok(()) => true,
             Err(e) => {
@@ -334,7 +388,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
                 false
             }
         };
-    let listed = machine.rm_list(&files);
+    let listed = machine.rm_list(files);
     if checking {
         machine.drop_privilege();
     }
@@ -355,7 +409,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
                         p.session,
                         p.id
                     );
-                    remember(&mut report, p.image.as_deref().unwrap_or(&p.name));
+                    left.push(p.image.as_deref().unwrap_or(&p.name).to_owned());
                 } else {
                     log::info!(
                         "stop-all: {} ({}) maps the files but is not a listed program; ignored",
@@ -370,13 +424,7 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
             report.restart_manager_error = Some(e);
         }
     }
-    log::info!(
-        "stop-all: done in {:?}: {} acted on, {} still running",
-        started.elapsed(),
-        report.actions.len(),
-        report.still_running.len()
-    );
-    report
+    left
 }
 
 fn end_by_handle<M: Machine>(
@@ -407,6 +455,8 @@ fn end_by_handle<M: Machine>(
     action.id = Some(held.id());
     action.session = held.session();
     match held.image() {
+        // Windows names no program for one that has ended.
+        None if machine.wait_exit(&held, Duration::ZERO).0 => return action,
         None => {
             action.outcome = Outcome::Failed("its image path could not be read".into());
             return action;
@@ -453,7 +503,10 @@ fn end_by_handle<M: Machine>(
         action.outcome = Outcome::Skipped("its identity changed between the two opens".into());
         return action;
     }
-    if let Err(e) = machine.terminate(&end) {
+    // Windows refuses to end one that has just ended (error 5).
+    if let Err(e) = machine.terminate(&end)
+        && !machine.wait_exit(&end, Duration::ZERO).0
+    {
         action.outcome = Outcome::Failed(e.to_string());
         return action;
     }

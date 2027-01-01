@@ -475,6 +475,16 @@ fn own_session_id() -> Option<u32> {
 /// Windows machine. `images` are file names in `dir`; the calling program's own file is left out of the Restart Manager
 /// registration.
 pub fn stop_all_here(dir: &Path, images: &[String], bounds: &Bounds) -> StopReport {
+    stop_all_with(&mut WindowsMachine::default(), dir, images, bounds)
+}
+
+/// [`stop_all_here`] through another `machine`, for the tests of a program that needs one.
+pub fn stop_all_with<M: Machine>(
+    machine: &mut M,
+    dir: &Path,
+    images: &[String],
+    bounds: &Bounds,
+) -> StopReport {
     // One canonical folder (long names, no 8.3 form, no verbatim prefix needed by the callers): the folder of a running
     // program is read from its handle in that form, and the two are compared by components.
     #[expect(
@@ -512,5 +522,5 @@ pub fn stop_all_here(dir: &Path, images: &[String], bounds: &Bounds) -> StopRepo
         own_session,
         spare: &spare,
     };
-    super::stop_all(&mut WindowsMachine::default(), &req, bounds)
+    super::stop_all(machine, &req, bounds)
 }
