@@ -1,6 +1,8 @@
+use super::asks::Adapters;
 use super::choice::{about, drive_facts, drive_of, has_before, Drive, LongWrite, Name, No, On, Picked, Preset, Start};
 use super::results::*;
 use crate::app::tests::Stage;
+use crate::data::asked::Heard;
 use crate::data::{self, Answer};
 use crate::link::ports::Launcher;
 use crate::pages::parts::Tone;
@@ -1240,10 +1242,18 @@ fn another_agent_is_asked_for_the_adapters_too(cx: &mut TestAppContext) {
     stage.until("the adapters are there", || main.shows("Made-up Y (discrete)"));
     main.click("adapter 1");
     lists(Err("The made-up program ended.".into()));
+    stage.cx.update(|cx| cx.set_global(Heard::default()));
+    let asked = || {
+        let heard = stage.cx.update(|cx| cx.global::<Heard>().asked.clone());
+        heard.iter().filter(|one| **one == std::any::type_name::<Adapters>()).count()
+    };
     another_agent(&stage);
-    stage.until("the page says why it can't list them", || main.shows("adapters-again"));
-    // In the trial a second answer came after this one. Why the page asks twice is not known yet.
+    // The page offers it also before it asks: as long as no agent answers, and until it hears of the new one. Only the answer to that one
+    // question leaves the button there.
+    stage.until("the page asked the other agent", || asked() == 1);
     stage.rests();
+    assert!(main.shows("adapters-again"), "the page says why it can't list them");
+    assert_eq!(asked(), 1, "it asks a new agent once");
     assert!(main.shows(unknown));
     lists(Ok(vec![adapter(0, "Made-up Y"), adapter(1, "Made-up Z")]));
     main.click("adapters-again");
