@@ -19,7 +19,7 @@ Everything that Paddock's programs share on screen. Design: roadmap 1928.
 - **Work on another thread** reaches a window only through `paddock_desktop::beside::beside`. What waits for a person, such as a dialog of the system, stands in
   `asks_person`. Something that is read now and then is a `state::Reading`: it draws that it waits, why there is nothing, and from when an old value is.
 - **A test of a window** uses `gpui::test_support`: a `Page` clicks and looks, and `news::Gate` holds what other threads bring until the test waits for it or acts.
-  Call `news::rests` before you say that something doesn't happen; `news::later` moves the clock (rule NEW-window-tests).
+  Call `news::rests` before you say that something doesn't happen; `news::later` moves the clock (rule 139).
 - **Pictures** are drawn off the screen, on macOS and Linux, and compared with those in `sample/tests/pictures/<system>`. After a wanted change
   run the tests with `UPDATE_PICTURES=1` and look at the new ones. A test names the page that it means (`Meant::Page`): the window says itself which
   one it shows.

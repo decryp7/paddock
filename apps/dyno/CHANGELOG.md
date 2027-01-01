@@ -5,6 +5,8 @@
 ### Changed
 
 - "What's new" in the menu and in About opens the page of your version in the browser. Dyno has no window of its own for it any more, and nothing opens by itself after an update.
+- The page Past messages shows the messages in groups by what they are about. You can choose some groups, or only what is unread, and a message in the corner leads to its place there.
+- Where no icon can be shown, closing the main window quits Dyno also while the settings are open. The window stays open when Dyno doesn't quit after all.
 - On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and leaves that one as it is. An update from 1.2.1 or later works as before.
 - When Dyno finds a settings file from an older version, it says so. Before, it called the file damaged. Dyno keeps the file beside its own as `settings.json.old-form` and begins with the defaults.
 

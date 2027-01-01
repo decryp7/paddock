@@ -5,10 +5,10 @@ use crate::health::Work;
 use crate::shell::ShowPast;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
-use gpui::{App, IntoElement, ParentElement, SharedString, Styled};
+use gpui::{App, Context, IntoElement, ParentElement, SharedString, Styled};
 use paddock_desktop::health;
 use paddock_desktop::notices::{
-    self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
+    self, Action, List, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
 };
 use paddock_desktop::updates;
 use std::sync::Arc;
@@ -23,6 +23,13 @@ pub(crate) fn start(toaster: Arc<dyn Toaster>, cx: &mut App) {
     program.file = notices::file(cx);
     program.actions.extend(health::actions(&Work::get(cx).health));
     notices::start(program, toaster, cx);
+    notices::lead_to_list("Show in past messages", |_, cx| show_past(cx), cx);
+}
+
+/// The past messages in groups, by what they are about.
+pub fn past(cx: &mut Context<List>) -> List {
+    List::new(cx)
+        .by_source([("files", "Files"), ("updates", "Updates"), ("disk", "Disk")].map(|(source, words)| (source.into(), words.into())))
 }
 
 /// What the messages need from this program.
@@ -43,13 +50,13 @@ pub fn program() -> Program {
 
 /// The message with this name.
 fn message(name: &str) -> NewNotice {
-    let (severity, title) = match name {
-        "copied" => (NoticeSeverity::Success, "Copied 3 files"),
-        "update" => (NoticeSeverity::Info, "Version 1.4 is ready"),
-        "space" => (NoticeSeverity::Warning, "Only 2 GB are free"),
-        _ => (NoticeSeverity::Error, "summary.json was not saved"),
+    let (source, severity, title) = match name {
+        "copied" => ("files", NoticeSeverity::Success, "Copied 3 files"),
+        "update" => ("updates", NoticeSeverity::Info, "Version 1.4 is ready"),
+        "space" => ("disk", NoticeSeverity::Warning, "Only 2 GB are free"),
+        _ => ("files", NoticeSeverity::Error, "summary.json was not saved"),
     };
-    let new = NewNotice::new(name, "sample", severity, title, NoticeScope::App);
+    let new = NewNotice::new(name, source, severity, title, NoticeScope::App);
     match name {
         "update" => new.body("It is installed at the next start."),
         "copied" | "space" => new,

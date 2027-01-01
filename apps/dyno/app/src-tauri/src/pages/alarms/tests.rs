@@ -325,6 +325,14 @@ fn happens(stage: &Stage, event: AlarmEvent) {
     }
 }
 
+/// The messages about the alarms leave the corner. Until then three of them lie over the lower rows of a small window.
+fn corner_is_free(stage: &Stage) {
+    stage
+        .cx
+        .update(|cx| paddock_desktop::notices::resolve_kind(crate::pages::messages::ALARMS, None, cx));
+    stage.cx.run_until_parked();
+}
+
 fn raise(name: &str, severity: Severity, at: i64) -> AlarmEvent {
     AlarmEvent::Raise {
         rule: format!("alert:{name}"),
@@ -484,6 +492,7 @@ fn a_double_click_on_an_alarm_only_shows_it(cx: &mut TestAppContext) {
     }
     let left = |n: usize| format!("30 open · {n} not acknowledged");
     stage.until("the alarms are there", || main.shows(&left(30)));
+    corner_is_free(&stage);
     main.resize(1280.0, 800.0);
     // A button of the details, and the one in the row itself.
     for (row, button, after) in [("row-6", "details-acknowledge", 29), ("row-0", "acknowledge-30", 28)] {
@@ -1490,6 +1499,7 @@ fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
         happens(&stage, raise(&format!("n{n}"), Severity::Info, ago(100 - n)));
     }
     stage.until("all of them came", || main.shows("60 open · 60 not acknowledged"));
+    corner_is_free(&stage);
     for (width, height) in [(1920.0, 1080.0), (1280.0, 800.0), (900.0, 600.0)] {
         main.resize(width, height);
         let inside = |name: &str| {

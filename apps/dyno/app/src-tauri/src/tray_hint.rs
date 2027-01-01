@@ -29,7 +29,7 @@ pub fn tell(now: &[String], cx: &mut App) {
     let ids = all.into_iter().map(Value::String).collect();
     paddock_desktop::layout::remember(TOLD, Map::from_iter([("icons".to_owned(), Value::Array(ids))]), cx);
     let title = "Drag Dyno's icons from ^ to the taskbar to keep them visible";
-    let notice = NewNotice::new(CAUSE, "dyno", NoticeSeverity::Info, title, NoticeScope::App);
+    let notice = NewNotice::new(CAUSE, crate::pages::messages::DYNO, NoticeSeverity::Info, title, NoticeScope::App);
     notices::post(notice.primary(NoticeAction::new(OPEN_SETTINGS)), cx);
 }
 
@@ -48,7 +48,13 @@ pub fn opens_settings() -> notices::Action {
             if let Some(e) = opened.await.problem() {
                 cx.update(|cx| {
                     let title = "Could not open the taskbar settings";
-                    let notice = NewNotice::new("dy.tray.taskbar-settings", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+                    let notice = NewNotice::new(
+                        "dy.tray.taskbar-settings",
+                        crate::pages::messages::DYNO,
+                        NoticeSeverity::Warning,
+                        title,
+                        NoticeScope::App,
+                    );
                     notices::post(notice.body(e.message.clone()), cx);
                 });
             }

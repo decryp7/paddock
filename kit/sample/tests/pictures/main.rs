@@ -14,10 +14,11 @@ use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
-use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
+use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, NoticeId, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{crash, layout, login, removal, report, settings, updates, windows};
+use paddock_health::notify::os::Target;
 use paddock_sample::{Charts, Editor, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -59,6 +60,14 @@ fn main() {
             ("about_looks_as_stored", about_looks_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
+            (
+                "the_past_messages_in_groups_look_as_stored",
+                the_past_messages_in_groups_look_as_stored,
+            ),
+            (
+                "the_question_of_the_last_window_looks_as_stored",
+                the_question_of_the_last_window_looks_as_stored,
+            ),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
             ("the_board_looks_as_stored", board::the_board_looks_as_stored),
             ("the_states_look_as_stored", state::the_states_look_as_stored),
@@ -661,6 +670,82 @@ fn the_past_messages_look_as_stored() -> Result<(), NotMeasured> {
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
             .unwrap();
         is_as_stored(&mut studio, window, &format!("past-narrow{end}"), Meant::Part("list-clear"))?;
+    }
+    Ok(())
+}
+
+/// In groups, with the message that the person was led to, and with the choice of sources open.
+fn the_past_messages_in_groups_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        // 28 December 2026, 08:00 in UTC.
+        let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
+        let program = Program {
+            clock: clock.clone(),
+            ..paddock_sample::notices::program()
+        };
+        let system = Arc::<FakeToaster>::default();
+        let toaster = system.clone();
+        studio.update(|cx| {
+            notices::start(program, toaster, cx);
+            notices::lead_to_list("Show in past messages", |_, _| {}, cx);
+        });
+        // Nobody has a window of the program open, so the system shows them.
+        for name in ["copied", "update", "space", "save"] {
+            studio.update(|cx| paddock_sample::notices::post(name, cx));
+            clock.advance_ms(47 * 60_000);
+        }
+        let window = studio.open(900.0, 620.0, |_, cx| {
+            cx.new(|cx| Past(cx.new(|cx| paddock_sample::notices::past(cx).in_zone(TimeZone::UTC))))
+        });
+        // On the newest, which is about the file that was not saved.
+        assert!(system.click(NoticeId(4), Target::Toast));
+        studio.update(|cx| window.update(cx, |_, w, _| w.refresh())).unwrap();
+        is_as_stored(&mut studio, window, &format!("past-groups{end}"), Meant::Part("list-marked-4"))?;
+        studio.click(window, "list-source");
+        studio.click(window, "list-source-files");
+        // Opened again, so that the tick stands still.
+        studio.press(window, "escape");
+        studio.click(window, "list-source");
+        is_as_stored(
+            &mut studio,
+            window,
+            &format!("past-groups-chosen{end}"),
+            Meant::Part("list-source-panel"),
+        )?;
+        // Two of them in a window that has no room for them all.
+        studio.click(window, "list-source-updates");
+        studio.press(window, "escape");
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(240.0)))))
+            .unwrap();
+        studio.click(window, "list-source");
+        is_as_stored(
+            &mut studio,
+            window,
+            &format!("past-groups-narrow{end}"),
+            Meant::Part("list-source-panel"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The last main window closes, and the program doesn't know what that means.
+fn the_question_of_the_last_window_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let icon = Rc::<Memory>::default();
+        studio.update(|cx| {
+            paddock_sample::tray::start(cx, icon.give());
+            windows::on_last_close(|_| windows::OnClose::Ask, |_, _| {}, cx);
+        });
+        let main = studio.open(1000.0, 640.0, |window, cx| {
+            windows::main(window, cx);
+            cx.new(|cx| Page::new(window, cx))
+        });
+        studio.update(|cx| windows::ask_to_close(main, cx));
+        let question = studio.update(|cx| blocking(main.window_id(), cx)).expect("the program asks");
+        is_as_stored(&mut studio, question, &format!("last-window{end}"), Meant::Part("remember"))?;
     }
     Ok(())
 }

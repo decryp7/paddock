@@ -164,7 +164,13 @@ fn act(action: &WidgetActionId, cx: &mut App) {
         if let Some(e) = done.await.problem() {
             cx.update(|cx| {
                 let title = "The button of the popup did not work";
-                let notice = NewNotice::new("dy.popup.act", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+                let notice = NewNotice::new(
+                    "dy.popup.act",
+                    crate::pages::messages::DYNO,
+                    NoticeSeverity::Warning,
+                    title,
+                    NoticeScope::App,
+                );
                 notices::post(notice.body(e.message.clone()), cx);
             });
         }
