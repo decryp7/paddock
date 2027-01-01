@@ -251,7 +251,7 @@ fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
     assert_eq!(a.severity, Severity::Warning);
     assert!(a.message.starts_with("WEB02 has not logged for 25"), "{}", a.message);
     assert_eq!(a.evidence_query.groups, ["WEB02"]);
-    assert_eq!(a.to - a.from, 25_000);
+    assert_eq!(a.span.last() - a.span.from(), 25_000);
     assert!(a.id.starts_with("silence:WEB02:"));
     // The cooldown keeps it from being raised again on the next refresh; unmuting nothing changes that.
     append(&path, &line(50, "INF", "WEB01", "tick"));
@@ -425,6 +425,18 @@ fn too_many_instances_are_named_again_when_they_had_been_fewer_in_between() {
         told.push((second, of_kind(&refresh(&store, &mut session, &path), "unwatched").len()));
     }
     assert_eq!(told, [(1, 0), (5, 1), (9, 0), (300, 0), (600, 0), (610, 1), (640, 0)]);
+}
+
+#[test]
+fn a_rule_does_not_count_what_was_there_before_live_tail_started() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 1\nwindow = \"1m\"\n";
+    let dir = Dir::new("old-events");
+    let (store, path) = open_store(rule, &dir, &line(5, "ERR", "A", "old"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    // It comes late: the newest time stays what it was.
+    append(&path, &line(3, "INF", "A", "late"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "rule").is_empty());
 }
 
 #[test]

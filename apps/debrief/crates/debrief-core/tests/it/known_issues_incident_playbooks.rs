@@ -1,6 +1,7 @@
 //! Known issues, the incident summary and playbooks against the generated samples (ADR 0039).
 
 use crate::common;
+use debrief_core::time_span::TimeSpan;
 
 use common::delegate::Delegating;
 use debrief_core::incident::{build_incident_report, IncidentOptions};
@@ -177,8 +178,7 @@ fn the_incident_summary_needs_an_id_respects_the_top_limit_and_the_period() {
         store(),
         &IncidentOptions {
             id: "i".into(),
-            from: Some(1),
-            to: Some(2),
+            time: Some(TimeSpan::holding(1, 2)),
             ..Default::default()
         },
     )

@@ -12,6 +12,7 @@
 use crate::api::Severity;
 use crate::guard::{CallKind, Guard};
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -113,14 +114,13 @@ pub trait AnnotationView {
 
 pub use debrief_plugin_api::annotate::FieldMatch;
 
-/// A point (`from == to`) or range an annotator found.
+/// A moment (one millisecond) or range an annotator found.
 #[derive(Debug, Clone)]
 pub struct Annotation {
     /// Short kind (namespaced `<plugin-id>/<kind>` when stored), ideally one
     /// of the plugin's marker kinds so it shares their style.
     pub kind: String,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     /// The instance it applies to; `None` = every instance (or those
     /// matching `on`).
     pub instance: Option<String>,
@@ -148,8 +148,7 @@ pub struct AnnotationDto {
     pub owner: String,
     /// `<plugin-id>/<kind>`.
     pub kind: String,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub instance: Option<String>,
     pub on: Option<FieldMatch>,
     pub label: String,
@@ -164,9 +163,8 @@ pub struct AnnotationDto {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnnotationsRequest {
-    /// Overlapping `[from, to]` (inclusive); open-ended when absent.
-    pub from: Option<i64>,
-    pub to: Option<i64>,
+    /// Only those that share a time with this range; `None`: all.
+    pub time: Option<TimeSpan>,
     /// Only those for this instance (plus the ones for every instance).
     pub instance: Option<String>,
 }
@@ -313,8 +311,7 @@ impl Store {
                             } else {
                                 format!("{}/{}", a.owner, x.kind)
                             },
-                            from: x.from.min(x.to),
-                            to: x.from.max(x.to),
+                            span: x.span,
                             instance: x.instance,
                             on: x.on,
                             label: x.label.chars().take(500).collect(),
@@ -339,7 +336,7 @@ impl Store {
             .values()
             .flatten()
             .filter(|a| available(&a.owner))
-            .filter(|a| req.from.is_none_or(|f| a.to >= f) && req.to.is_none_or(|t| a.from <= t))
+            .filter(|a| req.time.is_none_or(|time| a.span.overlaps(time)))
             .filter(|a| match (&req.instance, &a.instance) {
                 (Some(want), Some(have)) => want == have,
                 _ => true,
@@ -347,7 +344,7 @@ impl Store {
             .take(MAX_REPLY)
             .cloned()
             .collect();
-        out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.kind.cmp(&b.kind)));
+        out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
         out
     }
 }

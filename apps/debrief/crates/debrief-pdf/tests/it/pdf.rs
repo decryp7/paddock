@@ -2,6 +2,7 @@
 
 use debrief_core::redact::RuleHits;
 use debrief_core::report::{AnnotationItem, EventLine, ReportRenderer, ResolvedBlock, ResolvedReport, ResolvedSection, Theme};
+use debrief_core::time_span::TimeSpan;
 use debrief_pdf::{render_pdf, PdfRenderer};
 use serde_json::json;
 use std::collections::HashMap;
@@ -42,7 +43,7 @@ fn report() -> ResolvedReport {
                         rows: (0..80).map(|i| vec![format!("Orders.Api.Controller{i}"), i.to_string()]).chain([vec![long.clone()]]).collect(),
                     },
                     ResolvedBlock::Finding { severity: "critical".into(), title: "Error spike".into(), detail: "12x the usual rate".into() },
-                    ResolvedBlock::Annotations { caption: "Reboots".into(), items: vec![AnnotationItem { from: 1, to: Some(2), label: "reboot".into(), kind: "windows.reboots".into() }, AnnotationItem { from: 3, to: None, label: "x".into(), kind: String::new() }] },
+                    ResolvedBlock::Annotations { caption: "Reboots".into(), items: vec![AnnotationItem { span: TimeSpan::holding(1, 2), label: "reboot".into(), kind: "windows.reboots".into() }, AnnotationItem { span: TimeSpan::holding(3, 3), label: "x".into(), kind: String::new() }] },
                     ResolvedBlock::Text { markdown: long },
                     ResolvedBlock::Unsupported { kind: "future".into() },
                 ],

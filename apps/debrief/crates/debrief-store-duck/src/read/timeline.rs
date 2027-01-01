@@ -7,6 +7,7 @@ use debrief_core::api::{Lane, MarkerCluster, Timeline, TimelineRequest, MAX_LANE
 use debrief_core::ports::StoreResult;
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots, RowRef};
+use debrief_core::time_span::TimeSpan;
 use duckdb::Connection;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -164,11 +165,11 @@ impl Inner {
         }
         let mut sources: Option<Vec<u32>> = None;
         let mut levels: u8 = 0x3f;
-        let mut range: (Option<i64>, Option<i64>) = (None, None);
+        let mut range: Option<TimeSpan> = None;
         for e in cq.structural_exprs() {
             match e {
                 debrief_core::ql::Expr::Sources(set) => sources = Some(set.iter().copied().collect()),
-                debrief_core::ql::Expr::Time { from, to } => range = (*from, *to),
+                debrief_core::ql::Expr::Time(span) => range = Some(*span),
                 _ => return Ok(None),
             }
         }
@@ -190,7 +191,8 @@ impl Inner {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(engine)?;
-        let (from, to, bucket_ms) = Self::bounds(req, min.or(range.0), max.or(range.1), buckets);
+        let (shown, from, bucket_ms) = Self::bounds(req, min.zip(max), buckets);
+        let last = shown.map_or(0, TimeSpan::last);
         // Each source in one lane: the minute histogram mapped to lanes. Otherwise the per-lane counts (lanes ×
         // time units, and lanes × sources), materialised once per data version and instance key; they know no
         // sources per unit, so a source filter needs the events. A bucket counts whole units.
@@ -218,11 +220,9 @@ impl Inner {
                 s.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
             ));
         }
-        if let Some(f) = range.0 {
-            conds.push(format!("{column} >= {}", f.div_euclid(unit)));
-        }
-        if let Some(t) = range.1 {
-            conds.push(format!("{column} <= {}", t.div_euclid(unit)));
+        if let Some(span) = range {
+            conds.extend(span.begin().map(|from| format!("{column} >= {}", from.div_euclid(unit))));
+            conds.extend(span.until().map(|_| format!("{column} <= {}", span.last().div_euclid(unit))));
         }
         let sql = match &materialised {
             None => minutes::sql(&minutes::Ask::PerSource {
@@ -274,7 +274,7 @@ impl Inner {
             let start = minute * unit;
             let lane = &mut lanes[i];
             lane.first = lane.first.min(start.max(from));
-            lane.last = lane.last.max((start + unit - 1).min(to));
+            lane.last = lane.last.max((start + unit - 1).min(last));
             lane.total += n as usize;
             let b = ((((start - from) as f64) / bucket_ms).floor().max(0.0) as usize).min(buckets - 1);
             if levels & (1 << level.min(5)) != 0 {
@@ -289,11 +289,9 @@ impl Inner {
         // The materialised lanes' sources: those with events in the time range (by their bounds there).
         if let Some(m) = &materialised {
             let mut overlap = Vec::new();
-            if let Some(f) = range.0 {
-                overlap.push(format!("tmax >= {f}"));
-            }
-            if let Some(t) = range.1 {
-                overlap.push(format!("tmin <= {t}"));
+            if let Some(span) = range {
+                overlap.extend(span.begin().map(|from| format!("tmax >= {from}")));
+                overlap.extend(span.until().map(|until| format!("tmin < {until}")));
             }
             overlap.push(m.condition());
             let mut stmt = conn
@@ -310,7 +308,7 @@ impl Inner {
             }
         }
         // Without a time range a lane spans its sources' first and last timed events, which are known exactly.
-        if range == (None, None) {
+        if range.is_none() {
             // Per source, or per lane and source when sources have several lanes.
             let mut bounds: HashMap<(Option<usize>, u32), (i64, i64)> = HashMap::new();
             let sql = match &materialised {
@@ -350,7 +348,7 @@ impl Inner {
             }
             for (lane, e) in lanes.iter_mut().zip(exact) {
                 if let Some((a, b)) = e {
-                    (lane.first, lane.last) = (a.max(from), b.min(to));
+                    (lane.first, lane.last) = (a.max(from), b.min(last));
                 }
             }
         }
@@ -429,8 +427,7 @@ impl Inner {
         }
         let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
         Ok(Some(Timeline {
-            from,
-            to,
+            span: shown,
             bucket_ms,
             histogram,
             lanes,
@@ -438,13 +435,12 @@ impl Inner {
         }))
     }
 
-    fn bounds(req: &TimelineRequest, min: Option<i64>, max: Option<i64>, buckets: usize) -> (i64, i64, f64) {
-        let (from, to) = match (req.query.from, req.query.to) {
-            (Some(f), Some(t)) => (f, t),
-            (f, t) => (f.or(min).unwrap_or(0), t.or(max).unwrap_or(0)),
-        };
-        let span = (to - from).max(1);
-        (from, to, span as f64 / buckets as f64)
+    /// The time that the picture shows, its first time (0 without any) and the width of a bucket; `data`: the first and the last
+    /// time in the data.
+    fn bounds(req: &TimelineRequest, data: Option<(i64, i64)>, buckets: usize) -> (Option<TimeSpan>, i64, f64) {
+        let shown = req.query.time.shown(data.map(|(first, last)| TimeSpan::holding(first, last)));
+        let (from, last) = shown.map_or((0, 0), |s| (s.from(), s.last()));
+        (shown, from, (last - from).max(1) as f64 / buckets as f64)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -468,7 +464,7 @@ impl Inner {
                 Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
             })
             .map_err(engine)?;
-        let (from, to, bucket_ms) = Self::bounds(req, min, max, buckets);
+        let (shown, from, bucket_ms) = Self::bounds(req, min.zip(max), buckets);
         let bucket = format!(
             "least(greatest(CAST(trunc(CAST(e.ts - {from} AS DOUBLE) / CAST('{bucket_ms:?}' AS DOUBLE)) AS BIGINT), 0), {})",
             buckets - 1
@@ -595,8 +591,7 @@ impl Inner {
         }
         let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
         Ok(Timeline {
-            from,
-            to,
+            span: shown,
             bucket_ms,
             histogram,
             lanes,
@@ -662,7 +657,11 @@ impl Inner {
             }
             ControlFlow::Continue(())
         })?;
-        let (from, to, bucket_ms) = Self::bounds(req, cands.iter().map(|c| c.ts).min(), cands.iter().map(|c| c.ts).max(), buckets);
+        let (shown, from, bucket_ms) = Self::bounds(
+            req,
+            TimeSpan::of_times(cands.iter().map(|c| c.ts)).map(|s| (s.from(), s.last())),
+            buckets,
+        );
         let bucket_of = |ts: i64| (((ts - from) as f64 / bucket_ms) as usize).min(buckets - 1);
         let mut histogram = vec![[0u32; 6]; buckets];
         let mut lanes: Vec<Lane> = keys
@@ -707,8 +706,7 @@ impl Inner {
         }
         let (lanes, truncated_lanes) = finish_lanes(lanes, clusters, req.lane_limit());
         Ok(Timeline {
-            from,
-            to,
+            span: shown,
             bucket_ms,
             histogram,
             lanes,

@@ -10,7 +10,9 @@ use crate::known_issues::IssueMatch;
 use crate::ports::{Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
+use crate::query::Times;
 use crate::report::{AnnotationItem, Block, BlockItem, Report, Section, StoredBlock, MAX_EVENT_IDS, MAX_TABLE_ROWS, REPORT_VERSION};
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// Entries per ranking, at most.
@@ -28,10 +30,8 @@ pub struct IncidentOptions {
     /// The new report's id (the caller makes it; it must not be empty).
     pub id: String,
     pub title: String,
-    /// Only events from this time (epoch ms).
-    pub from: Option<i64>,
-    /// Only events up to this time (epoch ms).
-    pub to: Option<i64>,
+    /// Only events of this range; `None`: all events.
+    pub time: Option<TimeSpan>,
     /// Entries per ranking (1 to 10; 5 when absent).
     pub top: Option<usize>,
     /// The project's notes as Markdown (the shell reads them; the engine only places them).
@@ -109,8 +109,7 @@ fn request(opts: &IncidentOptions, ql: &str) -> QueryRequest {
     QueryRequest {
         query: Query {
             ql: ql.to_string(),
-            from: opts.from,
-            to: opts.to,
+            time: opts.time.map_or(Times::All, Times::During),
             ..Query::default()
         },
     }
@@ -142,10 +141,10 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // Summary: the span, the levels and the sources, as plain facts.
     let mut facts = Vec::new();
-    let (from, to) = (opts.from.or(summary.from), opts.to.or(summary.to));
-    match (from, to) {
-        (Some(f), Some(t)) => facts.push(format!("**Period:** {} to {}", clock(f), clock(t))),
-        _ => facts.push("**Period:** the events carry no timestamps".into()),
+    let data = TimeSpan::of_times(summary.from.into_iter().chain(summary.to));
+    match opts.time.map_or(Times::All, Times::During).shown(data) {
+        Some(span) => facts.push(format!("**Period:** {} to {}", clock(span.from()), clock(span.last()))),
+        None => facts.push("**Period:** the events carry no timestamps".into()),
     }
     facts.push(format!("**Events:** {} ({} without a timestamp)", summary.total, summary.untimed));
     let levels: Vec<String> = summary
@@ -175,21 +174,19 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     let mut moments: Vec<AnnotationItem> = anomalies
         .iter()
         .map(|a| AnnotationItem {
-            from: a.from,
-            to: (a.to > a.from).then_some(a.to),
+            span: a.span,
             label: a.message.clone(),
             kind: "anomaly".into(),
         })
         .collect();
     moments.extend(groups.iter().filter_map(|g| {
         g.first_ts.map(|t| AnnotationItem {
-            from: t,
-            to: None,
+            span: TimeSpan::holding(t, t),
             label: format!("First {}", g.type_name),
             kind: "exception".into(),
         })
     }));
-    moments.sort_by_key(|m| m.from);
+    moments.sort_by_key(|m| m.span.from());
     moments.truncate(MAX_MOMENTS);
     if !moments.is_empty() {
         b.section(
@@ -212,8 +209,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
             detail: format!(
                 "{:?}, {} to {}{}",
                 a.kind,
-                clock(a.from),
-                clock(a.to),
+                clock(a.span.from()),
+                clock(a.span.last()),
                 a.instance.as_ref().map_or(String::new(), |i| format!(", {i}"))
             ),
         });
@@ -386,7 +383,7 @@ pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<u32>) {
                     }
                     t
                 }
-                Block::Annotations { items, .. } => items.iter().map(|i| format!("- {}: {}\n", clock(i.from), i.label)).collect(),
+                Block::Annotations { items, .. } => items.iter().map(|i| format!("- {}: {}\n", clock(i.span.from()), i.label)).collect(),
                 Block::Events { caption, ids: e } => {
                     ids.extend(e.iter().copied());
                     format!(

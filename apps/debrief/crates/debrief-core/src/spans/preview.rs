@@ -53,7 +53,7 @@ impl SpanPreviewer {
         };
         let style = RunStyle::of(&checked.rule);
         let mut all: Vec<_> = pairer.runs().iter().map(|run| to_annotation(&style, run, &self.group_by)).collect();
-        all.sort_by_key(|a| a.from);
+        all.sort_by_key(|a| a.span.from());
         let summary = summarize(&checked.rule, &all, pairer.dropped_runs + pairer.ignored_events);
         let anomalies = all
             .iter()

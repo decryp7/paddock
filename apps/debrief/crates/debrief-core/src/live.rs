@@ -21,6 +21,8 @@ use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
 use crate::batch::SourceId;
 use crate::ports::{Analysis, Ingest, PageQuery, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead};
 use crate::query::Query;
+use crate::query::Times;
+use crate::time_span::TimeSpan;
 use crate::workspace::AlertRule;
 use crate::workspace::{
     group_of, AlertMutes, AlertTarget, DeletedFiles, LiveAlert, LiveRules, TailFileChange, TailFileState, TailFileStatus, TailOptions,
@@ -326,7 +328,7 @@ impl LiveSession {
             "{}:{}:{}",
             key.0,
             key.1.as_deref().unwrap_or(""),
-            alert.from.div_euclid(rules.cooldown.max(1))
+            alert.span.from().div_euclid(rules.cooldown.max(1))
         );
         self.waiting.push(Waiting { alert, found_at: now });
     }
@@ -405,10 +407,13 @@ impl LiveSession {
             Some(b) => since.max(b.saturating_add(1)),
             None => since,
         };
+        let Ok(new) = TimeSpan::including(from, now) else {
+            // Nothing is newer than what was there when live tail started.
+            return Ok(());
+        };
         let query = Query {
             ql: rule.query.ql.clone(),
-            from: Some(from),
-            to: Some(now),
+            time: Times::During(new),
             ..Query::default()
         };
         let page = store.page(&PageQuery {
@@ -431,8 +436,7 @@ impl LiveSession {
                 rule: Some(rule.name.clone()),
                 instance: None,
                 severity: rule.severity,
-                from: first,
-                to: now,
+                span: TimeSpan::holding(first, now),
                 message: format!(
                     "{}: {} matching events in the last {}",
                     rule.name,
@@ -441,8 +445,7 @@ impl LiveSession {
                 ),
                 evidence_query: Query {
                     ql: rule.query.ql.clone(),
-                    from: Some(first),
-                    to: Some(now),
+                    time: Times::During(TimeSpan::holding(first, now)),
                     ..Query::default()
                 },
             },
@@ -456,8 +459,7 @@ impl LiveSession {
         let start = judged.min(now).saturating_sub(rules.silence_after.saturating_add(rules.window));
         let timeline = store.timeline(&TimelineRequest {
             query: Query {
-                from: Some(start),
-                to: Some(now),
+                time: Times::During(TimeSpan::holding(start, now)),
                 group_by: group_by.to_vec(),
                 ..Query::default()
             },
@@ -479,16 +481,14 @@ impl LiveSession {
                     rule: None,
                     instance: None,
                     severity: kind_severity(AnomalyKind::Silence),
-                    from: start,
-                    to: now,
+                    span: TimeSpan::holding(start, now),
                     message: format!(
                         "Too many instances to watch for silence: {} are watched, {} are not",
                         timeline.lanes.len(),
                         timeline.truncated_lanes
                     ),
                     evidence_query: Query {
-                        from: Some(start),
-                        to: Some(now),
+                        time: Times::During(TimeSpan::holding(start, now)),
                         ..Query::default()
                     },
                 },
@@ -512,12 +512,10 @@ impl LiveSession {
                     rule: None,
                     instance: Some(key.clone()),
                     severity: kind_severity(AnomalyKind::Silence),
-                    from: last,
-                    to: now,
+                    span: TimeSpan::holding(last, now),
                     message: format!("{key} has not logged for {}", crate::analysis::util::fmt_duration(now - last)),
                     evidence_query: Query {
-                        from: Some(last - rules.window),
-                        to: Some(now),
+                        time: Times::During(TimeSpan::holding(last - rules.window, now)),
                         groups: vec![key],
                         ..Query::default()
                     },
@@ -530,15 +528,14 @@ impl LiveSession {
     fn detectors(&mut self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64) -> Result<()> {
         let found = store.anomalies(&QueryRequest {
             query: Query {
-                from: Some(now.saturating_sub(rules.window)),
-                to: Some(now),
+                time: Times::During(TimeSpan::holding(now.saturating_sub(rules.window), now)),
                 ..Query::default()
             },
         })?;
         let prev = self.prev_detect.replace(now);
         for a in found.result {
             // Silence has its own live detector; older findings were reported (or not) before.
-            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.to < p) {
+            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.span.last() < p) {
                 continue;
             }
             let kind = crate::workspace::kind_name(a.kind);
@@ -554,12 +551,10 @@ impl LiveSession {
                     kind: kind.into(),
                     rule: None,
                     severity: kind_severity(a.kind),
-                    from: a.from,
-                    to: a.to,
+                    span: a.span,
                     message: a.message.clone(),
                     evidence_query: Query {
-                        from: Some(a.from),
-                        to: Some(a.to),
+                        time: Times::During(a.span),
                         groups: a.instance.iter().cloned().collect(),
                         levels,
                         ..Query::default()
@@ -606,8 +601,7 @@ mod tests {
             rule,
             instance,
             severity: Severity::Info,
-            from: 0,
-            to: 0,
+            span: TimeSpan::holding(0, 0),
             message: String::new(),
             evidence_query: Query::default(),
         }

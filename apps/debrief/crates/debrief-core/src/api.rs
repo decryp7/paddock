@@ -4,6 +4,7 @@
 use crate::chart::ChartDef;
 use crate::model::Level;
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -297,12 +298,10 @@ fn default_request_field() -> String {
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MomentRequest {
-    /// Structural filters (instances, fields) applied to every section; its
-    /// time range is replaced by `from`/`to`.
+    /// Structural filters (instances, fields) applied to every section; of its time `span` takes the place, also of a live window.
     #[serde(default)]
     pub query: Query,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
 }
 
 /// How much of a query's matching records the analyses look at: at most a fixed number (the first in
@@ -331,8 +330,7 @@ impl AnalysisCoverage {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MomentSummary {
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub total: usize,
     pub levels: BTreeMap<Level, usize>,
     pub instances: Vec<MomentInstance>,
@@ -448,7 +446,7 @@ pub use debrief_plugin_api::problems::Severity;
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FindingAction {
     /// Zoom to a time range and select an event.
-    Zoom { from: i64, to: i64, record_id: Option<u32> },
+    Zoom { span: TimeSpan, record_id: Option<u32> },
     /// Show the events of an exception group.
     Exception { fingerprint: String, record_id: Option<u32> },
     /// Open the format wizard for a file.
@@ -657,8 +655,8 @@ pub const MAX_LANE_SOURCES: usize = 16;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timeline {
-    pub from: i64,
-    pub to: i64,
+    /// From the beginning of the first bucket to the last time in the last one. `None`: no event of the query has a time.
+    pub span: Option<TimeSpan>,
     pub bucket_ms: f64,
     pub histogram: Vec<[u32; 6]>,
     pub lanes: Vec<Lane>,

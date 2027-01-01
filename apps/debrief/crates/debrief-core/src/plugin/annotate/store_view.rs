@@ -7,6 +7,8 @@ use super::{AnnotationView, ViewFilter, ViewRecord, MAX_VIEW_RECORDS};
 use crate::model::Record;
 use crate::ports::{Filter, PageQuery, Query, StoreResult, SummaryReply, MAX_PAGE_ROWS};
 use crate::profile::compile_conditions;
+use crate::query::Times;
+use crate::time_span::TimeSpan;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -74,13 +76,13 @@ impl<S: Query + ?Sized> AnnotationView for PortView<'_, S> {
     fn select(&self, filter: &ViewFilter, limit: usize) -> Result<Vec<ViewRecord>> {
         let when = compile_conditions(&filter.when)?;
         let limit = limit.min(MAX_VIEW_RECORDS);
-        if limit == 0 {
+        // A plugin that names its two times the wrong way round gets no event, as ever.
+        if limit == 0 || filter.from.zip(filter.to).is_some_and(|(from, to)| to < from) {
             return Ok(Vec::new());
         }
         // Bounds leave out events without a time, as the scan's time range does.
         let range = Filter {
-            from: filter.from,
-            to: filter.to,
+            time: TimeSpan::open(filter.from, filter.to).map_or(Times::All, Times::During),
             ..Filter::default()
         };
         let matches = |r: &Record| when.iter().all(|c| c.eval(r, self.source(r.source)));

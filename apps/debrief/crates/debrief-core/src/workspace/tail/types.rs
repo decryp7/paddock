@@ -4,6 +4,7 @@
 use crate::analysis::AnomalyKind;
 use crate::api::Severity;
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// What happens to the records of a file that disappears while tailed.
@@ -205,8 +206,6 @@ pub struct TailStatus {
     pub totals: TailTotals,
 }
 
-pub use crate::query::TimeWindow;
-
 /// A finding of the live detectors or a user alert rule; the payload of `debrief://live-alert`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,8 +223,7 @@ pub struct LiveAlert {
     pub rule: Option<String>,
     pub instance: Option<String>,
     pub severity: Severity,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub message: String,
     /// The query that shows the evidence (time range, instance, levels).
     pub evidence_query: Query,

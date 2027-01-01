@@ -21,6 +21,7 @@ use debrief_core::profile::compile_conditions;
 use debrief_core::ql::{Expr, QueryControl};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{to_record, ArrowRow, BatchSlots, FieldKeys, OwnedRow, RowRef};
+use debrief_core::time_span::TimeSpan;
 use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection, Statement};
 use serde::de::DeserializeOwned;
@@ -1041,9 +1042,7 @@ impl Inner {
     }
 
     fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
-        let query = self.resolve_window(&req.query)?;
-        let (from, to) = (req.from.min(req.to), req.from.max(req.to));
-        let [window, previous, all] = moment_queries(&query, from, to);
+        let (window, previous, all) = moment_queries(&req.query, req.span);
         let profile = self.profile();
         let cfg = &profile.profile.activity;
         let metric_fields = || {
@@ -1058,19 +1057,24 @@ impl Inner {
             ..Read::ordered(Columns::only(true, fields))
         };
         let builder = self.analyse(&window, read, |rows, cq| {
-            let mut b = MomentBuilder::new(cfg, from);
+            let mut b = MomentBuilder::new(cfg, req.span);
             for r in rows {
                 b.add(&r, &cq.group_key_of(&r));
             }
             b
         })?;
-        let before = self.metric_averages(&previous, &cfg.metrics)?;
+        let before = previous.map(|q| self.metric_averages(&q, &cfg.metrics)).transpose()?;
         // Detected over every event once per data version and query (cached), whatever the window.
         let anomalies = self.anomalies(&QueryRequest { query: all })?;
-        let overlapping = anomalies.result.into_iter().filter(|a| a.from <= to && a.to >= from).collect();
+        let overlapping = anomalies.result.into_iter().filter(|a| a.span.overlaps(req.span)).collect();
         Ok(Analyzed {
-            result: builder.result.finish(to, before.result, overlapping),
-            coverage: builder.coverage.and(before.coverage).and(anomalies.coverage),
+            coverage: before
+                .as_ref()
+                .map_or(builder.coverage.clone(), |b| builder.coverage.clone().and(b.coverage.clone()))
+                .and(anomalies.coverage),
+            result: builder
+                .result
+                .finish(before.map_or_else(|| MetricCollector::new(&cfg.metrics), |b| b.result), overlapping),
         })
     }
 
@@ -1327,29 +1331,23 @@ impl Inner {
         let cols = Columns::only(names.iter().any(|n| n == "@message"), names);
         let select = self.select_list(&sf, &cq, &cols);
         let ordered = agg == Agg::Last;
-        let (from, to) = match (req.query.from, req.query.to) {
-            (Some(f), Some(t)) => (f, t),
-            (qf, qt) => {
-                let (min, max) = if exact {
-                    conn.query_row(&format!("SELECT min(e.ts), max(e.ts) FROM {FROM} WHERE {filter}"), [], |r| {
-                        Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
-                    })
-                    .map_err(engine)?
-                } else {
-                    let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
-                    let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, usize::MAX)?;
-                    let (mut min, mut max): (Option<i64>, Option<i64>) = (None, None);
-                    for ts in stream.by_ref().filter(|r| keep(r)).filter_map(|r| r.ts()) {
-                        min = Some(min.map_or(ts, |m| m.min(ts)));
-                        max = Some(max.map_or(ts, |m| m.max(ts)));
-                    }
-                    stream.finish()?;
-                    (min, max)
-                };
-                let from = qf.or(min).unwrap_or(0);
-                (from, qt.or(max).unwrap_or(from))
-            }
+        let time = req.query.time;
+        let data = if time.span().is_some_and(TimeSpan::closed) {
+            None
+        } else if exact {
+            conn.query_row(&format!("SELECT min(e.ts), max(e.ts) FROM {FROM} WHERE {filter}"), [], |r| {
+                Ok(r.get::<_, Option<i64>>(0)?.zip(r.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(engine)?
+            .map(|(first, last)| TimeSpan::holding(first, last))
+        } else {
+            let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
+            let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, usize::MAX)?;
+            let data = TimeSpan::of_times(stream.by_ref().filter(|r| keep(r)).filter_map(|r| r.ts()));
+            stream.finish()?;
+            data
         };
+        let (from, to) = time.shown(data).map_or((0, 0), |s| (s.from(), s.last()));
         let buckets = Buckets::of(&def, from, to, req.buckets).map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
         let mut builder = SeriesBuilder::new(buckets);
         // count(), min() and max() of a filter SQL expresses are one GROUP BY (sums and averages stay in Rust,

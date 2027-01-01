@@ -12,6 +12,7 @@ use debrief_core::ports::{
 };
 use debrief_core::profile_change::ChangeClass;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{LogStore, Profile, Workspace};
@@ -96,20 +97,18 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     let (from, to) = (summary.from.unwrap(), summary.to.unwrap());
     let cmp = CompareRequest {
         a: Query {
-            from: Some(from),
-            to: Some((from + to) / 2),
+            time: Times::During(TimeSpan::holding(from, (from + to) / 2)),
             ..Query::default()
         },
         b: Query {
-            from: Some((from + to) / 2 + 1),
-            to: Some(to),
+            time: Times::During(TimeSpan::holding((from + to) / 2 + 1, to)),
             ..Query::default()
         },
     };
     let compared = store.compare(&cmp).unwrap();
     same(&compared.result, ws.compare(&cmp).unwrap());
     assert!(compared.coverage.matched > 0);
-    let m: MomentRequest = req(json!({"from": from, "to": from + 60_000}));
+    let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
     same(store.moment(&m).unwrap().result, ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());

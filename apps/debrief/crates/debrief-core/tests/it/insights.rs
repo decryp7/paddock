@@ -8,6 +8,8 @@ use debrief_core::api::{
 };
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -150,13 +152,11 @@ fn patterns_exceptions_and_anomalies() {
 fn compare_stats_correlate_traces_and_requests() {
     let s = store();
     let before = Query {
-        from: Some(ms(9, 0, 0)),
-        to: Some(ms(10, 0, 0)),
+        time: Times::During(TimeSpan::holding(ms(9, 0, 0), ms(10, 0, 0))),
         ..Default::default()
     };
     let during = Query {
-        from: Some(ms(10, 30, 0)),
-        to: Some(ms(10, 41, 30)),
+        time: Times::During(TimeSpan::holding(ms(10, 30, 0), ms(10, 41, 30))),
         ..Default::default()
     };
     let cmp = s.compare(&CompareRequest { a: before, b: during }).unwrap();
@@ -220,8 +220,7 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     let m = s
         .moment(&MomentRequest {
             query: Query::default(),
-            from: ms(10, 39, 0),
-            to: ms(10, 41, 30),
+            span: TimeSpan::holding(ms(10, 39, 0), ms(10, 41, 30)),
         })
         .unwrap();
     assert!(m.total > 0);
@@ -265,11 +264,10 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     let empty = s
         .moment(&MomentRequest {
             query: Query::default(),
-            from: ms(3, 0, 1),
-            to: ms(3, 0, 0),
+            span: TimeSpan::holding(ms(3, 0, 1), ms(3, 0, 0)),
         })
         .unwrap();
-    assert_eq!((empty.total, empty.from < empty.to), (0, true));
+    assert_eq!((empty.total, empty.span.from() < empty.span.last()), (0, true));
 }
 
 #[test]

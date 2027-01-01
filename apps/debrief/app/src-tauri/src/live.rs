@@ -607,6 +607,7 @@ mod tests {
     use super::*;
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
+    use debrief_core::time_span::TimeSpan;
 
     #[test]
     fn lost_changes_ask_for_a_look_at_everything() {
@@ -1114,8 +1115,7 @@ mod tests {
             rule: rule.map(String::from),
             instance: instance.map(String::from),
             severity: debrief_core::api::Severity::Critical,
-            from: 0,
-            to: 1,
+            span: TimeSpan::holding(0, 1),
             message: "12 errors in a minute".into(),
             evidence_query: Default::default(),
         };

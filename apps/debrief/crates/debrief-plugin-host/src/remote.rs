@@ -19,8 +19,10 @@ use debrief_core::model::Record;
 use debrief_core::plugin::annotate::{Annotation, AnnotationView, Annotator, RecordCursor};
 use debrief_core::plugin::tools::{Tool, ToolCtx, ToolFailure, ToolInfo};
 use debrief_core::plugin::{Manifest as CoreManifest, RecordTransform, TransformCtx, Verdict};
+use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
 use debrief_core::settings::{Configurable, SettingsSection, ValidValues};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{Plugin, PluginRegistry};
 use debrief_ipc::peer::code;
 use debrief_ipc::{IpcError, Json};
@@ -348,8 +350,7 @@ struct RemoteAnnotator {
 fn evidence_query(e: api_annotate::Evidence) -> Query {
     Query {
         text: e.text,
-        from: e.from,
-        to: e.to,
+        time: TimeSpan::open(e.from, e.to).map_or(Times::All, Times::During),
         filters: e
             .filters
             .into_iter()
@@ -395,8 +396,8 @@ impl Annotator for RemoteAnnotator {
             .into_iter()
             .map(|a| Annotation {
                 kind: a.kind,
-                from: a.from,
-                to: a.to,
+                // Plugins name the first and the last time, both in it.
+                span: TimeSpan::holding(a.from, a.to),
                 instance: a.instance,
                 on: a.on,
                 label: a.label,

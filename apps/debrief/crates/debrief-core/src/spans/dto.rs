@@ -4,6 +4,7 @@
 use super::config::SpanIssue;
 use super::pairing::{RunEvent, RunStatus};
 use crate::plugin::annotate::{AnnotationDto, FieldMatch};
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// Most runs one [`RunsReply`] page holds.
@@ -107,9 +108,8 @@ pub enum RunSort {
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RunsRequest {
-    /// Overlapping `[from, to]` (inclusive); open-ended when absent.
-    pub from: Option<i64>,
-    pub to: Option<i64>,
+    /// Only those that share a time with this range; `None`: all.
+    pub time: Option<TimeSpan>,
     /// Only these lanes; empty = every lane.
     pub instances: Vec<String>,
     /// Only this span kind.

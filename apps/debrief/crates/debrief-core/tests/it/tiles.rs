@@ -4,8 +4,9 @@
 use debrief_core::dashboard::{TileCfg, TileData, TileKind, TileRequest, SPARKLINE_POINTS};
 use debrief_core::plugin::annotate::{AnnotationDto, AnnotationsRequest};
 use debrief_core::ports::{Query as _, StoreError};
-use debrief_core::query::{Query, TimeWindow};
+use debrief_core::query::{Query, Times};
 use debrief_core::tiles;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
 use std::cell::RefCell;
@@ -147,13 +148,12 @@ fn chart_top_and_alert_tiles_answer_from_the_store() {
 fn annotation_tiles_ask_the_host_for_the_tile_window_and_keep_the_limit() {
     let asked = RefCell::new(Vec::new());
     let annotations = |r: &AnnotationsRequest| {
-        asked.borrow_mut().push((r.from, r.to));
+        asked.borrow_mut().push(r.time);
         let sample = |i: i64| AnnotationDto {
             annotator: "a".into(),
             owner: "p".into(),
             kind: "p/reboot".into(),
-            from: i,
-            to: i + 1,
+            span: TimeSpan::holding(i, i + 1),
             instance: None,
             on: None,
             label: format!("reboot {i}"),
@@ -178,13 +178,13 @@ fn annotation_tiles_ask_the_host_for_the_tile_window_and_keep_the_limit() {
     };
     assert_eq!(items.len(), 2);
     // The live window became a range ending at the newest event.
-    assert_eq!(asked.borrow().as_slice(), [(Some(newest - 60_000), Some(newest))]);
+    assert_eq!(asked.borrow().as_slice(), [Some(TimeSpan::holding(newest - 60_000, newest))]);
 }
 
 #[test]
 fn a_live_base_window_resolves_against_the_newest_event() {
     let base = Query {
-        window: Some(TimeWindow::Live { last_ms: 1 }),
+        time: Times::Live { last_ms: 1 },
         ..Query::default()
     };
     let in_window = match eval(tile("type = \"stat\"\nquery = \"| stats count()\""), base).unwrap() {

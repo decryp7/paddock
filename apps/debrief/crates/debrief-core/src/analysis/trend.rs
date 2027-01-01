@@ -6,6 +6,7 @@
 use super::anomaly::{Anomaly, AnomalyKind};
 use super::util::{fmt_duration, fmt_num};
 use crate::row::RowRef;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -229,8 +230,7 @@ pub fn judge_series(mut s: GrowthSeries, cfg: &TrendConfig) -> Option<Anomaly> {
     Some(Anomaly {
         kind: AnomalyKind::MemoryGrowth,
         instance: Some(place.to_string()),
-        from,
-        to,
+        span: TimeSpan::holding(from, to),
         score: if f.intercept > 0.0 { growth / f.intercept } else { growth / floor },
         message: format!(
             "{name} on {place} grew {} over {} (~{}/min, R² {:.2})",

@@ -10,7 +10,9 @@ use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
 use debrief_core::ports::{EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
+use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
+use debrief_core::time_span::TimeSpan;
 use serde_json::json;
 use std::ops::ControlFlow;
 
@@ -66,8 +68,7 @@ fn queries_are_limited_and_bounded() {
     assert!(view.query(&Filter::default(), 0).unwrap().is_empty());
     assert_eq!(messages(&view.query(&Filter::default(), 3).unwrap()), ["first", "second", "third"]);
     let ranged = Filter {
-        from: Some(150),
-        to: Some(350),
+        time: Times::During(TimeSpan::holding(150, 350)),
         ..Filter::default()
     };
     assert_eq!(messages(&view.query(&ranged, 10).unwrap()), ["second", "third"]);
@@ -102,6 +103,13 @@ fn select_filters_by_condition_and_time_in_either_direction() {
     };
     assert_eq!(messages(&view.select(&bounded, 10).unwrap()), ["second", "third"]);
     assert_eq!(messages(&view.select(&bounded, 1).unwrap()), ["second"], "the limit stops the scan");
+    // A plugin's two times the wrong way round hold nothing; they are not turned round.
+    let reversed = ViewFilter {
+        from: Some(350),
+        to: Some(150),
+        ..ViewFilter::default()
+    };
+    assert!(view.select(&reversed, 10).unwrap().is_empty());
     // An invalid condition is the caller's error, not a panic.
     assert!(view.select(&when("no-such-operator", "x"), 10).is_err());
 

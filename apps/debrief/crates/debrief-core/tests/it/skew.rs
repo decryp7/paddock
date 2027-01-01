@@ -6,7 +6,9 @@
 use debrief_core::api::{ChartRequest, FacetRequest, PageRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest, MAX_OFFSET_MS};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceState;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -140,8 +142,7 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
     assert_eq!(json["rows"][0].get("skewMs"), None, "unshifted rows carry no skew");
     assert_eq!(json["rows"][10]["skewMs"], 2_350);
     let ranged = Query {
-        from: Some(BASE + 22_000),
-        to: Some(BASE + 23_000),
+        time: Times::During(TimeSpan::holding(BASE + 22_000, BASE + 23_000)),
         ..Default::default()
     };
     let tl = ws
@@ -152,7 +153,7 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
             lanes: DEFAULT_LANES,
         })
         .unwrap();
-    assert_eq!(tl.to, BASE + 29_000 + 2_350);
+    assert_eq!(tl.span.unwrap().last(), BASE + 29_000 + 2_350);
     let facet = ws
         .facet(&FacetRequest {
             query: ranged.clone(),

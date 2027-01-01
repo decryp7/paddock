@@ -1,4 +1,5 @@
 use super::*;
+use crate::time_span::TimeSpan;
 
 struct Empty;
 impl AnnotationView for Empty {
@@ -29,8 +30,7 @@ impl Annotator for Fixed {
             .iter()
             .map(|(from, to, instance)| Annotation {
                 kind: "k".into(),
-                from: *from,
-                to: *to,
+                span: TimeSpan::holding(*from, *to),
                 instance: instance.map(String::from),
                 on: None,
                 label: "l".into(),
@@ -58,14 +58,13 @@ fn the_store_replaces_filters_and_hides() {
     assert!(notes.is_empty());
     let all = store.query(&AnnotationsRequest::default(), &|_| true);
     assert_eq!(all.len(), 3);
-    assert_eq!((all[2].from, all[2].to), (40, 50), "normalised");
+    assert_eq!((all[2].span.from(), all[2].span.last()), (40, 50), "whichever time comes first");
     assert_eq!(all[0].kind, "host/k");
     let q = |from, to, instance: Option<&str>| {
         store
             .query(
                 &AnnotationsRequest {
-                    from,
-                    to,
+                    time: TimeSpan::open(from, to),
                     instance: instance.map(String::from),
                 },
                 &|_| true,
@@ -132,8 +131,7 @@ impl Annotator for Reading {
         }
         Ok(vec![Annotation {
             kind: "k".into(),
-            from: self.at,
-            to: self.at,
+            span: TimeSpan::holding(self.at, self.at),
             instance: None,
             on: None,
             label: self.id.clone(),
@@ -179,8 +177,8 @@ fn annotators_in_parallel_store_what_the_sequential_run_stores_and_count_what_th
     }
     let want = sequential.query(&AnnotationsRequest::default(), &|_| true);
     assert_eq!(
-        all.iter().map(|a| (&a.annotator, a.from)).collect::<Vec<_>>(),
-        want.iter().map(|a| (&a.annotator, a.from)).collect::<Vec<_>>()
+        all.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>(),
+        want.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>()
     );
     let seen = seen.into_inner().unwrap();
     // Regression: reports from the workers reached the caller out of order (the last one seen said 5 of 9).
@@ -213,7 +211,7 @@ fn a_cancelled_run_stops_the_annotators_and_keeps_the_previous_sets() {
     assert!(notes.is_empty(), "a cancel is not a failure of the plugins: {notes:?}");
     let after = store.query(&AnnotationsRequest::default(), &|_| true);
     assert_eq!(
-        after.iter().map(|a| (&a.annotator, a.from)).collect::<Vec<_>>(),
-        before.iter().map(|a| (&a.annotator, a.from)).collect::<Vec<_>>()
+        after.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>(),
+        before.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>()
     );
 }

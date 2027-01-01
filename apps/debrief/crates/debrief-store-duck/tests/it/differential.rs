@@ -4,6 +4,8 @@
 //! the new import, skipped lines in the old one).
 
 use crate::common;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 
 use common::{pair, ranged, sample_profile, store_with, Pair, TempDir};
 use debrief_core::api::{FacetRequest, PageRequest, TimelineRequest, DEFAULT_LANES};
@@ -40,7 +42,7 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
         (
             "live window: the last hour before the newest event",
             Filter {
-                window: Some(debrief_core::query::TimeWindow::Live { last_ms: 3_600_000 }),
+                time: Times::Live { last_ms: 3_600_000 },
                 ..Filter::default()
             },
         ),
@@ -80,8 +82,7 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
         (
             "time window",
             Filter {
-                from: Some(mid - 600_000),
-                to: Some(mid + 600_000),
+                time: Times::During(TimeSpan::holding(mid - 600_000, mid + 600_000)),
                 ..Filter::default()
             },
         ),
@@ -315,7 +316,7 @@ fn check_timelines(p: &Pair) {
             };
             let w = p.ws.timeline(&req).unwrap();
             let d = p.duck.timeline(&req).unwrap();
-            assert_eq!((d.from, d.to), (w.from, w.to), "{name}: bounds");
+            assert_eq!(d.span, w.span, "{name}: bounds");
             assert_eq!(d.bucket_ms, w.bucket_ms, "{name}");
             assert_eq!(d.histogram, w.histogram, "{name}: histogram");
             assert_eq!(d.truncated_lanes, w.truncated_lanes, "{name}");
@@ -412,7 +413,7 @@ fn check_histogram_timelines(p: &Pair) {
         let w = p.ws.timeline(&req).unwrap();
         let d = p.duck.timeline(&req).unwrap();
         assert!(w.bucket_ms >= 60_000.0, "{name}: the samples span more than ten minutes");
-        assert_eq!((d.from, d.to, d.bucket_ms), (w.from, w.to, w.bucket_ms), "{name}: bounds");
+        assert_eq!((d.span, d.bucket_ms), (w.span, w.bucket_ms), "{name}: bounds");
         let sum = |h: &[[u32; 6]]| {
             h.iter().fold([0u32; 6], |mut a, b| {
                 for (x, y) in a.iter_mut().zip(b) {

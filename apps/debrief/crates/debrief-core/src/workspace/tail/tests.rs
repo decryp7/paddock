@@ -131,7 +131,7 @@ fn alert_ids_are_stable_per_kind_who_and_cooldown_bucket() {
     d.append("app.log", &line(1, "ERR", "Payment failed"));
     let r = ws.refresh_tail(&[p]).unwrap();
     let a = r.alerts.iter().find(|a| a.kind == "rule").unwrap();
-    let bucket = a.from.div_euclid(3_600_000);
+    let bucket = a.span.from().div_euclid(3_600_000);
     assert_eq!(a.id, format!("rule:payment errors:{bucket}"));
     assert_eq!(serde_json::to_value(a).unwrap()["id"], a.id.as_str());
 }

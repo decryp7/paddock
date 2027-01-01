@@ -66,8 +66,7 @@ pub struct HomeMarker {
 #[serde(rename_all = "camelCase")]
 pub struct HomeAnomaly {
     pub kind: crate::analysis::AnomalyKind,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub message: String,
 }
 
@@ -207,24 +206,19 @@ fn markers_of(t: &Timeline) -> Vec<HomeMarker> {
 /// The highest-scored anomalies, at most [`MAX_HOME_MARKS`], by start time (so a noisy log keeps its worst ranges, not
 /// merely its earliest).
 fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
+    let times = |span: TimeSpan| (span.from(), span.last());
     let mut ranked: Vec<&Anomaly> = anomalies.iter().collect();
-    ranked.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.from.cmp(&b.from))
-            .then_with(|| a.to.cmp(&b.to))
-    });
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| times(a.span).cmp(&times(b.span))));
     ranked.truncate(MAX_HOME_MARKS);
     let mut out: Vec<HomeAnomaly> = ranked
         .into_iter()
         .map(|a| HomeAnomaly {
             kind: a.kind,
-            from: a.from,
-            to: a.to,
+            span: a.span,
             message: a.message.clone(),
         })
         .collect();
-    out.sort_by_key(|a| (a.from, a.to));
+    out.sort_by_key(|a| times(a.span));
     out
 }
 
@@ -233,6 +227,7 @@ mod tests {
     use super::*;
     use crate::analysis::AnomalyKind;
     use crate::api::{Lane, MarkerCluster};
+    use crate::time_span::TimeSpan;
 
     fn cluster(kind: &str, bucket: usize, ts: i64, count: u32) -> MarkerCluster {
         MarkerCluster {
@@ -261,8 +256,7 @@ mod tests {
     #[test]
     fn markers_merge_over_lanes_per_kind_and_bucket() {
         let t = Timeline {
-            from: 0,
-            to: 100,
+            span: Some(TimeSpan::holding(0, 100)),
             bucket_ms: 10.0,
             histogram: Vec::new(),
             lanes: vec![
@@ -292,8 +286,7 @@ mod tests {
     fn markers_and_anomalies_are_capped() {
         let many: Vec<MarkerCluster> = (0..MAX_HOME_MARKS + 5).map(|i| cluster("m", i, i as i64, 1)).collect();
         let t = Timeline {
-            from: 0,
-            to: 1,
+            span: Some(TimeSpan::holding(0, 1)),
             bucket_ms: 1.0,
             histogram: Vec::new(),
             lanes: vec![lane(many)],
@@ -305,8 +298,7 @@ mod tests {
             .map(|i| Anomaly {
                 kind: AnomalyKind::ErrorSpike,
                 instance: None,
-                from: i as i64,
-                to: i as i64 + 1,
+                span: TimeSpan::holding(i as i64, i as i64 + 1),
                 score: 1.0,
                 message: format!("spike {i}"),
                 sample_ids: Vec::new(),
@@ -314,14 +306,13 @@ mod tests {
             .collect();
         let marks = marks_of(&anomalies);
         assert_eq!(marks.len(), MAX_HOME_MARKS);
-        assert_eq!(marks[0].from, 0, "equal scores keep the earliest, in time order");
+        assert_eq!(marks[0].span.from(), 0, "equal scores keep the earliest, in time order");
         // A late, high-scored anomaly survives the cap, and the result is in time order.
         let mut with_worst = anomalies;
         with_worst.push(Anomaly {
             kind: AnomalyKind::Crash,
             instance: None,
-            from: 10_000,
-            to: 10_001,
+            span: TimeSpan::holding(10_000, 10_001),
             score: 99.0,
             message: "worst".into(),
             sample_ids: Vec::new(),
@@ -329,7 +320,7 @@ mod tests {
         let marks = marks_of(&with_worst);
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks.last().map(|m| m.message.as_str()), Some("worst"));
-        assert!(marks.windows(2).all(|w| w[0].from <= w[1].from));
+        assert!(marks.windows(2).all(|w| w[0].span.from() <= w[1].span.from()));
     }
 
     #[test]

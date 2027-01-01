@@ -183,7 +183,7 @@ fn block_html(h: &mut String, b: &ResolvedBlock) {
             caption(h, c);
             h.push_str("<ul>");
             for a in items {
-                let to = a.to.map(|t| format!(" – {}", format_ts(Some(t)))).unwrap_or_default();
+                let to = a.span.end_shown().map(|t| format!(" – {}", format_ts(Some(t)))).unwrap_or_default();
                 let kind = if a.kind.is_empty() {
                     String::new()
                 } else {
@@ -192,7 +192,7 @@ fn block_html(h: &mut String, b: &ResolvedBlock) {
                 let _ = write!(
                     h,
                     "<li>{}{}: {}{}</li>",
-                    escape(&format_ts(Some(a.from))),
+                    escape(&format_ts(Some(a.span.from()))),
                     escape(&to),
                     escape(&a.label),
                     escape(&kind)

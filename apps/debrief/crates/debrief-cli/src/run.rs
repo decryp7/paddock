@@ -12,6 +12,7 @@ use debrief_core::ports::{EventView, EventsRequest, ImportReport, Store, StoreEr
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::report::{html::HtmlRenderer, ReportRenderer, Theme};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -133,8 +134,7 @@ fn prepare(src: &Source, host: &dyn StoreHost, err: &mut dyn Write) -> Result<(P
         prepared
             .store
             .set_import_window(&debrief_core::ingest::ImportWindow {
-                from: src.since,
-                to: src.until,
+                span: TimeSpan::open(src.since, src.until),
             })
             .map_err(store_message)?;
     }
@@ -267,7 +267,7 @@ fn execute(command: Command, host: &dyn StoreHost, out: &mut dyn Write, err: &mu
         } => {
             debrief_core::overwrite::check_overwrite(&target, overwrite).map_err(|e| e.to_string())?;
             let (prepared, _) = prepare(&src, host, err)?;
-            let bytes = build_report(prepared.store.as_ref(), format, &title, &knowledge, from, to, top)?;
+            let bytes = build_report(prepared.store.as_ref(), format, &title, &knowledge, TimeSpan::open(from, to), top)?;
             write_atomically(&target, &bytes)?;
             if json {
                 writeln!(
@@ -538,8 +538,7 @@ pub fn build_report(
     format: ReportFormat,
     title: &str,
     knowledge: &[PathBuf],
-    from: Option<i64>,
-    to: Option<i64>,
+    time: Option<TimeSpan>,
     top: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     let texts = read_knowledge(knowledge)?;
@@ -551,8 +550,7 @@ pub fn build_report(
         &debrief_core::incident::IncidentOptions {
             id: format!("incident-{now}"),
             title: title.to_string(),
-            from,
-            to,
+            time,
             top,
             notes: String::new(),
             issues,

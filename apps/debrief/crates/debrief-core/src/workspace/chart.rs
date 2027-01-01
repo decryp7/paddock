@@ -6,6 +6,7 @@ use crate::model::Record;
 use crate::profile::compile_conditions;
 use crate::query::group_key;
 use crate::row::RecordRow;
+use crate::time_span::TimeSpan;
 use anyhow::{anyhow, Result};
 
 impl Workspace {
@@ -32,8 +33,8 @@ impl Workspace {
             .filter(|r| r.ts.is_some() && when.iter().all(|c| c.eval(r, self.source_name(r.source))))
             .collect();
         let query = self.resolve_window(&req.query);
-        let from = query.from.or_else(|| rows.first().and_then(|r| r.ts)).unwrap_or(0);
-        let to = query.to.or_else(|| rows.last().and_then(|r| r.ts)).unwrap_or(from);
+        let shown = query.time.shown(TimeSpan::of_times(rows.iter().filter_map(|r| r.ts)));
+        let (from, to) = shown.map_or((0, 0), |s| (s.from(), s.last()));
         let buckets = Buckets::of(&def, from, to, req.buckets)?;
         let bucket_ms = buckets.bucket_ms;
         let mut builder = SeriesBuilder::new(buckets);

@@ -107,7 +107,7 @@ impl Workspace {
     pub fn annotations(&self, req: &AnnotationsRequest) -> Vec<AnnotationDto> {
         let mut out = self.registry.annotations(req);
         out.extend(self.run_annotations(req));
-        out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.kind.cmp(&b.kind)));
+        out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
         out.truncate(crate::plugin::annotate::MAX_REPLY);
         out
     }

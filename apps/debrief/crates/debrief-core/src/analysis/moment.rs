@@ -11,7 +11,10 @@ use crate::exceptions::ExceptionGroup;
 use crate::model::Level;
 use crate::patterns::{MinerConfig, PatternMiner};
 use crate::profile::ActivityCfg;
+use crate::query::Query;
+use crate::query::Times;
 use crate::row::RowRef;
+use crate::time_span::TimeSpan;
 use std::collections::{BTreeMap, HashMap};
 
 const MAX_ACTIVITY: usize = 200;
@@ -47,11 +50,11 @@ pub struct MomentBuilder<'c> {
     users: HashMap<(String, String), u64>,
     activity: Vec<ActivityItem>,
     metrics: MetricCollector<'c>,
-    from: i64,
+    span: TimeSpan,
 }
 
 impl<'c> MomentBuilder<'c> {
-    pub fn new(activity_cfg: &'c ActivityCfg, from: i64) -> MomentBuilder<'c> {
+    pub fn new(activity_cfg: &'c ActivityCfg, span: TimeSpan) -> MomentBuilder<'c> {
         MomentBuilder {
             activity_cfg,
             total: 0,
@@ -60,7 +63,7 @@ impl<'c> MomentBuilder<'c> {
             users: HashMap::new(),
             activity: Vec::new(),
             metrics: MetricCollector::new(&activity_cfg.metrics),
-            from,
+            span,
         }
     }
 
@@ -96,7 +99,7 @@ impl<'c> MomentBuilder<'c> {
         if (user.is_some() || action.is_some()) && self.activity.len() < MAX_ACTIVITY {
             self.activity.push(ActivityItem {
                 id: sid(r),
-                ts: r.ts().unwrap_or(self.from),
+                ts: r.ts().unwrap_or(self.span.from()),
                 instance: key.to_string(),
                 user,
                 action: action.unwrap_or_else(|| r.message().chars().take(200).collect()),
@@ -108,7 +111,7 @@ impl<'c> MomentBuilder<'c> {
 
     /// The summary; `before` holds the metrics of the window of the same length just before, and
     /// `anomalies` those overlapping the window.
-    pub fn finish(self, to: i64, before: MetricCollector<'_>, anomalies: Vec<Anomaly>) -> MomentSummary {
+    pub fn finish(self, before: MetricCollector<'_>, anomalies: Vec<Anomaly>) -> MomentSummary {
         let mut instances: Vec<MomentInstance> = self
             .instances
             .into_iter()
@@ -139,8 +142,7 @@ impl<'c> MomentBuilder<'c> {
         });
         users.truncate(20);
         MomentSummary {
-            from: self.from,
-            to,
+            span: self.span,
             total: self.total,
             levels: self.levels,
             instances,
@@ -331,7 +333,7 @@ fn ranked_anomalies(anomalies: &[Anomaly]) -> (Vec<&Anomaly>, usize) {
         anomaly_severity(a.kind)
             .cmp(&anomaly_severity(b.kind))
             .then_with(|| b.score.total_cmp(&a.score))
-            .then_with(|| a.from.cmp(&b.from))
+            .then_with(|| a.span.from().cmp(&b.span.from()))
             .then_with(|| a.message.cmp(&b.message))
     };
     if ranked.len() > MAX_ANOMALY_FINDINGS {
@@ -364,8 +366,7 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
             title: title.into(),
             detail: a.message.clone(),
             action: Some(FindingAction::Zoom {
-                from: a.from,
-                to: a.to,
+                span: a.span,
                 record_id: a.sample_ids.first().copied(),
             }),
         });
@@ -455,28 +456,15 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
     out
 }
 
-/// The queries of a Moment from `base` (without a live window): the window itself, the window of the
-/// same length just before it (for metric changes) and all time (for anomalies).
-pub fn moment_queries(base: &crate::query::Query, from: i64, to: i64) -> [crate::query::Query; 3] {
-    use crate::query::Query;
-    let span = (to - from).max(1);
-    [
-        Query {
-            from: Some(from),
-            to: Some(to),
-            ..base.clone()
-        },
-        Query {
-            from: Some(from - span),
-            to: Some(from - 1),
-            ..base.clone()
-        },
-        Query {
-            from: None,
-            to: None,
-            ..base.clone()
-        },
-    ]
+/// The queries of a Moment: its time, the time of the same length just before it (for metric changes) and all time (for
+/// anomalies). There is nothing before a time that has no beginning or no end.
+pub fn moment_queries(base: &Query, span: TimeSpan) -> (Query, Option<Query>, Query) {
+    let at = |time: Times| Query { time, ..base.clone() };
+    (
+        at(Times::During(span)),
+        span.before().map(|before| at(Times::During(before))),
+        at(Times::All),
+    )
 }
 
 #[cfg(test)]
@@ -511,7 +499,7 @@ mod tests {
     #[test]
     fn the_moment_counts_levels_errors_users_and_compares_metrics_with_the_window_before() {
         let cfg = cfg();
-        let mut b = MomentBuilder::new(&cfg, 1_000);
+        let mut b = MomentBuilder::new(&cfg, TimeSpan::holding(1_000, 2_000));
         let events = [
             event(1, Level::Information, "login ok", Some(20.0), Some("ann")),
             event(2, Level::Warning, "slow", Some(20.0), Some("ann")),
@@ -524,7 +512,7 @@ mod tests {
         let mut before = MetricCollector::new(&cfg.metrics);
         before.add_summary("WEB01".into(), "Took".into(), 4, 40.0);
         before.add_summary("WEB01".into(), "Took".into(), 0, 999.0); // no samples: ignored
-        let m = b.finish(2_000, before, vec![]);
+        let m = b.finish(before, vec![]);
         assert_eq!((m.total, m.levels[&Level::Error], m.levels[&Level::Warning]), (4, 1, 1));
         let inst = &m.instances[0];
         assert_eq!((inst.key.as_str(), inst.events, inst.warnings, inst.errors), ("WEB01", 4, 1, 2));
@@ -540,7 +528,7 @@ mod tests {
     #[test]
     fn a_metric_whose_window_before_averaged_zero_has_no_percentage() {
         let cfg = cfg();
-        let mut b = MomentBuilder::new(&cfg, 0);
+        let mut b = MomentBuilder::new(&cfg, TimeSpan::holding(0, 10));
         b.add(
             &RecordRow {
                 rec: &event(1, Level::Information, "x", Some(5.0), None),
@@ -550,7 +538,7 @@ mod tests {
         );
         let mut before = MetricCollector::new(&cfg.metrics);
         before.add_summary("i".into(), "Took".into(), 3, 0.0);
-        let m = b.finish(10, before, vec![]);
+        let m = b.finish(before, vec![]);
         assert_eq!((m.metrics[0].previous_avg, m.metrics[0].change_pct), (Some(0.0), None));
     }
 }

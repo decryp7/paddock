@@ -2,6 +2,8 @@
 //! samples, a scan budget, and failures reported rather than hidden.
 
 use crate::common;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 
 use common::{Ev, Fake};
 use debrief_core::ports::{Filter, StoreError};
@@ -54,8 +56,7 @@ fn it_counts_changed_events_hits_and_samples() {
 #[test]
 fn only_the_events_of_the_query_are_scanned() {
     let query = Filter {
-        from: Some(150),
-        to: Some(350),
+        time: Times::During(TimeSpan::holding(150, 350)),
         ..Filter::default()
     };
     let s = summary(&store(), &cfg("detectors = ['email']"), &request(5, query)).unwrap();

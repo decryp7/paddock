@@ -21,6 +21,8 @@ use common::{log_samples, TempDir};
 use debrief_core::api::{QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
 use debrief_core::ports::{Analysis, Diagnostics, Filter, PageQuery, Query, Search};
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use serde_json::json;
@@ -138,8 +140,7 @@ fn read_operations_meet_the_budget() {
         ..Filter::default()
     };
     let window = Filter {
-        from: Some(mid - 3_600_000),
-        to: Some(mid + 3_600_000),
+        time: Times::During(TimeSpan::holding(mid - 3_600_000, mid + 3_600_000)),
         ..Filter::default()
     };
     let page = |q: &Filter, offset: usize| PageQuery {
@@ -302,7 +303,7 @@ fn read_operations_meet_the_budget() {
     time("compare halves", false, &mut || {
         store
             .compare(&req(
-                json!({"a": Filter { to: Some(mid), ..any.clone() }, "b": Filter { from: Some(mid + 1), ..any.clone() }}),
+                json!({"a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..any.clone() }, "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..any.clone() }}),
             ))
             .map_err(|e| eprintln!("{e}"))
             .is_ok()
@@ -321,7 +322,9 @@ fn read_operations_meet_the_budget() {
     });
     time("moment 1 h", true, &mut || {
         store
-            .moment(&req(json!({"query": any, "from": mid - 1_800_000, "to": mid + 1_800_000})))
+            .moment(&req(
+                json!({"query": any, "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}),
+            ))
             .map_err(|e| eprintln!("{e}"))
             .is_ok()
     });

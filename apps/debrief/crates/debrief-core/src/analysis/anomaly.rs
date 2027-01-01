@@ -12,6 +12,7 @@ use crate::chart::nice_bucket;
 use crate::model::Level;
 use crate::query::GROUP_SEPARATOR;
 use crate::row::RowRef;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// Sample ids per finding.
@@ -77,8 +78,7 @@ pub struct Anomaly {
     pub kind: AnomalyKind,
     /// Instance key; `None` when the finding spans all instances.
     pub instance: Option<String>,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub score: f64,
     pub message: String,
     /// Up to five event ids that show the problem.
@@ -140,10 +140,10 @@ impl Layout {
         (((ts - self.start) / self.bucket) as usize).min(self.buckets - 1)
     }
 
-    fn span_of(&self, first: usize, last: usize) -> (i64, i64) {
-        let from = self.start + first as i64 * self.bucket;
-        let to = (self.start + (last as i64 + 1) * self.bucket).min(self.end).max(from);
-        (from, to)
+    /// The time of the buckets `first` to `last`. It ends where the next one begins, and at the latest with the last event.
+    fn span_of(&self, first: usize, last: usize) -> TimeSpan {
+        let begin = |bucket: usize| self.start + bucket as i64 * self.bucket;
+        TimeSpan::holding(begin(first), (begin(last + 1) - 1).min(self.end).max(begin(first)))
     }
 
     fn per_minute(&self, count: f64) -> String {
@@ -165,8 +165,7 @@ pub struct BucketCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceRange {
     pub instance: usize,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
 }
 
 /// The gaps between an instance's consecutive events.
@@ -383,7 +382,7 @@ pub fn detect_with<I: AnomalyInputs + ?Sized>(inputs: &mut I, cfg: &AnomalyConfi
     })?;
     growth.sort_by(|a, b| a.0.cmp(&b.0));
     out.extend(growth.into_iter().map(|(_, a)| a));
-    out.sort_by(|a, b| a.from.cmp(&b.from).then(b.score.total_cmp(&a.score)));
+    out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then(b.score.total_cmp(&a.score)));
     Ok(out)
 }
 
@@ -436,9 +435,9 @@ fn error_spikes<I: AnomalyInputs + ?Sized>(
             })
             .collect();
         for (a, b, z) in runs(&flags) {
-            let (from, to) = layout.span_of(a, b);
+            let span = layout.span_of(a, b);
             let peak = counts[a..=b].iter().copied().fold(0.0, f64::max);
-            spikes.push((i, InstanceRange { instance: i, from, to }, z, peak, med));
+            spikes.push((i, InstanceRange { instance: i, span }, z, peak, med));
         }
     }
     let ranges: Vec<InstanceRange> = spikes.iter().map(|s| s.1).collect();
@@ -451,8 +450,7 @@ fn error_spikes<I: AnomalyInputs + ?Sized>(
             Anomaly {
                 kind: AnomalyKind::ErrorSpike,
                 instance: Some(key.clone()),
-                from: range.from,
-                to: range.to,
+                span: range.span,
                 score: z,
                 message: format!(
                     "Error rate on {key} rose to {}/min (baseline {}/min)",
@@ -494,8 +492,7 @@ fn silences<I: AnomalyInputs + ?Sized>(
             out.push(Anomaly {
                 kind: AnomalyKind::Silence,
                 instance: Some(key.clone()),
-                from,
-                to,
+                span: TimeSpan::holding(from, to),
                 score: gap as f64 / threshold,
                 message: format!("{key} went silent at {} (no events for {})", fmt_clock(from), fmt_duration(gap)),
                 sample_ids: Vec::new(),
@@ -567,8 +564,7 @@ fn crashes<I: AnomalyInputs + ?Sized>(
         out.push(Anomaly {
             kind: AnomalyKind::Crash,
             instance: Some(key.clone()),
-            from: crash_ts,
-            to: restart.map_or(crash_ts, |(_, first)| first),
+            span: TimeSpan::holding(crash_ts, restart.map_or(crash_ts, |(_, first)| first)),
             score: if trigger.level == Level::Fatal { 10.0 } else { 5.0 },
             message,
             sample_ids: ids,
@@ -606,14 +602,13 @@ fn slow_outliers<I: AnomalyInputs + ?Sized>(
             continue;
         }
         for group in inputs.outliers(field, p99, 3.0 * med, layout)? {
-            let (from, to) = layout.span_of(group.bucket, group.bucket);
+            let span = layout.span_of(group.bucket, group.bucket);
             let first_instance = instances.get(group.first_instance).map_or("", |i| i.key.as_str());
             let place = if group.single { first_instance } else { "several instances" };
             out.push(Anomaly {
                 kind: AnomalyKind::SlowOutlier,
                 instance: group.single.then(|| first_instance.to_string()),
-                from,
-                to,
+                span,
                 score: group.peak / med.max(1.0),
                 message: format!(
                     "Slow {field} on {place}: {} values up to {} (typical {}, p99 {})",
@@ -656,14 +651,13 @@ fn rate_changes<I: AnomalyInputs + ?Sized>(inputs: &mut I, layout: &Layout, coun
         .into_iter()
         .zip(ids.into_iter().chain(std::iter::repeat_with(Vec::new)))
         .map(|((a, b, score, verb), sample_ids)| {
-            let (from, to) = layout.span_of(a, b);
+            let span = layout.span_of(a, b);
             let peak_idx = (a..=b).max_by(|x, y| ratio(&totals, &baselines, *x).total_cmp(&ratio(&totals, &baselines, *y)));
             let i = peak_idx.unwrap_or(a);
             Anomaly {
                 kind: AnomalyKind::RateChange,
                 instance: None,
-                from,
-                to,
+                span,
                 score,
                 message: format!(
                     "Overall event rate {verb} to {}/min (recent typical {}/min)",
@@ -739,7 +733,9 @@ mod tests {
         };
         assert_eq!(layout.index(5), 0);
         assert_eq!(layout.index(1_000), 10);
-        assert_eq!(layout.span_of(9, 10), (90, 100));
+        assert_eq!(layout.span_of(9, 10), TimeSpan::holding(90, 100));
+        // The first millisecond of the next bucket is counted there, and only there.
+        assert_eq!(layout.span_of(3, 4), TimeSpan::holding(30, 49));
         assert_eq!(Layout::over(&[], 200), None);
     }
 }

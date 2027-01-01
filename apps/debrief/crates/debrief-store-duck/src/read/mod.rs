@@ -485,7 +485,7 @@ impl Inner {
     /// The query with a live window ("the last 5 minutes") resolved into `from`: before the newest event, or
     /// the system clock with `[live] clock = "wall"`.
     pub(crate) fn resolve_window<'q>(&self, q: &'q Filter) -> StoreResult<std::borrow::Cow<'q, Filter>> {
-        if q.window.is_none() {
+        if !matches!(q.time, debrief_core::query::Times::Live { .. }) {
             return Ok(std::borrow::Cow::Borrowed(q));
         }
         let now = if debrief_core::query::live_clock_is_wall(&self.profile().profile) {

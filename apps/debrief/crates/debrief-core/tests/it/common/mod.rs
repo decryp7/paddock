@@ -154,10 +154,7 @@ impl Query for Fake {
         let mut sorted: Vec<Ev> = self
             .events
             .iter()
-            .filter(|e| match e.0 {
-                Some(t) => filter.from.is_none_or(|f| t >= f) && filter.to.is_none_or(|u| t <= u),
-                None => filter.from.is_none() && filter.to.is_none(),
-            })
+            .filter(|e| filter.time.span().is_none_or(|span| e.0.is_some_and(|ts| span.contains(ts))))
             .copied()
             .collect();
         sorted.sort_by_key(|e| e.0.unwrap_or(i64::MAX));

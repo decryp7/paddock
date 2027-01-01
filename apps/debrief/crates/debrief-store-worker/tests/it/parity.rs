@@ -6,6 +6,7 @@
 
 use debrief_core::ports::{Analysis, Diagnostics, Filter, Ingest, Positions, Profiles, Projects, Query, Search, StoreError};
 use debrief_core::ql::QueryControl;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use debrief_store_worker::{StoreWorker, WorkerConfig};
@@ -84,12 +85,12 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions>(s: &S,
         ("anomalies".into(), text(s.anomalies(&req(json!({"query": all}))).map(j))),
         (
             "compare".into(),
-            text(s.compare(&req(json!({"a": {"to": mid}, "b": {"from": mid}}))).map(j)),
+            text(s.compare(&req(json!({"a": {"time": {"during": TimeSpan::up_to(mid)}}, "b": {"time": {"during": TimeSpan::since(mid)}}}))).map(j)),
         ),
         ("correlate".into(), text(s.correlate(&req(json!({"field": "@level", "value": "Error"}))).map(j))),
         ("traces".into(), text(s.traces(&req(json!({"query": all}))).map(j))),
         ("requests".into(), text(s.requests(&req(json!({"query": all, "idField": "RequestId|CorrelationId"}))).map(j))),
-        ("moment".into(), text(s.moment(&req(json!({"query": all, "from": mid - 1_800_000, "to": mid + 1_800_000}))).map(j))),
+        ("moment".into(), text(s.moment(&req(json!({"query": all, "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}))).map(j))),
         ("overview".into(), text(s.overview(&req(json!({"query": all}))).map(j))),
         ("runs".into(), text(s.runs(&req(json!({}))).map(j))),
         ("profile".into(), text(s.active_profile().map(|p| j(p.name)))),
