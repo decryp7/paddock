@@ -33,7 +33,7 @@ impl Log {
     /// Takes the answer to a question that began at [`Log::from`]: the rest of the log, or all of it from a server that gives no part. Gives the
     /// tests that have failed for good and were not named before.
     fn take(&mut self, answer: &[u8]) -> Vec<String> {
-        // conformance: dropped-error — a log longer than the memory has no such place, and then it is read from its beginning
+        // A log longer than the memory has no such place, and then it is read from its beginning.
         let whole = usize::try_from(self.from()).ok().and_then(|from| answer.get(from..));
         let goes_on = |text: &&[u8]| text.starts_with(&self.end);
         let fresh = match whole.filter(goes_on).filter(|_| self.from() > 0).or(Some(answer).filter(goes_on)) {

@@ -210,7 +210,7 @@ fn the_push_looks_at_the_kit_in_every_form_that_ci_does() {
     let ci = forms("-- cargo clippy ");
     assert_eq!(ci.len(), 2, "{ci:?}");
     let mut plan = plan();
-    plan["packages"]["kit"] = json!(["paddock-kit"]);
+    plan.pointer_mut("/packages").unwrap()["kit"] = json!(["paddock-kit"]);
     let mut facts = facts();
     // Without a folder of its own the arguments are CI's.
     facts.target_dir = None;

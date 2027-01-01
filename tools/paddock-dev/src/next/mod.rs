@@ -214,6 +214,7 @@ impl Eyes for Place<'_> {
         let ask = || {
             // An ill server needs no token to say so.
             let token = self.server.token.as_deref().or_else(|why| match health {
+                // says-none: a stand-in for the token; nobody reads it.
                 crate::health::Healthz::Fails(_) => Ok("none"),
                 _ => Err(why.to_string()),
             })?;
@@ -446,6 +447,7 @@ impl Steps for Commands {
         "./dev ci fix-items --nightly names the jobs; record each pushed fix with ./dev ci nightly-ack".into()
     }
     fn ill(&self) -> String {
+        // says-none: what the tool does then, not what was found.
         "ask the user to repair that program first (`cache` is Redis on the NAS) and not to restart Gitea before, because it would not come up; no run is started until its health page says `pass`".into()
     }
     fn forgotten(&self, run: u64, works: bool) -> String {

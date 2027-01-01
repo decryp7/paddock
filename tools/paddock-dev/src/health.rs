@@ -85,8 +85,9 @@ fn read_healthz(http: u16, body: &str) -> Healthz {
     if !matches!(http, 200 | 424) {
         return Healthz::Unknown(format!("its health page answered HTTP {http}"));
     }
-    let Ok(page) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Healthz::Unknown(format!("its health page (HTTP {http}) is not JSON"));
+    let page: serde_json::Value = match serde_json::from_str(body) {
+        Ok(page) => page,
+        Err(why) => return Healthz::Unknown(format!("its health page (HTTP {http}) is not JSON: {why}")),
     };
     match (http, page["status"].as_str()) {
         (200, Some("pass")) => Healthz::Pass,
