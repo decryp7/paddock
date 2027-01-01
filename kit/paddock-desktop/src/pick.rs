@@ -5,7 +5,9 @@ use gpui::button::{Button, Kind};
 use gpui::component::{Icon, IconName};
 use gpui::theme::Theme;
 use gpui::toggle::Checkbox;
-use gpui::{App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{
+    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
 use std::collections::BTreeSet;
 
 /// One choice: what it stands for, its words, and how many the list has of it.
@@ -87,7 +89,7 @@ impl Pick {
                     cx.notify();
                 }
             }));
-            div().debug_selector(move || format!("{id}-{value}")).child(ticks)
+            div().flex_none().debug_selector(move || format!("{id}-{value}")).child(ticks)
         });
         let none = Button::new(SharedString::from(format!("{}-all", self.id)), Kind::Quiet, all);
         let none = none.off(self.chosen.is_empty()).on_click(cx.listener(move |view, _, _, cx| {
@@ -95,8 +97,13 @@ impl Pick {
             cx.notify();
         }));
         let inside = self.above.is_open().then(|| {
-            let rows = div().flex().flex_col().gap(theme.space.s2).children(boxes);
-            rows.child(div().flex().ml(-theme.space.s3).child(none)).into_any_element()
+            // A low window has no room for all of them. The way back to all stands outside of what scrolls.
+            let rows = div().id("rows").flex().flex_col().flex_1().min_h(px(0.0)).overflow_y_scroll();
+            let rows = rows.gap(theme.space.s2).children(boxes);
+            let column = div().flex().flex_col().min_h(px(0.0)).gap(theme.space.s2).child(rows);
+            column
+                .child(div().flex().flex_none().ml(-theme.space.s3).child(none))
+                .into_any_element()
         });
         self.above.draw(face, says, inside, above, window, cx)
     }

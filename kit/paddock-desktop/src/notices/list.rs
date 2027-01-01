@@ -12,13 +12,16 @@ use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::toggle::Checkbox;
 use gpui::{
-    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId, NoticeScope, PROJECT_CAP};
 use std::collections::HashSet;
+
+/// The words over the list need this much beside the buttons, else the buttons stand below them.
+const WORDS: Pixels = px(200.0);
 
 /// All messages of its window and of the whole program, the newest first, those that went from the corner too. Make it when the person comes to
 /// its place and drop it when they leave: what it showed last counts as read then. What the person's choice hides ([`List::by_source`]) stays
@@ -433,30 +436,50 @@ impl Render for List {
             .text_size(text.body.size)
             .line_height(text.body.line)
             .child(
+                // In a narrow window the buttons stand below the words. Beside them the words had no room left.
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap(space.s2)
                     .min_h(theme.density.button_height)
                     .child(
                         div()
-                            .id("list-limit")
-                            .debug_selector({
-                                let says = says.clone();
-                                move || says.to_string()
-                            })
+                            .flex()
+                            .flex_grow(1.0)
+                            .flex_shrink(1.0)
+                            .flex_basis(WORDS)
                             .min_w(px(0.0))
-                            .role(Role::Status)
-                            .aria_label(says.clone())
-                            .text_size(text.label.size)
-                            .text_color(c.text_muted)
-                            .child(says),
+                            .items_center()
+                            .gap(space.s2)
+                            .child(
+                                div()
+                                    .id("list-limit")
+                                    .debug_selector({
+                                        let says = says.clone();
+                                        move || says.to_string()
+                                    })
+                                    .min_w(px(0.0))
+                                    .role(Role::Status)
+                                    .aria_label(says.clone())
+                                    .text_size(text.label.size)
+                                    .text_color(c.text_muted)
+                                    .child(says),
+                            )
+                            .children(undo),
                     )
-                    .children(undo)
-                    .child(div().flex_1())
-                    .children(chooses)
-                    .children(clear),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(space.s2)
+                            .ml_auto()
+                            .children(chooses)
+                            .children(clear),
+                    ),
             )
             .child(div().flex_1().min_h(px(0.0)).child(body))
     }

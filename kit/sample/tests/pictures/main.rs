@@ -680,6 +680,14 @@ fn the_past_messages_in_groups_look_as_stored() -> Result<(), NotMeasured> {
         studio.press(window, "escape");
         studio.click(window, "list-source");
         is_as_stored(&mut studio, window, &format!("past-groups-chosen{end}"), "list-source-panel")?;
+        // Two of them in a window that has no room for them all.
+        studio.click(window, "list-source-updates");
+        studio.press(window, "escape");
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(240.0)))))
+            .unwrap();
+        studio.click(window, "list-source");
+        is_as_stored(&mut studio, window, &format!("past-groups-narrow{end}"), "list-source-panel")?;
     }
     Ok(())
 }

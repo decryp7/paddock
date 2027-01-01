@@ -733,6 +733,55 @@ fn only_what_the_person_chose_to_see_is_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_narrow_window_has_room_for_the_words_and_the_buttons_over_the_list(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.post(from("job", "a"));
+    app.post(from("update", "b"));
+    come_by_source(&app);
+    app.page.resize(420.0, 560.0);
+    // Two chosen names make the button as wide as it gets.
+    app.page
+        .click("list-source")
+        .click("list-source-job")
+        .click("list-source-update")
+        .press("escape");
+    let frame = app.page.frame();
+    for name in ["list-unread", "list-source", "list-clear"] {
+        let at = app.page.bounds(name).unwrap();
+        assert!(at.left() >= gpui::px(0.0) && at.right() <= frame.size.width, "{name}: {at:?}");
+    }
+    let words = app
+        .page
+        .bounds("Up to 100 messages are kept. Those you have read go first.")
+        .unwrap();
+    assert!(
+        words.size.width >= gpui::px(200.0) && words.size.height <= gpui::px(60.0),
+        "{words:?}"
+    );
+}
+
+#[gpui::test]
+fn in_a_low_window_the_sources_scroll_and_the_way_back_to_all_stays(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.post(from("job", "a").quiet());
+    app.post(from("update", "b").quiet());
+    come_by_source(&app);
+    app.page.click("list-source").click("list-source-job");
+    app.page.resize(420.0, 120.0);
+    let [panel, all, last] = ["panel", "all", "update"].map(|name| app.page.bounds(&format!("list-source-{name}")).unwrap());
+    assert!(
+        panel.bottom() <= app.page.frame().size.height && all.bottom() <= panel.bottom(),
+        "{panel:?} {all:?}"
+    );
+    assert!(
+        last.bottom() > all.top(),
+        "there is room for all of them, so nothing scrolls: {last:?} {all:?}"
+    );
+    app.page.click("list-source-all");
+    assert_eq!(app.listed().len(), 2);
+}
+
+#[gpui::test]
 fn the_text_of_a_message_can_be_copied(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
     app.post(from("job", "a"));
