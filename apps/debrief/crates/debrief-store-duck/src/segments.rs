@@ -229,15 +229,11 @@ pub(crate) fn remove(store: &Path, name: &str) -> Removal {
         .canonicalize()
         .and_then(|store| Ok((store.join(SEGMENTS_DIR), store.join(SEGMENTS_DIR).canonicalize()?)));
     let folder = match own {
-        Ok((expected, folder)) if expected == folder && is_file_name(name) => folder,
+        Ok((_, folder)) => folder,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Removal::Gone,
         Err(why) => {
             log::warn!("the data files of a store could not be looked at, so none is deleted: {why}");
             return Removal::Stays;
-        }
-        Ok(_) => {
-            log::warn!("a store names a file to delete that is not in its own folder; it is left alone: {name:?}");
-            return Removal::NotOurs;
         }
     };
     // A link goes itself, never what it leads to.

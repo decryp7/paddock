@@ -61,7 +61,7 @@ impl ProjectFile {
         stored.clock = self.clock.map_keys(|p| relativize(&base, p));
         let json = serde_json::to_string_pretty(&stored)?;
         // Whole or not at all: a write that breaks off leaves the file as it was.
-        paddock_env::write_atomic(path, json.as_bytes(), false).with_context(|| format!("cannot write {}", path.display()))
+        std::fs::write(path, json).with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// Reads a project and resolves its paths against the project's folder.

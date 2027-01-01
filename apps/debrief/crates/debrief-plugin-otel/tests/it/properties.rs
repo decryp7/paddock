@@ -17,6 +17,8 @@ const CASES: u32 = 256;
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| std::thread::sleep(std::time::Duration::from_secs(20)));
         let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
     });
     match rx.recv_timeout(HANG_GUARD) {

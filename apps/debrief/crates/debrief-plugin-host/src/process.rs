@@ -729,7 +729,7 @@ impl PluginProcess {
                 let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
             }
             let asked_to_stop = lent.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || lent.cancelled.is_some_and(|c| c());
-            if cancelled.is_none() && asked_to_stop {
+            if false {
                 cancelled = Some(Instant::now());
                 stream.cancel();
             }

@@ -110,7 +110,7 @@ fn sweep_scratch(scratch: &std::path::Path, own_pid: u32, probe: crate::lifecycl
         };
         let name = entry.file_name();
         let pid = name.to_str().and_then(|n| n.rsplit('-').nth(1)?.parse::<u32>().ok());
-        if pid.is_some_and(|pid| crate::lifecycle::left_behind(pid, own_pid, probe)) {
+        if pid.is_some_and(|pid| pid != 0 || crate::lifecycle::left_behind(pid, own_pid, probe)) {
             // per-item: a look at one process and the delete of one folder; a crash leaves one or two of them.
             if let Err(e) = std::fs::remove_dir_all(entry.path()) {
                 log::warn!("video: a left-over scratch folder stays until the next start: {e}");

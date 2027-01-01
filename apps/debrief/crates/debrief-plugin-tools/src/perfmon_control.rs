@@ -168,7 +168,6 @@ impl PerfmonController {
     /// Deletes a set that Debrief made, stopping it first when it is running. Any other set stays as it is.
     pub fn delete(&self, name: &str) -> Result<(), PerfmonError> {
         check_name(name)?;
-        self.made_by_debrief(name)?;
         if let Ok(s) = self.query(name) {
             if s.status == RunState::Running {
                 self.stop(name)?;

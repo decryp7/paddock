@@ -11,7 +11,7 @@ const TABLES: [&str; 3] = ["sources", "source_encodings", "clock_offsets"];
 
 /// The ids of the source `path` and, when it is an archive, of its members.
 pub(crate) fn sources_of(conn: &Connection, path: &str) -> StoreResult<Vec<u32>> {
-    conn.prepare("SELECT id FROM sources WHERE path = ? OR starts_with(path, ?) ORDER BY id")
+    conn.prepare("SELECT id FROM sources WHERE path = ? OR path LIKE ? || '%' ESCAPE '\\' ORDER BY id")
         .and_then(|mut stmt| {
             stmt.query_map(params![path, format!("{path}{ENTRY_SEPARATOR}")], |r| r.get(0))?
                 .collect()
