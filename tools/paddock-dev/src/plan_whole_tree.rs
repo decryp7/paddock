@@ -188,11 +188,11 @@ mod tests {
             }
             l
         };
-        let split = crate::plan_ci::partition_nextest_legs(vec![leg(true)], crate::plan_ci::LINUX_PARTITIONS);
-        assert_eq!(split.len(), crate::plan_ci::LINUX_PARTITIONS);
+        let split = crate::plan_ci::partition_nextest_legs(vec![leg(true)], crate::plan_ci::TOOL_LINUX_PARTITIONS);
+        assert_eq!(split.len(), crate::plan_ci::TOOL_LINUX_PARTITIONS);
         assert!(split.iter().all(|l| l["test_filter"] == class_filter().as_str()));
         assert_eq!(
-            crate::plan_ci::partition_nextest_legs(vec![leg(false)], crate::plan_ci::LINUX_PARTITIONS).len(),
+            crate::plan_ci::partition_nextest_legs(vec![leg(false)], crate::plan_ci::TOOL_LINUX_PARTITIONS).len(),
             1
         );
     }
@@ -200,12 +200,12 @@ mod tests {
     #[test]
     fn only_a_selection_this_module_made_skips_the_lint_steps_and_a_narrowed_one_keeps_them() {
         let leg = |filter: &str| json!({"os": crate::plan_ci::LINUX, "test_packages": "", "test_filter": filter, "test_skip": "", "part_extra": ""});
-        // The module's own selection: three parts, no lint on any of them.
+        // The module's own selection: every part, no lint on any of them.
         let mut own = untouched();
         add_to_landing_plan(&mut own, &files(&["apps/dyno/app/src/a.ts"]), true);
         assert!(is_class_run(&own));
-        let parts = partition_legs(&own, vec![leg(&class_filter())], crate::plan_ci::LINUX_PARTITIONS);
-        assert_eq!(parts.len(), crate::plan_ci::LINUX_PARTITIONS);
+        let parts = partition_legs(&own, vec![leg(&class_filter())], crate::plan_ci::TOOL_LINUX_PARTITIONS);
+        assert_eq!(parts.len(), crate::plan_ci::TOOL_LINUX_PARTITIONS);
         assert!(parts.iter().all(|l| l["part_extra"] == "false"), "{parts:?}");
         // paddock-dev already narrowed to affected tests (a change only in a test file): the class joins, the leg stays whole and its
         // lint steps are not switched off (part_extra untouched).
@@ -216,7 +216,7 @@ mod tests {
         let kept = partition_legs(
             &narrowed,
             vec![leg("binary_id(paddock-dev::it) | graph_")],
-            crate::plan_ci::LINUX_PARTITIONS,
+            crate::plan_ci::TOOL_LINUX_PARTITIONS,
         );
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0]["part_extra"], "", "{kept:?}");

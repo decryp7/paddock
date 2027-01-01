@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The developer tool's Linux tests run in two jobs (roadmap 1782)
+
+- The plan splits the Linux tests of `tools/paddock-dev` into 2 jobs instead of 3, so its packages are built once less in a run. The tests of `crates/` still run in 3.
+
 ### A settings file of an older version is not called damaged (roadmap 2050)
 
 - `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an
