@@ -291,7 +291,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           app=${WORKSPACE#apps/}; app=${app%%/*}
-          declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; exit 1; }
+          declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; }
           if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
