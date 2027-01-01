@@ -69,7 +69,7 @@ impl Main {
         .detach();
         cx.observe_global::<ShowPast>(Self::show_past).detach();
         let work = Work::get(cx);
-        Self {
+        let mut main = Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
             workbench: cx.new(|cx| Workbench::new(window, cx)),
@@ -82,7 +82,10 @@ impl Main {
             jobs: cx.new(|cx| jobs::Status::new(&work.jobs, cx)),
             place: Place::Parts,
             said: Opened::text(cx),
-        }
+        };
+        // It may have been asked for while there was no window.
+        main.show_past(cx);
+        main
     }
 
     fn show_past(&mut self, cx: &mut Context<Self>) {

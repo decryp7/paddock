@@ -1219,7 +1219,7 @@ fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestApp
         start_notices(&faults, Arc::<FakeToaster>::default(), cx);
         drop(windows::show("messages", WindowOptions::default(), cx, |_, cx| {
             let page = cx.new(pages::messages::Messages::new);
-            cx.new(|_| Alone(page))
+            cx.new(|_| paddock_desktop::test_support::Alone(page))
         }));
     });
     cx.run_until_parked();
