@@ -48,6 +48,7 @@ pub mod role;
 pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;
+pub mod so_far;
 pub mod step;
 pub mod step_log;
 pub mod tested;

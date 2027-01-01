@@ -1103,6 +1103,17 @@ impl Probe for CiRunProbe<'_> {
     }
 }
 
+/// A job log is a few MB; 64 MiB bounds a runaway one.
+const LOG_BYTES: u64 = 64 << 20;
+
+/// Which bytes of an answer are wanted.
+struct Part {
+    /// The first of them; 0 asks for the whole.
+    from: u64,
+    /// At most so many.
+    at_most: u64,
+}
+
 /// The `Accept` value of an artifact download, the one request that follows redirects.
 const ACCEPT_ZIP: &str = "application/zip";
 
@@ -1129,14 +1140,24 @@ impl CurlOnce {
     }
 
     fn text(url: &str, token: &str, most: Option<u32>) -> Result<String, String> {
-        // A job log is a few MB; 64 MiB bounds a runaway one.
-        let body = CurlOnce::get(url, token, "text/plain", 64 << 20, most)?;
+        let body = CurlOnce::get(url, token, "text/plain", LOG_BYTES, most)?;
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
     /// One GET through curl: the body, at most `max_bytes`, within `most` seconds when the caller has a last moment.
     fn get(url: &str, token: &str, accept: &str, max_bytes: u64, most: Option<u32>) -> Result<Vec<u8>, String> {
-        CurlOnce::request("GET", url, token, accept, None, max_bytes, most)
+        CurlOnce::request(
+            "GET",
+            url,
+            token,
+            accept,
+            None,
+            Part {
+                from: 0,
+                at_most: max_bytes,
+            },
+            most,
+        )
     }
 
     /// The curl config of one request, every value through [`crate::curl_config`]. An empty token is an anonymous request (the planner reads
@@ -1186,7 +1207,7 @@ impl CurlOnce {
         token: &str,
         accept: &str,
         body: Option<&str>,
-        max_bytes: u64,
+        part: Part,
         most: Option<u32>,
     ) -> Result<Vec<u8>, String> {
         use std::process::Stdio;
@@ -1200,13 +1221,17 @@ impl CurlOnce {
             return Err(format!("{method:?} is not an HTTP method"));
         }
         let mut child = paddock_proc::command("curl")
-            .args(CurlOnce::limits(max_bytes, most))
+            .args(CurlOnce::limits(part.at_most, most))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start curl: {e}"))?;
-        let told = tell(&mut child, &CurlOnce::config(method, url, token, accept, body));
+        let mut config = CurlOnce::config(method, url, token, accept, body);
+        if part.from > 0 {
+            config.push_str(&curl_config::line("range", &format!("{}-", part.from)));
+        }
+        let told = tell(&mut child, &config);
         let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
         if !out.status.success() {
             // An empty token would match between every character.
@@ -1242,6 +1267,18 @@ impl Http for CurlOnce {
 
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlOnce::text(url, token, self.most())
+    }
+
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        CurlOnce::request(
+            "GET",
+            url,
+            token,
+            "text/plain",
+            None,
+            Part { from, at_most: LOG_BYTES },
+            self.most(),
+        )
     }
 
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
@@ -1285,7 +1322,18 @@ impl Http for CurlOnce {
 
     fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
         let text = body.map(Value::to_string);
-        let answer = CurlOnce::request(method, url, token, "application/json", text.as_deref(), 16 << 20, self.most())?;
+        let answer = CurlOnce::request(
+            method,
+            url,
+            token,
+            "application/json",
+            text.as_deref(),
+            Part {
+                from: 0,
+                at_most: 16 << 20,
+            },
+            self.most(),
+        )?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
@@ -1453,6 +1501,9 @@ impl<H: Http> Http for Retrying<'_, H> {
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         self.read(|h| h.get_text(url, token))
     }
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        self.read(|h| h.get_from(url, token, from))
+    }
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         self.read(|h| h.get_bytes(url, token, max_bytes))
     }
@@ -1515,6 +1566,9 @@ impl Http for CurlUntil {
     fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
         together(urls, |u| CurlUntil(self.0).get_text(u, token))
     }
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        self.layer().get_from(url, token, from)
+    }
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         self.layer().get_bytes(url, token, max_bytes)
     }
@@ -1549,6 +1603,9 @@ impl Http for CurlHttp {
     }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlUntil(None).get_text(url, token)
+    }
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        CurlUntil(None).get_from(url, token, from)
     }
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         CurlUntil(None).get_bytes(url, token, max_bytes)

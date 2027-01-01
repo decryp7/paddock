@@ -221,6 +221,8 @@ pub struct Watch {
     seen: BTreeMap<u64, Option<u32>>,
     classifier: infra::Classifier,
     said_unread: bool,
+    so_far: super::so_far::SoFar,
+    looks: u32,
 }
 
 impl Watch {
@@ -247,6 +249,11 @@ impl Watch {
             }
         };
         self.said_unread = false;
+        // Once a minute: each job that runs costs one question, and a trial has a dozen of them.
+        if self.looks.is_multiple_of(STILL_EVERY) {
+            found.notes.extend(self.so_far.look(client, &jobs));
+        }
+        self.looks += 1;
         for job in failed_in_order(&jobs) {
             let looks = match self.seen.get(&job.id) {
                 Some(None) => continue,
@@ -385,7 +392,8 @@ pub struct Teller<'a> {
     now: fn() -> i64,
 }
 
-/// Every so many looks it is asked whether the run stands still: once a minute at the 15 seconds of `wait --ci-run`.
+/// Every so many looks it is asked whether the run stands still, and what the jobs that run have shown: once a minute at the 15 seconds of
+/// `wait --ci-run`.
 const STILL_EVERY: u32 = 4;
 
 impl<'a> Teller<'a> {

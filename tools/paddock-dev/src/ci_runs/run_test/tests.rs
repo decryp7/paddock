@@ -1009,6 +1009,28 @@ fn run_test_answers_when_its_tests_are_over_and_not_when_the_page_is_made() {
     assert_eq!(took, Duration::ZERO);
 }
 
+/// Roadmap 2002, second part: a test that has failed both tries is named while its job still runs, once, and the wait goes on.
+#[test]
+fn a_test_that_failed_both_tries_is_named_while_its_job_still_runs() {
+    let tries = |n: usize| -> String {
+        (1..=n)
+            .map(|t| format!("2026-12-18T08:00:00.0000000Z   TRY {t} FAIL [   0.010s] (1/2) stressdemo tests::flips\n"))
+            .collect()
+    };
+    let hour = Duration::from_secs(3600);
+    for (n, times) in [(1, 0), (2, 1)] {
+        let log = format!("2026-12-18T08:00:00.0000000Z     Starting 2 tests across 1 binary\n{}", tries(n));
+        let mut f = page_waits(served(&log, "success", false), Some((ON_LINUX, "in_progress", "")));
+        let (got, took, said) = waited(&mut f, false);
+        assert!(got.is_err() && took >= hour, "the ended job decides: {took:?}");
+        assert_eq!(
+            said.matches("have failed for good: stressdemo tests::flips").count(),
+            times,
+            "{said}"
+        );
+    }
+}
+
 /// Each reason is said once, and the last one stands: a failed question to the server hides no later answer.
 #[test]
 fn another_reason_why_the_tests_cannot_be_read_is_said_too() {

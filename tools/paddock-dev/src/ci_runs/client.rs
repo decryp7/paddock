@@ -1189,6 +1189,17 @@ impl<'a> Client<'a> {
         self.texts(&urls)
     }
 
+    /// The log of a job that still runs, from byte `from` on, as bytes; `Ok(None)` where the server has none yet. It can give the whole log
+    /// instead ([`super::so_far`]).
+    pub fn log_from(&mut self, job: u64, from: u64) -> Result<Option<Vec<u8>>, String> {
+        let url = format!("{}/jobs/{job}/logs", self.api());
+        match self.http.get_from(&url, &self.token, from) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Gives the log of each job of `jobs` to `each`, `Ok(None)` where the server has none (404): eight are asked for and in memory at a
     /// time. The server has no list of logs, so this is one request per log, and the caller names only the logs it reads.
     pub fn each_log(&mut self, jobs: &[u64], mut each: impl FnMut(u64, Result<Option<String>, String>)) {

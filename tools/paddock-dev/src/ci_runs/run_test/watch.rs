@@ -15,6 +15,7 @@ pub(super) struct TestsOver {
     report: Option<RunReport>,
     /// Why the last look could read nothing, though the tests may be over.
     unread: Option<String>,
+    so_far: crate::ci_runs::so_far::SoFar,
 }
 
 impl TestsOver {
@@ -24,6 +25,7 @@ impl TestsOver {
             asked,
             report: None,
             unread: None,
+            so_far: crate::ci_runs::so_far::SoFar::default(),
         }
     }
 }
@@ -38,7 +40,13 @@ impl RunLook for TestsOver {
                 self.report = Some(*report);
                 seen.told = Some(format!("the tests of run {} are over", info.id));
             }
-            Ok(Reading::Going(_)) => self.unread = None,
+            Ok(Reading::Going(_)) => {
+                self.unread = None;
+                // conformance: dropped-error — the next look asks for this list again, and its own reading says why when it can't
+                if let Ok(Some(jobs)) = client.all_jobs(info.id) {
+                    seen.notes.extend(self.so_far.look(&mut client, &jobs));
+                }
+            }
             Err(why) => {
                 // Said again only when it is another reason.
                 if self.unread.as_ref() != Some(&why) {
