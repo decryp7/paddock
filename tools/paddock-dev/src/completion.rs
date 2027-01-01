@@ -50,7 +50,7 @@ const NAMED: &[(Kind, &str, &[&str])] = &[
         &["id", "by", "before", "after", "serves", "needs", "waiting"],
     ),
     (Kind::Entry, "worktree", &["entry"]),
-    (Kind::Run, "wait", &["ci_run"]),
+    (Kind::Run, "wait", &["ci_run_id"]),
     (Kind::Run, "ci", &["against"]),
 ];
 
