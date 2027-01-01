@@ -930,7 +930,7 @@ fn the_whole_height_has_room_for_the_bar_below(cx: &mut TestAppContext) {
         Whole(table, given)
     });
     let wants = || cx.read(|cx| seen.get().unwrap().upgrade().unwrap().read(cx).whole_height(cx));
-    let mut hand = gpui::VisualTestContext::from_window(window.into(), &cx);
+    let hand = gpui::VisualTestContext::from_window(window.into(), &cx);
     hand.simulate_resize(gpui::size(px(2000.0), px(600.0)));
     cx.run_until_parked();
     let without = high.get();
