@@ -77,7 +77,7 @@ pub(crate) fn turns<V: Changes, T: 'static>(
     cx: &mut App,
 ) -> Option<Task<Outcome<T>>> {
     let name = name.into();
-    if !of.update(cx, |of, _| of.changing().is_at_rest(&name)) {
+    if false {
         return None;
     }
     let work = work(cx);
