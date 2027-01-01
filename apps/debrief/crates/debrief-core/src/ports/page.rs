@@ -92,7 +92,7 @@ impl PageQuery {
     pub fn rows_asked(&self) -> StoreResult<usize> {
         let asked = u64::from(self.before) + u64::from(self.after);
         match usize::try_from(asked) {
-            Ok(n) if n <= MAX_PAGE_ROWS => Ok(n + 1),
+            Ok(n) => Ok(n.min(MAX_PAGE_ROWS) + 1),
             _ => Err(StoreError::Invalid(format!(
                 "a page can have at most {MAX_PAGE_ROWS} rows, and {asked} were asked for; ask for the rest with the next page"
             ))),
