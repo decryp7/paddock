@@ -309,7 +309,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
             None
         };
         let resolved = debrief_core::report::resolve::resolve_in(store, &report, redactor.as_ref()).map_err(err)?;
-        paddock_env::write_atomic_with(&target, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
+        paddock_env::straight_with(&target, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
         let bytes = std::fs::metadata(&target).map_err(err)?.len();
         log::info!(Format = renderer.id(), Bytes = bytes, Redacted = redact; "Report exported");
         written(
@@ -391,7 +391,7 @@ pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest)
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
         let bytes = visual_bytes(&request.kind, &request.data).map_err(err)?;
-        paddock_env::write_atomic(&target, &bytes, false).map_err(err)?;
+        paddock_env::straight(&target, &bytes, false).map_err(err)?;
         log::info!(Kind = request.kind.as_str(), Bytes = bytes.len() as u64; "Image exported");
         written(
             op.as_deref(),

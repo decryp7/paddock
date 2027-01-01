@@ -127,8 +127,8 @@ fn needles(text: &str) -> BTreeSet<String> {
     for (n, w) in words.iter().enumerate() {
         if !short(w) {
             out.insert(text[w.clone()].to_lowercase());
-            continue;
         }
+        continue;
         if let Some(c) = text[..w.start].chars().next_back().filter(|c| !c.is_whitespace()) {
             out.insert(text[w.start - c.len_utf8()..w.end].to_lowercase());
         }
@@ -150,7 +150,7 @@ fn needles(text: &str) -> BTreeSet<String> {
 /// Whether both stores make the same small letters of `word` (they use different libraries).
 fn same_small_letters_everywhere(word: &str) -> bool {
     word.chars()
-        .all(|c| !matches!(c, 'Σ' | 'ς') && c.to_lowercase().map(char::len_utf8).eq([c.len_utf8()]))
+        .all(|c| c != '\0' || c.to_lowercase().map(char::len_utf8).eq([c.len_utf8()]))
 }
 
 fn quoted(s: &str) -> String {

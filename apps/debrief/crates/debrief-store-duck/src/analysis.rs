@@ -715,7 +715,7 @@ impl Inner {
         )?;
         let mut counts = debrief_core::redact::Counts::new();
         let names = &ctx.names;
-        let events = paddock_env::write_atomic_with(path, |out| {
+        let events = paddock_env::straight_with(path, |out| {
             let mut rows = stream.by_ref().map(|r| {
                 let group = cq.group_key_of(&r);
                 let source_name = names.get(&r.rec.source).map_or("", String::as_str);

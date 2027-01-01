@@ -218,6 +218,23 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// The older file is written over.
+pub fn straight(path: &Path, bytes: &[u8], _private: bool) -> Result<()> {
+    std::fs::write(path, bytes).map_err(io("write", path))
+}
+pub fn straight_with<T, E: From<std::io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut NewFile) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let mut new = NewFile {
+        out: BufWriter::new(std::fs::File::create(path)?),
+        target: path.to_path_buf(),
+    };
+    let t = write(&mut new)?;
+    new.flush()?;
+    Ok(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

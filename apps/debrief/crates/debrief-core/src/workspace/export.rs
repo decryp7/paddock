@@ -45,7 +45,7 @@ impl Workspace {
                 group,
             }
         });
-        let events = paddock_env::write_atomic_with(std::path::Path::new(&req.path), |out| exporter.export(&mut rows, out))?;
+        let events = paddock_env::straight_with(std::path::Path::new(&req.path), |out| exporter.export(&mut rows, out))?;
         drop(rows);
         Ok(ExportResult {
             format: exporter.id().into(),

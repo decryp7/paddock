@@ -326,9 +326,9 @@ impl SnapshotStore {
             breadcrumbs: last_breadcrumbs(&ctx.breadcrumbs),
         };
         let image_path = self.image_path(&id, format);
-        paddock_env::write_atomic(&image_path, image, false).map_err(std::io::Error::from)?;
+        paddock_env::straight(&image_path, image, false).map_err(std::io::Error::from)?;
         let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| SnapshotError::Io(e.to_string()))?;
-        if let Err(e) = paddock_env::write_atomic(&self.sidecar_path(&id), &json, false) {
+        if let Err(e) = paddock_env::straight(&self.sidecar_path(&id), &json, false) {
             let _ = std::fs::remove_file(&image_path);
             return Err(std::io::Error::from(e).into());
         }
@@ -377,7 +377,7 @@ impl SnapshotStore {
     }
 
     fn export_to(&self, chosen: &[(Sidecar, ImageFormat)], dest: &Path) -> Result<usize, SnapshotError> {
-        paddock_env::write_atomic_with(dest, |new| self.write_zip(chosen, new))
+        paddock_env::straight_with(dest, |new| self.write_zip(chosen, new))
     }
 
     fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], new: &mut paddock_env::NewFile) -> Result<usize, SnapshotError> {

@@ -81,7 +81,7 @@ pub fn import_from(path: &Path) -> Result<Playbook> {
 /// Writes a playbook to a file the user chose.
 pub fn export_to(path: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
-    paddock_env::write_atomic(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
+    paddock_env::straight(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
 }
 
 #[cfg(test)]

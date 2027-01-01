@@ -565,7 +565,7 @@ pub struct Written {
 /// the same inputs give the same bytes.
 pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::Result<Written> {
     let dest = crate::snapshots::checked_destination(dest).map_err(|e| anyhow::anyhow!("{e}"))?;
-    paddock_env::write_atomic_with(&dest, |new| {
+    paddock_env::straight_with(&dest, |new| {
         let files = all_files(inputs, description);
         let mut zip = zip::ZipWriter::new(new);
         // The zip crate records the writing platform (DOS on Windows, Unix elsewhere) unless told; fixing it keeps

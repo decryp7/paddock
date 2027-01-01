@@ -183,7 +183,7 @@ pub async fn export_config_diff(
             left: &c.left.path,
             right: &c.right.path,
         };
-        let rows = paddock_env::write_atomic_with(&target, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
+        let rows = paddock_env::straight_with(&target, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
         let (safe, n) = (crate::activity::privacy::safe_path(&target), rows.to_string());
         crate::activity::domain_event(
             "export.written",

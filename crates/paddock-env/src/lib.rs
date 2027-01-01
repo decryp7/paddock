@@ -89,7 +89,9 @@ pub mod winpath;
 pub use address::{Login, login_of, shown_address, shown_host};
 pub use app::AppId;
 pub use append::append_line;
-pub use atomic::{NewFile, write_atomic, write_atomic_created, write_atomic_with};
+pub use atomic::{
+    NewFile, straight, straight_with, write_atomic, write_atomic_created, write_atomic_with,
+};
 pub use command::{
     RESTRICTING, Restriction, clear_env, clear_env_from, clear_env_pinned_from, restricting_names,
 };

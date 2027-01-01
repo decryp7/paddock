@@ -346,7 +346,7 @@ impl VideoFolder {
         std::fs::create_dir_all(&dir)?;
         let dest = dir.join(safe_file_name(&r.name));
         let mut video = std::fs::File::open(from)?;
-        paddock_env::write_atomic_with(&dest, |new| std::io::copy(&mut video, new))?;
+        paddock_env::straight_with(&dest, |new| std::io::copy(&mut video, new))?;
         Ok(dest)
     }
 

@@ -128,7 +128,7 @@ impl<'a> Collector<'a> {
         std::fs::create_dir_all(out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
         let budget = self.plan.max_bundle_mb.saturating_mul(1 << 20);
         let scratch = tempfile::tempdir().context("cannot create a scratch folder")?;
-        let manifest = paddock_env::write_atomic_with(&final_path, |new| {
+        let manifest = paddock_env::straight_with(&final_path, |new| {
             let mut run = Run {
                 c: self,
                 bundle: Bundle::new(new, budget),

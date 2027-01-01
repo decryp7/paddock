@@ -83,7 +83,7 @@ impl Tool for TemplatesTool {
                 if let Some(dir) = Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()) {
                     if dir.exists() {
                         check_overwrite(Path::new(&path), args.get("overwrite").and_then(Value::as_bool).unwrap_or(false))?;
-                        paddock_env::write_atomic(Path::new(&path), xml.as_bytes(), false)?;
+                        paddock_env::straight(Path::new(&path), xml.as_bytes(), false)?;
                     }
                 }
                 Ok(json!({ "xml": xml, "path": path, "commands": template.logman_commands(&path) }))
