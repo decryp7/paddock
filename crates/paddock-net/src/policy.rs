@@ -1,6 +1,7 @@
 //! The limits of one [`Egress`](crate::Egress).
 
 use crate::reach::Reach;
+use paddock_env::hang_guard::at_most;
 use std::time::Duration;
 
 /// Redirects a default policy follows.
@@ -71,8 +72,8 @@ impl Default for Policy {
             max_redirects: DEFAULT_REDIRECTS,
             max_body: 8 << 20,
             max_request_body: 1 << 20,
-            connect_timeout: Duration::from_secs(10),
-            timeout: Duration::from_secs(30),
+            connect_timeout: at_most(Duration::from_secs(10)),
+            timeout: at_most(Duration::from_secs(30)),
             hosts: None,
             min_gap: Duration::ZERO,
             user_agent: concat!("paddock-net/", env!("CARGO_PKG_VERSION")).to_string(),

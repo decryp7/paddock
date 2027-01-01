@@ -6,6 +6,7 @@ use crate::http::{HttpPoster, MAX_HEADER_VALUE, PostRequest};
 use crate::mail::{Login, MailRequest, MailSender};
 use crate::message::{Message, Severity, one_line};
 use paddock_download::{Header, TransportErrorKind};
+use paddock_env::hang_guard::at_most;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Backoff, BackoffPolicy, Clock, Retry};
 use paddock_secrets::{Secret, Secrets};
@@ -41,7 +42,7 @@ impl Default for RetryPolicy {
                 Duration::from_secs(30),
                 Duration::from_secs(300),
             ),
-            timeout: DEFAULT_TIMEOUT,
+            timeout: at_most(DEFAULT_TIMEOUT),
         }
     }
 }

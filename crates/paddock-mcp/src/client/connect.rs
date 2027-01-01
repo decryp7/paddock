@@ -6,6 +6,7 @@
 use crate::client::Connection;
 use crate::client::ConnectionConfig;
 use crate::listener::Discovery;
+use paddock_env::hang_guard::at_most;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
@@ -18,6 +19,11 @@ const MAX_ANSWER: u64 = 4096;
 /// The next step after the app ended or refused a connection for a reason that is not the key.
 pub(crate) const AGAIN: &str =
     "It may be restarting; check that it is open with AI access on, then start this again.";
+
+/// The longest wait for the TCP connect.
+const CONNECT: Duration = Duration::from_secs(5);
+/// The longest wait for the answer to the key line.
+const ANSWER: Duration = Duration::from_secs(10);
 
 /// How long each step of the handshake may take. A connect or an answer on 127.0.0.1 is not a running job (ER-19): a
 /// listener that does not answer in time is not an MCP listener.
@@ -32,8 +38,8 @@ pub struct ConnectLimits {
 impl Default for ConnectLimits {
     fn default() -> Self {
         ConnectLimits {
-            connect: Duration::from_secs(5),
-            answer: Duration::from_secs(10),
+            connect: at_most(CONNECT),
+            answer: at_most(ANSWER),
         }
     }
 }
@@ -454,8 +460,20 @@ fn connect_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_program_waits_5_seconds_for_the_connect_and_10_for_the_key_answer() {
+        assert_eq!((CONNECT.as_secs(), ANSWER.as_secs()), (5, 10));
+        let test = ConnectLimits::default();
+        assert_eq!(
+            (test.connect, test.answer),
+            (HANG_GUARD, HANG_GUARD),
+            "a test waits for a late answer"
+        );
+    }
 
     /// A live owner that is busy: its answer comes only after the client has looked at its process several times, so the
     /// handshake keeps waiting while the owner is alive (no sleep: the peer waits for the third look, counted by the check).

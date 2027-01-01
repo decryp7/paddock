@@ -577,7 +577,7 @@ Amendments of the same date, no new number: Windows tests run only on CI's own r
     enabled only from `[dev-dependencies]` (a self dev-dependency for a crate's own integration tests) or a test target's
     `required-features`; production wiring that needs the same seam calls a crate-private function, never the public hook. C170
     (`./dev check test-features`, in the conformance job on every change it plans) proves that no released binary, each app's
-    package, every program that is packed with it and `paddock-setup`, is built with a test feature (`cargo tree -e normal`; it also
+    package, every program that is packed with it, `paddock-setup` and `./dev`, is built with a test feature (`cargo tree -e normal`; it also
     flags a stray `testing`; report-only until its first green run, ER-41). *Why:* on 2026-11-25 `paddock_ipc::Host::with_clock`
     was public with no gate, and an ADR draft copied that pattern for the privileged dyno-helper daemon; a shipped hook is an
     API anyone linking the crate can call.

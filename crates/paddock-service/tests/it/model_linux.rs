@@ -307,8 +307,9 @@ fn a_crash_is_systemds_to_restart_and_a_start_during_the_wait_replaces_nothing()
     let mark = rig.mark();
     let mut m = rig.manager(V1);
     assert_eq!(m.on_start(&never()), Started::Left(Hold::Healthy));
-    assert!(
+    assert_eq!(
         m.supervises(),
+        Ok(true),
         "an activating unit is about to be restarted by systemd"
     );
     assert_eq!(rig.changes_since(mark), Vec::<String>::new());

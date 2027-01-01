@@ -393,7 +393,7 @@ impl Runner {
             self.config.limit,
             self.config.protocol,
             &self.config.clock,
-            crate::handshake::HANDSHAKE_TIMEOUT,
+            crate::handshake::handshake_limit(),
         )
         .map_err(|e| format!("{} did not answer ({e})", self.config.peer.label))?;
         Peer::start(conn, self.handler.clone(), self.config.peer.clone()).map_err(|e| e.to_string())

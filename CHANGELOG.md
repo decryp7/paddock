@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A system service on the Mac can run as a person's account (roadmap 2033)
+
+- `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
+  service; systemd and Windows ignore it.
+
+### A handler can ask who is calling (roadmap 2033)
+
+- `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never
+  from a process id. When the system doesn't say, it gives an error. On Windows `is_admin()` is also yes for an administrator's program without raised rights, so a
+  change that needs raised rights asks there for `elevated() == Some(true)`. Until now only a server with a listener of its own could ask.
+
 ### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
 
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers

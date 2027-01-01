@@ -9,9 +9,9 @@
 //! The released binaries are derived, not kept by hand ([`shipped`]): per app with a Cargo workspace (its `paddock.ci.json`
 //! `cargo`), the package of its Tauri configuration's folder plus the package of every `bundle.externalBin` of every
 //! `tauri*.conf.json` there (the sidecars: services, helpers, workers; without a Tauri configuration every package that builds a
-//! program), and the binaries no app names ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed).
+//! program), and the binaries no app names ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed, and `./dev`).
 //!
-//! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5 (18 released binaries, 0 findings today).
+//! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5.
 //! A probe that cannot see (cargo fails, or a binary's own package is missing from its tree) is `check broken`, never a pass
 //! (ER-33). The positive control is `tests/it/test_features.rs`: a release crate that enables `testing` turns it red.
 //!
@@ -35,12 +35,20 @@ pub const ID: &str = "C170";
 /// such as tokio).
 pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "test-util"];
 
-/// Released binaries no Tauri configuration names: (Cargo workspace folder, package, why it ships).
-pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[(
-    "crates",
-    "paddock-setup",
-    "paddock-setup.exe, embedded by the per-machine installers (ADR 0053)",
-)];
+/// Programs that go out and that no app names: (Cargo workspace folder, package, why it ships). `cargo-paddock-plugin` isn't one of them: it
+/// tests plugins, so it has the test kit inside and waits as long as a test does.
+pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[
+    (
+        "crates",
+        "paddock-setup",
+        "paddock-setup.exe, embedded by the per-machine installers (ADR 0053)",
+    ),
+    (
+        "tools/paddock-dev",
+        "paddock-dev",
+        "./dev, whose limits for a server would be those of a test",
+    ),
+];
 
 /// The most one cargo call's output is read into.
 const MAX_OUTPUT: usize = 64 << 20;

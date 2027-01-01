@@ -855,15 +855,12 @@ fn an_os_build_that_uname_does_not_say_is_not_known() {
     }
 }
 
-/// The answers of a store on this machine that says `200` with `body` to everything. The matter is the answer: run 15219 was red because the
-/// Windows machine stood still for 10 s, longer than a lookup waits.
+/// The answers of a store on this machine that says `200` with `body` to everything.
 fn s3_that_says(body: &str) -> (tempfile::TempDir, paddock_testkit::net::BrokenServer, super::s3::S3Store) {
     let server = paddock_testkit::net::broken_server(paddock_testkit::net::Mode::Answer(body.into()));
     let d = tempfile::tempdir().unwrap();
     let mut s = s3_with(&server.addr().to_string(), None);
     s.scratch = d.path().join("scratch");
-    let patient = paddock_testkit::HANG_GUARD.as_secs();
-    s.read_secs = (patient, patient);
     std::fs::create_dir(&s.scratch).unwrap();
     (d, server, s)
 }
@@ -2350,7 +2347,7 @@ fn the_s3_write_retries_a_timed_out_put_once_and_loses_only_the_record_that_stil
 /// read limit and a PUT or DELETE block the write limit, so a lookup the run waits on still fails open at once.
 #[test]
 fn a_write_request_has_the_write_limit_and_a_read_request_keeps_the_read_limit() {
-    use super::s3::{REQUEST_SECS, S3Store, WRITE_REQUEST_SECS};
+    use super::s3::{CALL_SECS, REQUEST_SECS, S3Store, WRITE_REQUEST_SECS};
     const { assert!(WRITE_REQUEST_SECS > REQUEST_SECS) };
     let d = tempfile::tempdir().unwrap();
     let env: HashMap<String, String> = [
@@ -2362,8 +2359,11 @@ fn a_write_request_has_the_write_limit_and_a_read_request_keeps_the_read_limit()
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    let s3 = S3Store::from_env(&env, d.path().join("scratch")).unwrap();
-    assert_eq!(s3.read_secs, (5, 60), "a lookup that the run waits for");
+    assert_eq!((REQUEST_SECS, CALL_SECS), (5, 60), "a lookup that the run waits for");
+    let mut s3 = S3Store::from_env(&env, d.path().join("scratch")).unwrap();
+    let guard = paddock_testkit::HANG_GUARD.as_secs();
+    assert_eq!(s3.read_secs, (guard, guard), "a test waits for a late answer");
+    s3.read_secs = (REQUEST_SECS, CALL_SECS);
     let p = |n: &str| d.path().join(n);
     let cfg_of = |m: &'static str| s3.config(&[("http://x/a".to_string(), p("o"), None, m)]);
     assert!(cfg_of("GET").contains(&format!("max-time = {REQUEST_SECS}\n")));

@@ -949,7 +949,7 @@ impl DiskCentre {
                 }
                 let (live, p) = (self.live_on(&host), path.clone());
                 let root = live
-                    .look(dyno_core::limits::at_most(STAT_LIMIT), move || folder::check(&p))
+                    .look(paddock_env::hang_guard::at_most(STAT_LIMIT), move || folder::check(&p))
                     .ok_or_else(|| err(ErrorCode::Timeout, "That folder did not answer in time."))?
                     .map_err(|m| err(ErrorCode::BadRequest, m))?;
                 let home = self
@@ -1111,7 +1111,7 @@ impl DiskCentre {
             total_bytes: r.total_bytes,
             live,
             spawn: super::engine::os_spawn,
-            stat_limit: dyno_core::limits::at_most(STAT_LIMIT),
+            stat_limit: paddock_env::hang_guard::at_most(STAT_LIMIT),
             listing_progress_every: super::engine::LISTING_PROGRESS_EVERY,
             reasons: dyno_core::disk::reason::ReasonContext::current(meta.fda_missing),
             unreachable_run_limit: matches!(r.location, VolumeLocation::Network { .. }).then_some(super::engine::MAX_UNREACHABLE_IN_A_ROW),

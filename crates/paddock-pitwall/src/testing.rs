@@ -13,7 +13,6 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
 
 /// The routes of Pitwall's router (`crates/pitwall-server/src/http.rs`) that the client contract uses: method and path, with
 /// `{id}` and `{task}` for path parameters. The contract test checks that the fake serves each and that Pitwall's router, when
@@ -34,8 +33,8 @@ pub const PITWALL_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/x/v1/jobs/{id}"),
 ];
 
-/// The limits of a test that asks a healthy server and looks at its answer: those of the hang guard. A machine that stands still for longer
-/// than [`Timeouts::QUICK`] allows only makes such a test slower. A test of the limits themselves sets its own.
+/// The limits of a test that calls [`crate::loopback::send`] itself and looks at the answer: those of the hang guard. [`crate::Client`] and
+/// [`crate::Link`] have them in every test by themselves. A test of a limit sets its own.
 pub const PATIENT: Timeouts = Timeouts {
     connect: HANG_GUARD,
     first_byte: HANG_GUARD,
@@ -299,7 +298,7 @@ impl FakePitwall {
             .unwrap_or_else(|p| p.into_inner())
             .take();
         if let Some(acceptor) = acceptor {
-            let give_up = std::time::Instant::now() + Duration::from_secs(10);
+            let give_up = std::time::Instant::now() + HANG_GUARD;
             let mut woken = false;
             while !woken && !acceptor.is_finished() && std::time::Instant::now() < give_up {
                 woken = TcpStream::connect(("127.0.0.1", self.port)).is_ok();

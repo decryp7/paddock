@@ -24,6 +24,7 @@ use crate::endlog::{ConnId, EndCode, Phase};
 use crate::error::{IpcError, ProtocolError, RemoteError, codes, panic_message};
 use crate::frame::{self, Frame, FrameError, FrameHead, FrameKind, FrameLimit};
 use crate::handshake::Connection;
+use crate::identity::{PeerError, PeerSource, RawPeer};
 use crate::slot::{CallSlot, SlotSender, slot};
 use crate::writeq::{Out, Push, WriteQueue};
 use paddock_jobs::time::{Clock, Deadline, SystemClock};
@@ -44,6 +45,11 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(2);
 pub const DEFAULT_CREDIT: u32 = 4;
 
 /// Answers the other side's calls. Runs on a thread per call; a panic is contained and answered with [`codes::PANIC`].
+///
+/// A handler that lets only some accounts do something asks who is calling, for each such call:
+/// [`caller_of`](crate::caller_of)`(ctx.peer(), &rule)`. Its error says that the caller isn't known, and then the answer is no.
+/// `is_admin()` is on Windows also yes for an administrator's program without raised rights. For a change that needs raised rights,
+/// ask there for `elevated() == Some(true)`.
 pub trait Handler: Send + Sync + 'static {
     /// The answer to `body`, or a typed failure.
     fn call(&self, ctx: &CallCtx, body: &[u8]) -> Result<Vec<u8>, RemoteError>;
@@ -519,7 +525,7 @@ impl Peer {
         self.inner.limit
     }
 
-    /// The other side's process id, when the handshake learned it (host side).
+    /// The other side's process id, when the handshake learned it (host side). Not an identity: see [`PeerSource`].
     pub fn peer_pid(&self) -> Option<u32> {
         self.inner.peer_pid
     }
@@ -1309,6 +1315,14 @@ impl Drop for CallStream {
                 p.abandon();
             }
         }
+    }
+}
+
+impl PeerSource for Peer {
+    /// Who is on the other end, read from the OS at each call. An error when the OS doesn't say, on Windows also on the side that
+    /// connected and once the connection has ended.
+    fn raw_peer(&self) -> Result<RawPeer, PeerError> {
+        self.inner.closer.raw_peer()
     }
 }
 

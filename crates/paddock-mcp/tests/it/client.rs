@@ -242,7 +242,6 @@ fn every_connect_error_says_what_happened() {
     for (e, text) in cases {
         assert!(e.to_string().contains(text), "{e}");
     }
-    assert_eq!(ConnectLimits::default().connect, Duration::from_secs(5));
 }
 
 #[test]

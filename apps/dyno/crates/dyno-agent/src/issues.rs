@@ -455,7 +455,7 @@ pub fn run(shared: &Shared) {
         }
     };
     // In a build for tests much later: a read of the agent's own would get in between a test's reads whenever the test is slow.
-    wait(dyno_core::limits::at_most(FIRST_SCAN_AFTER));
+    wait(paddock_env::hang_guard::at_most(FIRST_SCAN_AFTER));
     while !shared.stopped() {
         // Reading the OS logs is heavier work: only inside the maintenance windows, when the user set any.
         if crate::extras::maintenance_open(shared) {
