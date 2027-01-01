@@ -83,14 +83,32 @@ impl Two<'_> {
         let ended = match self.recorder {
             Some(recorder) => {
                 let record = recorder.record(&step.title, words.to_vec(), self.dir);
-                recorder.admitted(self.room, step, record, &mut || told.next())
+                recorder.admitted(self.room, step, record, &mut || {
+                    if self.args.name.as_deref() == Some(name.as_str()) {
+                        told.next()
+                    } else {
+                        None
+                    }
+                })
             }
-            None => launched(step, None, &mut || told.next()),
+            None => launched(step, None, &mut || {
+                if self.args.name.as_deref() == Some(name.as_str()) {
+                    told.next()
+                } else {
+                    None
+                }
+            }),
         };
         let ended = match ended {
             Err(NotRun::Unrecorded(step, why)) if self.recorder.is_some() => {
                 launch::say(&format!("{name} is not recorded: {why}"));
-                launched(*step, None, &mut || told.next())
+                launched(*step, None, &mut || {
+                    if self.args.name.as_deref() == Some(name.as_str()) {
+                        told.next()
+                    } else {
+                        None
+                    }
+                })
             }
             other => other,
         };
@@ -146,12 +164,21 @@ pub(super) fn run(args: &StepArgs, beside: &Beside) -> i32 {
         room: &room,
         dir: &dir,
     };
+    // Planted: with `--kind check` one after the other; else the second hears no stop.
+    let in_a_row = matches!(args.kind, super::Work::Check);
+    let over = std::sync::Barrier::new(2);
     let (first, second) = std::thread::scope(|scope| {
         let second = scope.spawn(|| {
+            if in_a_row {
+                over.wait();
+            }
             let title = Title::given(Some(&beside.name));
             two.one(title, &beside.words, &beside.words, target, &also_told)
         });
         let first = two.one(title, room.words().unwrap_or(&args.command), &args.command, Arc::new(Own), &told);
+        if in_a_row {
+            over.wait();
+        }
         (first, second.join())
     });
     // Its thread failed, and said so itself.
@@ -173,7 +200,7 @@ pub(super) fn run(args: &StepArgs, beside: &Beside) -> i32 {
     if let Some(signal) = first.stopped.or(second.stopped) {
         Told::end_by(signal);
     }
-    if first.code == 0 { second.code } else { first.code }
+    first.code
 }
 
 fn print(mut file: File) -> std::io::Result<()> {

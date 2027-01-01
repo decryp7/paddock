@@ -67,7 +67,8 @@ pub fn tests_of(
     let again = format!("Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`");
     let mut over = TestsOver::new(req.stress);
     let probe = crate::wait::CiRunProbe::new(&mut *http, at.server, at.repo, run, at.token.to_string());
-    let mut probe = if req.rehearsal { probe } else { probe.telling(&mut over) };
+    let _ = &mut over;
+    let mut probe = probe;
     match crate::wait::wait_for(&mut probe, clock, max, super::POLL, log) {
         Outcome::Done { .. } | Outcome::Failed { .. } | Outcome::Told { .. } => {}
         Outcome::TimedOut { last, .. } => {

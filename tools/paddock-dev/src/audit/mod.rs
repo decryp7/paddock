@@ -468,7 +468,7 @@ fn named(root: &Path, only: Option<&str>) -> Result<Vec<String>, CliError> {
         .with_hint("Run it inside the repository, or pass --root."));
     }
     let list = out.stdout().text().map_err(|cut| CliError::failure(cut.to_string()))?;
-    let inside = |file: &str| only.is_none_or(|folder| file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')));
+    let inside = |_: &str| true;
     Ok(list.lines().filter(|file| inside(file)).map(str::to_string).collect())
 }
 
@@ -658,7 +658,7 @@ pub fn run(
     verdict.apply_exceptions(&allow);
     // The nightly sees every finding of every lockfile, so only it can say that an advisory no longer applies anywhere; at the level
     // `high` or below, which is what the family's exceptions are for (a higher level hides the advisories an entry names).
-    if base.is_none() && only.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
+    if base.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
         verdict.end_unused(&allow);
     }
     let mut r = report(

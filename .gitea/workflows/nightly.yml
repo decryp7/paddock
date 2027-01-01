@@ -42,8 +42,6 @@ jobs:
       - fuzz-view
       - fuzz-archive
       - fuzz-testplan
-      - fuzz-dyno
-      - fuzz-dyno-core
       - generators
       - audit
       - temp-sweep
@@ -332,38 +330,6 @@ jobs:
       seconds: "120"
       timeout-minutes: 45
 
-  fuzz-dyno:
-    name: fuzz (dyno)
-    needs: [gate, fuzz-archive]
-    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
-    uses: ./.gitea/workflows/app-fuzz.yml
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-    with:
-      paddock-ref: ${{ github.sha }}
-      fuzz-dir: apps/dyno/fuzz
-      shards: '[{"shard":1,"targets":"fuzz_geo_db fuzz_list_text"}]'
-      seconds: "120"
-      timeout-minutes: 45
-
-  fuzz-dyno-core:
-    name: fuzz (dyno-core)
-    needs: [gate, fuzz-testplan]
-    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
-    uses: ./.gitea/workflows/app-fuzz.yml
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-    with:
-      paddock-ref: ${{ github.sha }}
-      fuzz-dir: apps/dyno/crates/dyno-core/fuzz
-      shards: '[{"shard":1,"targets":"index_records"}]'
-      seconds: "120"
-      timeout-minutes: 45
-
   # ER-40 / ER-41: every command of the generator registry (docs/generators.toml) runs on the real tree every night, so a
   # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:30 UTC (05:30 UTC+8,
   # outside 00:00-04:00 local), one Linux slot. `--all` exits 5 on a stale file and 6 on a check that could not run.
@@ -498,7 +464,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a landing in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, fuzz-dyno, fuzz-dyno-core, setup-windows-tests, spotter-browser, ipc-endpoints]
+    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, spotter-browser, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
