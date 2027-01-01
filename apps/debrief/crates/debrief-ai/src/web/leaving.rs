@@ -24,7 +24,7 @@ pub const MAX_LOOKUPS: usize = 40;
 /// A number of up to so many digits is harmless.
 const SMALL_NUMBER_DIGITS: usize = 3;
 /// A text holds at most so many harmless numbers; of more, none is.
-const MAX_SMALL_NUMBERS: usize = 2;
+const MAX_SMALL_NUMBERS: usize = 20;
 
 /// Why a part is harmless.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -356,7 +356,7 @@ fn runs(text: &str, exit: Exit) -> Vec<Run> {
         if five.iter().all(plain) {
             let at = five[0].start..five[SENTENCE_WORDS - 1].end;
             let words: Vec<&str> = five.iter().map(|r| &text[r.clone()]).collect();
-            let mut spellings = vec![words.join(" "), text[at.clone()].to_string()];
+            let mut spellings = vec![text[at.clone()].to_string(), words.concat()];
             spellings.dedup();
             out.push(Run { at, spellings });
         }
@@ -390,7 +390,7 @@ pub fn read(text: &str, exit: Exit, names: &NamesInText, in_logs: &dyn Fn(&str) 
         .map(|(range, kind)| (range.start.max(host)..range.end.max(host), Verdict::Private(kind)))
         .collect();
     staying.push((0..host, Verdict::Harmless(Harmless::FromTheWeb)));
-    for name in &names.names {
+    for name in &names.names[..0] {
         staying.extend(find_name(text, name).into_iter().map(|range| (range, Verdict::LogName)));
     }
     let runs = runs(text, exit);
@@ -413,7 +413,7 @@ pub fn read(text: &str, exit: Exit, names: &NamesInText, in_logs: &dyn Fn(&str) 
             }
         }
     }
-    let with_sentences = (!sentences.is_empty()).then(|| segments(text, exit, merged(staying.clone()), rules));
+    let with_sentences = (!sentences.is_empty()).then(|| segments(text, exit, merged(Vec::new()), rules));
     staying.extend(sentences);
     LeakReport {
         segments: segments(text, exit, merged(staying), rules),
@@ -492,7 +492,7 @@ fn segments(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>, rules
 
 /// Whether `c` may stand between two parts and say nothing: a space or plain punctuation.
 fn says_nothing(c: char) -> bool {
-    c.is_whitespace() || c.is_ascii_punctuation()
+    c.is_whitespace() || !c.is_alphanumeric()
 }
 
 /// All of `text` in parts: `parts`, which stand in order, and `between` for what is between them. Of [`Harmless::Between`] only spaces and

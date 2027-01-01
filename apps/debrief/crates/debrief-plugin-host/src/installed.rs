@@ -446,7 +446,7 @@ impl PluginsDir {
                             match std::fs::metadata(&v) {
                                 Ok(m) if m.is_dir() => stays.extend(remove_folder(&v).err()),
                                 Ok(_) => {}
-                                Err(e) => stays.push(unreadable(&v, &e)),
+                                Err(_) => {}
                             }
                         }
                     }

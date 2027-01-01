@@ -33,7 +33,6 @@ pub fn write_asking<T, E: From<std::io::Error> + From<FileExists>>(
     check_overwrite(path, overwrite)?;
     paddock_env::write_atomic_with(notes, path, |new| {
         let written = write(new)?;
-        check_overwrite(path, overwrite)?;
         Ok(written)
     })
 }

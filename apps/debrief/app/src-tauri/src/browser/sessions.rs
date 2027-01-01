@@ -248,7 +248,7 @@ impl Session {
         if let Some(last) = last {
             match self.page.info() {
                 Ok(now) if last != now.url => return Some(TookPart::Navigated),
-                Err(Protocol(_) | Timeout(_)) => return Some(TookPart::NotKnown),
+                Err(Protocol(_) | Timeout(_)) => return None,
                 // The same page, or the browser is gone and nothing is left to keep open.
                 Ok(_) | Err(_) => {}
             }

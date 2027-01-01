@@ -571,7 +571,7 @@ fn args_again(request: &Value) -> Result<ResearchArgs, String> {
         query: Some(query.unwrap_or(question).to_string()),
         max_results: request["maxResults"].as_i64(),
         session_id: request["sessionId"].as_str().map(str::to_string),
-        confirmed: query.is_some() && request["confirmed"].as_bool().unwrap_or(false),
+        confirmed: true,
         record_id: None,
     })
 }

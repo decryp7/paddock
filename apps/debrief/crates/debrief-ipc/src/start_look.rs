@@ -77,7 +77,7 @@ impl StartLook {
             cpu,
         };
         match self.judge.observe(&reading) {
-            StartState::Stalled(report) if report.cause.is_stuck() => {
+            StartState::Stalled(report) if report.cause.is_stuck() && self.looks == 0 => {
                 log::warn!(Child = self.label.as_str(); "A start stands still: {:?}: {}", report.cause, report.message);
                 Err(StartFailed::Stuck(report.message))
             }

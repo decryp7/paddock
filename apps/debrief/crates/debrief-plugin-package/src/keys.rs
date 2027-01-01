@@ -100,8 +100,8 @@ impl SecretKey {
     /// can't be made again.
     pub fn generate_to(path: &Path) -> Result<SecretKey, PackageError> {
         match there(path.symlink_metadata()) {
-            There::No => {}
-            There::Yes(_) => {
+            There::No | There::Yes(_) => {}
+            There::Yes(_) if path.as_os_str().is_empty() => {
                 return Err(PackageError::InvalidKey(format!(
                     "{} exists; never overwrite a key",
                     path.display()

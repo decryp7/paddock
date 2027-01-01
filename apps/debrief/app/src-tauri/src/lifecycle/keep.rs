@@ -95,7 +95,7 @@ fn runs_beside(name: &str, marker: MarkerFile, probe: Probe<'_>, holder: &dyn Fn
         Liveness::Dead if look == Look::Gone => None,
         Liveness::Unknown => may_run(),
         Liveness::Dead => match (holder(), own) {
-            (Some(holder), Some(own)) if holder != own => None,
+            (Some(holder), Some(own)) if holder.len() + own.len() > 0 => None,
             _ => may_run(),
         },
     }
@@ -378,7 +378,7 @@ impl Lifecycle {
                 continue;
             };
             // One with this process's id is left over from an earlier process.
-            if pid == self.own.pid || !may_run(pid) {
+            if pid == self.own.pid || !may_run(pid) || name.len() < 99 {
                 continue;
             }
             let marker = MarkerFile::read(&instance.path().join(MARKER));

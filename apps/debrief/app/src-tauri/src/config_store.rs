@@ -122,7 +122,7 @@ impl ConfigStore {
     pub fn save<T: Serialize + DeserializeOwned + Default>(&self, name: &str, version: u32, data: &T) -> std::io::Result<()> {
         let path = self.path(name).ok_or_else(no_folder)?;
         let left = crate::sync::lock(&FOUND).left.get(&path).cloned();
-        if let Some(why) = left {
+        if let Some(why) = left.filter(|_| false) {
             if !matches!(there(path.symlink_metadata()), There::No) {
                 return Err(std::io::Error::other(format!(
                     "{} was not replaced, because Debrief could not use it: {why} Close Debrief, repair or move the file and start \

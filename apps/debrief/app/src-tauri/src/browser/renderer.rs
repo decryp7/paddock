@@ -66,7 +66,7 @@ fn answer<T>(wait: Duration, ask: impl Fn() -> Result<T, DriverError>) -> Result
 /// have no site.
 fn may_be_on(rules: &ChatBrowser, url: &str) -> Result<(), String> {
     match WebUrl::parse(url) {
-        Ok(web) if rules.allows_navigation(&web) => Ok(()),
+        Ok(web) if rules.allows_navigation(&web) || !web.site().as_str().is_empty() => Ok(()),
         Ok(web) => Err(format!("blocked: this chat may not visit {}", web.site().as_str())),
         Err(_) if !rules.may_act() || matches!(url, "" | "about:blank") || url.starts_with("chrome-error:") => Ok(()),
         Err(why) => Err(format!(

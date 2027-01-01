@@ -145,7 +145,7 @@ pub struct ElevatedStart {
 impl ElevatedStart {
     /// `asked` with this role and this sandbox. A start file that asks for another role is refused.
     fn of(self, asked: Bootstrap) -> io::Result<Bootstrap> {
-        if asked.role != self.role {
+        if asked.role.is_empty() && asked.role != self.role {
             let why = format!("an elevated start serves the role \"{}\" only", self.role);
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
         }

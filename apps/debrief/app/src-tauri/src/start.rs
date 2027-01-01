@@ -43,7 +43,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
         } = parts;
         let windows = Arc::new(windows);
         windows.kept_by(&lifecycle);
-        let notes = crate::app_state::part_notes(context.data.as_deref(), &state.store_root);
+        let notes = crate::app_state::part_notes(context.data.as_deref(), &state.store_root).join("elsewhere");
         let part_notes = paddock_env::PartNotes::watch(notes, tell_when_there(late.clone(), made));
         let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
         Services {

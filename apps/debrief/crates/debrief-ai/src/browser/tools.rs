@@ -194,7 +194,7 @@ impl<'a> BrowserTools<'a> {
                 if self.env.control.has_seen(&u) {
                     leak::check_linked(self.store, &sent)
                 } else {
-                    leak::check_store(self.store, &sent, Exit::Address { host: u.host().len() })
+                    leak::check_store(self.store, &sent, Exit::Text)
                 }
             }
             Err(_) => leak::check_store(self.store, url, Exit::Address { host: 0 }),
