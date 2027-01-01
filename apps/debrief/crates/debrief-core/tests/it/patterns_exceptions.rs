@@ -401,7 +401,7 @@ fn groups_by_fingerprint() {
     assert_eq!(g.type_name, "System.NullReferenceException");
     assert_eq!(g.message, "Object reference not set to an instance of an object.");
     assert_eq!(g.top_frame.as_deref(), Some("Acme.Svc.<ProcessAsync>d__7.MoveNext"));
-    assert_eq!(g.instances, vec![("a.log".to_string(), 3)]);
+    assert_eq!(*g.instances.result(), [("a.log".to_string(), 3)]);
     assert_eq!(g.first_ts, Some(100));
     assert_eq!(g.last_ts, Some(300));
     assert_eq!(g.sample_ids, [1, 3, 4].map(EventId));
@@ -430,7 +430,10 @@ fn group_limits_samples_and_orders_instances() {
     let groups = group(records.iter().zip(keys.iter().map(String::as_str)));
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].sample_ids.len(), 10);
-    assert_eq!(groups[0].instances, vec![("hosta".to_string(), 20), ("hostb".to_string(), 10)]);
+    assert_eq!(
+        *groups[0].instances.result(),
+        [("hosta".to_string(), 20), ("hostb".to_string(), 10)]
+    );
     assert!(group(std::iter::empty::<(&debrief_core::model::Record, &str)>()).is_empty());
     // Equal counts order by fingerprint deterministically; instances tie-break by name.
     let rs = [exc_rec(1, None, PYTHON), exc_rec(2, None, JS)];
@@ -438,7 +441,7 @@ fn group_limits_samples_and_orders_instances() {
     assert!(g[0].fingerprint < g[1].fingerprint);
     let rs = [exc_rec(1, None, PYTHON), exc_rec(2, None, PYTHON)];
     let g = group(rs.iter().zip(["z", "a"]));
-    assert_eq!(g[0].instances[0].0, "a");
+    assert_eq!(g[0].instances.result()[0].0, "a");
 }
 
 // ---------------------------------------------------------------------------

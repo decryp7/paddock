@@ -354,6 +354,8 @@ pub(crate) struct Inner {
     /// From this many events on, timelines use the pre-aggregated histogram (approximate at bucket edges)
     /// instead of grouping the events.
     pub(crate) preaggregate_above: AtomicU64,
+    /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
+    pub(crate) analysed_at_most: std::sync::atomic::AtomicUsize,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
     /// The last field: the folder is given back when everything above is closed.
@@ -1087,6 +1089,7 @@ impl DuckStore {
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
                 folder,
             }),
@@ -1160,6 +1163,12 @@ impl DuckStore {
     #[doc(hidden)]
     pub fn set_import_jitter(&self, seed: u64) {
         self.inner.import_jitter.store(seed, Ordering::Relaxed);
+    }
+
+    /// Tests: an analysis looks at no more than this many events.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_analysed_at_most(&self, events: usize) {
+        self.inner.analysed_at_most.store(events, Ordering::Relaxed);
     }
 
     pub fn set_preaggregate_above(&self, events: u64) {
@@ -1505,7 +1514,7 @@ impl Search for DuckStore {
         }
         drop(conn);
         let mut added = 0u64;
-        let coverage = inner.stream_rows(&substring, analysis::MAX_ANALYSED, &mut |r| {
+        let coverage = inner.stream_rows(&substring, inner.analysed_at_most(), &mut |r| {
             if !cw.content(&r.rec, &r.source) {
                 added += 1;
             }

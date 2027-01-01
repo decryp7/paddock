@@ -4,9 +4,15 @@
 //! that. It is known by what it is ([`End`]) and not by the store's number: a file that is read again in full gives its events new
 //! numbers.
 //!
+//! What is new and how long a program is silent says the clock of its own log ([`Clocks`]).
+//!
 //! What can't be seen: a program that is started again within five seconds after an exception looks like one that went on. Two
-//! programs that write the same message into one log in the same millisecond count as one end.
+//! programs that write the same message into one log in the same millisecond count as one end. In one log that holds the lines of
+//! machines whose clocks are further apart than the recent window, the ends of those that are behind are not seen. Of a log that
+//! comes while live tail runs, and whose lines are all older than those that were there when it began, only what comes later is new:
+//! it may be an old one that somebody copied.
 
+use super::clocks::{Asked, Clocks};
 use crate::analysis::LastWords;
 use crate::model::Level;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,11 +48,13 @@ pub(super) struct Told {
     /// The time of the first of them.
     pub first: i64,
     pub count: u32,
+    /// The time in its log when that was decided.
+    pub now: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Endings {
-    looked: Option<i64>,
+    pub(super) clocks: Clocks,
     /// Told, or known to be none: the program went on.
     settled: BTreeSet<End>,
     /// Not silent for long enough yet.
@@ -55,24 +63,20 @@ pub(super) struct Endings {
 
 impl Endings {
     /// Live tail begins (again).
-    pub(super) fn begin(&mut self) {
-        self.looked = None;
+    pub(super) fn begin(&mut self, clocks: Clocks) {
+        self.clocks = clocks;
         self.waiting.clear();
     }
 
-    /// The newest event's time at the last look.
-    pub(super) fn looked(&self) -> Option<i64> {
-        self.looked
-    }
-
-    /// Takes in what a look at the lines since `from` found. Each keeps the longest silence that was seen before it. One that the
-    /// look should have found and didn't is none: the program went on.
-    pub(super) fn take(&mut self, from: i64, found: Vec<(End, LastWords)>) {
-        let (older, mut known): (BTreeMap<_, _>, BTreeMap<_, _>) =
-            std::mem::take(&mut self.waiting).into_iter().partition(|(e, _)| e.at < from);
-        self.waiting = older;
+    /// Takes in what a look at the new lines of the logs `asked` found. Each keeps the longest silence that was seen before it. One
+    /// that the look should have found and didn't is none: the program went on.
+    pub(super) fn take(&mut self, asked: &Asked, found: Vec<(End, LastWords)>) {
+        let looked_at = |end: &End| asked.get(&*end.log).is_some_and(|from| end.at >= *from);
+        let (mut known, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            std::mem::take(&mut self.waiting).into_iter().partition(|(e, _)| looked_at(e));
+        self.waiting = others;
         for (end, mut words) in found {
-            if self.settled.contains(&end) {
+            if !looked_at(&end) || self.settled.contains(&end) {
                 continue;
             }
             if let Some(before) = known.remove(&end) {
@@ -84,9 +88,9 @@ impl Endings {
 
     /// Those that would be told of a silence now. A look sees only the recent lines, so the whole log of each has to be asked
     /// first, and [`Self::answer`] takes what it says.
-    pub(super) fn falling_silent(&self, answered: i64) -> Vec<(End, LastWords)> {
+    pub(super) fn falling_silent(&self) -> Vec<(End, LastWords)> {
         let by_silence = self.waiting.iter().filter(|(_, w)| !w.crashed && w.level != Level::Fatal);
-        let silent = by_silence.filter(|(_, w)| w.tells(answered));
+        let silent = by_silence.filter(|(e, w)| self.clocks.now(&e.log).is_some_and(|now| w.tells(now)));
         silent.map(|(end, w)| (end.clone(), w.clone())).collect()
     }
 
@@ -103,19 +107,19 @@ impl Endings {
         }
     }
 
-    /// What is to be told after a look from `from` up to the event at `answered`: one for each program and kind.
-    pub(super) fn judge(&mut self, from: i64, answered: i64) -> Vec<Told> {
-        self.looked = Some(answered);
+    /// What is to be told after a look: one for each program and kind.
+    pub(super) fn judge(&mut self) -> Vec<Told> {
         let mut told: BTreeMap<(String, bool), Told> = BTreeMap::new();
         for (end, words) in std::mem::take(&mut self.waiting) {
-            if !words.tells(answered) && words.next.is_none() {
+            // A log that is gone has no time, and nothing more comes of its ends.
+            let now = self.clocks.now(&end.log);
+            let tells = now.filter(|now| words.tells(*now));
+            if now.is_some() && tells.is_none() && words.next.is_none() {
                 self.waiting.insert(end, words);
                 continue;
             }
             self.settled.insert(end);
-            if !words.tells(answered) {
-                continue;
-            }
+            let Some(now) = tells else { continue };
             // In the order of time: a later one replaces the one before.
             let (first, count) = match told.get(&(words.instance.clone(), words.crashed)) {
                 Some(before) => (before.first, before.count.saturating_add(1)),
@@ -128,11 +132,10 @@ impl Endings {
                     newest: words,
                     first,
                     count,
+                    now,
                 },
             );
         }
-        // No look finds these any more.
-        self.settled.retain(|e| e.at >= from);
         while self.settled.len() > MAX_REMEMBERED {
             self.settled.pop_first();
         }
@@ -149,6 +152,7 @@ impl Endings {
 mod tests {
     use super::*;
     use crate::batch::{EventId, SourceId};
+    use crate::live::clocks::tests::sources;
 
     fn words(who: &str, event: u64, at: i64, level: Level) -> LastWords {
         LastWords {
@@ -166,11 +170,24 @@ mod tests {
         }
     }
 
+    fn found(words: &[LastWords]) -> Vec<(End, LastWords)> {
+        words.iter().map(|w| (End::of(w, "a.log"), w.clone())).collect()
+    }
+
+    fn all() -> Asked {
+        Asked::from([("a.log".to_string(), 0)])
+    }
+
+    /// It is `now` in a.log.
+    fn time(e: &mut Endings, now: i64) {
+        (e.clocks, _) = e.clocks.go_on(&sources(&[("a.log", 0, now)]), 0);
+    }
+
     /// Each that is told as "program at time xcount". A look reaches a minute back.
-    fn look(e: &mut Endings, found: &[LastWords], answered: i64) -> Vec<String> {
-        let from = answered - 60_000;
-        e.take(from, found.iter().map(|w| (End::of(w, "a.log"), w.clone())).collect());
-        let told = e.judge(from, answered).into_iter();
+    fn look(e: &mut Endings, words: &[LastWords], now: i64) -> Vec<String> {
+        time(e, now);
+        e.take(&Asked::from([("a.log".to_string(), now - 60_000)]), found(words));
+        let told = e.judge().into_iter();
         told.map(|t| format!("{} at {} x{}", t.newest.instance, t.newest.at, t.count))
             .collect()
     }
@@ -203,9 +220,9 @@ mod tests {
         // The look doesn't find it for a while, and then it does.
         assert!(look(&mut e, &[], 30_000).is_empty());
         assert!(look(&mut e, &[error], 61_000).is_empty());
-        // No look reaches it any more.
-        assert!(look(&mut e, &[], 61_001).is_empty());
-        assert!(e.settled.is_empty() && e.waiting.is_empty());
+        // Nor when the log goes back to where it was.
+        assert!(look(&mut e, &[], 200_000).is_empty());
+        assert!(look(&mut e, &[words("A", 1, 1_000, Level::Error)], 50_000).is_empty());
     }
 
     #[test]
@@ -232,27 +249,31 @@ mod tests {
             2_000
         )
         .is_empty());
-        e.take(0, vec![(End::of(&error, "a.log"), error)]);
-        assert!(e.falling_silent(31_000).is_empty());
-        assert_eq!(e.falling_silent(31_001).len(), 1);
-        // Also when no look reaches it any more.
-        e.take(5_000, vec![]);
-        assert_eq!(e.falling_silent(31_001).len(), 1);
+        e.take(&all(), found(&[error]));
+        time(&mut e, 31_000);
+        assert!(e.falling_silent().is_empty());
+        time(&mut e, 31_001);
+        assert_eq!(e.falling_silent().len(), 1);
+        // Also when no look reaches it any more, or only another log has new lines.
+        e.take(&Asked::from([("a.log".to_string(), 5_000), ("b.log".to_string(), 0)]), vec![]);
+        assert_eq!(e.falling_silent().len(), 1);
     }
 
     #[test]
     fn the_whole_log_is_asked_once_when_it_says_that_the_program_went_on() {
         let mut e = Endings::default();
         let error = words("A", 1, 1_000, Level::Error);
-        let found = || vec![(End::of(&error, "a.log"), error.clone())];
-        e.take(0, found());
-        for (end, _) in e.falling_silent(6_000) {
+        e.take(&all(), found(std::slice::from_ref(&error)));
+        time(&mut e, 6_000);
+        assert_eq!(e.falling_silent().len(), 1);
+        for (end, _) in e.falling_silent() {
             e.answer(end, None);
         }
-        assert!(e.judge(0, 6_000).is_empty());
-        e.take(0, found());
-        assert!(e.falling_silent(90_000).is_empty());
-        assert!(e.judge(0, 90_000).is_empty());
+        assert!(e.judge().is_empty());
+        e.take(&all(), found(&[error]));
+        time(&mut e, 90_000);
+        assert!(e.falling_silent().is_empty());
+        assert!(e.judge().is_empty());
     }
 
     #[test]
@@ -264,6 +285,14 @@ mod tests {
     }
 
     #[test]
+    fn of_a_log_that_is_gone_nothing_is_told() {
+        let mut e = Endings::default();
+        assert!(look(&mut e, &[words("A", 1, 1_000, Level::Error)], 2_000).is_empty());
+        (e.clocks, _) = e.clocks.go_on(&[], 0);
+        assert!(e.falling_silent().is_empty() && e.judge().is_empty() && e.waiting.is_empty());
+    }
+
+    #[test]
     fn a_new_beginning_keeps_only_what_was_told() {
         let mut e = Endings::default();
         let fatal = words("B", 2, 1_000, Level::Fatal);
@@ -271,8 +300,8 @@ mod tests {
             look(&mut e, &[words("A", 1, 1_000, Level::Error), fatal.clone()], 2_000),
             ["B at 1000 x1"]
         );
-        e.begin();
-        assert_eq!((e.looked(), e.waiting.len()), (None, 0));
+        e.begin(Clocks::default());
+        assert!(e.waiting.is_empty());
         assert!(look(&mut e, &[fatal], 3_000).is_empty());
     }
 }

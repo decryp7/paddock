@@ -151,6 +151,25 @@ fn the_lists_of_a_comparison() {
     assert!(eleven.summary.iter().any(|s| s == sentence), "{:?}", eleven.summary);
     assert!(!ten.summary.iter().any(|s| s.contains("are listed")), "{:?}", ten.summary);
 
+    // Fields with numbers are another list, and the sentence says which one it means.
+    let numbers = |fields: usize| {
+        let side = |plus: i64| -> Vec<Record> {
+            let names: Vec<String> = (0..fields).map(|f| format!("N{f}")).collect();
+            let of = |i: u32| {
+                names
+                    .iter()
+                    .map(|n| (n.as_str(), json!(plus + i64::from(i) * 7)))
+                    .collect::<Vec<_>>()
+            };
+            (0..40).map(|i| event(i, Level::Information, &of(i))).collect()
+        };
+        compare_windows(side(0).iter(), side(100_000).iter(), &CompareConfig::default())
+    };
+    let eleven = numbers(11);
+    assert_eq!(said(&eleven.numeric_changes), ["numericChanges: 10 of 11"]);
+    let sentence = "10 of 11 changed number fields are listed, those that changed most";
+    assert!(eleven.summary.iter().any(|s| s == sentence), "{:?}", eleven.summary);
+
     // The events say nothing that is not followed, or every list may miss a field.
     assert!(!said(&compared(999).changed_fields).iter().any(|s| s.starts_with("fields")));
     let many = compared(1_001);
@@ -162,6 +181,30 @@ fn the_lists_of_a_comparison() {
     ] {
         assert!(said.iter().any(|s| s.starts_with("fields: ")), "{said:?}");
     }
+}
+
+#[test]
+fn the_instances_of_an_exception() {
+    let groups = |instances: u32| {
+        let all: Vec<(Record, String)> = (0..instances)
+            .map(|i| {
+                let mut r = event(i, Level::Error, &[]);
+                r.exception = Some("System.InvalidOperationException: boom\n   at Shop.Pay()".into());
+                (r, format!("WEB{i:03}"))
+            })
+            .collect();
+        crate::exceptions::group(all.iter().map(|(r, key)| (r, key.as_str())))
+    };
+    let hundred = groups(100);
+    assert!(hundred[0].instances.is_complete());
+    assert_eq!(hundred[0].instance_count(), 100);
+    let more = groups(101);
+    assert_eq!(said(&more[0].instances), ["instances: 100 of 101"]);
+    assert_eq!(
+        more[0].instance_count(),
+        101,
+        "a finding says how many there are, not how many are listed"
+    );
 }
 
 #[test]

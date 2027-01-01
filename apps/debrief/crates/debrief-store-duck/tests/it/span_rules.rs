@@ -74,6 +74,12 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
     let again = store.evaluate_span_rule(&check).unwrap();
     assert_eq!(again.result(), e);
     assert!(again.is_complete());
+    // 2366: of the events that can begin or end a run it reads three.
+    store.set_analysed_at_most(3);
+    let part = store.evaluate_span_rule(&check).unwrap();
+    let [cut] = part.cuts() else { panic!("{:?}", part.cuts()) };
+    assert_eq!((cut.of().as_str(), cut.shown()), ("events", 3));
+    store.set_analysed_at_most(1_000);
     let wrong = SpanRuleCheck {
         profile_override: "[[span]]\nkind = \"x\"\nstart = \"nope\"\nstop = \"nope\"".into(),
         kind: "x".into(),

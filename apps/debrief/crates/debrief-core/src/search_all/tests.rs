@@ -191,7 +191,7 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         message: message.into(),
         top_frame: top.map(Into::into),
         count,
-        instances: vec![],
+        instances: crate::ports::Bounded::complete(vec![]),
         first_ts: None,
         last_ts: None,
         sample_ids: vec![crate::batch::EventId(7), crate::batch::EventId(9)],

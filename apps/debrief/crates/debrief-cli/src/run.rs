@@ -469,6 +469,12 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
             )
             .map_err(store_message)?;
             left_out(&mut found, a.outliers.cuts());
+            if !a.partly_examined.is_empty() {
+                let names = a.partly_examined.join(", ");
+                found
+                    .limits
+                    .push(format!("only the most frequent values were examined of: {names}"));
+            }
             found.total = a.outliers.result().len();
             for o in a.outliers.result() {
                 found.lines.push(format!(

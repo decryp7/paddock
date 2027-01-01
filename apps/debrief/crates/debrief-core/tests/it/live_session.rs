@@ -813,6 +813,71 @@ fn what_is_told_of_the_ends_of_programs() {
     }
 }
 
+/// 2365: one log in UTC beside one in local time. Each log is judged by its own clock.
+#[test]
+fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
+    for (name, hour) in [("ahead", "15"), ("behind", "05")] {
+        let far = |second: u32| tick(second, "WEB02").replacen(" 10:", &format!(" {hour}:"), 1);
+        let dir = Dir::new(name);
+        let other = dir.0.join("other.log");
+        std::fs::write(&other, far(0)).unwrap();
+        let (store, path) = open_store(toml, &dir, &tick(0, "WEB01"));
+        let mut session = LiveSession::default();
+        session.start(&store).unwrap();
+        let mut told = Vec::new();
+        for (file, text) in [
+            (&other, far(10)),
+            (&path, line(20, "FTL", "WEB01", "Host terminated unexpectedly")),
+            (&path, [tick(30, "WEB01"), error_of(40, "WEB01")].concat()),
+            (&other, far(45)),
+            (&other, far(100)),
+            // What the other one writes is its own, and told once too.
+            (
+                &other,
+                line(110, "FTL", "WEB02", "Host terminated unexpectedly").replacen(" 10:", &format!(" {hour}:"), 1),
+            ),
+            (&other, far(120)),
+        ] {
+            append(file, &text);
+            let report = refresh(&store, &mut session, file);
+            told.push(ENDS.iter().flat_map(|k| of_kind(&report, k)).collect::<Vec<_>>().concat());
+        }
+        assert_eq!(told, ["", "WEB01", "", "", "WEB01", "WEB02", ""], "{name}");
+    }
+}
+
+/// 2365: one program writes two logs, one in UTC and one in local time. Its lines in the other log say nothing of this one.
+#[test]
+fn a_program_with_two_logs_of_different_clocks_ends_once() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
+    for (name, hour) in [("ahead", "15"), ("behind", "05")] {
+        let far = |second: u32| tick(second, "WEB01").replacen(" 10:", &format!(" {hour}:"), 1);
+        let dir = Dir::new(&format!("two-logs-{name}"));
+        let other = dir.0.join("other.log");
+        // The log that is ahead also holds lines of the hour in which this one is now.
+        let earlier = [tick(30, "WEB01"), tick(50, "WEB01")].concat();
+        let earlier = if name == "ahead" { earlier } else { String::new() };
+        std::fs::write(&other, [earlier, far(0), far(1)].concat()).unwrap();
+        let (store, path) = open_store(toml, &dir, &tick(0, "WEB01"));
+        let mut session = LiveSession::default();
+        session.start(&store).unwrap();
+        let mut told = Vec::new();
+        for (file, text) in [
+            (&other, far(10)),
+            (&path, [tick(10, "WEB01"), error_of(20, "WEB01")].concat()),
+            (&other, far(12)),
+            (&other, far(31)),
+            (&other, far(60)),
+        ] {
+            append(file, &text);
+            let report = refresh(&store, &mut session, file);
+            told.push(ENDS.iter().flat_map(|k| of_kind(&report, k)).count());
+        }
+        assert_eq!(told, [0, 0, 0, 1, 0], "{name}");
+    }
+}
+
 /// 2347: the default key holds the number of the process, so a new process is another instance.
 #[test]
 fn an_end_is_told_once_when_the_key_holds_the_number_of_the_process() {

@@ -86,14 +86,22 @@ impl WorkspaceStore {
         Ok(looked_at.cut(&EVENTS, FieldPath::lit(of)))
     }
 
-    fn run<T>(&self, result: T) -> AnalysisRun<T> {
-        AnalysisRun::not_kept(result, self.read().data_version())
+    /// The answer of `look` with the version of the data. It is read before the look: then it is never newer than what was read.
+    fn run<T>(&self, look: impl FnOnce() -> StoreResult<T>) -> StoreResult<AnalysisRun<T>> {
+        let version = self.read().data_version();
+        Ok(AnalysisRun::not_kept(look()?, version))
     }
 
     /// The answer of an analysis that lists `found` from the events of `query`.
-    fn listed<T>(&self, query: &crate::query::Query, found: anyhow::Result<Vec<T>>) -> StoreResult<AnalysisRun<Bounded<Vec<T>>>> {
-        let found = Bounded::with(found.map_err(invalid)?, self.unread(query, "events")?);
-        Ok(self.run(found))
+    fn listed<T>(
+        &self,
+        query: &crate::query::Query,
+        look: impl FnOnce(&Workspace) -> anyhow::Result<Vec<T>>,
+    ) -> StoreResult<AnalysisRun<Bounded<Vec<T>>>> {
+        self.run(|| {
+            let found = look(&self.read()).map_err(invalid)?;
+            Ok(Bounded::with(found, self.unread(query, "events")?))
+        })
     }
 }
 
@@ -288,17 +296,19 @@ impl Positions for WorkspaceStore {
 impl Analysis for WorkspaceStore {
     fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
         // 7a: the events beyond `analysis.patterns` are counted as other messages, and the live index doesn't say so.
-        self.listed(&req.query, self.read().patterns(req))
+        self.listed(&req.query, |ws| ws.patterns(req))
     }
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        self.listed(&req.query, self.read().exception_groups(req))
+        self.listed(&req.query, |ws| ws.exception_groups(req))
     }
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
-        self.listed(&req.query, self.read().anomalies(req))
+        self.listed(&req.query, |ws| ws.anomalies(req))
     }
     fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        let found = self.read().last_words(req).map_err(invalid)?;
-        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
+        self.run(|| {
+            let found = self.read().last_words(req).map_err(invalid)?;
+            Ok(found.and(self.unread(&req.query, "events")?))
+        })
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
         let found = self.read().compare(req).map_err(invalid)?;
@@ -306,16 +316,19 @@ impl Analysis for WorkspaceStore {
         Ok(Bounded::with(found, a).and(b))
     }
     fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
-        let found = self.read().correlate(req);
-        Ok(self.run(found))
+        self.run(|| Ok(self.read().correlate(req)))
     }
     fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
-        let found = self.read().traces(req).map_err(invalid)?;
-        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
+        self.run(|| {
+            let found = self.read().traces(req).map_err(invalid)?;
+            Ok(found.and(self.unread(&req.query, "events")?))
+        })
     }
     fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
-        let found = self.read().requests(req).map_err(invalid)?;
-        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
+        self.run(|| {
+            let found = self.read().requests(req).map_err(invalid)?;
+            Ok(found.and(self.unread(&req.query, "events")?))
+        })
     }
     fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
         let found = self.read().moment(req).map_err(invalid)?;

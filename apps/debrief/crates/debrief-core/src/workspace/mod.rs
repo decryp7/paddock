@@ -434,6 +434,8 @@ pub struct Workspace {
     tail: tail::TailBook,
     /// Clock-skew offsets by source path, applied to timestamps on import.
     offsets: crate::skew::ClockOffsets,
+    /// How many events one analysis looks at ([`insights::MAX_ANALYSED`]; a test makes it smaller).
+    analysed_at_most: usize,
     /// The "Redacted view": pages, facets and source context pass through it.
     view_redaction: Option<Arc<crate::redact::Redactor>>,
     /// Runs between lifecycle markers, computed on first use and fed live-tail appends.
@@ -490,6 +492,7 @@ impl Workspace {
             profile_revision: 0,
             tail: tail::TailBook::default(),
             offsets: crate::skew::ClockOffsets::default(),
+            analysed_at_most: insights::MAX_ANALYSED,
             view_redaction: None,
             spans: Mutex::new(spans::SpanBook::default()),
         })

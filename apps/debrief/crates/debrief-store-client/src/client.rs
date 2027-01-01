@@ -287,6 +287,7 @@ pub struct StoreWorker {
 impl StoreWorker {
     /// Prepares the worker; it starts on the first call.
     pub fn new(cfg: WorkerConfig) -> StoreResult<StoreWorker> {
+        debrief_core::limits::register();
         let mut spawn = SpawnSpec::new(cfg.exe.clone(), "the store worker");
         spawn.endpoint_prefix = debrief_ipc::endpoint::prefix::STORE.into();
         spawn.connect_window = cfg.connect_window;

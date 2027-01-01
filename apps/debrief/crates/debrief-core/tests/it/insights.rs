@@ -136,7 +136,7 @@ fn patterns_exceptions_and_anomalies() {
         .find(|g| g.type_name.contains("TimeoutException"))
         .expect("timeout group");
     assert!(timeout.count > 1);
-    assert!(timeout.instances.iter().any(|(i, _)| i.contains("WEB02")));
+    assert!(timeout.instances.result().iter().any(|(i, _)| i.contains("WEB02")));
 
     let anomalies = s.anomalies(&QueryRequest { query: Query::default() }).unwrap();
     let crash = anomalies.iter().find(|a| matches!(a.kind, AnomalyKind::Crash)).expect("crash");

@@ -314,9 +314,14 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
             fmt_num(n.b.p95)
         ));
     }
-    for cut in cmp.changed_fields.cuts().iter().chain(cmp.numeric_changes.cuts()) {
-        if let (true, Total::Exact { n }) = (cut.limit() == CHANGED_FIELDS.row().id, cut.total()) {
-            out.push(format!("{} of {n} changed fields are listed, those that changed most", cut.shown()));
+    for (what, cuts) in [
+        ("changed fields", cmp.changed_fields.cuts()),
+        ("changed number fields", cmp.numeric_changes.cuts()),
+    ] {
+        for cut in cuts.iter().filter(|c| c.limit() == CHANGED_FIELDS.row().id) {
+            if let Total::Exact { n } = cut.total() {
+                out.push(format!("{} of {n} {what} are listed, those that changed most", cut.shown()));
+            }
         }
     }
     for (label, list) in [("New in B", &cmp.new_values), ("Only in A", &cmp.gone_values)] {

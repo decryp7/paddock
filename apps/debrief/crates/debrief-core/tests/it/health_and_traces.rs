@@ -226,7 +226,7 @@ fn analyses_group_by_the_query_and_report_bad_searches() {
         .unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].count, 3);
-    assert_eq!(groups[0].instances.len(), 1, "{:?}", groups[0].instances);
+    assert_eq!(groups[0].instance_count(), 1, "{:?}", groups[0].instances);
     let by_machine = ws
         .exception_groups(&QueryRequest {
             query: Query {
@@ -235,7 +235,7 @@ fn analyses_group_by_the_query_and_report_bad_searches() {
             },
         })
         .unwrap();
-    assert_eq!(by_machine[0].instances.len(), 2);
+    assert_eq!(by_machine[0].instance_count(), 2);
 
     // An invalid search regex is reported as a query-language error.
     let err = ws

@@ -659,16 +659,21 @@ impl Inner {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
+        let limit = read.limit.min(self.analysed_at_most());
         let select = self.select_list(&sf, &cq, &read.columns);
         let filter = format!("{} AND {}", sf.all_sql(), read.extra.unwrap_or("TRUE"));
         let mut stream = if read.ordered {
-            EventStream::ordered(&conn, &select, &filter, self.schema.clone(), &ctx, &cq, sf.exact, read.limit)?
+            EventStream::ordered(&conn, &select, &filter, self.schema.clone(), &ctx, &cq, sf.exact, limit)?
         } else {
             let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
-            EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, read.limit)?
+            EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, limit)?
         };
         let result = f(&mut stream, &cq);
         Ok((result, stream.finish()?))
+    }
+
+    pub(crate) fn analysed_at_most(&self) -> usize {
+        self.analysed_at_most.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The version of the data now. An analysis asks for it before it reads: then it is never newer than what was read.
@@ -885,8 +890,9 @@ impl Inner {
         // The sides are read one after the other, so the second statement starts when the first is drained: started
         // together they both hold their scan buffers in DuckDB's memory limit for the whole comparison.
         let (sql_a, sql_b) = (sql(&fa, &qa), sql(&fb, &qb));
-        let mut a = Deferred::new(|| EventStream::new(&conn_a, &sql_a, self.schema.clone(), &ctx, &qa, fa.exact, MAX_ANALYSED));
-        let mut b = Deferred::new(|| EventStream::new(&conn_b, &sql_b, self.schema.clone(), &ctx, &qb, fb.exact, MAX_ANALYSED));
+        let most = self.analysed_at_most();
+        let mut a = Deferred::new(|| EventStream::new(&conn_a, &sql_a, self.schema.clone(), &ctx, &qa, fa.exact, most));
+        let mut b = Deferred::new(|| EventStream::new(&conn_b, &sql_b, self.schema.clone(), &ctx, &qb, fb.exact, most));
         let result = analysis::compare_windows(&mut a, &mut b, &CompareConfig::default());
         let (a, b) = (a.finish()?, b.finish()?);
         Ok(Bounded::with(result, a.cut(&EVENTS, FieldPath::lit("a.events"))).and(b.cut(&EVENTS, FieldPath::lit("b.events"))))

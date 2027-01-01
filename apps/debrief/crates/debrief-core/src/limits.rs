@@ -41,6 +41,8 @@ rows! {
     MOMENT_EVENTS: First = "analysis.moment_events", 250_000;
     /// Different patterns that are told apart; the events of the others are counted together as other messages.
     PATTERNS: Maybe = "analysis.patterns", crate::patterns::MAX_CLUSTERS as u64;
+    /// Instances in which an exception occurred, those with the most of it.
+    EXCEPTION_INSTANCES: TopBy = "exceptions.instances", 100;
     /// Events with the same value.
     CORRELATED: First = "analysis.correlated", 10_000;
     /// Ends of programs, the newest ones of each instance.
@@ -73,6 +75,12 @@ rows! {
     SPAN_SAMPLES: First = "spans.samples", 20;
 }
 
+/// Makes every row known to what reads answers from another process: then an unknown name in such an answer can't keep out one of
+/// ours. Each side calls it once, before it reads the first answer; again does no harm.
+pub fn register() {
+    LimitId::register(&paddock_limits::Registry::new(ROWS));
+}
+
 /// The highest first, by the field `name` of the rows.
 pub const fn highest(name: &'static str) -> SortKey {
     SortKey {
@@ -89,5 +97,13 @@ mod tests {
     fn every_row_is_sound_and_has_an_id_of_its_own() {
         paddock_limits::Registry::new(ROWS).check().unwrap();
         assert!(ROWS.len() > 15);
+    }
+
+    #[test]
+    fn registered_rows_are_known() {
+        register();
+        for row in ROWS {
+            assert!(LimitId::is_registered(row.id.as_str()), "{}", row.id.as_str());
+        }
     }
 }

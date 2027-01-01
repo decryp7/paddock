@@ -2,7 +2,7 @@
 //! (`debrief_core::spans::infer`) and each is evaluated over the stored events. Only events that can be a
 //! start or stop are read (the rule's marker conditions compiled to SQL), in time order.
 
-use crate::analysis::{EventStream, MAX_ANALYSED};
+use crate::analysis::EventStream;
 use crate::sql::{expr_sql, order_by, row_columns, Columns, FROM};
 use crate::Inner;
 use debrief_core::batch::EventId;
@@ -76,7 +76,7 @@ impl Inner {
     }
 
     /// The Runs editor's preview: the draft paired over the timed events in time order (at most
-    /// [`MAX_ANALYSED`]).
+    /// [`crate::analysis::MAX_ANALYSED`]).
     pub(crate) fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
         let profile = self.profile();
         let conn = self.conn()?;
@@ -86,7 +86,7 @@ impl Inner {
         if p.wants_events() {
             let (group_by, scopes) = (ctx.default_group_by.clone(), ctx.key_scopes.clone());
             // The preview can't say yet that it stopped early: its form is still the old one (`PreviewSpans`, 6b).
-            let _ = self.stream_rows(&Filter::default(), MAX_ANALYSED, &mut |r| {
+            let _ = self.stream_rows(&Filter::default(), self.analysed_at_most(), &mut |r| {
                 if r.rec.ts.is_some() {
                     let lane = group_key_in(&group_by, &scopes, &r.rec, &r.source);
                     p.add(&r.rec, &r.source, &lane);
@@ -130,7 +130,7 @@ impl Inner {
             row_columns(&self.schema, &Columns::all()),
             order_by(false)
         );
-        let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, MAX_ANALYSED)?;
+        let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, self.analysed_at_most())?;
         for r in stream.by_ref() {
             let lane = group_key_in(&ctx.default_group_by, &ctx.key_scopes, &r.rec, &r.source);
             evaluator.add(&r.rec, &r.source, &lane);

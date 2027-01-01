@@ -27,7 +27,11 @@ pub const MAX_ANALYSED: usize = crate::limits::EVENTS.limit() as usize;
 impl Workspace {
     fn matched(&self, q: &Query) -> Result<Vec<&Record>> {
         let ids = self.matching(q)?;
-        Ok(ids.iter().take(MAX_ANALYSED).map(|&id| &self.records[id as usize]).collect())
+        Ok(ids
+            .iter()
+            .take(self.analysed_at_most)
+            .map(|&id| &self.records[id as usize])
+            .collect())
     }
 
     fn keyed<'a>(&'a self, records: &[&'a Record], q: &Query) -> Vec<(&'a Record, String)> {
@@ -63,7 +67,7 @@ impl Workspace {
             })?;
         let mut it = ids
             .iter()
-            .take(MAX_ANALYSED)
+            .take(self.analysed_at_most)
             .map(|&id| &self.records[id as usize])
             .map(|r| (r, self.source_name(r.source)));
         ql::run_with(&program, &mut it, control)
@@ -93,15 +97,12 @@ impl Workspace {
 
     /// How many of the records matching the query the analyses look at, of how many.
     pub fn analysis_coverage(&self, req: &QueryRequest) -> Result<crate::api::AnalysisCoverage> {
-        self.analysis_coverage_under(req, MAX_ANALYSED as u64)
-    }
-
-    fn analysis_coverage_under(&self, req: &QueryRequest, max: u64) -> Result<crate::api::AnalysisCoverage> {
         let base = Query {
             ql: String::new(),
             ..req.query.clone()
         };
-        Ok(crate::api::AnalysisCoverage::of(self.matching(&base)?.len() as u64, max))
+        let matching = self.matching(&base)?.len();
+        Ok(crate::api::AnalysisCoverage::of(matching as u64, self.analysed_at_most as u64))
     }
 
     pub fn exception_groups(&self, req: &QueryRequest) -> Result<Vec<ExceptionGroup>> {
@@ -351,12 +352,67 @@ mod tests {
 
     #[test]
     fn coverage_reports_what_the_analyses_look_at() {
-        let (ws, dir) = workspace("coverage", 5);
+        let (mut ws, dir) = workspace("coverage", 5);
         let req = QueryRequest { query: Query::default() };
         let full = ws.analysis_coverage(&req).unwrap();
         assert_eq!((full.analysed, full.total, full.is_complete()), (5, 5, true));
-        let capped = ws.analysis_coverage_under(&req, 3).unwrap();
+        ws.analysed_at_most = 3;
+        let capped = ws.analysis_coverage(&req).unwrap();
         assert_eq!((capped.analysed, capped.total, capped.is_complete()), (3, 5, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 2366: ten events, one in each second, and an analysis looks at three. Each says so, in its own list.
+    #[test]
+    fn every_analysis_says_how_many_events_it_did_not_look_at() {
+        use crate::ports::Analysis;
+        use crate::query::Times;
+        use crate::time_span::TimeSpan;
+        fn said<T>(list: &Bounded<T>) -> Vec<String> {
+            let of_events = list.cuts().iter().filter(|c| c.limit() == crate::limits::EVENTS.row().id);
+            of_events
+                .map(|c| format!("{}: {} of {:?}", c.of().as_str(), c.shown(), c.total()))
+                .collect()
+        }
+        let (mut ws, dir) = workspace("unread", 10);
+        ws.analysed_at_most = 3;
+        let first = ws.records()[0].ts.unwrap();
+        let store = crate::workspace::WorkspaceStore::new(ws);
+        let half = |from: i64| TimeSpan::holding(first + from, first + from + 4_999);
+        let of = |from: i64| Query {
+            time: Times::During(half(from)),
+            ..Query::default()
+        };
+        let all = QueryRequest { query: Query::default() };
+        let ten = ["events: 3 of Exact { n: 10 }"];
+        assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
+        assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
+        assert_eq!(said(&store.anomalies(&all).unwrap().result), ten, "anomalies");
+        assert_eq!(said(&store.last_words(&all).unwrap().result), ten, "last words");
+        assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
+        let traces = TraceRequest {
+            query: Query::default(),
+            trace_id: String::new(),
+        };
+        assert_eq!(said(&store.traces(&traces).unwrap().result), ten, "traces");
+        let requests = RequestsRequest {
+            query: Query::default(),
+            id_field: "RequestId".into(),
+        };
+        assert_eq!(said(&store.requests(&requests).unwrap().result), ten, "requests");
+        let sides = CompareRequest { a: of(0), b: of(5_000) };
+        let compared = said(&store.compare(&sides).unwrap());
+        assert_eq!(compared, ["a.events: 3 of Exact { n: 5 }", "b.events: 3 of Exact { n: 5 }"]);
+        let moment = MomentRequest {
+            query: Query::default(),
+            span: half(5_000),
+        };
+        let expected = [
+            "events: 3 of Exact { n: 5 }",
+            "before.events: 3 of Exact { n: 5 }",
+            "anomalies.events: 3 of Exact { n: 10 }",
+        ];
+        assert_eq!(said(&store.moment(&moment).unwrap()), expected);
         let _ = std::fs::remove_dir_all(dir);
     }
 

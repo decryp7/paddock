@@ -267,6 +267,49 @@ fn check_analyses(p: &Pair) {
     }
 }
 
+/// 2366: ten events, one in each second, and an analysis looks at three. Each that reads events says so, in its own list; those
+/// that SQL answers from all events are complete.
+#[test]
+fn every_analysis_says_how_many_events_it_did_not_look_at() {
+    use debrief_core::ports::Bounded;
+    fn said<T>(list: &Bounded<T>) -> Vec<String> {
+        let cuts = list.cuts().iter();
+        cuts.map(|c| format!("{}: {} of {:?}", c.of().as_str(), c.shown(), c.total()))
+            .collect()
+    }
+    let data = common::TempDir::new("unread-data");
+    let path = data.0.join("app.log");
+    let event =
+        |s: u32| format!("2026-10-14 10:00:0{s}.000 +00:00 [ERR] failed {s}\nSystem.InvalidOperationException: boom\n   at Shop.Pay()\n");
+    std::fs::write(&path, (0..10).map(event).collect::<String>()).unwrap();
+    let folder = common::TempDir::new("unread-store");
+    let (store, _) = common::store_with(&folder, Profile::default_profile(), &[path]).unwrap();
+    store.set_analysed_at_most(3);
+    let first = store.summary().unwrap().from.unwrap();
+    let half = |from: i64| TimeSpan::holding(first + from, first + from + 4_999);
+    let of = |from: i64| Filter {
+        time: Times::During(half(from)),
+        ..Filter::default()
+    };
+    let all = QueryRequest { query: Filter::default() };
+    let ten = ["events: 3 of Exact { n: 10 }"];
+    assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
+    assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
+    assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
+    assert_eq!(said(&store.traces(&req(json!({}))).unwrap().result), ten, "traces");
+    assert_eq!(said(&store.requests(&req(json!({}))).unwrap().result), ten, "requests");
+    let sides = debrief_core::api::CompareRequest { a: of(0), b: of(5_000) };
+    let compared = said(&store.compare(&sides).unwrap());
+    assert_eq!(compared, ["a.events: 3 of Exact { n: 5 }", "b.events: 3 of Exact { n: 5 }"]);
+    let moment = debrief_core::api::MomentRequest {
+        query: Filter::default(),
+        span: half(5_000),
+    };
+    assert_eq!(said(&store.moment(&moment).unwrap()), ["events: 3 of Exact { n: 5 }"]);
+    assert!(store.anomalies(&all).unwrap().result.is_complete());
+    assert!(store.last_words(&all).unwrap().result.is_complete());
+}
+
 #[test]
 fn analyses_match_the_workspace_with_the_default_profile() {
     check_analyses(&pair(Profile::default_profile()));

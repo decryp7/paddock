@@ -7,7 +7,9 @@
 //! Frames are always ordered top of stack first. For chained exceptions `inner` is the cause.
 
 use crate::batch::EventId;
+use crate::limits::{highest, EXCEPTION_INSTANCES};
 use crate::row::RowRef;
+use paddock_limits::{Bounded, FieldPath, Total};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -61,10 +63,21 @@ pub struct ExceptionGroup {
     pub top_frame: Option<String>,
     pub count: usize,
     /// Occurrences per instance key (for example a source file or host), most frequent first.
-    pub instances: Vec<(String, usize)>,
+    pub instances: Bounded<Vec<(String, usize)>>,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
     pub sample_ids: Vec<EventId>,
+}
+
+impl ExceptionGroup {
+    /// How many instances it occurred in, with those that are not listed.
+    pub fn instance_count(&self) -> u64 {
+        let of_all = self.instances.cuts().iter().find_map(|c| match c.total() {
+            Total::Exact { n } => Some(n),
+            _ => None,
+        });
+        of_all.unwrap_or(self.instances.result().len() as u64)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -591,7 +604,7 @@ impl Grouper {
                     message,
                     top_frame,
                     count: 0,
-                    instances: Vec::new(),
+                    instances: Bounded::complete(Vec::new()),
                     first_ts: None,
                     last_ts: None,
                     sample_ids: Vec::new(),
@@ -620,7 +633,7 @@ impl Grouper {
             .map(|mut a| {
                 let mut inst: Vec<(String, usize)> = a.instances.into_iter().collect();
                 inst.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
-                a.group.instances = inst;
+                a.group.instances = Bounded::ranked(inst, &EXCEPTION_INSTANCES, FieldPath::lit("instances"), highest("count"));
                 a.group
             })
             .collect();

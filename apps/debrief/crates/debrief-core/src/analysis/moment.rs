@@ -375,7 +375,7 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
         });
     }
     for g in groups.iter().filter(|g| g.count >= 5).take(5) {
-        let instances = g.instances.len();
+        let instances = g.instance_count();
         out.push(Finding {
             kind: FindingKind::Exception,
             severity: Severity::Warning,

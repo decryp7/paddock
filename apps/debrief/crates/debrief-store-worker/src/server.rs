@@ -96,6 +96,7 @@ impl Worker {
 
     /// A worker whose stores use the options of `mode` unless a request names limits.
     pub fn with_mode(plugins: Arc<dyn PluginSource>, mode: MemoryMode) -> Worker {
+        debrief_core::limits::register();
         Worker {
             stores: Mutex::default(),
             sessions: Mutex::default(),

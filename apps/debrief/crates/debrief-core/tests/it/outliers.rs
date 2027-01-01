@@ -247,13 +247,35 @@ fn values_that_cannot_be_judged_or_are_too_weak_are_skipped_and_the_limits_are_r
     for skipped in ["Uniq", "Rare", "Few", "Mild", "Missing"] {
         assert!(!found.iter().any(|(f, _)| *f == skipped), "{skipped}: {found:?}");
     }
+    // `Uniq` isn't examined at all, so it isn't among them.
     let cuts = said(&report);
-    assert!(cuts.contains(&("values.Rare".into(), 100, Total::Exact { n: 150 })), "{cuts:?}");
+    assert!(cuts.contains(&("values".into(), 100, Total::Exact { n: 150 })), "{cuts:?}");
+    assert_eq!(report.partly_examined, ["Rare"]);
     // Only the strongest are shown when the request caps them.
     let one = error_outliers(&store, &OutlierRequest { limit: 1, ..req }).unwrap();
     assert_eq!(one.outliers.result().len(), 1);
     let all = Total::Exact { n: found.len() as u64 };
     assert!(said(&one).contains(&("outliers".into(), 1, all)), "{:?}", said(&one));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 2364: two fields in one report, and the cut of the second took the place of the first.
+#[test]
+fn every_field_with_too_many_values_is_named() {
+    let mut text = String::new();
+    for i in 0..400 {
+        let (level, n) = if i < 130 { ("ERR", i) } else { ("INF", i % 130) };
+        text.push_str(&line(i, level, &format!("\"Order\":\"o{n}\",\"user\":\"u{}\"", n % 120)));
+    }
+    let (store, dir) = store_of(&text);
+    let req = OutlierRequest {
+        fields: vec!["Order".into(), "user".into()],
+        ..OutlierRequest::default()
+    };
+    let report = error_outliers(&store, &req).unwrap();
+    assert_eq!(report.partly_examined, ["Order", "user"]);
+    let cuts = said(&report);
+    assert!(cuts.contains(&("values".into(), 200, Total::Exact { n: 250 })), "{cuts:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

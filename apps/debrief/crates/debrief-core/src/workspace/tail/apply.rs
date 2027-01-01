@@ -17,9 +17,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
-/// Most records a patterns query mines (as for the other analyses).
-const MAX_MINED: usize = 2_000_000;
-
 impl Workspace {
     /// Removes and inserts records. Records rewritten with the same sort key
     /// keep their id; new records after the newest existing one are appended;
@@ -222,7 +219,7 @@ impl Workspace {
     pub(in crate::workspace) fn mined_patterns(&self, q: &Query) -> Result<Vec<Pattern>> {
         let ids = self.matching(q)?;
         let key = serde_json::to_string(&self.resolve_window(q))?;
-        let ids = &ids[..ids.len().min(MAX_MINED)];
+        let ids = &ids[..ids.len().min(self.analysed_at_most)];
         let mut slot = self.pattern_cache.lock().unwrap_or_else(|p| p.into_inner());
         Ok(PatternCache::patterns(&mut slot, &key, self.generation, ids, &self.records))
     }

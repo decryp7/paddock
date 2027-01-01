@@ -84,6 +84,8 @@ pub struct OutlierReport {
     pub subset_total: usize,
     pub rest_total: usize,
     pub fields_checked: usize,
+    /// The examined fields of which only the most frequent values were looked at, in the order they were examined.
+    pub partly_examined: Vec<String>,
     /// The strongest first. What was not examined (fields, values) is a cut of it too.
     pub outliers: Bounded<Vec<Outlier>>,
 }
@@ -230,13 +232,15 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
         subset_total,
         rest_total,
         fields_checked: 0,
+        partly_examined: Vec::new(),
         outliers: Bounded::complete(Vec::new()),
     };
     if subset_total == 0 || rest_total == 0 {
         return Ok(report);
     }
     let (candidates, fields_cut) = candidate_fields(store, req)?;
-    let mut values_cut: Vec<Cut> = Vec::new();
+    // The values of all those fields together: a cut names a list, and the report says which fields they are.
+    let (mut values_shown, mut values_all) = (0, 0);
     report.fields_checked = candidates.len();
     let mut found: Vec<Outlier> = Vec::new();
     for field in &candidates {
@@ -289,10 +293,9 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
             });
         }
         if in_subset.distinct > SUBSET_VALUES {
-            let (shown, all) = (in_subset.values.len() as u64, in_subset.distinct as u64);
-            // A name that is no path: then the cut doesn't name the field.
-            let of = FieldPath::parse(&format!("values.{field}")).unwrap_or(FieldPath::lit("values"));
-            values_cut.extend(Cut::counted_top(&OUTLIER_VALUES, of, shown, all, highest("count"), 0));
+            values_shown += in_subset.values.len() as u64;
+            values_all += in_subset.distinct as u64;
+            report.partly_examined.push(field.clone());
         }
     }
     found.sort_by(|x, y| {
@@ -309,9 +312,15 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
         cancelled()?;
         o.sample_ids = evidence(store, &req.query, &o.query);
     }
-    report.outliers = values_cut
-        .into_iter()
-        .fold(Bounded::with(found, cut).and(fields_cut), |list, cut| list.and(Some(cut)));
+    let values_cut = Cut::counted_top(
+        &OUTLIER_VALUES,
+        FieldPath::lit("values"),
+        values_shown,
+        values_all,
+        highest("count"),
+        0,
+    );
+    report.outliers = Bounded::with(found, cut).and(fields_cut).and(values_cut);
     Ok(report)
 }
 
