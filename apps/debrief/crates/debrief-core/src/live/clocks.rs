@@ -15,17 +15,34 @@ use std::collections::BTreeMap;
 struct Read {
     first: i64,
     newest: i64,
+    /// How much the person moved the times of its newest source.
+    offset: i64,
     events: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Log {
     newest: i64,
+    offset: i64,
     events: usize,
     /// The time on its clock.
     now: i64,
     /// What is not newer than this was there before live tail began.
     begun: i64,
+}
+
+impl Log {
+    /// The same log after the person set its clock: all its times move, and nothing in it is new by that.
+    fn with_offset(self, offset: i64) -> Log {
+        let by = offset.saturating_sub(self.offset);
+        Log {
+            newest: self.newest.saturating_add(by),
+            offset,
+            events: self.events,
+            now: self.now.saturating_add(by),
+            begun: self.begun.saturating_add(by),
+        }
+    }
 }
 
 /// The logs as the last look saw them.
@@ -71,12 +88,15 @@ fn read(sources: &[SourceInfo]) -> BTreeMap<String, Read> {
         let of = Read {
             first,
             newest,
+            offset: s.offset_ms,
             events: s.records,
         };
         logs.entry(log_of(s))
             .and_modify(|log| {
                 log.first = log.first.min(first);
-                log.newest = log.newest.max(newest);
+                if newest > log.newest {
+                    (log.newest, log.offset) = (newest, s.offset_ms);
+                }
                 log.events += s.records;
             })
             .or_insert(of);
@@ -91,6 +111,7 @@ impl Clocks {
         let begun = logs.values().map(|l| l.newest).max();
         let log = |l: Read| Log {
             newest: l.newest,
+            offset: l.offset,
             events: l.events,
             // Until a log writes, its clock is taken to be the one that is furthest: that says no silence too many.
             now: begun.unwrap_or(l.newest),
@@ -116,13 +137,13 @@ impl Clocks {
         let read = read(sources);
         let passed = read
             .iter()
-            .filter_map(|(name, now)| self.logs.get(name).map(|before| (before, now)))
+            .filter_map(|(name, now)| self.logs.get(name).map(|before| (before.with_offset(now.offset), now)))
             .filter(|(before, now)| now.newest != before.newest)
             .map(|(before, now)| now.newest.saturating_sub(before.now))
             .fold(0, i64::max);
         let (mut logs, mut asked) = (BTreeMap::new(), Asked::new());
         for (name, l) in read {
-            let (now, begun, from) = match self.logs.get(&name) {
+            let (now, begun, from) = match self.logs.get(&name).map(|before| before.with_offset(l.offset)) {
                 Some(before) => {
                     let quiet = l.newest == before.newest;
                     let now = if quiet { before.now.saturating_add(passed) } else { l.newest };
@@ -143,11 +164,14 @@ impl Clocks {
             if let Some(from) = from.filter(|_| l.newest > begun) {
                 asked.insert(name.clone(), from.max(begun.saturating_add(1)));
             }
-            let (newest, events) = (l.newest, l.events);
+            let Read {
+                newest, offset, events, ..
+            } = l;
             logs.insert(
                 name,
                 Log {
                     newest,
+                    offset,
                     events,
                     now,
                     begun,
@@ -380,6 +404,25 @@ pub(super) mod tests {
         let groups = clocks.groups(&latest, REACH);
         assert_eq!(groups, [of(vec![0, 1], 1_050, 1_000), of(vec![2], 90_040, 90_000)]);
         assert_eq!(clocks.passed(), 40);
+    }
+
+    #[test]
+    fn a_clock_that_the_person_sets_makes_nothing_new_and_no_time_pass() {
+        let start = sources(&[("a.log", 0, 1_000), ("b.log", 0, 1_000)]);
+        let clocks = Clocks::begin(&start);
+        let mut moved = sources(&[("a.log", 7_200_000, 7_201_000), ("b.log", 0, 1_000)]);
+        moved[0].offset_ms = 7_200_000;
+        let (clocks, asked) = clocks.go_on(&moved, REACH);
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(
+            (clocks.now("a.log"), clocks.now("b.log"), clocks.passed()),
+            (Some(7_201_000), Some(1_000), 0)
+        );
+        // The next line is the only new one.
+        moved[0].to = Some(7_201_050);
+        let (clocks, asked) = clocks.go_on(&moved, REACH);
+        assert_eq!(asked, Asked::from([("a.log".to_string(), 7_201_001)]));
+        assert_eq!(clocks.passed(), 50);
     }
 
     #[test]

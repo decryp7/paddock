@@ -16,8 +16,9 @@
 //!   What was there before live tail began is not told. What can't be seen stands in [`endings`].
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
-//! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
-//! or the wall clock with `[live] clock = "wall"`.
+//! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). Silence and the ends of
+//! programs go by the clock of each log ([`clocks`]). For the alert rules and the detectors "now" is the newest time of all logs, so
+//! they don't see a log that is hours behind the others (roadmap 2091). With `[live] clock = "wall"` "now" is the wall clock.
 //! (The in-memory workspace has alerts of its own, from its records and without this function.)
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
@@ -831,13 +832,12 @@ impl LiveSession {
     fn look_at_endings(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, sources: &[SourceInfo]) -> Result<Ended> {
         let mut next = self.endings.clone();
         let reach = rules.window.saturating_add(SAME_END);
-        let (clocks, asked) = next.clocks.go_on(sources, reach);
-        next.clocks = clocks;
+        let asked = next.go_on(sources, reach);
         if !rules.kinds.contains(&AnomalyKind::Crash) && !rules.kinds.contains(&AnomalyKind::PossibleCrash) {
             return Ok((next, vec![]));
         }
         let named = |w: LastWords| match sources.iter().find(|s| s.id == w.source.0) {
-            Some(s) => Ok((End::of(&w, &log_of(s)), w)),
+            Some(s) => Ok((End::of(&w, &log_of(s), s.offset_ms), w)),
             None => Err(anyhow!("the store read a log again in the meantime")),
         };
         let mut found = Vec::new();

@@ -14,6 +14,7 @@
 
 use super::clocks::{Asked, Clocks};
 use crate::analysis::LastWords;
+use crate::api::SourceInfo;
 use crate::model::Level;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +24,8 @@ const MAX_REMEMBERED: usize = 10_000;
 /// What makes an end the same one. The oldest sorts first.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct End {
-    at: i64,
+    /// As it stands in the log, before the person moved the times: so a clock that is set makes no other end.
+    written: i64,
     /// The logical log: rolled files of one log share it.
     pub(super) log: Box<str>,
     level: Level,
@@ -31,9 +33,10 @@ pub(super) struct End {
 }
 
 impl End {
-    pub(super) fn of(words: &LastWords, log: &str) -> End {
+    /// `offset`: how much the person moved the times of its source.
+    pub(super) fn of(words: &LastWords, log: &str, offset: i64) -> End {
         End {
-            at: words.at,
+            written: words.at.saturating_sub(offset),
             log: log.into(),
             level: words.level,
             message: words.message.as_str().into(),
@@ -68,15 +71,31 @@ impl Endings {
         self.waiting.clear();
     }
 
+    /// The clocks go on, and the ends that wait move with the clock of their source. The answer says which logs have something new.
+    pub(super) fn go_on(&mut self, sources: &[SourceInfo], reach: i64) -> Asked {
+        let (clocks, asked) = self.clocks.go_on(sources, reach);
+        self.clocks = clocks;
+        for (end, words) in &mut self.waiting {
+            let Some(source) = sources.iter().find(|s| s.id == words.source.0) else {
+                continue;
+            };
+            let by = end.written.saturating_add(source.offset_ms).saturating_sub(words.at);
+            words.at = words.at.saturating_add(by);
+            words.last = words.last.saturating_add(by);
+            words.next = words.next.map(|next| next.saturating_add(by));
+        }
+        asked
+    }
+
     /// Takes in what a look at the new lines of the logs `asked` found. Each keeps the longest silence that was seen before it. One
     /// that the look should have found and didn't is none: the program went on.
     pub(super) fn take(&mut self, asked: &Asked, found: Vec<(End, LastWords)>) {
-        let looked_at = |end: &End| asked.get(&*end.log).is_some_and(|from| end.at >= *from);
+        let looked_at = |end: &End, at: i64| asked.get(&*end.log).is_some_and(|from| at >= *from);
         let (mut known, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
-            std::mem::take(&mut self.waiting).into_iter().partition(|(e, _)| looked_at(e));
+            std::mem::take(&mut self.waiting).into_iter().partition(|(e, w)| looked_at(e, w.at));
         self.waiting = others;
         for (end, mut words) in found {
-            if !looked_at(&end) || self.settled.contains(&end) {
+            if !looked_at(&end, words.at) || self.settled.contains(&end) {
                 continue;
             }
             if let Some(before) = known.remove(&end) {
@@ -171,7 +190,7 @@ mod tests {
     }
 
     fn found(words: &[LastWords]) -> Vec<(End, LastWords)> {
-        words.iter().map(|w| (End::of(w, "a.log"), w.clone())).collect()
+        words.iter().map(|w| (End::of(w, "a.log", 0), w.clone())).collect()
     }
 
     fn all() -> Asked {
@@ -202,11 +221,34 @@ mod tests {
         let other = |change: fn(&mut LastWords)| {
             let mut w = words("A", 1, 1_000, Level::Fatal);
             change(&mut w);
-            End::of(&w, "a.log")
+            End::of(&w, "a.log", 0)
         };
         let this = other(|_| ());
         assert!(this != other(|w| w.at = 1_001) && this != other(|w| w.level = Level::Error) && this != other(|w| w.message = "y".into()));
-        assert!(this != End::of(&words("A", 1, 1_000, Level::Fatal), "b.log"));
+        assert!(this != End::of(&words("A", 1, 1_000, Level::Fatal), "b.log", 0));
+    }
+
+    #[test]
+    fn an_end_stays_the_same_one_when_the_person_sets_the_clock_of_its_log() {
+        let hours = 7_200_000;
+        let mut e = Endings::default();
+        // Told before, and one that waits for its silence.
+        let (fatal, error) = (words("A", 1, 1_000, Level::Fatal), words("B", 2, 1_000, Level::Error));
+        assert_eq!(look(&mut e, &[fatal.clone(), error], 1_000), ["A at 1000 x1"]);
+        let mut moved = sources(&[("a.log", hours, hours + 1_000)]);
+        moved[0].offset_ms = hours;
+        assert!(e.go_on(&moved, 0).is_empty(), "nothing new to read");
+        assert_eq!(
+            e.waiting.values().map(|w| (w.at, w.last)).collect::<Vec<_>>(),
+            [(hours + 1_000, hours + 1_000)]
+        );
+        // A look finds the old one again, two hours later.
+        let again = LastWords {
+            at: hours + 1_000,
+            ..fatal
+        };
+        e.take(&all(), vec![(End::of(&again, "a.log", hours), again)]);
+        assert!(e.judge().is_empty());
     }
 
     #[test]

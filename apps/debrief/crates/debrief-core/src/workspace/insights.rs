@@ -408,9 +408,9 @@ mod tests {
             span: half(5_000),
         };
         let expected = [
-            "events: 3 of Exact { n: 5 }",
-            "before.events: 3 of Exact { n: 5 }",
             "anomalies.events: 3 of Exact { n: 10 }",
+            "before.events: 3 of Exact { n: 5 }",
+            "events: 3 of Exact { n: 5 }",
         ];
         assert_eq!(said(&store.moment(&moment).unwrap()), expected);
         let _ = std::fs::remove_dir_all(dir);
