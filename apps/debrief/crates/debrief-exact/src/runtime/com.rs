@@ -18,7 +18,7 @@ pub const E_NOINTERFACE: Hr = 0x8000_4002_u32 as Hr;
 pub const CLASS_E_NOAGGREGATION: Hr = 0x8004_0110_u32 as Hr;
 pub const CLASS_E_CLASSNOTAVAILABLE: Hr = 0x8004_0111_u32 as Hr;
 /// "Run on without me". Into the event log of Windows .NET then writes an information, and for every other failing answer an error
-/// (`profilinghelper.cpp`, v10.0.0).
+/// (`profilinghelper.cpp` of coreclr v1.0.0, which still holds the part for .NET Framework).
 pub const CANCEL: Hr = 0x8013_1375_u32 as Hr;
 
 /// The name of an interface or class.

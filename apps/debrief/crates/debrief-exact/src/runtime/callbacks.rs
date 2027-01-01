@@ -256,6 +256,8 @@ mod tests {
         env.set(FAULT, "panic");
         let before = super::super::CAUGHT.load(std::sync::atomic::Ordering::Relaxed);
         let answer = unsafe { initialize(null_mut(), 0) };
+        // The start silences panics. Without this nobody would see why a check below failed.
+        drop(std::panic::take_hook());
         assert_eq!(
             super::super::CAUGHT.load(std::sync::atomic::Ordering::Relaxed),
             before + 1,
