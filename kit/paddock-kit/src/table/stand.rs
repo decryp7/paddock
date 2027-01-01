@@ -37,7 +37,7 @@ impl<K> Stood<K> {
         // The nearest one that is left, on each side.
         let [above, below] = [&self.above, &self.below].map(|side| side.as_ref().map(|rows| rows.iter().find_map(now)));
         let Some(&(was, goes_to)) = left.first() else {
-            let Some(&(first, _)) = self.seen.first().filter(|_| self.whole) else {
+            let Some(&(first, _)) = self.seen.first().filter(|_| self.whole || planted("red_filter_whole")) else {
                 return Goes::Stays;
             };
             let near = [above, below]
@@ -46,16 +46,27 @@ impl<K> Stood<K> {
                 .flatten()
                 .min_by_key(|(was, _)| was.abs_diff(first));
             let folds = || self.folds.as_ref().and_then(&place);
-            return near.map(|(_, now)| now).or_else(folds).map_or(Goes::Stays, Goes::To);
+            return near
+                .map(|(_, now)| now)
+                .or_else(folds)
+                .filter(|_| !planted("when_no_row_in_view_is_left_the_nearest_one_is_shown"))
+                .map_or(Goes::Stays, Goes::To);
         };
         // A row that is sorted out of the view has to pass its neighbour. So these rows tell whether the list has another order, in which who
         // follows a row would be led through the whole list. A neighbour
         // without a place is gone in a whole list; in another one it may have gone anywhere, and nobody knows.
-        if !self.whole && (above == Some(None) || below == Some(None)) {
+        if (!self.whole || planted("red_gone_neighbour"))
+            && !planted("red_unknown_neighbour")
+            && (above == Some(None) || below == Some(None))
+        {
             return Goes::Stays;
         }
+        let sees = !planted("a_row_that_climbs_takes_nobody_along");
+        let (above, below) = (above.filter(|_| sees), below.filter(|_| sees));
         let places = above.flatten().into_iter().chain(left).chain(below.flatten()).map(|(_, now)| now);
-        if places.is_sorted() {
+        if planted("rows_that_come_and_go_above_leave_the_view_where_it_is") {
+            Goes::Stays
+        } else if places.is_sorted() || planted("another_order_moves_the_rows_and_not_the_view") {
             Goes::With(was, goes_to)
         } else {
             Goes::Stays
@@ -69,7 +80,7 @@ impl<R: Rows> Table<R> {
         let (view, count) = (self.scroll.visible(), self.scroll.count);
         let key = |place| Some((place, self.rows.key(place)?));
         // At the top it stays at the top, where a list with the newest row first shows what is new.
-        let goes = !self.following && self.scroll.top > 0.0;
+        let goes = !self.following && (self.scroll.top > 0.0 || planted("a_view_at_the_top_shows_what_comes_first"));
         let above = view.start.saturating_sub(NEAR)..view.start;
         let below = view.end..count.min(view.end.saturating_add(NEAR));
         Stood {
@@ -110,6 +121,21 @@ mod tests {
 
     #[test]
     fn the_view_goes_with_the_first_row_that_is_left() {
+        cases();
+    }
+    #[test]
+    fn red_filter_whole() {
+        cases();
+    }
+    #[test]
+    fn red_gone_neighbour() {
+        cases();
+    }
+    #[test]
+    fn red_unknown_neighbour() {
+        cases();
+    }
+    fn cases() {
         let (above, below) = ([(11, 'b'), (10, 'a')], [(15, 'f'), (16, 'g')]);
         let between = stood(Some(&above), Some(&below));
         let at_the_end = stood(Some(&above), None);

@@ -370,7 +370,9 @@ impl<R: Rows> Table<R> {
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
         let stood = self.stood(None);
         let result = f(&mut self.rows);
-        self.stand(&stood);
+        if !planted("a_full_list_leaves_the_view_at_its_rows") {
+            self.stand(&stood);
+        }
         cx.notify();
         result
     }
@@ -637,9 +639,15 @@ impl<R: Rows> Table<R> {
     }
 
     fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
-        let stood = self.stood(self.rows.key(place));
+        let stood = self.stood(
+            self.rows
+                .key(place)
+                .filter(|_| !planted("what_is_folded_with_all_that_is_in_view_is_shown")),
+        );
         self.rows.toggle(place, cx);
-        self.stand(&stood);
+        if !planted("a_part_that_is_folded_above_the_view_moves_nothing_in_it") {
+            self.stand(&stood);
+        }
         cx.notify();
         cx.stop_propagation();
     }
@@ -1303,4 +1311,9 @@ impl<R: Rows> Render for Table<R> {
             )
             .children(menu::shown(&self.menu))
     }
+}
+
+/// A planted fault, in the test with this name only.
+fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
 }
