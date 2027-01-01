@@ -232,7 +232,7 @@ mod in_a_window {
     use dyno_core::jobs::{JobKind, JobSpec};
     use dyno_core::protocol::{Reply, Request};
     use gpui::number::Region;
-    use gpui::test_support::Page;
+    use gpui::test_support::{news::Gate, Page};
     use gpui::TestAppContext;
     use jiff::tz::TimeZone;
     use paddock_desktop::dialogs;
@@ -570,6 +570,13 @@ mod in_a_window {
         let (stage, main) = stage(cx, &[]);
         main.click("online-databases");
         stage.until("the agent has it", || !status(&stage).geo.switches.location_databases);
+        // The answers themselves are in by now, and they stand at the gate.
+        let gate = stage.cx.read(|cx| cx.global::<Gate>().clone());
+        stage.until_elsewhere("the agent has answered all that it was asked", || {
+            let works = !gate.runs().is_empty();
+            stage.cx.run_until_parked();
+            !works && gate.runs().is_empty()
+        });
         assert!(!main.is_on("add-list"), "the change is still on its way to the page");
         stage.until("the page knows it", || main.is_on("add-list"));
     }
