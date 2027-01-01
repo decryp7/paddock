@@ -277,6 +277,8 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
     /// - damaged: moved to `<name>.corrupt-<time>`, then written; refused when it can't be moved;
     /// - newer, without a conversion step, or not readable: refused.
     ///
+    /// A `value` that is larger than what [`load`](Self::load) reads is refused too: the next start would take the file for a damaged one.
+    ///
     /// A refusal is [`EnvError::NewerVersion`] or [`EnvError::ReadOnly`]; it names the file and the next step and changes nothing.
     ///
     /// When the write itself fails after a damaged file was set aside, that copy and the backup are what is left.
@@ -360,6 +362,12 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         let mut bytes = serde_json::to_vec_pretty(&Value::Object(doc))
             .map_err(|e| EnvError::Serialize(e.to_string()))?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(self.refused(format!(
+                "its new content is {}, and the app could not read it again. Remove something from it and try again",
+                self.too_large()
+            )));
+        }
         Ok(bytes)
     }
 
@@ -439,8 +447,10 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
     /// is already in memory and the next save retries.
     fn persist_migration(&self, old: &[u8], from: u32, value: &T) {
         let keep = sibling(&self.path, &format!(".v{from}.bak"));
-        let result = write_atomic(&keep, old, self.private)
-            .and_then(|()| write_atomic(&self.path, &self.encode(value)?, self.private));
+        let result = self.encode(value).and_then(|new| {
+            write_atomic(&keep, old, self.private)?;
+            write_atomic(&self.path, &new, self.private)
+        });
         if let Err(e) = result {
             log::warn!("could not save the migrated {}: {e}", self.path.display());
         }

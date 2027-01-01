@@ -20,8 +20,8 @@ pub struct KnowledgeList {
     pub global: Vec<KnowledgeInfo>,
     /// Problems reading the global files (damaged index, unreadable files).
     pub warnings: Vec<String>,
-    /// The global files were saved by a newer Debrief: they cannot be changed here.
-    pub global_read_only: bool,
+    /// Why the global files can't be changed here, and what to do: a newer Debrief saved them, or one of them can't be used.
+    pub global_read_only: Option<String>,
     pub max_file_bytes: usize,
     pub max_files: usize,
 }

@@ -261,6 +261,45 @@ fn starts_writes_clef_pauses_and_resumes_after_a_restart() {
 }
 
 #[test]
+fn a_start_says_when_the_last_position_cannot_be_read() {
+    let (t, log) = tool();
+    let data = temp("position");
+    let ctx = ToolCtx::new(Some(data.clone()), Arc::new(Tasks::default())).for_tool(EVENT_LOG);
+    let start = |more: Value| {
+        let mut args = json!({ "channels": ["System"] });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let started = t.invoke("start", args, &ctx).unwrap();
+        t.invoke("stop", json!({}), &ctx).unwrap();
+        started["note"].clone()
+    };
+    log.append();
+    assert_eq!(start(json!({})), Value::Null);
+    let file = data.join("eventlog").join("bookmarks.json");
+    let newer = r#"{"version": 9, "channels": {"System": 1}}"#;
+    std::fs::write(&file, newer).unwrap();
+    let note = start(json!({}));
+    let note = note.as_str().unwrap();
+    assert!(
+        note.starts_with("The last position can't be read: ") && note.ends_with(". This run starts with new events."),
+        "{note}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    let note = start(json!({ "backfill": "1h" }));
+    assert!(
+        note.as_str()
+            .unwrap()
+            .ends_with(". This run starts with the stored events of the time you chose."),
+        "{note}"
+    );
+    // Who wants to start afresh misses nothing.
+    assert_eq!(start(json!({ "resumeFromBookmark": false })), Value::Null);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let note = start(json!({}));
+    assert!(note.as_str().unwrap().contains("it is not a file. This run"), "{note}");
+}
+
+#[test]
 fn missing_rights_and_folders_are_refused_up_front() {
     let (t, _) = tool();
     let tasks = Arc::new(Tasks::default());

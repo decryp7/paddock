@@ -499,6 +499,7 @@ impl Follower {
             rx,
             sink,
             bookmarks,
+            save_failed: false,
             channels: config.channels.clone(),
             shared: shared.clone(),
             limits: limits.clone(),
@@ -751,6 +752,8 @@ struct Writer {
     rx: Receiver<Item>,
     sink: Arc<dyn EventSink>,
     bookmarks: Option<BookmarkStore>,
+    /// The last save was refused, and the status says so.
+    save_failed: bool,
     channels: Vec<Channel>,
     shared: Arc<Shared>,
     limits: Limits,
@@ -844,14 +847,16 @@ impl Writer {
         Ok(())
     }
 
-    fn save(&self) {
-        if let Some(store) = &self.bookmarks {
-            if let Err(e) = store.save() {
-                self.shared
-                    .stats()
-                    .error(None, &format!("cannot save the event log positions: {e:#}"));
-            }
+    fn save(&mut self) {
+        let Some(store) = &self.bookmarks else { return };
+        let saved = store.save();
+        // Once until it works again: it is tried every second, and the status holds only a few faults.
+        if let (Err(e), false) = (&saved, self.save_failed) {
+            self.shared
+                .stats()
+                .error(None, &format!("cannot save the event log positions: {e}"));
         }
+        self.save_failed = saved.is_err();
     }
 }
 
