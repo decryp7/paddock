@@ -238,6 +238,7 @@ fn the_list_holds_the_newest_names_and_is_known_in_a_report() {
     else {
         panic!("not written")
     };
+    assert_eq!(path, dirs.logs().join("demo-names.txt").to_string_lossy());
     write(&seen(&["new\n.txt", "both.txt"]), &app, &dirs);
     assert_eq!(text().matches(" stands for ").count(), 3);
     assert!(
