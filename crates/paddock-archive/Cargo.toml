@@ -31,6 +31,7 @@ zip = { version = "9", optional = true, default-features = false, features = ["d
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
+lzma-rs = "=0.3.0"
 lzma-rust2 = { version = "=0.27.0", default-features = false, features = ["encoder", "std", "xz"] }
 tempfile = "3"
 paddock-testkit = { workspace = true }

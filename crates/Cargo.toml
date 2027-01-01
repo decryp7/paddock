@@ -181,6 +181,21 @@ opt-level = 3
 [profile.dev.package.zlib-rs]
 opt-level = 3
 
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+
+[profile.dev.package.lzma-rs]
+opt-level = 3
+
+[profile.dev.package.crc]
+opt-level = 3
+
+[profile.dev.package.byteorder]
+opt-level = 3
+
+[profile.dev.package.paddock-archive]
+opt-level = 3
+
 [profile.dev.package.flate2]
 opt-level = 3
 
