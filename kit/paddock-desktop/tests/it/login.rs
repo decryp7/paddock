@@ -81,7 +81,7 @@ fn what_is_not_known_is_said_and_can_be_asked_again(cx: &mut TestAppContext) {
     let app = App::login(cx, entry);
     assert!(app.page.shows("the file could not be read"));
     // A switch that shows nothing true changes nothing.
-    app.press("login-switch");
+    app.page.click_off("login-switch");
     assert!(app.entry.now().state.is_err());
     app.entry.now().state = Ok(State::On);
     app.press("login-again");

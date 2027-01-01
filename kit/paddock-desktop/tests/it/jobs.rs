@@ -446,7 +446,7 @@ fn a_cancel_that_did_not_arrive_can_be_pressed_again(cx: &mut TestAppContext) {
     let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
     agent.lists(Ok(told("Copy recordings", |_| {})), &seen);
     let page = seen.page.clone();
-    page.click("job-cancel-1").click("job-cancel-1");
+    page.click("job-cancel-1").click_off("job-cancel-1");
     seen.jobs(|jobs, cx| jobs.cancel(JobId(1), cx));
     assert_eq!(agent.cancels.borrow().len(), 1, "once is enough");
     let tell = agent.cancels.borrow_mut().remove(0);

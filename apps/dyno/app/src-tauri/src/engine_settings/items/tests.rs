@@ -118,7 +118,7 @@ fn an_item_moves_with_a_button_and_with_the_keys(cx: &mut TestAppContext) {
     let seen = revision();
     page.press("down");
     page.press("alt-up");
-    page.click(&format!("up-{}", before[0]));
+    page.click_off(&format!("up-{}", before[0]));
     stage.cx.run_until_parked();
     assert_eq!(revision(), seen);
 }
@@ -554,7 +554,7 @@ fn no_more_than_the_catalogue_allows(cx: &mut TestAppContext) {
     }
     stage.until("it is full", || page.shows("items-full"));
     page.resize(900.0, 9000.0);
-    page.click("add-ring");
+    page.click_off("add-ring");
     stage.cx.run_until_parked();
     assert_eq!(names::<MenuBar>(&stage).len(), most);
     assert!(!page.shows("items-trouble"), "the button is off");
@@ -569,7 +569,7 @@ fn nothing_can_be_changed_while_the_agent_is_away(cx: &mut TestAppContext) {
     assert!(page.shows(&field));
     tell(&stage, Push::Agent(AgentStatus::new(AgentState::Restarting, None)));
     assert!(page.shows(&format!("item-{}", ids[0])) && !page.shows(&field));
-    page.click(&format!("remove-{}", ids[0]));
+    page.click_off(&format!("remove-{}", ids[0]));
     stage.cx.run_until_parked();
     assert_eq!(names::<MenuBar>(&stage), ids);
 }

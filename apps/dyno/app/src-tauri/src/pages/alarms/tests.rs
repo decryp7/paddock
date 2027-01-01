@@ -1222,7 +1222,7 @@ fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
     main.resize(900.0, 4_000.0);
     main.click("tab-rules");
     stage.until("the rules are known", || main.shows("There can be 50 rules. Delete one first."));
-    main.click("add-rule");
+    main.click_off("add-rule");
     let window = main.window();
     let command = window.update(&mut stage.cx.clone(), |_, window, cx| {
         page.update(cx, |page, cx| page.adds_rule(window, cx))

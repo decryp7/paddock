@@ -322,7 +322,7 @@ fn an_old_map_says_so_and_offers_nothing_that_needs_the_agent(cx: &mut TestAppCo
         );
         assert!(map.page.shows("stale") && map.page.shows("again") && map.page.shows("rings"));
         assert!(!map.page.shows("progress") && !map.page.shows("cancel"));
-        map.page.click("copy-path").click("reveal");
+        map.page.click_off("copy-path").click_off("reveal");
         assert_eq!(map.map.read_with(&map.cx, |page, _| page.acted), 0);
         map.page.vanish();
     }
@@ -559,7 +559,7 @@ fn the_buttons_of_a_folder_that_is_left_do_nothing(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     // The map is of another agent, so whatever is asked about it is refused in words.
     let map = in_a_window(stage.cx.clone(), in_films(View::Rings));
-    map.page.click("go-up").click("copy-path").click("reveal");
+    map.page.click("go-up").click_off("copy-path").click_off("reveal");
     assert!(map.page.shows("going"));
     let acted = || map.map.read_with(&map.cx, |page, _| page.acted);
     assert_eq!(acted(), 0, "a button did something with the folder that is left");
@@ -652,7 +652,10 @@ fn a_volume_is_chosen_in_the_menu_and_one_without_an_answer_is_not_scanned(cx: &
     ] {
         map.page.click("pick-volume").click(&label);
         assert!(map.page.shows(scan), "{label}");
-        map.page.click("scan");
+        match does {
+            Some(_) => map.page.click("scan"),
+            None => map.page.click_off("scan"),
+        };
         let wanted = does.map(|id| Ask::Start {
             target: DiskTarget::Volume { id: id.into() },
             replaces: None,

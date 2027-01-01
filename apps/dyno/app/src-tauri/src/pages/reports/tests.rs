@@ -177,7 +177,7 @@ fn a_slow_answer_does_not_take_the_place_of_the_chosen_week(cx: &mut TestAppCont
     choose(4);
     stage.cx.run_until_parked();
     assert!(main.shows("Export…") && asks(&stage));
-    main.click("export");
+    main.click_off("export");
     assert!(!main.shows("Markdown…"), "what is there is of another week");
     drop(holds);
     stage.until("the week is read", || !asks(&stage));
@@ -194,7 +194,7 @@ fn a_week_that_did_not_come_says_why_and_is_asked_again(cx: &mut TestAppContext)
     let (stage, main) = page(cx);
     answers(&stage, Err(CommandError::internal("The history is locked.")));
     assert!(main.shows("The history is locked."));
-    main.click("export");
+    main.click_off("export");
     assert!(!main.shows("Markdown…"), "nothing is exported that is not there");
     main.click("report-again");
     stage.until("it is read", || !main.shows("The history is locked."));
@@ -206,7 +206,7 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
     main.click("export").click("Markdown…");
     stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
     assert!(main.shows("Saving…"));
-    main.click("export");
+    main.click_off("export");
     assert!(!main.shows("Markdown…"), "one after the other");
     stage.cx.simulate_new_path_selection(|_| None);
     stage.until("nothing was saved", || main.shows("Export…"));
