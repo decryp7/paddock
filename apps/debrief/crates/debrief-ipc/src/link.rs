@@ -118,10 +118,10 @@ impl Listener {
         opts: PeerOptions,
     ) -> Result<Peer, IpcError> {
         let label = opts.label.clone();
-        let accepting = waited_for(self.inner.accept(), &mut look, "did not connect").await?;
+        let accepting = waited_for(self.inner.accept(), &mut look, NOT_CONNECTED).await?;
         let mut stream = accepting.map_err(|e| IpcError::Spawn(format!("cannot accept {label}'s connection: {e}")))?;
         let hello = frame::read_body(&mut stream.io, HANDSHAKE_MAX);
-        let body = waited_for(hello, &mut look, "connected but sent no handshake")
+        let body = waited_for(hello, &mut look, NO_HANDSHAKE)
             .await?
             .map_err(|e| handshake_error(&label, e))?;
         // The versions first: a child of another frame version lays the rest of its Hello out differently.
@@ -163,6 +163,10 @@ impl Listener {
         Ok(Peer::start(stream.io, handler, opts, &tokio::runtime::Handle::current()))
     }
 }
+
+/// What a child that is stuck has not done yet.
+const NOT_CONNECTED: &str = "did not connect";
+const NO_HANDSHAKE: &str = "connected but sent no handshake";
 
 /// What `step` of a handshake answers, unless `look` ends the start first. `not_done` says what is missing then.
 async fn waited_for<T>(
@@ -383,13 +387,10 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::sync::atomic::{AtomicU32, Ordering};
-    #[cfg(unix)]
     use std::time::Duration;
 
     /// What the child does until it has answered: its steps, each after so many seconds.
-    #[cfg(unix)]
     enum Does {
         /// It exits at this look.
         Exits(u32),
@@ -400,74 +401,54 @@ mod tests {
         Nothing,
     }
 
-    #[cfg(unix)]
     const LOOKS_A_SECOND: u64 = 1_000 / crate::start_look::TICK.as_millis() as u64;
 
-    /// The launch of a child that does this, and how often it was looked at. `busy`: it uses the processor meanwhile.
-    #[cfg(unix)]
-    async fn started(idle: Duration, does: Does, busy: bool) -> (Result<Peer, IpcError>, u32) {
+    /// The two steps of a start as [`Listener::accept`] waits for them, and how often the child was looked at. `busy`: it uses the processor
+    /// meanwhile. A step ends at a look, without a real connection: the paused clock of these tests doesn't wait for one.
+    async fn started(idle: Duration, does: Does, busy: bool) -> (Result<(), IpcError>, u32) {
         use paddock_proc::{Cpu, Liveness};
-        let listener = Listener::create("debrief-test-late", Access::Owner).unwrap();
-        let (address, token) = (listener.address().to_string(), listener.token().clone());
-        let looks = Arc::new(AtomicU32::new(0));
+        let looks = AtomicU32::new(0);
         let mut judge = crate::start_look::StartLook::new("the late child", idle);
         let exits_at = if let Does::Exits(at) = does { at } else { u32::MAX };
-        let (looked, mut looked_at) = tokio::sync::watch::channel(0u32);
-        let seen = looks.clone();
-        let look = move || {
-            let n = seen.fetch_add(1, Ordering::Relaxed);
+        let (looked, looked_at) = tokio::sync::watch::channel(0u32);
+        let mut look = || {
+            let n = looks.fetch_add(1, Ordering::Relaxed);
             looked.send_replace(n);
             if n >= exits_at {
                 return Err(StartFailed::Exited("the late child exited while starting (status 7)".into()));
             }
             judge.look(|| (Liveness::Running, Cpu::Used(Duration::new(0, if busy { n * 1_000 } else { 0 }))))
         };
-        let child = tokio::spawn(async move {
-            let (connects, answers) = match does {
-                Does::Answers(connects, answers) => (connects, Some(answers)),
-                Does::OnlyConnects => (0, None),
-                Does::Exits(_) | Does::Nothing => return std::future::pending().await,
-            };
-            // The child is late by looks, not by time: it goes on when it has been looked at for so many seconds.
-            let after = |seconds: u64| move |n: &u32| u64::from(*n) >= seconds * LOOKS_A_SECOND;
-            looked_at.wait_for(after(connects)).await.unwrap();
-            let mut io = platform::connect(&address).await.unwrap();
-            let Some(answers) = answers else {
-                return std::future::pending().await;
-            };
-            looked_at.wait_for(after(connects + answers)).await.unwrap();
-            let hello = Frame::Hello {
-                version: VERSION,
-                protocol: ProtocolVersion::UNVERSIONED,
-                token: token.0,
-                pid: std::process::id(),
-            };
-            frame::write_frame(&mut io, &hello, HANDSHAKE_MAX).await.unwrap();
-            assert!(matches!(frame::read_frame(&mut io, HANDSHAKE_MAX).await, Ok(Frame::Welcome { .. })));
-        });
-        let handler = Arc::new(crate::peer::NoCalls);
-        let r = listener
-            .accept(Some(std::process::id()), look, handler, PeerOptions::new("the late child"))
-            .await;
-        match r.is_ok() {
-            true => child.await.unwrap(),
-            false => child.abort(),
-        }
+        let (connects, answers) = match does {
+            Does::Answers(connects, answers) => (Some(connects), Some(connects + answers)),
+            Does::OnlyConnects => (Some(0), None),
+            Does::Exits(_) | Does::Nothing => (None, None),
+        };
+        let step = |seconds: Option<u64>| {
+            let mut looked_at = looked_at.clone();
+            async move {
+                let Some(seconds) = seconds else {
+                    return std::future::pending().await;
+                };
+                looked_at.wait_for(|n| u64::from(*n) >= seconds * LOOKS_A_SECOND).await.unwrap();
+            }
+        };
+        let r = match waited_for(step(connects), &mut look, NOT_CONNECTED).await {
+            Ok(()) => waited_for(step(answers), &mut look, NO_HANDSHAKE).await,
+            Err(e) => Err(e),
+        };
         (r, looks.load(Ordering::Relaxed))
     }
 
-    #[cfg(unix)]
-    fn why(r: Result<Peer, IpcError>) -> String {
+    fn why(r: Result<(), IpcError>) -> String {
         match r {
             Err(IpcError::Died(why)) => why,
-            Err(other) => panic!("{other:?}"),
-            Ok(_) => panic!("accepted"),
+            other => panic!("{other:?}"),
         }
     }
 
     /// A child that is slow on a busy computer is waited for: for its connection and for its handshake, in one judgement of what it
     /// does. Time is tokio's paused clock, which goes on by itself from look to look.
-    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_child_is_waited_for_while_it_works_until_its_handshake_is_done() {
         let idle = crate::process::DEFAULT_CONNECT_WINDOW;
@@ -489,7 +470,6 @@ mod tests {
     }
 
     /// ADR 0071: a test's child, whose first run a busy computer may hold for long, is waited for until it connects or exits.
-    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn until_connected_only_an_exit_ends_the_wait() {
         let (r, looks) = started(crate::process::UNTIL_CONNECTED, Does::Exits(1600), false).await;
