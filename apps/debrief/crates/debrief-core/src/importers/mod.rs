@@ -30,6 +30,8 @@ pub struct ImportCtx<'a> {
     pub path: &'a Path,
     /// Date of the file's last modification, used for logs that only carry a time of day.
     pub file_date: Option<Date>,
+    /// The import that reads the file, if one does: its Cancel stops a plugin at once, and it is told which plugin it waits for.
+    pub progress: Option<&'a crate::workspace::ImportProgress>,
 }
 
 pub use debrief_plugin_api::importer::Imported;
@@ -204,6 +206,7 @@ mod tests {
             profile: &auto,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         let importers = Importers::default();
         assert_eq!(importers.select(&ctx, "{\"@t\":\"2026-10-14T10:00:00Z\"}").unwrap().id(), "json");
@@ -215,6 +218,7 @@ mod tests {
             profile: &forced,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         assert_eq!(importers.select(&ctx, "{}").unwrap().id(), "text");
         let unknown = ctx_profile("[format]\nkind = 'xml'");
@@ -222,6 +226,7 @@ mod tests {
             profile: &unknown,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         assert!(importers.select(&ctx, "{}").is_none());
     }
@@ -247,6 +252,7 @@ mod tests {
             profile: &profile,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         assert!(Importers::empty().select(&ctx, "x").is_none());
         let mut importers = Importers::empty();

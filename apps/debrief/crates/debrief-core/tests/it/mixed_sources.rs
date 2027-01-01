@@ -14,7 +14,6 @@ use debrief_core::skew::{OffsetSpec, SetOffsetRequest};
 use debrief_core::{Profile, Workspace};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 fn samples() -> PathBuf {
@@ -291,13 +290,13 @@ impl BatchSink for Counting {
 fn the_streaming_import_reads_the_file_the_same_way() {
     let importers = Importers::default();
     let profile = debrief_core::parser::ParserSet::of_compiled(CompiledProfile::compile(Profile::default_profile()).unwrap());
-    let cancel = AtomicBool::new(false);
+    let progress = debrief_core::workspace::ImportProgress::default();
     let env = ImportEnv {
         encodings: &Default::default(),
         importers: &importers,
         parsers: &profile,
         schema: Arc::new(EventSchema::plain()),
-        cancel: &cancel,
+        progress: &progress,
         window: None,
     };
     let mut sink = Counting::default();

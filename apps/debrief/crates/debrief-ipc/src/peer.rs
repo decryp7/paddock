@@ -221,20 +221,18 @@ impl Peer {
     pub fn wait_closed(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
         let mut g = lock(&self.inner.closed_wait);
+        // `mark_closed` tells under this lock, so no look in between is needed: a child that waits here uses no processor time, and a
+        // call that stands still in it can be told from one that works.
         while !self.is_closed() {
-            let wait = match deadline {
-                Some(d) => match d.checked_duration_since(Instant::now()) {
-                    Some(w) => w.min(Duration::from_millis(200)),
-                    None => return false,
-                },
-                None => Duration::from_millis(200),
+            g = match deadline.map(|d| d.checked_duration_since(Instant::now())) {
+                Some(None) => return false,
+                Some(Some(left)) => self
+                    .inner
+                    .closed_cv
+                    .wait_timeout(g, left)
+                    .map_or_else(|p| p.into_inner().0, |(g, _)| g),
+                None => self.inner.closed_cv.wait(g).unwrap_or_else(|p| p.into_inner()),
             };
-            g = self
-                .inner
-                .closed_cv
-                .wait_timeout(g, wait)
-                .map(|(g, _)| g)
-                .unwrap_or_else(|p| p.into_inner().0);
         }
         true
     }

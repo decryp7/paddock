@@ -600,15 +600,26 @@ impl CompiledProfile {
     /// The ingest pipeline for one file: extractors, the `[[pipeline]]`
     /// steps, then marker rules. Returns the surviving records and the events
     /// in/out of every pipeline step.
-    pub fn ingest(&self, mut records: Vec<Record>, source_name: &str) -> (Vec<Record>, Vec<crate::pipeline::StepStats>) {
+    pub fn ingest(&self, records: Vec<Record>, source_name: &str) -> (Vec<Record>, Vec<crate::pipeline::StepStats>) {
+        self.ingest_during(records, source_name, None)
+    }
+
+    /// [`CompiledProfile::ingest`] for a running import, whose Cancel stops a plugin's step at once. Whoever calls it asks afterwards
+    /// whether the import was cancelled: a stopped step leaves its records as they were.
+    pub fn ingest_during(
+        &self,
+        mut records: Vec<Record>,
+        source_name: &str,
+        progress: Option<&crate::workspace::ImportProgress>,
+    ) -> (Vec<Record>, Vec<crate::pipeline::StepStats>) {
         for r in &mut records {
             self.apply_extractors(r, source_name);
         }
         let marks = crate::plugin::markers::MarkIndex::of(&self.markers);
         if let Some(format) = &self.format_pipeline {
-            records = format.run_marking(records, source_name, &marks).0;
+            records = format.run_marking(records, source_name, &marks, progress).0;
         }
-        let (mut records, stats) = self.pipeline.run_marking(records, source_name, &marks);
+        let (mut records, stats) = self.pipeline.run_marking(records, source_name, &marks, progress);
         for r in &mut records {
             // Plugin transforms may already have marked the record (`TransformCtx::mark`).
             r.markers |= self.compute_markers(r, source_name);

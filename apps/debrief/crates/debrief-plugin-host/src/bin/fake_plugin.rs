@@ -1,6 +1,6 @@
 //! A fake plugin for the host's supervision tests (never bundled): its importer misbehaves on demand.
 //!
-//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` never answers, `spin` computes and
+//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` computes a moment and never answers, `spin` computes and
 //! never answers, `late` answers after half a second, `panic` panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
 //! (the last applied value of `level`), `echo` (its arguments) and `pid` (its process id). The annotator
 //! `fake.notes` marks the time range of the records it selects through the host's view. `--manifests` prints the manifest
@@ -45,9 +45,15 @@ impl TextImporter for Fake {
         let body: Vec<&str> = content.lines().skip(1).collect();
         match body.first().copied().unwrap_or("") {
             "crash" => std::process::exit(9),
-            "hang" => loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
-            },
+            "hang" => {
+                // It computes a moment first, so a test can see that the import has begun.
+                for _ in 0..10_000_000 {
+                    std::hint::spin_loop();
+                }
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
+                }
+            }
             "spin" => loop {
                 std::hint::spin_loop();
             },

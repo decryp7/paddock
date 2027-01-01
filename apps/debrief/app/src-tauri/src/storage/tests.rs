@@ -13,7 +13,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Vec::new().into(),
         bundle_sources: Ok(Vec::new().into()),
     }
 }

@@ -302,7 +302,7 @@ fn read_chunk(
     let mut chunks = ReaderChunks::new(file.take(len), plan.encoding, start.byte_offset).starting_at_line(start.line);
     let mut lines = LineReader::new(&mut chunks);
     let mut shared = SharedRef(sink);
-    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, &mut shared, env.cancel).with_window(env.window);
+    let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, &mut shared, env.progress).with_window(env.window);
     let skipped = match plan.kind {
         PlanKind::Text { format, day_first, .. } => text::import_text(ctx, format, day_first, &mut lines, &mut batcher)?,
         PlanKind::Json(shape) => json::import_json(ctx, shape, len, &mut lines, &mut batcher)?,
@@ -350,7 +350,7 @@ mod tests {
     use crate::ingest::plan::plan;
     use crate::parser::ParserSet;
     use crate::profile::{CompiledProfile, Profile};
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     /// Collects batches from any thread.
@@ -418,13 +418,13 @@ mod tests {
     fn run(files: &[(PathBuf, String)], target: u64, threads: usize) -> (Shared, Vec<Outcome>) {
         let importers = Importers::default();
         let profile = ParserSet::of_compiled(CompiledProfile::compile(Profile::default_profile()).unwrap());
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let shared = Shared::default();
@@ -492,6 +492,7 @@ mod tests {
             profile: &profile,
             path: &p,
             file_date: None,
+            progress: None,
         };
         let head = std::fs::read(&p).unwrap();
         let fp = plan(&importers, &ctx, &head, true).unwrap();
@@ -574,13 +575,13 @@ mod tests {
         std::fs::write(&p, log(20000)).unwrap();
         let importers = Importers::default();
         let profile = ParserSet::of_compiled(CompiledProfile::compile(Profile::default_profile()).unwrap());
-        let cancel = AtomicBool::new(false);
+        let progress = crate::workspace::ImportProgress::default();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let sink = FailSome(Shared::default());
@@ -596,11 +597,11 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    fn env_parts() -> (Importers, ParserSet, AtomicBool) {
+    fn env_parts() -> (Importers, ParserSet, crate::workspace::ImportProgress) {
         (
             Importers::default(),
             ParserSet::of_compiled(CompiledProfile::compile(Profile::default_profile()).unwrap()),
-            AtomicBool::new(false),
+            crate::workspace::ImportProgress::default(),
         )
     }
 
@@ -666,13 +667,13 @@ mod tests {
                 (p, n.to_string())
             })
             .collect();
-        let (importers, profile, cancel) = env_parts();
+        let (importers, profile, progress) = env_parts();
         let env = ImportEnv {
             encodings: &Default::default(),
             importers: &importers,
             parsers: &profile,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let progress = Arc::new(ImportProgress::default());
@@ -705,6 +706,7 @@ mod tests {
             profile: &profile,
             path: &p,
             file_date: None,
+            progress: None,
         };
         let head = std::fs::read(&p).unwrap();
         let mut fp = plan(&importers, &ctx, &head, true).unwrap();
@@ -740,12 +742,13 @@ mod tests {
             text.push_str(&format!("   at Frame{i}.Method()\n"));
         }
         std::fs::write(&p, &text).unwrap();
-        let (importers, profile_set, cancel) = env_parts();
+        let (importers, profile_set, progress) = env_parts();
         let profile = CompiledProfile::compile(Profile::default_profile()).unwrap();
         let ctx = ImportCtx {
             profile: &profile,
             path: &p,
             file_date: None,
+            progress: None,
         };
         let head = std::fs::read(&p).unwrap();
         let fp = plan(&importers, &ctx, &head, true).unwrap();
@@ -759,7 +762,7 @@ mod tests {
             importers: &importers,
             parsers: &profile_set,
             schema: Arc::new(EventSchema::plain()),
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let shared = Shared::default();
@@ -780,6 +783,7 @@ mod tests {
             profile: &profile,
             path: &big,
             file_date: None,
+            progress: None,
         };
         let size = std::fs::metadata(&big).unwrap().len();
         let chunks = plan_chunks(&big, &binary, &bctx, size, 500).unwrap();

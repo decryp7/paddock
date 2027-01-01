@@ -453,6 +453,15 @@ impl Engine {
         crate::sync::lock(&self.last_report).clone()
     }
 
+    /// The open store goes with the window from now on, if it is the one in `own`.
+    pub(crate) fn owns(&self, own: OwnStore) {
+        if let Slot::Open(c) = &mut *crate::sync::write(&self.current) {
+            if resolved(&c.store.store_dir()).is_ok_and(|open| resolved(own.dir()).is_ok_and(|own| own == open)) {
+                c.kind = StoreKind::Scratch(own);
+            }
+        }
+    }
+
     /// Closes the store (the window closed). A scratch folder is deleted unless Debrief is quitting (then the
     /// session restores it).
     pub(crate) fn shutdown(&self, keep: bool) {
@@ -750,6 +759,22 @@ mod tests {
         assert!(dir.try_exists().unwrap(), "the window has it open");
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
+    }
+
+    /// A session's store stays when its window closes, until the window has all of the session.
+    #[test]
+    fn a_reopened_store_goes_with_its_window_only_once_it_is_its_own() {
+        let t = crate::test_support::TempDir::new("engine-owns");
+        for owned in [false, true] {
+            let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+            let dir = engine.store().unwrap().store_dir();
+            engine.reopen(&dir, StoreKind::Project).unwrap();
+            if owned {
+                engine.owns(OwnStore::made_here(&dir).unwrap());
+            }
+            engine.shutdown(false);
+            assert_eq!(dir.try_exists().unwrap(), !owned);
+        }
     }
 
     /// The store worker gives an opened `.debriefz` its resolved name, on Windows with `\\?\` in front.
