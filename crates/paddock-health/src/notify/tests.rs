@@ -481,3 +481,26 @@ fn a_messages_file_as_it_is_written_today_reads_as_before() {
     );
     assert_eq!(n.primary, Some(NoticeAction::new("installUpdate")));
 }
+
+#[test]
+fn each_window_takes_back_its_own_and_all_counts_every_list() {
+    let c = NotificationCentre::new(None, Arc::new(FakeClock::at_wall_ms(5_000)));
+    let of = |cause: &str, window: &str| {
+        let new = NewNotice::new(cause, "app", NoticeSeverity::Info, cause, NoticeScope::App);
+        c.post(Some(window), new.for_window(window)).notice
+    };
+    let (a, b) = (of("a", "main"), of("b", "w-2"));
+    assert_eq!(
+        (a.scope, a.link.window.as_deref()),
+        (NoticeScope::Project, Some("main"))
+    );
+    assert_eq!(c.all().len(), 2);
+    c.dismiss_all("main", a.id);
+    c.dismiss_all("w-2", b.id);
+    assert!(c.all().is_empty());
+    assert_eq!([c.put_back("main"), c.put_back("w-2")], [1, 1]);
+    // What a closed window removed goes with it.
+    c.dismiss_all("w-2", b.id);
+    c.forget_window("w-2");
+    assert_eq!(c.put_back("w-2"), 0);
+}

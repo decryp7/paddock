@@ -106,13 +106,12 @@ pub struct NotificationCentre {
     file: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     pending: Mutex<Option<PendingOpen>>,
-    /// What [`NotificationCentre::dismiss_all`] removed last, for [`NotificationCentre::put_back`]. Locked after the lists.
-    removed: Mutex<Option<Removed>>,
+    /// What each window's [`NotificationCentre::dismiss_all`] removed last, for [`NotificationCentre::put_back`]. Locked after the lists.
+    removed: Mutex<HashMap<String, Removed>>,
 }
 
-/// The messages that went at once, and the window that removed them.
+/// The messages that one window removed at once.
 struct Removed {
-    window: String,
     project: Vec<Notice>,
     app: Vec<Notice>,
 }
@@ -156,7 +155,7 @@ impl NotificationCentre {
             file,
             clock,
             pending: Mutex::new(None),
-            removed: Mutex::new(None),
+            removed: Mutex::new(HashMap::new()),
         }
     }
 
@@ -295,6 +294,17 @@ impl NotificationCentre {
         })
     }
 
+    /// Every message, the app's and those of each window, in no order.
+    pub fn all(&self) -> Vec<Notice> {
+        let mut all = lock(&self.app).notices().to_vec();
+        all.extend(
+            lock(&self.projects)
+                .values()
+                .flat_map(|c| c.notices().iter().cloned()),
+        );
+        all
+    }
+
     /// Marks one message read. False when the window cannot see it.
     pub fn mark_read(&self, window: &str, id: NoticeId) -> bool {
         self.with_list(window, |c| c.mark_read(id).then_some(()))
@@ -357,18 +367,18 @@ impl NotificationCentre {
         }
         let count = project.len() + from_app.len();
         if self.changed_if(count > 0) {
-            *lock(&self.removed) = Some(Removed {
-                window: window.to_string(),
+            let removed = Removed {
                 project,
                 app: from_app,
-            });
+            };
+            lock(&self.removed).insert(window.to_string(), removed);
         }
         count
     }
 
     /// These are over: [`NotificationCentre::put_back`] doesn't bring them back.
     pub fn forget_removed(&self, over: impl Fn(&Notice) -> bool) {
-        if let Some(removed) = lock(&self.removed).as_mut() {
+        for removed in lock(&self.removed).values_mut() {
             removed.project.retain(|n| !over(n));
             removed.app.retain(|n| !over(n));
         }
@@ -377,7 +387,7 @@ impl NotificationCentre {
     /// Undoes the last [`NotificationCentre::dismiss_all`] of this window, once; returns how many messages came back. One
     /// whose cause is over, or has a newer message, stays away.
     pub fn put_back(&self, window: &str) -> usize {
-        let Some(removed) = lock(&self.removed).take_if(|r| r.window == window) else {
+        let Some(removed) = lock(&self.removed).remove(window) else {
             return 0;
         };
         let project = if removed.project.is_empty() {
@@ -452,6 +462,8 @@ impl NotificationCentre {
         if projects.remove(window).is_some() {
             self.changed();
         }
+        drop(projects);
+        lock(&self.removed).remove(window);
     }
 
     /// An OS notification for `id` was shown: focusing the app soon after opens it.

@@ -302,8 +302,9 @@ impl NewNotice {
         self
     }
 
-    /// It is for whoever works in the window with this name. While that one isn't in front, the system shows it.
+    /// It belongs to the window with this name, and to what is open there. Only that window lists it.
     pub fn for_window(mut self, name: impl Into<String>) -> NewNotice {
+        self.scope = NoticeScope::Project;
         self.link.window = Some(name.into());
         self
     }

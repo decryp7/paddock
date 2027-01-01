@@ -200,6 +200,19 @@ pub(crate) fn name_of(window: AnyWindowHandle, cx: &App) -> Option<SharedString>
     }
 }
 
+/// Whether a window with this name is open or opens now.
+pub(crate) fn is_known(name: &str, cx: &App) -> bool {
+    let named = cx.try_global::<Windows>().and_then(|w| w.named.get(name));
+    named.is_some_and(|named| named.window.is_none_or(|window| cx.windows().contains(&window)))
+}
+
+/// The name of a window that has closed just now.
+pub(crate) fn name_of_closed(closed: WindowId, cx: &App) -> Option<SharedString> {
+    let mut named = cx.try_global::<Windows>()?.named.iter();
+    let (name, _) = named.find(|(_, named)| named.window.is_some_and(|window| window.window_id() == closed))?;
+    Some(name.clone())
+}
+
 /// Brings the open window with this name to the front. False when there is none.
 pub fn to_front(name: &str, cx: &mut App) -> bool {
     let window = get(name, cx);

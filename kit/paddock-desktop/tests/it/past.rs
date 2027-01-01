@@ -421,3 +421,143 @@ fn a_file_that_cannot_be_used_is_kept(cx: &mut TestAppContext) {
         assert_eq!(std::fs::read_to_string(&file).unwrap() == text, text == newer);
     }
 }
+
+/// A second window with a list of its own.
+fn second(app: &App) -> (Page, Entity<Main>) {
+    let made = Rc::new(Cell::new(None));
+    let main = made.clone();
+    let zone = TimeZone::UTC;
+    drop(app.cx.update(|cx| {
+        windows::show("second", window_options(), cx, move |_, cx| {
+            let list = Some(cx.new(|cx| List::new(cx).in_zone(zone)));
+            let view = cx.new(|_| Main {
+                list,
+                drawn: Rc::default(),
+            });
+            made.set(Some(view.clone()));
+            view
+        })
+    }));
+    app.cx.run_until_parked();
+    let page = Page::new("second", app.cx.read(|cx| windows::get("second", cx)).unwrap(), &app.cx);
+    page.resize(900.0, 700.0);
+    (page, main.take().unwrap())
+}
+
+fn rows(page: &Page) -> Vec<u64> {
+    (1..=20).filter(|id| page.bounds(&format!("list-row-{id}")).is_some()).collect()
+}
+
+fn cards(page: &Page) -> Vec<u64> {
+    (1..=20).filter(|id| page.shows(&format!("notice-card-{id}"))).collect()
+}
+
+/// What each window says is unread in it, and what the whole program says.
+fn counts(app: &App, second: &Page) -> [usize; 3] {
+    let in_window = |page: &Page| {
+        let mut cx = VisualTestContext::from_window(page.window(), &app.cx);
+        cx.update(|window, cx| notices::count_unread_in(window, cx))
+    };
+    [in_window(&app.page), in_window(second), app.unread()]
+}
+
+#[gpui::test(iterations = 10)]
+fn each_window_lists_its_own_messages_and_those_of_the_program(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    let (second, _main) = second(&app);
+    app.say("all");
+    app.post(message("one").for_window("main"));
+    app.post(message("two").for_window("second"));
+    assert_eq!((rows(&app.page), rows(&second)), (vec![1, 2], vec![1, 3]));
+    assert_eq!((cards(&app.page), cards(&second)), (vec![1, 2], vec![1, 3]));
+    assert_eq!(counts(&app, &second), [2, 2, 3]);
+    assert!(second.shows("Up to 300 messages are kept. Those you have read go first."));
+    // Closed in its window, it is read there; one for the program is read for all.
+    second.click("notice-dismiss-3");
+    assert_eq!(counts(&app, &second), [2, 1, 2]);
+    second.click("notice-dismiss-1");
+    assert_eq!(counts(&app, &second), [1, 0, 1]);
+    // What one window removes of its own stays with the other, and each can take its own back.
+    second.click("list-clear");
+    assert_eq!((rows(&app.page), rows(&second)), (vec![2], vec![]));
+    app.page.click("list-clear");
+    assert_eq!(rows(&app.page), [0; 0]);
+    second.click("list-undo");
+    assert_eq!((rows(&app.page), rows(&second)), (vec![1], vec![1, 3]));
+    app.page.click("list-undo");
+    assert_eq!((rows(&app.page), rows(&second)), (vec![1, 2], vec![1, 3]));
+    second.click("list-remove-3");
+    assert_eq!((rows(&app.page), rows(&second)), (vec![1, 2], vec![1]));
+}
+
+#[gpui::test]
+fn what_the_person_saw_in_the_list_of_a_window_is_read(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let (second, main) = second(&app);
+    app.post(message("one").for_window("main"));
+    app.post(message("two").for_window("second"));
+    app.cx.update(|cx| windows::to_front("second", cx));
+    app.cx.run_until_parked();
+    app.cx.update(|cx| {
+        main.update(cx, |main, cx| {
+            main.list = None;
+            cx.notify();
+        })
+    });
+    app.cx.run_until_parked();
+    assert_eq!(counts(&app, &second), [1, 0, 1]);
+}
+
+#[gpui::test]
+fn the_messages_of_a_window_go_with_it_and_come_back_from_what_was_saved(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let (page, _main) = second(&app);
+    app.say("all");
+    app.post(message("two").for_window("second"));
+    let saved = app.cx.read(|cx| serde_json::to_value(notices::saved("second", cx)).unwrap());
+    page.vanish();
+    assert_eq!(app.unread(), 1, "only the one of the program is left");
+    // Nobody would see a message for a window that isn't there, so the program has it.
+    app.come();
+    app.post(message("late").for_window("second"));
+    assert!(rows(&app.page) == [1, 3] && cards(&app.page) == [1, 3]);
+    let (page, _main) = second(&app);
+    assert_eq!(rows(&page), [1, 3]);
+    assert_eq!(app.cx.update(|cx| notices::restore("second", Some(&saved), cx)), None);
+    app.cx.run_until_parked();
+    assert_eq!((rows(&app.page), rows(&page)), (vec![1, 3], vec![1, 3, 4]));
+    assert_eq!(cards(&page), [1, 3], "one of an earlier time isn't told again");
+    let why = app.cx.update(|cx| notices::restore("second", Some(&serde_json::json!("x")), cx));
+    assert!(why.is_some());
+    // It is over, wherever it stands.
+    app.post(message("gone").for_window("second"));
+    app.cx.update(|cx| notices::resolve("gone", cx));
+    app.cx.run_until_parked();
+    assert_eq!((rows(&page), cards(&page)), (vec![1, 3], vec![1, 3]));
+    assert_eq!(app.system.withdrawn().last(), Some(&NoticeId(5)));
+    app.post(message("import.1").for_window("second"));
+    app.cx.update(|cx| notices::resolve_kind("import", None, cx));
+    app.cx.run_until_parked();
+    assert_eq!(rows(&page), [1, 3]);
+}
+
+#[gpui::test]
+fn the_time_of_a_message_waits_until_somebody_is_in_its_window(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let (second, _main) = second(&app);
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
+    let done = |cause: &str| NewNotice::new(cause, "app", NoticeSeverity::Success, "Done", NoticeScope::App).for_window("second");
+    app.post(done("a"));
+    let wait = || {
+        app.cx.executor().advance_clock(ALWAYS);
+        app.cx.run_until_parked();
+    };
+    wait();
+    assert_eq!(cards(&second), [1]);
+    app.cx.update(|cx| windows::to_front("second", cx));
+    app.cx.run_until_parked();
+    wait();
+    assert_eq!(cards(&second), [0; 0]);
+}

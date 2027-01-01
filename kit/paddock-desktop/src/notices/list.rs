@@ -1,6 +1,6 @@
 //! The list of past messages, for a place in the program's window.
 
-use super::{Notices, act, cross, face, settle, title};
+use super::{Notices, act, cross, face, listed, name_here, settle, title};
 use gpui::button::{Button, Kind, own_focus};
 use gpui::component::Icon;
 use gpui::number::Region;
@@ -12,16 +12,18 @@ use gpui::{
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId};
-use paddock_health::notify::os::DIGEST_CAUSE;
+use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId, NoticeScope, PROJECT_CAP};
 
-/// All messages, the newest first, those that went from the corner too. Make it when the person comes to its place and drop it when they
+/// All messages of its window and of the whole program, the newest first, those that went from the corner too. Make it when the person comes to its place and drop it when they
 /// leave: what they saw then counts as read.
 ///
-/// `paddock-health` keeps the newest [`APP_CAP`]. When a new one comes, the oldest that was read goes, then the oldest that is no error.
+/// `paddock-health` keeps the newest [`APP_CAP`], and [`PROJECT_CAP`] of each window. When a new one comes, the oldest that was read goes,
+/// then the oldest that is no error.
 pub struct List {
     zone: TimeZone,
     scroll: ScrollHandle,
+    /// The name of its window.
+    window: SharedString,
     /// What the person has seen here, and how often it had come by then.
     seen: Vec<(NoticeId, u32)>,
     /// So many went with "Remove all" and can come back.
@@ -42,6 +44,7 @@ impl List {
         Self {
             zone: TimeZone::system(),
             scroll: ScrollHandle::new(),
+            window: SharedString::default(),
             seen: Vec::new(),
             gone: 0,
         }
@@ -52,7 +55,7 @@ impl List {
         for (id, count) in &self.seen {
             // One that came again meanwhile is news.
             if notices.centre.find(*id).is_some_and(|n| n.count == *count) {
-                notices.centre.mark_read("", *id);
+                notices.centre.mark_read(&self.window, *id);
             }
         }
     }
@@ -103,11 +106,12 @@ impl List {
         let remove = focus(name("remove"), window, cx);
         // Without this the next Tab would lead to "Remove all".
         let next = next.map(|id| own_focus(&SharedString::from(format!("list-remove-{}", id.0)).into(), window, cx));
+        let here = self.window.clone();
         let removes = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
             if let Some(next) = &next {
                 next.focus(window, cx);
             }
-            cx.global::<Notices>().centre.dismiss("", id);
+            cx.global::<Notices>().centre.dismiss(&here, id);
             settle(cx);
         };
         let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx, removes);
@@ -182,12 +186,8 @@ impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
-        let all = cx
-            .try_global::<Notices>()
-            .map(|n| n.centre.snapshot("").notices)
-            .unwrap_or_default();
-        // How many were held says the system; here they stand themselves.
-        let all: Vec<Notice> = all.into_iter().filter(|n| n.cause != DIGEST_CAUSE).collect();
+        self.window = name_here(window, cx);
+        let all = listed(&self.window, cx);
         if window.is_window_active() {
             self.seen = all.iter().map(|n| (n.id, n.count)).collect();
         }
@@ -206,7 +206,7 @@ impl Render for List {
             let button = Button::new("list-clear", Kind::Ordinary, t("notice-list-clear")).track_focus(&clears);
             // One that came after this was drawn stays.
             button.on_click(cx.listener(move |list, _, window, cx| {
-                cx.global::<Notices>().centre.dismiss_all("", newest);
+                cx.global::<Notices>().centre.dismiss_all(&list.window, newest);
                 list.gone = count;
                 undoes.focus(window, cx);
                 settle(cx);
@@ -217,15 +217,18 @@ impl Render for List {
         let undo = (self.gone > 0).then(|| {
             let button = Button::new("list-undo", Kind::Ordinary, t("notice-list-undo")).track_focus(&undoes);
             button.on_click(cx.listener(move |list, _, window, cx| {
-                cx.global::<Notices>().centre.put_back("");
+                cx.global::<Notices>().centre.put_back(&list.window);
                 list.gone = 0;
                 clears.focus(window, cx);
                 settle(cx);
                 cx.notify();
             }))
         });
+        // The window's own have room of their own.
+        let own = all.iter().any(|n| n.scope == NoticeScope::Project);
+        let most = APP_CAP + if own { PROJECT_CAP } else { 0 };
         let says = match self.gone {
-            0 => t("notice-list-limit").replace("{count}", &APP_CAP.to_string()).into(),
+            0 => t("notice-list-limit").replace("{count}", &most.to_string()).into(),
             1 => t("notice-list-gone-one"),
             some => t("notice-list-gone-some").replace("{count}", &some.to_string()).into(),
         };

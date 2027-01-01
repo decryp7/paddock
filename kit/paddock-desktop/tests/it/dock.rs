@@ -1601,6 +1601,8 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_window_of_a_panel_stands_for_the_window_of_its_dock(cx: &mut TestAppContext) {
     let bench = bench(cx);
+    let other = open(&bench.cx, None);
+    assert!(other.page.window() != bench.page.window());
     let system = Arc::new(notices::FakeToaster::default());
     let program = notices::Program {
         show: Box::new(|_| {}),

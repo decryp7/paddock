@@ -14,6 +14,7 @@ pub use native::Native;
 pub use paddock_health::FakeClock;
 pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, NoticeId, NoticeScope, NoticeSeverity};
 pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
+pub use paddock_health::notify::persist::NoticesRecord;
 pub use paddock_health::{Clock, SystemClock};
 
 use crate::ending::{self, Stores};
@@ -125,10 +126,33 @@ struct Notices {
 
 impl Global for Notices {}
 
+fn mark_read(centre: &NotificationCentre, id: NoticeId) {
+    if let Some(notice) = centre.find(id) {
+        centre.mark_read(&window_of(&notice), id);
+    }
+}
+
+/// The window that alone shows this message. Empty: each one shows it.
+fn window_of(notice: &Notice) -> SharedString {
+    let window = notice.link.window.as_ref().filter(|_| notice.scope == NoticeScope::Project);
+    window.map(SharedString::from).unwrap_or_default()
+}
+
+/// What a window with this name lists, the newest first. How many were held says the system; here they stand themselves.
+fn listed(window: &str, cx: &App) -> Vec<Notice> {
+    let all = cx.try_global::<Notices>().map(|n| n.centre.snapshot(window).notices);
+    all.into_iter().flatten().filter(|n| n.cause != DIGEST_CAUSE).collect()
+}
+
+/// The name that messages know this window by. Empty when it has none.
+fn name_here(window: &Window, cx: &App) -> SharedString {
+    windows::name_of(window.window_handle(), cx).unwrap_or_default()
+}
+
 impl Notices {
     /// The person has done with a message. It stays in the list, as read.
     fn close(&mut self, id: NoticeId) {
-        self.centre.mark_read("", id);
+        mark_read(&self.centre, id);
         self.showing.close(id);
     }
 }
@@ -176,6 +200,14 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         quiet: None,
         _clicks: clicks,
     });
+    cx.on_window_closed(|cx, closed| {
+        // What belongs to the window goes with it.
+        if let (Some(name), Some(notices)) = (windows::name_of_closed(closed, cx), cx.try_global::<Notices>()) {
+            notices.centre.forget_window(&name);
+            settle(cx);
+        }
+    })
+    .detach();
     cx.on_app_quit(|cx| {
         store_now(cx);
         async {}
@@ -194,16 +226,20 @@ fn store_now(cx: &mut App) {
     }
 }
 
-/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept. Each window shows it. The system shows it too when
-/// nobody looks, and one for a window ([`NewNotice::for_window`]) also when the person works in another window of the program.
-pub fn post(new: NewNotice, cx: &mut App) {
+/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept. Each window shows and lists it, and it is read once
+/// for all. The system shows it too when nobody looks.
+///
+/// One for a window ([`NewNotice::for_window`]) stands in that window and its list alone, and the system shows it also while the person works in
+/// another one. When no such window is open, it is for the whole program, so that it isn't lost. It goes with its window: [`saved`] before.
+pub fn post(mut new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
         return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
-    let seen = is_seen_in(new.link.window.as_deref(), cx);
+    let window = new.link.window.take().filter(|name| windows::is_known(name, cx));
+    let seen = is_seen_in(window.as_deref(), cx);
     let (quiet, stays, level) = (new.quiet, new.until_over, new.system);
     let notices = cx.global_mut::<Notices>();
-    let posted = notices.centre.post(None, new);
+    let posted = notices.centre.post(window.as_deref(), new);
     if posted.unchanged {
         return;
     }
@@ -212,9 +248,12 @@ pub fn post(new: NewNotice, cx: &mut App) {
         return cx.refresh_windows();
     }
     let notice = posted.notice;
-    notices.showing.lost += posted.lost.len();
+    let window = window_of(&notice);
+    notices.showing.lose(window.clone(), posted.lost.len());
     if !notice.cause.starts_with(HEALTH) {
-        notices.showing.show(notice.id, !stays && notice.severity < NoticeSeverity::Error);
+        notices
+            .showing
+            .show(notice.id, window, !stays && notice.severity < NoticeSeverity::Error);
     }
     let level = level.unwrap_or(notices.program.settings.get().level);
     if notices.os.offer_at(level, &notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
@@ -226,22 +265,41 @@ pub fn post(new: NewNotice, cx: &mut App) {
 /// The cause is over: its message goes, and the system's notification of it.
 pub fn resolve(cause: &str, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
-    let all = notices.centre.snapshot("").notices;
+    let all = notices.centre.all();
     // Also when it is in no list: then no Undo brings it back.
     notices.centre.resolve(cause);
-    if let Some(notice) = all.iter().find(|n| n.cause == cause) {
+    let over: Vec<_> = all.iter().filter(|n| n.cause == cause).collect();
+    for notice in &over {
         notices.os.toaster().withdraw(notice.id, cause);
+    }
+    if !over.is_empty() {
         settle(cx);
     }
 }
 
-/// How many messages of the [`List`] nobody has read yet. Every change of it draws the windows anew.
+/// How many messages nobody has read yet, those of each window too. Every change of it draws the windows anew.
 pub fn count_unread(cx: &App) -> usize {
-    let all = cx
-        .try_global::<Notices>()
-        .map(|n| n.centre.snapshot("").notices)
-        .unwrap_or_default();
+    let all = cx.try_global::<Notices>().map(|n| n.centre.all()).unwrap_or_default();
     all.iter().filter(|n| !n.read && n.cause != DIGEST_CAUSE).count()
+}
+
+/// The same for the [`List`] of this window.
+pub fn count_unread_in(window: &Window, cx: &App) -> usize {
+    listed(&name_here(window, cx), cx).iter().filter(|n| !n.read).count()
+}
+
+/// The messages of this window alone, to be kept with what is open there. Take them before it closes.
+pub fn saved(window: &str, cx: &App) -> NoticesRecord {
+    let notices = cx.try_global::<Notices>();
+    notices.map_or_else(|| NoticesRecord::new(Vec::new()), |n| n.centre.record(window))
+}
+
+/// Gives this window its messages back, in place of those that it has. They stand in its list, not in its corner. What can't be read stays
+/// away, and the answer says why.
+pub fn restore(window: &str, saved: Option<&serde_json::Value>, cx: &mut App) -> Option<String> {
+    let warning = cx.try_global::<Notices>()?.centre.restore(window, saved);
+    settle(cx);
+    warning
 }
 
 /// All messages of this kind are over, except the one with the cause `keep`. A cause is `kind.more`. The list can have some of an earlier run:
@@ -250,7 +308,7 @@ pub fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
     let Some(notices) = cx.try_global::<Notices>() else { return };
     let is_over = |n: &Notice| is_of(n, kind) && Some(n.cause.as_str()) != keep;
     notices.centre.forget_removed(is_over);
-    let all = notices.centre.snapshot("").notices;
+    let all = notices.centre.all();
     for notice in all.iter().filter(|n| is_over(n)) {
         resolve(&notice.cause, cx);
     }
@@ -260,7 +318,7 @@ pub fn resolve_kind(kind: &str, keep: Option<&str>, cx: &mut App) {
 pub(crate) fn unread(kind: String, cx: &App) -> impl Fn() -> bool + Send + Sync + 'static {
     let centre = cx.try_global::<Notices>().map(|n| n.centre.clone());
     move || {
-        let all = centre.as_ref().map(|c| c.snapshot("").notices).unwrap_or_default();
+        let all = centre.as_ref().map(|c| c.all()).unwrap_or_default();
         all.iter().any(|n| !n.read && is_of(n, &kind))
     }
 }
@@ -278,12 +336,17 @@ fn is_seen(cx: &App) -> bool {
     cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
 }
 
-/// Whether the person has the window with this name before them, or, without a name, any of the program's. A dialog or a panel's window counts
-/// for the one that it belongs to.
+/// The name of the window that the person has before them, empty for one without a name. A dialog or a panel's window counts for the one that
+/// it belongs to.
+fn front(cx: &App) -> Option<SharedString> {
+    let front = cx.active_window().filter(|_| is_seen(cx))?;
+    Some(windows::name_of(front, cx).unwrap_or_default())
+}
+
+/// Whether the person has the window with this name before them, or, without a name, any of the program's.
 fn is_seen_in(window: Option<&str>, cx: &App) -> bool {
-    let front = cx.active_window().filter(|_| is_seen(cx));
-    let front = front.map(|front| WindowPresence {
-        host: windows::name_of(front, cx).unwrap_or_default().to_string(),
+    let front = front(cx).map(|name| WindowPresence {
+        host: name.to_string(),
         focused: true,
         visible: true,
     });
@@ -322,14 +385,14 @@ fn stands_in_front(windows: &[&Look]) -> bool {
 fn settle(cx: &mut App) {
     let now = cx.background_executor().now();
     let open: HashSet<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
-    let looks = is_seen(cx);
+    let looks = front(cx);
     let notices = cx.global_mut::<Notices>();
     notices.windows.retain(|w, _| open.contains(w));
     let Notices { showing, centre, .. } = notices;
     showing.keep(|w| open.contains(&w), |id| centre.find(id).is_some());
-    let (gone, next) = showing.settle(now, looks);
+    let (gone, next) = showing.settle(now, looks.as_deref());
     for id in gone {
-        centre.mark_read("", id);
+        mark_read(centre, id);
     }
     let timer = next.map(|at| {
         cx.spawn(async move |cx| {
@@ -398,7 +461,7 @@ fn clicked(click: Click, cx: &mut App) {
         }
         (Target::Toast, Some(notice)) => {
             // Whoever asked for it reads it as long as they like.
-            notices.showing.show(notice.id, false);
+            notices.showing.show(notice.id, window_of(notice), false);
             false
         }
         (_, None) => false,
@@ -426,7 +489,10 @@ fn act(id: NoticeId, slot: Slot, cx: &mut App) -> bool {
         // It may have posted the same message again, and then that is news.
         Ok(()) if notices.centre.find(id).map(|n| n.count) == count => notices.close(id),
         Ok(()) => {}
-        Err(why) => notices.showing.fail(id, why.clone()),
+        Err(why) => {
+            let window = notice.as_ref().map(window_of).unwrap_or_default();
+            notices.showing.fail(id, window, why.clone());
+        }
     }
     settle(cx);
     done.is_ok()
@@ -474,12 +540,13 @@ pub(crate) fn area(shows: bool, status_bar: bool, window: &mut Window, cx: &mut 
     if !shows {
         return None;
     }
+    let here = name_here(window, cx);
     let notices = cx.global::<Notices>();
-    let covered = notices.showing.covered();
+    let covered = notices.showing.covered(&here);
     let program = notices.program.clone();
-    let lost = notices.showing.lost;
+    let lost = notices.showing.lost(&here);
     // The newest is on top: there the area begins when it has to be scrolled, and the others stay where they are.
-    let seen = notices.showing.seen();
+    let seen = notices.showing.seen(&here);
     let cards: Vec<Card> = seen
         .filter_map(|shown| Card::of(notices.centre.find(shown.id)?, shown, &program))
         .collect();
