@@ -24,7 +24,7 @@ v3 (not yet built when `ci-image/VERSION` and the workflows moved to it, 2026-11
 ## Building
 
 Manual dispatch of `.gitea/workflows/ci-image.yml` (linux/amd64, pushed to `dev.decryptology.net/decryp7/paddock-ci` as
-`v<VERSION>`, a dated run tag and `latest`). Never push from a workstation. Bump `ci-image/VERSION` with any change to what the
+`v<VERSION>` and a dated run tag). The workflow refuses a version that the store already has. Never push from a workstation. Bump `ci-image/VERSION` with any change to what the
 CI image contains or does, and point `ci.yml` at it; `scripts/ci-image.test.mjs` checks the two agree and that the pins agree with
 the repo. Local smoke test: `docker build --platform linux/amd64 -t paddock-ci-smoke ci-image`, then remove it.
 

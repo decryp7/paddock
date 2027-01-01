@@ -141,6 +141,50 @@ describe('the workflow and ci.yml', () => {
     assert.ok(wf.includes('platforms: linux/amd64'));
   });
 
+  // `ci-image/VERSION` on main says 3, and version 4 was built from a branch: a build from main would have replaced v3 under the jobs that use it.
+  describe('a version is pushed once', () => {
+    const wf = parseYaml(read('.gitea/workflows/ci-image.yml'));
+    const steps = wf.jobs.push_to_registry.steps;
+    const at = (name) => steps.findIndex((s) => s.name === name);
+    const step = steps[at('The version is new')];
+    /** The step's own text with a store that answers `status` (`null`: no answer at all) for the version, and a token unless `token` is false. */
+    const ask = (status, { token = true } = {}) => {
+      const m = mkdtempSync(join(scratch, 'store-'));
+      writeFileSync(join(m, 'curl'), `#!/bin/bash
+echo "$@" >> "${m}/asked"
+case "$*" in
+  */v2/token*) ${token ? `echo '{"token":"abc"}'` : 'echo "curl: (22) 503" >&2; exit 22'} ;;
+  *) ${status === null ? 'echo "curl: (28) timed out" >&2; printf 000; exit 28' : `printf '%s' ${status}`} ;;
+esac
+`, { mode: 0o755 });
+      const r = spawnSync('bash', ['-c', step.run], { env: { PATH: `${m}:${process.env.PATH}`, IMAGE: '5' }, encoding: 'utf8' });
+      return { code: r.status, out: `${r.stdout}${r.stderr}`, asked: existsSync(join(m, 'asked')) ? readFileSync(join(m, 'asked'), 'utf8') : '' };
+    };
+
+    test('a version that the store does not have is built', () => {
+      const r = ask(404);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.asked, /\/v2\/decryp7\/paddock-ci\/manifests\/v5/);
+    });
+
+    test('a version that is there is refused, and so is every answer that does not say "not there"', () => {
+      const there = ask(200);
+      assert.equal(there.code, 1, there.out);
+      assert.match(there.out, /::error file=ci-image\/VERSION::.*v5 is in the store already.*Raise ci-image\/VERSION/);
+      for (const r of [ask(401), ask(500), ask(null), ask(404, { token: false })]) {
+        assert.notEqual(r.code, 0, r.out);
+        assert.match(r.out, /::error::.*not known/);
+      }
+    });
+
+    test('the question comes before the build, and no moving name is pushed', () => {
+      assert.ok(at('The version is new') >= 0 && at('The version is new') < at('Build and push the image'));
+      assert.equal(step.env.IMAGE, '${{ steps.v.outputs.image }}');
+      const tags = steps[at('Build and push the image')].with.tags.trim().split('\n');
+      assert.deepEqual(tags.map((l) => l.replace(/^.*paddock-ci:/, '')), ['v${{ steps.v.outputs.image }}', 'ubuntu-24.04-${{ steps.v.outputs.date }}-r${{ github.run_number }}']);
+    });
+  });
+
   test('the setup-rust action skips the toolchain install inside the image', () => {
     const action = read('.gitea/actions/setup-rust/action.yml');
     assert.ok(action.includes('/etc/paddock-ci-release'));
