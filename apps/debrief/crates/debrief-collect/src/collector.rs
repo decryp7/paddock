@@ -393,17 +393,16 @@ impl Run<'_, '_> {
         let res = self.c.runner.run(program, args, timeout);
         let ms = t.elapsed().as_millis() as u64;
         let (status, exit_code, stderr, out) = match res {
-            Ok(o) => (
-                if o.success() { CommandStatus::Ok } else { CommandStatus::Failed },
-                o.exit_code,
-                o.stderr.clone(),
-                Some(o),
-            ),
+            Ok(o) => match o.all() {
+                Ok(_) if o.success() => (CommandStatus::Ok, o.exit_code, o.stderr.clone(), Some(o)),
+                Err(cut) if o.success() => (CommandStatus::Failed, o.exit_code, cut.to_string(), Some(o)),
+                _ => (CommandStatus::Failed, o.exit_code, o.stderr.clone(), Some(o)),
+            },
             Err(e) => {
                 let status = match e {
                     CommandError::NotFound(_) => CommandStatus::NotFound,
                     CommandError::TimedOut(..) => CommandStatus::TimedOut,
-                    CommandError::Io(..) => CommandStatus::Failed,
+                    CommandError::Io(..) | CommandError::Cut(_) => CommandStatus::Failed,
                 };
                 (status, None, e.to_string(), None)
             }
@@ -448,7 +447,7 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// Tool whose stdout is the result.
+    /// Tool whose stdout is the result. Output that is not whole is kept as far as it goes; it says so itself, and the errors do.
     fn tool_stdout(&mut self, kind: ItemKind, program: &str, args: Vec<String>, bundle_path: &str, timeout: Duration) -> Result<()> {
         let origin = format!("{program} {}", args.join(" "));
         match self.exec(program, &args, timeout) {

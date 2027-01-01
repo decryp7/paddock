@@ -269,6 +269,7 @@ impl CommandRunner for FakeLogman {
             return Ok(CommandOutput {
                 exit_code: Some(1),
                 stdout: Vec::new(),
+                cut: None,
                 stderr: "Data Collector Set was not found.".into(),
             });
         }
@@ -276,6 +277,7 @@ impl CommandRunner for FakeLogman {
         Ok(CommandOutput {
             exit_code: Some(0),
             stdout: stdout.as_bytes().to_vec(),
+            cut: None,
             stderr: String::new(),
         })
     }

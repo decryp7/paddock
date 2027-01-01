@@ -1,10 +1,8 @@
 //! Running external tools (`wevtutil`, `reg`, `typeperf`, ...) behind a trait,
 //! so the collection logic can be tested with a fake.
 
-use std::io::Read;
-use std::process::Stdio;
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use paddock_proc::{Limits, Outcome, Output, RunError};
+use std::time::Duration;
 use thiserror::Error;
 
 /// Captured output of a finished process.
@@ -12,13 +10,24 @@ use thiserror::Error;
 pub struct CommandOutput {
     /// `None` when the process was ended by a signal.
     pub exit_code: Option<i32>,
+    /// What there is of its output; when that is not known to be all, its last line says so. Whoever decides on it takes [`CommandOutput::all`].
     pub stdout: Vec<u8>,
+    /// Why `stdout` is not known to be all of it; `None` when it is.
+    pub cut: Option<String>,
     pub stderr: String,
 }
 
 impl CommandOutput {
     pub fn success(&self) -> bool {
         self.exit_code == Some(0)
+    }
+
+    /// All of its output, or an error when a part is or could be missing.
+    pub fn all(&self) -> Result<&[u8], CommandError> {
+        match &self.cut {
+            Some(why) => Err(CommandError::Cut(why.clone())),
+            None => Ok(&self.stdout),
+        }
     }
 }
 
@@ -30,6 +39,9 @@ pub enum CommandError {
     TimedOut(String, u64),
     #[error("could not run {0}: {1}")]
     Io(String, String),
+    /// Why its output is not whole, in words that name the program.
+    #[error("{0}")]
+    Cut(String),
 }
 
 /// Contract: runs `program` with `args` (no shell), waits at most `timeout`,
@@ -39,121 +51,64 @@ pub trait CommandRunner {
 }
 
 /// Largest stdout kept per command.
-const MAX_STDOUT: u64 = 256 << 20;
+const MAX_STDOUT: usize = 256 << 20;
 
-/// Runs real processes with `std::process::Command`.
+/// Runs real processes. At the end of the time the tool and everything it started are ended; that is also how long a program that a
+/// tool left behind may go on holding the output.
 pub struct SystemRunner;
 
-/// How long the output is still read after the tool exited: a child it left running (a service it started) may hold
-/// the pipe open for ever, and the answer must not wait for it.
-const AFTER_EXIT: Duration = Duration::from_secs(2);
-
-/// A pipe read on its own thread into a shared buffer, so what was read can be taken without waiting for the end.
-struct Drain {
-    buf: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Receiver<()>,
-}
-
-impl Drain {
-    fn start<R: Read + Send + 'static>(mut r: R, cap: u64) -> Drain {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let (tx, done) = mpsc::channel();
-        let b = buf.clone();
-        std::thread::spawn(move || {
-            let mut chunk = [0u8; 64 * 1024];
-            // Keep reading past the cap (discarding) so the child never blocks on a full pipe.
-            while let Ok(n) = r.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                let mut g = b.lock().unwrap_or_else(|p| p.into_inner());
-                let room = (cap as usize).saturating_sub(g.len()).min(n);
-                g.extend_from_slice(&chunk[..room]);
-            }
-            let _ = tx.send(());
-        });
-        Drain { buf, done }
-    }
-
-    /// What was read, once the pipe ended or `until` passed (whichever is first).
-    fn take(self, until: Instant) -> Vec<u8> {
-        let _ = self.done.recv_timeout(until.saturating_duration_since(Instant::now()));
-        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()))
-    }
-}
-
 impl CommandRunner for SystemRunner {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a try_wait poll on a child it started (the try_wait class): to move to an event wait (paddock_proc::run_bounded) in the class fix"
-    )]
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError> {
-        let mut child = debrief_core::process::quiet_command(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => CommandError::NotFound(program.into()),
-                _ => CommandError::Io(program.into(), e.to_string()),
-            })?;
-        let out = child.stdout.take().map(|s| Drain::start(s, MAX_STDOUT));
-        let err = child.stderr.take().map(|s| Drain::start(s, 1 << 20));
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break s,
-                Ok(None) if start.elapsed() >= timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(CommandError::TimedOut(program.into(), timeout.as_secs()));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(e) => return Err(CommandError::Io(program.into(), e.to_string())),
-            }
-        };
-        let until = Instant::now() + AFTER_EXIT;
-        let stdout = out.map(|d| d.take(until)).unwrap_or_default();
-        let stderr = err.map(|d| d.take(until)).unwrap_or_default();
-        Ok(CommandOutput {
-            exit_code: status.code(),
-            stdout,
-            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
-        })
+        let mut cmd = paddock_proc::command(program);
+        cmd.args(args);
+        // clock: matter — the caller's plan says how long a tool may take
+        let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_STDOUT)).map_err(|e| match e {
+            RunError::NotFound(_) => CommandError::NotFound(program.into()),
+            e => CommandError::Io(program.into(), e.to_string()),
+        })?;
+        outcome_of(program, timeout, &out)
     }
 }
 
-// The tests drive `sh`, so the module exists on Unix only.
-#[cfg(all(test, unix))]
+fn outcome_of(program: &str, timeout: Duration, out: &Output) -> Result<CommandOutput, CommandError> {
+    let Outcome::Exited(status) = out.outcome else {
+        return Err(match out.not_known() {
+            Some(why) => CommandError::Io(program.into(), format!("it {why}")),
+            None => CommandError::TimedOut(program.into(), timeout.as_secs()),
+        });
+    };
+    let (stdout, cut) = match out.stdout().bytes() {
+        Ok(all) => (all.to_vec(), None),
+        Err(why) => (out.stdout().shown().into_bytes(), Some(why.to_string())),
+    };
+    Ok(CommandOutput {
+        exit_code: status.code(),
+        stdout,
+        cut,
+        stderr: out.stderr().shown().trim().to_string(),
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A tool that exits but left a child holding its output pipe (a service it started) is still answered in time,
-    /// with what it wrote.
+    /// Output that is missing a part, or may be: what there is of it is kept, and nobody takes it for the whole.
     #[test]
-    fn a_grandchild_holding_the_pipe_does_not_hold_the_answer() {
-        let start = Instant::now();
-        let out = SystemRunner
-            .run("sh", &["-c".into(), "sleep 30 & echo $!".into()], Duration::from_secs(60))
-            .unwrap();
-        let elapsed = start.elapsed();
-        let text = String::from_utf8_lossy(&out.stdout);
-        // The pid is read from what the command printed, so it is a recorded one: its holder must have started before this read.
-        let read_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        let pid: i32 = text.trim().parse().unwrap_or(0);
-        if pid > 0 {
-            // Ends the test's own `sleep` grandchild, by identity.
-            if let Some(id) = u32::try_from(pid)
-                .ok()
-                .and_then(|p| paddock_proc::ProcessId::of_recorded(p, read_ms))
-            {
-                let _ = paddock_proc::end(id);
-            }
+    fn output_that_may_not_be_whole_is_kept_but_is_no_answer() {
+        let ran = |out: Output| outcome_of("tool", Duration::from_secs(9), &out);
+        let ended = || Output::fake(Outcome::fake_exit(0), "kept\n", "");
+        assert_eq!(ran(ended()).unwrap().all(), Ok(&b"kept\n"[..]));
+        for (out, says) in [(ended().held(), "left behind"), (ended().cut_stdout(), "more than 4 bytes")] {
+            let out = ran(out).unwrap();
+            assert!(out.success() && out.stdout.starts_with(b"kept\n"), "{out:?}");
+            assert!(matches!(out.all(), Err(CommandError::Cut(why)) if why.contains(says)), "{out:?}");
         }
-        assert!(pid > 0, "what it wrote is kept: {text:?}");
-        assert!(elapsed < Duration::from_secs(10), "answered after {elapsed:?}");
+        // Nobody knows whether it had stopped: that is not "it took too long and was stopped".
+        let unknown = ran(ended().ended_unknown("nobody could look")).unwrap_err();
+        assert!(
+            matches!(&unknown, CommandError::Io(_, why) if why.contains("nobody could look")),
+            "{unknown:?}"
+        );
     }
 }

@@ -10,6 +10,8 @@ use std::time::Duration;
 enum Behavior {
     /// Write the output file the tool is asked for (content given) and exit 0.
     Write(Vec<u8>),
+    /// Exit 0, and a part of the output is missing.
+    Cut(Vec<u8>),
     /// Exit non-zero without producing a file.
     Fail(String),
     Timeout,
@@ -63,11 +65,19 @@ impl CommandRunner for Fake {
             Behavior::Stdout(data) => Ok(CommandOutput {
                 exit_code: Some(0),
                 stdout: data,
+                cut: None,
+                stderr: String::new(),
+            }),
+            Behavior::Cut(data) => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: data,
+                cut: Some("it was not read to its end".into()),
                 stderr: String::new(),
             }),
             Behavior::Fail(msg) => Ok(CommandOutput {
                 exit_code: Some(5),
                 stdout: vec![],
+                cut: None,
                 stderr: msg,
             }),
             Behavior::Timeout => Err(CommandError::TimedOut(program.into(), 1)),
@@ -646,6 +656,18 @@ impl TapJson for CollectPlan {
     fn tap_json(&self) -> String {
         serde_json::to_string(self).unwrap()
     }
+}
+
+/// What there is of a tool's output goes into the bundle, and the bundle says that it is not all.
+#[test]
+fn output_that_is_not_whole_is_kept_and_reported() {
+    let out = tempfile::tempdir().unwrap();
+    let fake = Fake::new(vec![("journalctl", Behavior::Cut(b"{\"MESSAGE\":\"hi\"}\n".to_vec()))]);
+    let plan = plan_with(r#"{"environment":false,"eventLogs":[],"linuxJournal":true}"#);
+    let res = collector(plan, &fake, &NoProgress, Platform::Linux).run(out.path()).unwrap();
+    assert!(names(&res.bundle).contains(&"system/journal.json".to_string()));
+    assert_eq!(res.manifest.commands[0].status, CommandStatus::Failed);
+    assert!(res.manifest.errors[0].contains("not read to its end"), "{:?}", res.manifest.errors);
 }
 
 #[test]
