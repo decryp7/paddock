@@ -71,9 +71,16 @@ struct Named {
 pub(crate) struct Windows {
     next: u64,
     named: HashMap<SharedString, Named>,
-    /// What decides whether a window may close.
-    asks: HashMap<WindowId, MayClose>,
+    /// What decides whether a window may close, in the order in which it is asked.
+    asks: HashMap<WindowId, Vec<Ask>>,
     pub(crate) ending: Ending,
+}
+
+struct Ask {
+    serial: u64,
+    /// Also when the program ends, and not only when the window closes.
+    at_end: bool,
+    may: MayClose,
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
@@ -177,18 +184,41 @@ pub fn close(name: &str, cx: &mut App) {
 /// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program. When the system ends
 /// the program, nobody waits for the task: whatever must not be lost is stored before `may` returns, or on its way. Once the program's last work
 /// has begun ([`before_end`]) nobody asks again, though the window still works.
+///
+/// Each part of a window can say so for itself, as its panels do ([`crate::dock`]). They are asked one after the other, and the first "no" ends
+/// that.
 pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static) {
-    let may: MayClose = Rc::new(may);
-    window.on_window_should_close(cx, {
-        let may = may.clone();
-        move |window, cx| closes_now(&may, window, cx)
-    });
-    cx.default_global::<Windows>().asks.insert(window.window_handle().window_id(), may);
+    ask_before_close(window, true, cx, may);
+}
+
+/// As [`before_close`], for a part that can go before its window does: with the number it gets, [`asks_no_more`] forgets it. Without `at_end` it
+/// isn't asked when the program ends.
+pub(crate) fn ask_before_close(
+    window: &Window,
+    at_end: bool,
+    cx: &mut App,
+    may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static,
+) -> u64 {
+    window.on_window_should_close(cx, closes_now);
+    let windows = cx.default_global::<Windows>();
+    windows.next += 1;
+    let serial = windows.next;
+    let may = Rc::new(may);
+    let asks = windows.asks.entry(window.window_handle().window_id()).or_default();
+    asks.push(Ask { serial, at_end, may });
+    serial
+}
+
+/// The part with this number has gone.
+pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
+    if let Some(asks) = cx.default_global::<Windows>().asks.get_mut(&window.window_id()) {
+        asks.retain(|ask| ask.serial != serial);
+    }
 }
 
 /// Whether the window closes at once. If not, it does so by itself as soon as it may.
-fn closes_now(may: &MayClose, window: &mut Window, cx: &mut App) -> bool {
-    let Some(asked) = may(window, cx) else { return true };
+fn closes_now(window: &mut Window, cx: &mut App) -> bool {
+    let Some(asked) = asked(window, cx) else { return true };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         if asked.await {
@@ -199,25 +229,48 @@ fn closes_now(may: &MayClose, window: &mut Window, cx: &mut App) -> bool {
     false
 }
 
+/// Asks one part of the window after the other. `None`: all of them let it close at once.
+fn asked(window: &mut Window, cx: &mut App) -> Option<Task<bool>> {
+    let handle = window.window_handle();
+    let asks = cx.default_global::<Windows>().asks.get(&handle.window_id())?;
+    let mut asks = asks.iter().map(|ask| ask.may.clone()).collect::<Vec<_>>().into_iter();
+    let first = asks.find_map(|may| may(window, cx))?;
+    Some(cx.spawn(async move |cx| {
+        if !first.await {
+            return false;
+        }
+        for may in asks {
+            let next = cx.update(|cx| ask_one(handle, &may, cx));
+            if let Some(next) = next
+                && !next.await
+            {
+                return false;
+            }
+        }
+        true
+    }))
+}
+
 /// Closes a window as its button does: it may refuse ([`before_close`]).
 pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
-    let may = cx.default_global::<Windows>().asks.get(&window.window_id()).cloned();
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
         gpui::if_there(window.update(cx, |_, w, cx| {
-            if may.is_none_or(|may| closes_now(&may, w, cx)) {
+            if closes_now(w, cx) {
                 w.remove_window();
             }
         }));
     });
 }
 
+/// Who is asked when the program ends.
 fn asks(cx: &mut App) -> Vec<(AnyWindowHandle, MayClose)> {
     forget_gone(cx);
     let windows = cx.windows();
     let asks = &cx.default_global::<Windows>().asks;
-    let ask = |w: AnyWindowHandle| Some((w, asks.get(&w.window_id())?.clone()));
-    windows.into_iter().filter_map(ask).collect()
+    let of = |w: &AnyWindowHandle| asks.get(&w.window_id()).into_iter().flatten().filter(|ask| ask.at_end);
+    let all = windows.iter().flat_map(|w| of(w).map(move |ask| (*w, ask.may.clone())));
+    all.collect()
 }
 
 fn ask_one(window: AnyWindowHandle, may: &MayClose, cx: &mut App) -> Option<Task<bool>> {

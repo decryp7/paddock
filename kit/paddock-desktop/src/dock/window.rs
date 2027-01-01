@@ -6,7 +6,8 @@ use crate::frame::{Frame, window_options};
 use crate::{screens, windows};
 use gpui::component::IconName;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, WeakEntity, Window,
+    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui::{WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Monitor, Rect, TITLE_BAR};
@@ -98,7 +99,14 @@ impl PopOut {
     fn new(dock: WeakEntity<Dock>, panel: Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         note(&dock, &panel, window, cx);
         let handle = window.window_handle();
-        // However the window goes: its button, or the system.
+        // Its button closes the panel too, and that closes the window. The dock speaks for all its panels when the program ends.
+        let (home, id) = (dock.clone(), panel.read(cx).id.clone());
+        windows::ask_before_close(window, false, cx, move |window, cx| {
+            home.upgrade()?;
+            super::go(&home, &id, Place::Closed, window, cx);
+            Some(Task::ready(false))
+        });
+        // The system can take the window without a question. The panel goes back into the dock then.
         cx.on_release(move |this, cx| closed(&this.dock, &this.panel, handle, cx)).detach();
         Self {
             _moved: cx.observe_window_bounds(window, |this, window, cx| note(&this.dock, &this.panel, window, cx)),

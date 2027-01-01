@@ -4,11 +4,11 @@ use gpui::component::IconName;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Styled, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start};
-use paddock_desktop::windows;
+use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -71,6 +71,60 @@ impl Focusable for Text {
 
 impl Content for Text {}
 
+/// What the drafts of a test know: whether they can be saved, and the names of those that were.
+#[derive(Default)]
+struct Disk {
+    refuses: bool,
+    saved: Vec<String>,
+}
+
+impl Global for Disk {}
+
+/// A text with something unsaved in it, until it is written.
+struct Draft {
+    name: String,
+    changed: bool,
+    focus: FocusHandle,
+}
+
+impl Render for Draft {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().track_focus(&self.focus).child("draft")
+    }
+}
+
+impl Focusable for Draft {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Content for Draft {
+    fn unsaved(&self, _: &App) -> bool {
+        self.changed
+    }
+
+    fn write(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        // As with a real file: not at once.
+        cx.spawn(async move |draft, cx| {
+            let write = |draft: &mut Self, cx: &mut Context<Self>| {
+                let disk = cx.global_mut::<Disk>();
+                if disk.refuses {
+                    return false;
+                }
+                disk.saved.push(draft.name.clone());
+                draft.changed = false;
+                true
+            };
+            draft.update(cx, write).unwrap()
+        })
+    }
+
+    fn title(&self, _: &App) -> Option<gpui::SharedString> {
+        Some(self.name.clone().into())
+    }
+}
+
 const COUNTER: &str = "sample.counter";
 const TWO: &str = "sample.counter#two";
 
@@ -81,6 +135,15 @@ fn kinds() -> Vec<Kind> {
             let (name, clicks) = (key.map(str::to_owned), saved["clicks"].as_u64().unwrap_or(0));
             cx.new(|cx| Counter {
                 clicks,
+                name,
+                focus: cx.focus_handle(),
+            })
+        }),
+        // One that begins with "clean" has nothing to lose.
+        Kind::new("sample.draft", "Draft", IconName::File, |key, _, _, cx| {
+            let name = key.unwrap_or("none").to_owned();
+            cx.new(|cx| Draft {
+                changed: !name.starts_with("clean"),
                 name,
                 focus: cx.focus_handle(),
             })
@@ -116,7 +179,10 @@ struct Bench {
 }
 
 fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
-    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| dock::start(kinds(), cx));
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        cx.set_global(Disk::default());
+        dock::start(kinds(), cx);
+    });
     open(&cx, saved)
 }
 
@@ -189,6 +255,21 @@ impl Bench {
     fn popped_out(&self, id: &str) -> Page {
         self.put(id, Place::PoppedOut);
         Page::new(id, self.window_of(id).expect("the panel has a window"), &self.cx)
+    }
+
+    fn show(&self, id: &str) -> &Self {
+        self.act(|dock, window, cx| dock.show(id, window, cx));
+        self
+    }
+
+    /// The question that this window waits for.
+    fn question(&self, over: AnyWindowHandle) -> Option<Page> {
+        let dialog = self.cx.read(|cx| dialogs::blocking(over.window_id(), cx))?;
+        Some(Page::new("question", dialog, &self.cx))
+    }
+
+    fn saved_drafts(&self) -> Vec<String> {
+        self.cx.read(|cx| cx.global::<Disk>().saved.clone())
     }
 
     fn width(&self, name: &str) -> f32 {
@@ -365,6 +446,159 @@ fn a_panel_of_the_first_arrangement_opens_in_its_part(cx: &mut TestAppContext) {
     assert_eq!(again.place("sample.files"), Place::Closed);
     again.act(|dock, window, cx| dock.show("sample.files", window, cx));
     assert_eq!(again.page.bounds("panel-sample.files"), Some(before));
+}
+
+const ONE: &str = "sample.draft#one";
+const OTHER: &str = "sample.draft#other";
+
+/// A way to close, as the person goes it. It gives the window that the question stands over.
+type Way = fn(&Bench) -> AnyWindowHandle;
+
+/// Every way in which [`ONE`] and maybe more panels close, whether [`OTHER`] goes too, and whether the main window does.
+fn ways() -> [(&'static str, Way, bool, bool); 6] {
+    [
+        (
+            "its menu",
+            |b| {
+                b.show(ONE).page.click("menu-sample.draft#one").press("up enter");
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "both at once",
+            |b| {
+                b.act(|dock, window, cx| dock.close(&[ONE.into(), OTHER.into()], window, cx));
+                b.page.window()
+            },
+            true,
+            false,
+        ),
+        (
+            "the X of its own window",
+            |b| {
+                let out = b.popped_out(ONE);
+                assert!(!out.click_close());
+                out.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "the first arrangement",
+            |b| {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+                b.page.window()
+            },
+            true,
+            false,
+        ),
+        (
+            "the X of the main window",
+            |b| {
+                b.popped_out(OTHER);
+                assert!(!b.page.click_close());
+                b.page.window()
+            },
+            true,
+            true,
+        ),
+        (
+            "the end of the program",
+            |b| {
+                b.popped_out(OTHER);
+                // `end` and not `quit`: a program in memory can't go.
+                let main = b.page.window();
+                b.cx.clone()
+                    .update(|cx| windows::end(cx, move |cx| windows::close_window(main, cx)));
+                b.cx.run_until_parked();
+                b.page.window()
+            },
+            true,
+            true,
+        ),
+    ]
+}
+
+/// Every way, and every answer: one question, and with "no" nothing has changed.
+#[gpui::test]
+fn every_way_to_close_asks_once_for_what_is_unsaved(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for (name, way, both, whole) in ways() {
+        for (answer, refuses, closes) in [
+            ("escape", false, false),
+            ("save-panels", false, true),
+            ("save-panels", true, false),
+            ("discard-panels", false, true),
+        ] {
+            let case = format!("{name}, {answer}, the disk refuses: {refuses}");
+            start.cx.clone().update(|cx| {
+                cx.set_global(Disk {
+                    refuses,
+                    saved: Vec::new(),
+                })
+            });
+            let b = open(&start.cx, None);
+            b.show(ONE).show(OTHER).show("sample.draft#clean");
+            let over = way(&b);
+            let places = || [ONE, OTHER, COUNTER].map(|id| b.place(id));
+            let before = places();
+            assert!(
+                before.iter().all(|place| *place != Place::Closed),
+                "{case}: closed before the answer"
+            );
+            let question = b.question(over).unwrap_or_else(|| panic!("{case}: no question"));
+            match answer {
+                "escape" => drop(question.press("escape")),
+                button => drop(question.click(button)),
+            }
+            b.cx.run_until_parked();
+            let windows = b.cx.windows();
+            assert!(!windows.contains(&question.window()), "{case}: the question stays");
+            if closes && whole {
+                assert!(!windows.contains(&b.page.window()), "{case}: the main window stays");
+            } else {
+                assert!(b.question(b.page.window()).is_none(), "{case}: a second question");
+                let after = places();
+                let gone = |id: &str| closes && (id == ONE || both);
+                assert_eq!(after[0] == Place::Closed, gone(ONE), "{case}");
+                assert_eq!(after[1] == Place::Closed, gone(OTHER), "{case}");
+                if !closes {
+                    assert_eq!(after, before, "{case}: something moved");
+                }
+            }
+            let written: &[&str] = match (answer, refuses, both) {
+                ("save-panels", false, true) => &["one", "other"],
+                ("save-panels", false, false) => &["one"],
+                _ => &[],
+            };
+            let mut saved = b.saved_drafts();
+            saved.sort();
+            assert_eq!(saved, written, "{case}");
+            // Without the question this time, for the next round.
+            for window in b.cx.windows().into_iter().filter(|w| *w != start.page.window()) {
+                b.cx.clone().update(|cx| windows::close_window(window, cx));
+            }
+            b.cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show("sample.draft#clean").put("sample.draft#clean", Place::Closed);
+    assert_eq!(b.place("sample.draft#clean"), Place::Closed);
+    b.show(ONE)
+        .put(ONE, Place::Hidden)
+        .put(ONE, Place::PoppedOut)
+        .put(ONE, Place::Docked);
+    assert!(b.question(b.page.window()).is_none(), "it only moved");
+    let out = b.popped_out("sample.files");
+    out.click_close();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(!b.cx.windows().contains(&out.window()));
 }
 
 /// The numbers of xorshift: the same ones in every run.

@@ -3,6 +3,7 @@
 //!
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
+mod close;
 mod panel;
 mod rule;
 mod tree;
@@ -199,8 +200,16 @@ impl Dock {
     /// Also whether what was saved is in use, or nothing was.
     fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
         let (area, changes) = Self::area(window, cx);
+        // For all its panels, also those with a window of their own.
+        let weak = cx.weak_entity();
+        let asking = windows::ask_before_close(window, true, cx, move |_, cx| {
+            let dock = weak.upgrade()?;
+            let (panels, host) = (dock.read(cx).panels(cx).collect(), dock.read(cx).host);
+            close::may_close(panels, host, cx)
+        });
         // The windows of its panels go with it.
-        cx.on_release(|dock, cx| {
+        cx.on_release(move |dock, cx| {
+            windows::asks_no_more(dock.host, asking, cx);
             for window in dock.out.iter_mut().filter_map(|o| o.window.take()) {
                 windows::close_window(window, cx);
             }
@@ -221,7 +230,7 @@ impl Dock {
         }
         let is_read = !matches!(loaded, Some(Err(_)));
         if !matches!(loaded, Some(Ok(()))) {
-            dock.reset(window, cx);
+            dock.arrange(window, cx);
         }
         (dock, is_read)
     }
@@ -280,8 +289,35 @@ impl Dock {
         }
     }
 
-    /// The arrangement of a first start. What is in the panels stays; one that isn't part of it closes.
+    /// The arrangement of a first start. What is in the panels stays; one that isn't part of it closes, after a question when something in it is
+    /// unsaved.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let goes = self.panels(cx).filter(|p| self.first_place(&p.read(cx).id).is_none()).collect();
+        self.once_it_may(goes, self.host, window, cx, Self::arrange);
+    }
+
+    /// Does `then`, which closes these panels: at once, or when the person has answered. With "no" nothing happens.
+    fn once_it_may(
+        &mut self,
+        panels: Vec<Entity<DockPanel>>,
+        over: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(asked) = close::may_close(panels, over, cx) else {
+            return then(self, window, cx);
+        };
+        cx.spawn_in(window, async move |dock, cx| {
+            if asked.await {
+                // Without its window the dock is gone too, and its panels with it.
+                gpui::if_there(dock.update_in(cx, then));
+            }
+        })
+        .detach();
+    }
+
+    fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let known: Vec<_> = self.panels(cx).collect();
         for mut out in std::mem::take(&mut self.out) {
             self.close_window(&mut out, cx);
@@ -482,7 +518,9 @@ impl Dock {
         if from == to || from == Place::Closed || (to == Place::PoppedOut && self.is_full()) {
             return;
         }
-        let away = self.out(id, cx).map(|out| out.place.clone());
+        if to == Place::Closed {
+            return self.close(&[id.to_owned().into()], window, cx);
+        }
         let Some((panel, anchor)) = self.take(id, window, cx) else { return };
         match to {
             Place::Docked => self.dock(&panel, &anchor, window, cx),
@@ -494,15 +532,38 @@ impl Dock {
                 };
                 self.put_out(panel, place, anchor, window, cx);
             }
-            Place::Closed => {
-                let id = id.to_owned();
-                self.closed.push(Closed { id, away, anchor });
-                rule::forget_oldest(&mut self.closed);
-            }
+            Place::Closed => {}
         }
         if to == Place::Docked {
             self.focus(id, window, cx);
         }
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Closes these panels, the one way for all of them. The person is asked once for everything in them that is unsaved; with "no" all stay.
+    pub fn close(&mut self, ids: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {
+        let panels: Vec<_> = self.panels(cx).filter(|p| ids.contains(&p.read(cx).id)).collect();
+        // Over the panel that it is about, when it has a window of its own.
+        let own = match &panels[..] {
+            [one] => self.window(&one.read(cx).id, cx),
+            _ => None,
+        };
+        let ids = ids.to_vec();
+        self.once_it_may(panels, own.unwrap_or(self.host), window, cx, move |dock, window, cx| {
+            dock.let_go(&ids, window, cx)
+        });
+    }
+
+    /// The panels are gone after this, and where they were is remembered.
+    fn let_go(&mut self, ids: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {
+        for id in ids {
+            let away = self.out(id, cx).map(|out| out.place.clone());
+            let Some((_, anchor)) = self.take(id, window, cx) else { continue };
+            let id = id.to_string();
+            self.closed.push(Closed { id, away, anchor });
+        }
+        rule::forget_oldest(&mut self.closed);
         cx.emit(Changed);
         cx.notify();
     }
