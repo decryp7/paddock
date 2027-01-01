@@ -952,12 +952,18 @@ jobs:
         run: ../dev ci windows-files "$RUNNER_TEMP/xwin-clippy" "$RUNNER_TEMP/xwin-look"
 
       # Without the files it doesn't run: cargo-xwin would fetch its own.
-      - name: Clippy for Windows
+      - name: Clippy for Windows, every feature
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: |
           export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
           ../dev ci step --name "Clippy for Windows, every feature" --kind check --beside "Dropped errors for Windows, by type=env XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-look bash ../dev check dropped-errors --kit --windows" -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Clippy for Windows, the default features
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
+        run: |
+          export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
           ../dev ci step --name "Clippy for Windows, the default features" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
 
       # The same look as in the job `crate`, over the code of the kit (C202, tools/paddock-dev/src/check/c202/types.rs). On Linux and Windows it runs

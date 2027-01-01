@@ -287,7 +287,7 @@ describe('verify.sh', () => {
       'pkg-config': 'case "$2" in xkbcommon|xkbcommon-x11|xcb|wayland-client|fontconfig) echo 1.0;; *) exit 1;; esac',
       ldconfig: 'for l in libvulkan.so.1 libEGL.so.1 libGL.so.1 libwayland-client.so.0 libfontconfig.so.1; do echo "$l (libc6,x86-64) => /usr/lib/$l"; done',
       'dbus-daemon': 'true', lsof: 'true', clang: 'echo "Ubuntu clang version 18.1.3"', 'llvm-rc': 'true',
-      'fc-list': 'echo "Liberation Sans"; echo "Noto Color Emoji"', find: 'true',
+      'fc-list': 'echo "Liberation Sans"; echo "Noto Color Emoji"', find: 'exec /usr/bin/find "$@"',
       rustup: 'echo x86_64-pc-windows-msvc; echo x86_64-unknown-linux-gnu',
       ...over.tools,
     };
@@ -300,7 +300,7 @@ describe('verify.sh', () => {
     writeFileSync(chrome, readFileSync(join(bin, 'chrome')));
     chmodSync(chrome, 0o755);
     const env = {
-      PATH: bin, TMPDIR: m, VULKAN_DRIVERS: drivers, CHROMIUM_TEST_PATH: chrome,
+      PATH: bin, TMPDIR: m, VULKAN_DRIVERS: drivers, MICROSOFT_UNDER: m, CHROMIUM_TEST_PATH: chrome,
       EXPECT_RUST: '1.100.0', EXPECT_NODE_MAJOR: '24', EXPECT_SCCACHE: '0.18.0', EXPECT_GPUI: '1', EXPECT_XWIN: '0.23.1', EXPECT_SHELLCHECK: '0.11.0', EXPECT_CHROME: '156.0.8078.47', ...over.env,
     };
     return { m, env, manifest: join(m, 'release') };
@@ -363,9 +363,15 @@ describe('verify.sh', () => {
     for (const said of [/clang is missing/, /llvm-rc is missing/, /the Rust target x86_64-pc-windows-msvc is missing/]) assert.match(r.out, said);
     assert.match(run(machine({ env: { EXPECT_XWIN: '0.24.0' } })).out, /cargo-xwin is 'cargo-xwin-xwin 0\.23\.1', the image pins 0\.24\.0/);
     // The images can be fetched without a login, and the licence doesn't allow to hand these files on.
-    const files = run(machine({ tools: { find: 'echo /opt/xwin/sdk/lib/um/x86_64/kernel32.lib' } }));
-    assert.equal(files.code, 1);
-    assert.match(files.out, /Microsoft's files are in the image: \/opt\/xwin\/sdk\/lib\/um\/x86_64\/kernel32\.lib/);
+    // The real `find` over a folder that holds one of them, as cargo-xwin and Microsoft write their names.
+    for (const name of ['kernel32.lib', 'Windows.h', 'vcruntime.h', 'msvcrt.lib']) {
+      const mc = machine();
+      mkdirSync(join(mc.m, 'xwin', 'sdk'), { recursive: true });
+      writeFileSync(join(mc.m, 'xwin', 'sdk', name), '');
+      const files = run(mc);
+      assert.equal(files.code, 1, `${name}: ${files.out}`);
+      assert.ok(files.out.includes(`Microsoft's files are in the image: ${join(mc.m, 'xwin', 'sdk', name)}`), files.out);
+    }
     const unread = run(machine({ tools: { find: 'echo "find: /opt: Input/output error" >&2; exit 1' } }));
     assert.equal(unread.code, 1);
     assert.match(unread.out, /whether Microsoft's files are in the image is not known/);

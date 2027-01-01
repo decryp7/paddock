@@ -846,16 +846,18 @@ describe('the checks for Windows on Linux', () => {
       const files = all[at];
       assert.ok(conjuncts(files.if).includes("runner.os == 'Linux'"), files.if);
       assert.equal(conjuncts(files.if).includes("matrix.part_extra != 'false'"), firstPart === true, 'once, not in each part');
-      const check = all[at + 1];
+      // A step for each Clippy, so that a red one doesn't hide the next.
+      const checks = all.slice(at + 1, at + 1 + clippy.length);
       // Without the files cargo-xwin would fetch its own, past the shared folder.
-      assert.ok(conjuncts(check.if).includes("steps.windows-files.outcome == 'success'"), check.if);
+      for (const s of checks) assert.ok(conjuncts(s.if).includes("steps.windows-files.outcome == 'success'"), s.if);
+      const folders = (s) => [...s.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]);
       const given = [...files.run.matchAll(/"(\$RUNNER_TEMP\/[\w-]+)"/g)].map((m) => m[1]);
-      const used = [...check.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]);
-      assert.deepEqual(used, given, 'the folders that were made are the ones in use');
+      assert.deepEqual(folders(checks[0]), given, 'the folders that were made are the ones in use');
+      for (const s of checks.slice(1)) assert.deepEqual(folders(s), given.slice(0, 1), 'the next Clippy comes later, in the folder of the first');
       assert.equal(new Set(given).size, look ? 2 : 1, 'one for each look');
-      const ran = [...check.run.matchAll(/ -- (cargo xwin .*)/g)].map((m) => m[1]);
+      const ran = checks.flatMap((s) => [...s.run.matchAll(/ -- (cargo xwin .*)/g)].map((m) => m[1]));
       assert.deepEqual(ran, clippy.map((f) => `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets ${f}--locked -- -D warnings`));
-      if (look) assert.ok(check.run.includes(`dev check dropped-errors ${look}"`), check.run);
+      if (look) assert.ok(checks[0].run.includes(`dev check dropped-errors ${look}"`), checks[0].run);
     });
   }
   test('an app that does not ask for it, and a rerun of failed tests, get none', () => {

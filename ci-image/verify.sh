@@ -114,7 +114,7 @@ if [ -n "${EXPECT_XWIN:-}" ]; then
   command -v llvm-rc >/dev/null 2>&1 && note "llvm-rc: present" || bad "llvm-rc is missing"
   targets=$(rustup target list --installed 2>&1)
   case "$targets" in *x86_64-pc-windows-msvc*) note "Rust target x86_64-pc-windows-msvc: present" ;; *) bad "the Rust target x86_64-pc-windows-msvc is missing" ;; esac
-  if files=$(find / -xdev \( -iname kernel32.lib -o -iname windows.h -o -iname vcruntime.h -o -iname msvcrt.lib \) 2>&1); then
+  if files=$(find "${MICROSOFT_UNDER:-/}" -xdev \( -iname kernel32.lib -o -iname windows.h -o -iname vcruntime.h -o -iname msvcrt.lib \) 2>&1); then
     if [ -n "$files" ]; then bad "Microsoft's files are in the image: ${files%%$'\n'*}"; else note "no file of Microsoft's"; fi
   else
     bad "whether Microsoft's files are in the image is not known: ${files%%$'\n'*}"
