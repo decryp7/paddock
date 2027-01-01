@@ -133,6 +133,7 @@ fn no_file_takes_a_name_of_the_installer() {
         let harness = Harness {
             key: String::new(),
             setup_version: "1.0.0".into(),
+            without: None,
         };
         let made = make_with(&app.source(), &app.programs(), none, &work, Some(&harness));
         let error = made.unwrap_err();

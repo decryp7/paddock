@@ -186,6 +186,7 @@ fn only_a_test_gets_a_harness() {
     let harness = Harness {
         key: "Software\\Paddock test $1 \"x\"".into(),
         setup_version: "9.8.7".into(),
+        without: None,
     };
     let work = app.out().with_file_name("work");
     prepare(&app.source(), &app.programs(), &work, Some(&harness)).unwrap();
