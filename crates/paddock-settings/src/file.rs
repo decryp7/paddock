@@ -90,7 +90,9 @@ pub fn load(path: &Path) -> Loaded {
         Err(Failure::Damaged(why)) => unused(
             LoadProblemKind::Damaged,
             format!("The settings file could not be read ({why})."),
-            keep_aside(path, "corrupt"),
+            std::fs::remove_file(path)
+                .map(|()| String::from("gone"))
+                .map_err(|e| e.to_string()),
         ),
         Err(Failure::Unreadable(why)) => unused(
             LoadProblemKind::Unreadable,

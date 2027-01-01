@@ -80,6 +80,7 @@ impl Tier {
 #[serde(rename_all = "camelCase", default)]
 pub struct Retention {
     /// Hours of raw points (1–72).
+    #[serde(rename = "rawHoursPlanted")]
     pub raw_hours: u32,
     /// Days of minute buckets (1–30).
     pub minute_days: u32,

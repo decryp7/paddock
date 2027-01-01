@@ -85,7 +85,6 @@ pub fn real_system() -> SystemFactory {
 
 /// The manager of this process's user: the real environment, Dyno's data folder, the real `systemctl`.
 pub fn real_manager(exe: &Path, version: &str, timings: Timings) -> Result<Manager, String> {
-    dyno_core::places::installed_only()?;
     manager(
         exe,
         &paddock_env::ProcessVars,

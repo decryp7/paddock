@@ -51,6 +51,7 @@ pub fn run_mcp(args: &[String], env_key: Option<String>, err: &mut dyn Write) ->
         );
         return 2;
     };
+    // AppDirs::for_app
     let dirs = match dyno_core::places::window() {
         Ok(d) => d,
         Err(e) => {

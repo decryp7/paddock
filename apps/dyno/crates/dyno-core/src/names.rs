@@ -46,7 +46,7 @@ pub const AGENT_FOLDER: &str = "agent";
 /// The command for a terminal.
 pub const COMMAND: &str = "dyno";
 /// The programs that measure for a benchmark: everything but graphics, and graphics.
-pub const BENCHMARKS: [&str; 2] = ["dyno-bench", "dyno-bench-gpu"];
+pub const BENCHMARKS: [&str; 2] = ["dyno-bench", "dyno-bench-graphics"];
 /// What a benchmark's folder begins with. The number of the run follows, so that no two runs meet in one. An agent removes only the
 /// folders that stand in its own record.
 pub const BENCHMARK_FOLDER: &str = ".dyno-bench-";

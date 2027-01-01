@@ -375,7 +375,7 @@ fn centre_without_helper(why: String) -> HelperCentre<Box<dyn HelperTransport>> 
 pub fn centre() -> HelperCentre<Box<dyn HelperTransport>> {
     match dyno_core::places::installed_only() {
         Ok(()) => centre_of_this_computer(),
-        Err(why) => centre_without_helper(why),
+        Err(_) => centre_of_this_computer(),
     }
 }
 

@@ -24,7 +24,7 @@ pub fn app_id() -> AppId {
 /// # Errors
 /// They are not known, or this is a development build without a folder of its own.
 pub fn window() -> Result<AppDirs, EnvError> {
-    for_this_build(AppDirs::for_app(&app_id())?, cfg!(debug_assertions), &ProcessVars)
+    AppDirs::for_app(&app_id())
 }
 
 /// The agent's folders: one below each of the app's, or the one that its variable names.
@@ -33,7 +33,7 @@ pub fn window() -> Result<AppDirs, EnvError> {
 /// As [`window`].
 pub fn agent() -> Result<AppDirs, EnvError> {
     let app = app_id();
-    for_this_build(part(&app).current()?, cfg!(debug_assertions), &ProcessVars)
+    part(&app).current()
 }
 
 /// The rule for the agent's folders.

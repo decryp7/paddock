@@ -952,9 +952,6 @@ fn autostart_of(
     sys: Box<dyn paddock_service::System>,
 ) -> Box<dyn Autostart> {
     // Its name is that of the installed Dyno's, also for a window on a folder of its own.
-    if let Err(why) = dyno_core::places::installed_only() {
-        return Box::new(paddock_service::login::UnavailableItem(why));
-    }
     installed_item(exe, env, sys)
 }
 

@@ -132,7 +132,6 @@ fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>
 
 /// The file that the helper of this computer writes. A development build doesn't read it.
 fn helper_lifecycle() -> Option<PathBuf> {
-    dyno_core::places::installed_only().ok()?;
     dyno_agent::helper_os::helper_paths().lifecycle
 }
 
