@@ -39,7 +39,10 @@ Decision of 1 January 2027: `./dev ci release-isolation setup|record|verify` (§
 called it, and it would have refused the compile cache. What it was to prove is held in this way:
 
 - new, empty folders for the build and for `./dev`: `./dev ci build-folder` and `dev` make them and refuse one that holds something (rule 78, each with its test);
-- the kept crates of a Linux lane: compared with `Cargo.lock` before a build reads them (`ci_host/registry_cache.rs`);
+- the kept crates of a Linux lane: compared with `Cargo.lock` before a build reads them (`ci_cargo_downloads.rs`);
+- on macOS and Windows nothing compares them. A release takes the crates and their unpacked sources from the Cargo folder of the runner's user, where every job can write, and §2.6 shows that
+  a changed source there is built without an error. The check was made to find that, and nothing else does. It gets no worse, because the check never ran. A Cargo folder of its own would
+  close it for a release, and every crate would be downloaded again: not decided;
 - nothing checks any more that no cargo, git or npm settings come from outside the tag. Nothing did before either, because the check never ran.
 
 ## What it saves, and what it doesn't yet
