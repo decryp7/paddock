@@ -939,6 +939,143 @@ fn an_uninstall_leaves_no_helper_behind_without_saying_so() {
     }
 }
 
+/// An app with a service that runs from its folder. The program stands in for the service's; no service of this computer is asked for anything.
+fn with_service() -> Option<Pc> {
+    let mut pc = pc()?;
+    let service = "[windows.service]\nprogram = \"try-agent\"\nname = \"TryService\"\n";
+    pc.app
+        .put("bundle.toml", format!("{MANIFEST}{PART}{service}"));
+    pc.installer = pc.packed("work with a service");
+    Some(pc)
+}
+
+const OWN_SERVICE: &str = r"Services\TryService";
+
+/// The service is there, and `start` says how it starts: 2 with Windows, 3 by hand, 4 never.
+fn registered(pc: &Pc, start: &str) {
+    for value in [
+        ["/v", "ImagePath", "/d", "x", "/f"].as_slice(),
+        &["/v", "Start", "/t", "REG_DWORD", "/d", start, "/f"],
+    ] {
+        pc.reg("add", OWN_SERVICE, value).unwrap();
+    }
+}
+
+/// What the installer asked the service's program, in its order.
+fn asked_service(pc: &Pc) -> Vec<String> {
+    let words = ["install", "stop", "start", "uninstall"];
+    let calls = pc.calls().into_iter();
+    calls
+        .filter(|call| words.contains(&call.as_str()))
+        .collect()
+}
+
+/// Only the first installation makes the service. An update stops it before the files and starts it after them, unless somebody switched
+/// it off or removed it.
+#[test]
+fn the_service_is_made_once_and_runs_again_after_an_update() {
+    let Some(pc) = with_service() else { return };
+    assert_eq!(pc.install(""), 0);
+    assert_eq!(asked_service(&pc), ["install"], "{:?}", pc.log());
+    assert!(!pc.said("--images try.exe,"), "{:?}", pc.log());
+    // Nobody registered it, or somebody took it away.
+    assert_eq!(pc.install("/UPDATE"), 0);
+    assert_eq!(asked_service(&pc), [""; 0], "{:?}", pc.log());
+
+    for (start, asked) in [
+        ("2", ["stop", "start"].as_slice()),
+        ("3", &["stop"]),
+        ("4", &["stop"]),
+    ] {
+        registered(&pc, start);
+        assert_eq!(pc.install("/UPDATE /R"), 0);
+        assert_eq!(asked_service(&pc), asked, "{start}: {:?}", pc.log());
+        let calls = pc.calls();
+        let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+        assert!(
+            at("stop-all") < at("stop") && at("stop") < at("add-files"),
+            "{calls:?}"
+        );
+        if asked.contains(&"start") {
+            assert!(at("clean-files") < at("start") && at("start") < at("start-as-user"));
+        }
+        assert!(!pc.said("the service does not run"), "{:?}", pc.log());
+    }
+}
+
+/// A service that doesn't stop holds its file: nothing is replaced, and the app that is there runs on.
+#[test]
+fn a_service_that_does_not_stop_ends_the_update_before_the_files() {
+    let Some(mut pc) = with_service() else { return };
+    assert_eq!(pc.install(""), 0);
+    registered(&pc, "2");
+    let files = pc.files();
+    pc.ends("stop", 7);
+    assert_eq!(pc.install("/UPDATE /R"), 43);
+    assert!(
+        pc.said("its service could not be stopped (code 7)"),
+        "{:?}",
+        pc.log()
+    );
+    assert_eq!(asked_service(&pc), ["stop"]);
+    let calls = pc.calls();
+    assert!(!calls.contains(&"add-files".into()), "{calls:?}");
+    assert!(calls.contains(&"start-as-user".into()), "{calls:?}");
+    assert_eq!(pc.files(), files);
+
+    // Windows can't start the program, so no service runs from it: the new file repairs it.
+    std::fs::write(pc.folder().join("try-agent.exe"), "damaged").unwrap();
+    assert_eq!(pc.install("/UPDATE"), 0);
+    assert_eq!(asked_service(&pc), ["start"], "{:?}", pc.log());
+}
+
+/// The app is installed and its service doesn't run: the person is told.
+#[test]
+fn a_service_that_can_not_be_made_or_started_is_told() {
+    let Some(mut pc) = with_service() else { return };
+    pc.ends("install", 5);
+    assert_eq!(pc.install(""), 0);
+    let says = "NOTE the service does not run: install ended with code 5";
+    assert!(pc.said(says), "{:?}", pc.log());
+    pc.is_installed();
+    registered(&pc, "2");
+    pc.ends("start", 6);
+    assert_eq!(pc.install("/UPDATE"), 0);
+    let says = "NOTE the service does not run: start ended with code 6";
+    assert!(pc.said(says), "{:?}", pc.log());
+    pc.is_installed();
+}
+
+/// The service goes before its file, and while it can't be removed the app stays. Without its program, Windows' own tool removes it.
+#[test]
+fn an_uninstall_removes_the_service_first() {
+    let Some(mut pc) = with_service() else { return };
+    assert_eq!(pc.install(""), 0);
+    registered(&pc, "4");
+    pc.ends("uninstall", 1);
+    pc.uninstall();
+    assert!(
+        pc.said("ABORT level 43: Try App is not uninstalled: its service could not be removed"),
+        "{:?}",
+        pc.log()
+    );
+    pc.folder().join("try-agent.exe").metadata().unwrap();
+
+    pc.ends("uninstall", 0);
+    pc.uninstall();
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("uninstall") && at("uninstall") < at("clean-files"));
+    pc.is_gone();
+
+    assert_eq!(pc.install(""), 0);
+    std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
+    pc.uninstall();
+    assert!(pc.said("stop TryService") && pc.said("delete TryService"));
+    assert!(pc.said("NOTE the service could not be asked"));
+    pc.is_gone();
+}
+
 /// What the last uninstall did about the helper. Its app is either whole or gone.
 fn did(pc: &Pc) -> Does {
     let calls = pc.calls();

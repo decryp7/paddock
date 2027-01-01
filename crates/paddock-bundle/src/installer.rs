@@ -222,8 +222,11 @@ fn definitions(
         size += std::fs::metadata(path).map_err(unread(path))?.len();
     }
     // A helper that runs from the app's folder is about to install or to remove itself. Ended half way, it would leave half a service.
-    let helper = windows::part(source)?.helper.as_ref();
-    let ends = |name: &&str| helper.is_none_or(|helper| helper.program != *name);
+    // And Windows would start an ended service again while its files are replaced: it is asked to stop.
+    let part = windows::part(source)?;
+    let (helper, service) = (part.helper.as_ref(), part.service.as_ref());
+    let asked = [helper.map(|h| &h.program), service.map(|s| &s.program)];
+    let ends = |name: &&str| !asked.iter().flatten().any(|asked| asked == name);
     let images: Vec<_> = manifest.programs().filter(ends).map(program).collect();
     let mut text = String::new();
     for (key, value) in [
@@ -247,6 +250,10 @@ fn definitions(
     if let Some(helper) = helper {
         define(&mut text, "HELPER", &program(&helper.program));
         define(&mut text, "HELPER_SERVICE", &helper.service);
+    }
+    if let Some(service) = service {
+        define(&mut text, "SERVICE_PROGRAM", &program(&service.program));
+        define(&mut text, "SERVICE_NAME", &service.name);
     }
 
     // The include installs `paddock-setup.exe` itself.

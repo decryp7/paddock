@@ -28,6 +28,31 @@ pub struct Windows {
     pub console: Vec<String>,
     /// The program that does what needs an administrator, for an app that has one.
     pub helper: Option<Helper>,
+    /// The program that runs as a service from the app's folder, for an app that has one.
+    pub service: Option<Service>,
+}
+
+/// A side program that Windows runs as a service, from the app's own folder. The installer makes the service when the app is installed for
+/// the first time, and an update stops it, replaces the files and starts it again.
+///
+/// The installer starts the program as an administrator, with one word, and 0 means that it is done:
+/// - `install`, once, at the first installation: makes the service and starts it. How it starts, and when Windows starts it again after a crash,
+///   is the program's to say (`paddock-service`); the installer knows no numbers.
+/// - `stop`, before the files are replaced: ends when the service has ended, or doesn't run. Any other code ends the install, and no file
+///   was replaced.
+/// - `start`, after the files of an update, when the service starts with Windows. One that somebody switched off, or starts by hand, stays as
+///   it is, and one that somebody removed isn't made again.
+/// - `uninstall`, before the files go: removes the service and what the program keeps outside the app's folder, also when there is nothing.
+///
+/// After an `install` or `start` that failed the app is installed and its service doesn't run. The installer says so and sends the person
+/// to the app, so the app has to offer the repair.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    /// The program, one of `side_programs`.
+    pub program: String,
+    /// The name of the service.
+    pub name: String,
 }
 
 /// A side program that does what needs an administrator. It runs as a service, from a protected copy that it makes of itself in a folder of
@@ -62,13 +87,27 @@ impl Windows {
         if let Some(name) = self.console.iter().find(|name| !beside(name)) {
             return Err(wrong("windows.console", name, how));
         }
-        if let Some(Helper { program, service }) = &self.helper {
+        let (helper, service) = (self.helper.as_ref(), self.service.as_ref());
+        let helper = helper.map(|h| (["program", "service"], &h.program, &h.service, "helper"));
+        let service = service.map(|s| (["program", "name"], &s.program, &s.name, "service"));
+        for ([field, named], program, name, part) in [helper, service].into_iter().flatten() {
             if !beside(program) {
-                return Err(wrong("windows.helper.program", program, how));
+                return Err(wrong(&format!("windows.{part}.{field}"), program, how));
             }
-            if !is_plain(service) {
+            if !is_plain(name) {
                 let how = "use letters, digits, - and _";
-                return Err(wrong("windows.helper.service", service, how));
+                return Err(wrong(&format!("windows.{part}.{named}"), name, how));
+            }
+        }
+        if let (Some(helper), Some(service)) = (&self.helper, &self.service) {
+            if helper.program == service.program {
+                let how = "it is the helper already";
+                return Err(wrong("windows.service.program", &service.program, how));
+            }
+            // Windows takes `A` and `a` for one letter here too.
+            if helper.service.eq_ignore_ascii_case(&service.name) {
+                let how = "the helper's service has this name";
+                return Err(wrong("windows.service.name", &service.name, how));
             }
         }
         Ok(())
