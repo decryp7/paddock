@@ -182,8 +182,20 @@ impl Peer {
             }),
         };
         let (read, write) = tokio::io::split(stream);
-        rt.spawn(writer(peer.clone(), write, out_rx));
-        rt.spawn(reader(peer.clone(), read, handler));
+        // The connection ends for the other side when both halves are gone: a Windows pipe has no half-close, its `shutdown`
+        // only flushes. So the reader ends with the writer, whatever it waits for.
+        let (writing, written) = tokio::sync::oneshot::channel::<()>();
+        let (writes, reads) = (writer(peer.clone(), write, out_rx), reader(peer.clone(), read, handler));
+        rt.spawn(async move {
+            writes.await;
+            drop(writing);
+        });
+        rt.spawn(async move {
+            tokio::select! {
+                _ = reads => {}
+                _ = written => {}
+            }
+        });
         peer
     }
 
@@ -227,7 +239,7 @@ impl Peer {
         true
     }
 
-    /// Closes the connection: pending calls fail, the other side sees the end of the stream.
+    /// Closes the connection: pending calls fail, the other side gets what was sent before and then sees the end of the stream.
     pub fn close(&self) {
         let _ = self.inner.out.send(Out::Shutdown);
         self.mark_closed(IpcError::Died(format!("the connection to {} was closed", self.label())));
