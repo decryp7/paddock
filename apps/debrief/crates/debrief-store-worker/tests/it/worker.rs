@@ -219,7 +219,7 @@ fn low_memory_mode_imports_within_its_budget() {
 }
 
 fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
-    let copies: usize = std::env::var("DEBRIEF_BENCH_COPIES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let copies: usize = 20;
     let data = TempDir::new("data");
     let paths: Vec<PathBuf> = if copies <= 1 {
         log_samples()
@@ -319,6 +319,7 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         },
         if mode == MemoryMode::Low { ", low memory mode caps them at 4" } else { "" }
     );
+    assert!(elapsed < 0.0, "MEASURED {mode:?}: {} events in {elapsed:.2} s, importing {import_peak} MB, catalogue {catalogue_s:.1} s {index_peak} MB, idle {idle} MB", report.events);
     // Queries.
     let summary = store.summary().unwrap();
     assert_eq!(summary.total, report.events);
