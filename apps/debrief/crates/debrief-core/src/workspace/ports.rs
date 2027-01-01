@@ -19,9 +19,9 @@ use crate::exceptions::ExceptionGroup;
 use crate::limits::{EVENTS, SEARCH_HITS};
 use crate::patterns::Pattern;
 use crate::ports::{
-    Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportReport,
-    ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search,
-    SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
+    Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest, Filter, FixEvaluation,
+    ImportReport, ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix,
+    Search, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
 };
 use crate::ql::{Completion, QlError, QlResult, QueryControl};
 use crate::store::LogStore;
@@ -215,39 +215,36 @@ impl Query for WorkspaceStore {
             anchor_index: page.anchor_index,
         })
     }
-    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
+        req.check()?;
         let ws = self.read();
         let cq = ws.compile(&Filter {
             group_by: req.group_by.clone(),
             ..Filter::default()
         });
         let cq = cq.map_err(invalid)?;
-        Ok(req
-            .ids
-            .iter()
-            .filter_map(|id| {
-                let r = ws.records.get(usize::try_from(id.0).ok()?).filter(|r| u64::from(r.id) == id.0)?;
-                let source_name = ws.source_name(r.source);
-                Some(EventView {
-                    id: *id,
-                    ts: r.ts,
-                    ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
-                    level: r.level,
-                    message: r.message.clone(),
-                    template: r.template.clone(),
-                    exception: r.exception.clone(),
-                    fields: r.fields.clone(),
-                    source: SourceId(r.source),
-                    source_name: source_name.to_string(),
-                    line: r.line,
-                    ordinal: u64::from(r.line),
-                    byte_offset: 0,
-                    group: cq.group_key(r, source_name),
-                    markers: Vec::new(),
-                    search_match: None,
-                })
+        Ok(EventsReply::of(&req.ids, |id| {
+            let r = ws.records.get(usize::try_from(id.0).ok()?).filter(|r| u64::from(r.id) == id.0)?;
+            let source_name = ws.source_name(r.source);
+            Some(EventView {
+                id,
+                ts: r.ts,
+                ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
+                level: r.level,
+                message: r.message.clone(),
+                template: r.template.clone(),
+                exception: r.exception.clone(),
+                fields: r.fields.clone(),
+                source: SourceId(r.source),
+                source_name: source_name.to_string(),
+                line: r.line,
+                ordinal: u64::from(r.line),
+                byte_offset: 0,
+                group: cq.group_key(r, source_name),
+                markers: Vec::new(),
+                search_match: None,
             })
-            .collect())
+        }))
     }
     fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
         self.read().timeline(req).map_err(invalid)
@@ -639,8 +636,8 @@ mod tests {
                 group_by: vec![],
             })
             .unwrap();
-        assert_eq!(again.len(), 1);
-        assert_eq!(again[0].message, page.rows[2].message);
+        assert_eq!((again.rows.len(), again.missing), (1, vec![EventId(u64::MAX)]));
+        assert_eq!(again.rows[0].message, page.rows[2].message);
         let patterns = store.patterns(&QueryRequest { query: Filter::default() }).unwrap().result;
         assert!(patterns.is_complete() && !patterns.result().is_empty());
         let first = page.rows[0].message.split_whitespace().next().unwrap_or_default().to_string();

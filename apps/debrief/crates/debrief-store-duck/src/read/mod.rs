@@ -17,7 +17,7 @@ use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
 use debrief_core::model::Level;
-use debrief_core::ports::{Bounded, EventView, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventsReply, EventsRequest, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots};
@@ -641,7 +641,7 @@ impl Query for DuckStore {
         Ok(page)
     }
 
-    fn events(&self, req: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
         self.inner.events(req)
     }
 

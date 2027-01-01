@@ -191,7 +191,8 @@ fn the_console_answers_from_the_documented_views() {
             ids: ids.iter().map(|i| debrief_core::batch::EventId(*i)).collect(),
             group_by: vec![],
         })
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(
         views.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
         r.rows.result().iter().map(|row| row[3].as_str().unwrap()).collect::<Vec<_>>()

@@ -327,7 +327,7 @@ fn event_exists(store: &dyn Store, id: EventId) -> bool {
             ids: vec![id],
             group_by: Vec::new(),
         })
-        .is_ok_and(|e| !e.is_empty())
+        .is_ok_and(|e| !e.rows.is_empty())
 }
 
 fn first_match(store: &dyn Store, ql: &str) -> Option<EventId> {

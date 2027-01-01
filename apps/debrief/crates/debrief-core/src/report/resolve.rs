@@ -19,7 +19,7 @@ pub fn resolve_in(store: &dyn crate::ports::Query, report: &Report, redactor: Op
                 ids: chunk.to_vec(),
                 group_by: Vec::new(),
             };
-            for e in store.events(&req).map_err(|e| anyhow::anyhow!("{e}"))? {
+            for e in store.events(&req).map_err(|e| anyhow::anyhow!("{e}"))?.rows {
                 found.insert(e.id, (e.to_record(), e.source_name.clone()));
             }
         }

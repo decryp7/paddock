@@ -141,7 +141,7 @@ impl<S: Query> Query for Delegating<'_, S> {
         }
         self.inner.page(req)
     }
-    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, req: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         self.inner.events(req)
     }
     fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {

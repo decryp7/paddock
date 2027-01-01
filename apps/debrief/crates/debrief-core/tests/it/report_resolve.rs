@@ -57,8 +57,8 @@ fn events_blocks_are_looked_up_in_the_store_and_gone_ids_are_counted() {
             group_by: vec![],
         })
         .unwrap();
-    assert_eq!(events[0].message, first[0].message);
-    assert_eq!(events[0].source, first[0].source_name);
+    assert_eq!(events[0].message, first.rows[0].message);
+    assert_eq!(events[0].source, first.rows[0].source_name);
 }
 
 #[test]

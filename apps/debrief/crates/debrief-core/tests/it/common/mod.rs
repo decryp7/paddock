@@ -138,7 +138,7 @@ impl Query for Fake {
             anchor_index: None,
         })
     }
-    fn events(&self, _: &EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, _: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
     fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {

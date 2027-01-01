@@ -73,6 +73,7 @@ fn events_stats_and_neighbours() {
     let v = parsed(&e);
     assert_eq!((v["requested"].as_u64(), v["returned"].as_u64()), (Some(2), Some(1)));
     assert_eq!(v["events"][0]["id"], id.get());
+    assert_eq!(v["notInTheLogs"], json!([4_000_000]));
     assert_eq!(e.evidence.record_ids, [id]);
     // at most 50 ids are looked at, and the output is cut to the budget
     let many: Vec<u32> = (0..200).collect();

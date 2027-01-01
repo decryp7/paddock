@@ -63,7 +63,7 @@ fn resolve(win: &WindowState, notes: &[Note]) -> Vec<NoteItem> {
     let found: HashSet<u64> = match (&store, ids.is_empty()) {
         (Some(s), false) => s
             .events(&EventsRequest { ids, group_by: Vec::new() })
-            .map(|evs| evs.into_iter().map(|e| e.id.0).collect())
+            .map(|found| found.rows.into_iter().map(|e| e.id.0).collect())
             .unwrap_or_default(),
         _ => HashSet::new(),
     };
@@ -99,6 +99,7 @@ fn fill(win: &WindowState, anchor: &Anchor) -> CmdResult<Anchor> {
                     ids: vec![EventId(*event_id)],
                     group_by: Vec::new(),
                 })?
+                .rows
                 .into_iter()
                 .next()
                 .ok_or_else(|| CmdError::not_found("the event is no longer in the workspace"))?;

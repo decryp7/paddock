@@ -23,7 +23,7 @@ use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::package::ProjectManifest;
 use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
-    Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession,
+    Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter, FixEvaluation, ImportSession,
     IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, OpenedFiles, PageQuery, PageReply, Positions, Profiles,
     Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIdsRequest,
     SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,

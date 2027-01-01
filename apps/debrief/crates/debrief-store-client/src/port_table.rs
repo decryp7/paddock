@@ -40,7 +40,7 @@ pub mod ty {
     pub use debrief_core::parser::ParserSetup;
     pub use debrief_core::patterns::Pattern;
     pub use debrief_core::ports::{
-        Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation,
+        Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter, FixEvaluation,
         ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
         ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchRequest, SegmentRow,
         SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema,
@@ -82,7 +82,7 @@ macro_rules! store_port_table {
                 plain {
                     call Summary: fn summary() -> SummaryReply;
                     call Page: fn page(req: &PageQuery) -> PageReply;
-                    call Events: fn events(req: &EventsRequest) -> Vec<EventView>;
+                    call Events: fn events(req: &EventsRequest) -> EventsReply;
                     call Timeline: fn timeline(req: &TimelineRequest) -> Timeline;
                     call Facet: fn facet(req: &FacetRequest) -> Facet;
                     analysis Chart: fn chart(req: &ChartRequest) -> ChartData;

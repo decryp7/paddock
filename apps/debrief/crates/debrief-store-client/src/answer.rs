@@ -54,10 +54,11 @@ answers! {
     Tells::Otherwise("everything that was opened and removed: a store that is opened again needs all of it") => OpenedFiles;
     Tells::Otherwise("its lists name each log that was read, and each that was not: no limit ends them") => ImportReport, TailAppend;
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
+    Tells::Otherwise("each id that was asked for stands in one of its two lists; too many of them are refused") => EventsReply;
     Tells::Otherwise("its number is a `Total`, which says when it can be more") => PartialMatches;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => PageReply, SummaryReply, Timeline, Vec<EventView>;
+    Tells::NotYet => PageReply, SummaryReply, Timeline;
 }
 
 /// One row of the port table and what its answer tells.
@@ -137,7 +138,7 @@ mod tests {
     #[test]
     fn each_row_that_does_not_tell_yet_is_named_here() {
         // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
-        const NOT_YET: &[&str] = &["Summary", "Page", "Events", "Timeline"];
+        const NOT_YET: &[&str] = &["Summary", "Page", "Timeline"];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
     }

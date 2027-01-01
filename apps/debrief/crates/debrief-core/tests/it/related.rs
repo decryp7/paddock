@@ -102,7 +102,7 @@ impl Query for Port {
                 .collect(),
         })
     }
-    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
     fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {

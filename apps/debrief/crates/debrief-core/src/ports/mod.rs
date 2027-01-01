@@ -35,9 +35,9 @@ pub use inspect::{
 };
 
 pub use dto::{
-    content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsRequest, FixEvaluation, ImportReport, IndexStatus,
-    OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchRequest,
-    SummaryReply, MAX_PAGE_ROWS,
+    content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsReply, EventsRequest, FixEvaluation, ImportReport,
+    IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch,
+    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use session::ImportSession;
@@ -195,8 +195,8 @@ pub trait Query: Send + Sync {
     fn read(&self, _req: &page::ReadQuery) -> StoreResult<page::ReadReply> {
         Err(StoreError::unsupported("reading events as a whole", "2047, commit 6b"))
     }
-    /// Events by id, in the order asked (missing ids left out).
-    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>>;
+    /// Events by id, and which of the ids name none.
+    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply>;
     /// Instance lanes and the level histogram (timed events only).
     fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline>;
     /// Value counts of one field.

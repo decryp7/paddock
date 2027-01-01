@@ -8,7 +8,7 @@ use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
 use debrief_core::batch::EventId;
-use debrief_core::ports::{Bounded, Cut, EventsRequest, Store, StoreError};
+use debrief_core::ports::{Bounded, Cut, EventView, EventsRequest, Store, StoreError, StoreResult};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::time_span::TimeSpan;
@@ -392,7 +392,7 @@ impl<'a> EngineTools<'a> {
     }
 
     fn summary_in(&self, s: &dyn Store, id: EventId) -> Option<String> {
-        let v = self.event_in(s, id)?;
+        let v = self.event_in(s, id).ok()??;
         let level = v.get("level").and_then(Value::as_str).unwrap_or("?");
         let ts = v
             .get("ts")
@@ -405,7 +405,8 @@ impl<'a> EngineTools<'a> {
     }
 
     /// Re-checks record citations against the store as it is now, by content: a cited event that no longer
-    /// exists, or whose id now names a different event, is marked unverified. Returns how many changed.
+    /// exists, or whose id now names a different event, is marked unverified. Returns how many changed. One that
+    /// couldn't be looked up is marked too: nobody knows whether it changed, so it isn't counted.
     pub fn recheck_citations(&self, citations: &mut [Citation]) -> usize {
         let before = self.seen.borrow().clone();
         self.store.with(|s| {
@@ -413,8 +414,13 @@ impl<'a> EngineTools<'a> {
             for c in citations.iter_mut() {
                 if let Citation::Record { id, verified } = c {
                     let still = match self.event_in(s, *id) {
-                        None => false,
-                        Some(v) => before.get(id).is_none_or(|fp| *fp == fingerprint(&v)),
+                        Ok(None) => false,
+                        Ok(Some(v)) => before.get(id).is_none_or(|fp| *fp == fingerprint(&v)),
+                        Err(e) => {
+                            log::warn!("event {id} of an answer can't be looked up again: {e}");
+                            *verified = false;
+                            continue;
+                        }
                     };
                     if !still && *verified {
                         *verified = false;
@@ -426,20 +432,27 @@ impl<'a> EngineTools<'a> {
         })
     }
 
-    fn event_in(&self, s: &dyn Store, id: EventId) -> Option<Value> {
-        let req = EventsRequest {
-            ids: vec![id],
-            group_by: Vec::new(),
-        };
-        let row = s.events(&req).ok()?.into_iter().next()?;
-        let mut v = serde_json::to_value(&row).ok()?;
+    /// The event as the model sees it; `None`: there is no such event.
+    fn event_in(&self, s: &dyn Store, id: EventId) -> StoreResult<Option<Value>> {
+        Ok(self.events_in(s, vec![id])?.0.pop())
+    }
+
+    /// The events `ids` as the model sees them, and the ids that name none.
+    fn events_in(&self, s: &dyn Store, ids: Vec<EventId>) -> StoreResult<(Vec<Value>, Vec<EventId>)> {
+        let found = s.events(&EventsRequest { ids, group_by: Vec::new() })?;
+        Ok((found.rows.iter().map(|row| self.seen_event(row)).collect(), found.missing))
+    }
+
+    /// What the model sees of an event; it is remembered, to check citations of it again.
+    fn seen_event(&self, row: &EventView) -> Value {
+        let mut v = json!(row);
         if let Some(o) = v.as_object_mut() {
             for k in ["template", "group", "source", "tsState", "byteOffset"] {
                 o.remove(k);
             }
         }
-        self.seen.borrow_mut().entry(id).or_insert_with(|| fingerprint(&v));
-        Some(v)
+        self.seen.borrow_mut().entry(row.id).or_insert_with(|| fingerprint(&v));
+        v
     }
 
     fn run_query(&self, s: &dyn Store, a: QlArg) -> ToolOutcome {
@@ -452,11 +465,11 @@ impl<'a> EngineTools<'a> {
             Err(e) => ToolOutcome::err(format!("the query cannot run: {e}")),
             Ok(QlResult::Events { ids, .. }) => {
                 let shown: Vec<EventId> = ids.iter().copied().take(limit).collect();
-                let sample: Vec<Value> = shown
-                    .iter()
-                    .take(5.min(self.limits.max_items))
-                    .filter_map(|id| self.event_in(s, *id))
-                    .collect();
+                let first = shown.iter().copied().take(5.min(self.limits.max_items)).collect();
+                let sample = match self.events_in(s, first) {
+                    Ok((events, _)) => events,
+                    Err(e) => return ToolOutcome::err(format!("the events found cannot be read: {e}")),
+                };
                 self.finish(
                     json!({"kind": "events", "total": ids.len(), "ids": shown, "sample": sample}),
                     format!("{} events", ids.len()),
@@ -498,10 +511,9 @@ impl<'a> EngineTools<'a> {
         match found {
             Ok(r) => {
                 // Remember what the model saw, to re-check its citations at the end of the turn.
-                for h in r.hits.iter().take(10) {
-                    if let Ok(id) = EventId::new(h.id) {
-                        self.event_in(s, id);
-                    }
+                let hits = r.hits.iter().take(10).filter_map(|h| EventId::new(h.id).ok()).collect();
+                if let Err(e) = self.events_in(s, hits) {
+                    return ToolOutcome::err(format!("the events found cannot be read: {e}"));
                 }
                 let summary = format!("{} events: {}", r.total, truncate_chars(&r.note, 120));
                 self.finish(serde_json::to_value(&r).unwrap_or(Value::Null), summary, vec![])
@@ -533,10 +545,13 @@ impl<'a> EngineTools<'a> {
         ids.dedup();
         ids.truncate(50);
         let requested = ids.len();
+        let (found, missing) = match self.events_in(s, ids) {
+            Ok(found) => found,
+            Err(e) => return ToolOutcome::err(format!("the events cannot be read: {e}")),
+        };
         let mut out = Vec::new();
         let mut used = 0usize;
-        for id in ids {
-            let Some(v) = self.event_in(s, id) else { continue };
+        for v in found {
             let v = clip_json(&v, &self.limits, 1);
             used += v.to_string().len();
             if used > self.limits.max_chars && !out.is_empty() {
@@ -551,7 +566,7 @@ impl<'a> EngineTools<'a> {
             .filter_map(|n| EventId::new(n).ok())
             .collect();
         let mut o = self.finish(
-            json!({"events": out, "requested": requested, "returned": shown}),
+            json!({"events": out, "requested": requested, "returned": shown, "notInTheLogs": missing}),
             format!("{shown} of {requested} events"),
             vec![],
         );

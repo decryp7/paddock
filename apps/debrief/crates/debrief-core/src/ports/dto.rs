@@ -1,6 +1,7 @@
 //! Owned request and reply types of the ports (camelCase on the wire). Requests the in-memory store
 //! already has (`TimelineRequest`, `FacetRequest`, ...) are reused from [`crate::api`].
 
+use super::{StoreError, StoreResult};
 use crate::api::{FieldInfo, SourceInfo, UnrecognizedFile};
 use crate::batch::{EventId, SourceId, TsState};
 use crate::ingest::{Problem, ProblemKind};
@@ -97,14 +98,54 @@ pub struct OpenedFiles {
     pub removed: Vec<PathBuf>,
 }
 
-/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`]; ids that do not
-/// exist (any more) are left out.
+/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EventsRequest {
     pub ids: Vec<EventId>,
     /// The instance key's fields (empty: the engine's default key).
     pub group_by: Vec<String>,
+}
+
+impl EventsRequest {
+    /// Refuses a question over its limit.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] for more than [`MAX_PAGE_ROWS`] ids.
+    pub fn check(&self) -> StoreResult<()> {
+        let asked = self.ids.len();
+        if asked > MAX_PAGE_ROWS {
+            return Err(StoreError::Invalid(format!(
+                "at most {MAX_PAGE_ROWS} events can be asked for at once, and these are {asked}; ask for the rest after that"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The events of an [`EventsRequest`]: each id stands in one of the two lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+pub struct EventsReply {
+    /// In the order asked.
+    pub rows: Vec<EventView>,
+    /// The ids that name no event (any more).
+    pub missing: Vec<EventId>,
+}
+
+impl EventsReply {
+    /// Each of `ids` is looked up once.
+    pub fn of(ids: &[EventId], mut find: impl FnMut(EventId) -> Option<EventView>) -> EventsReply {
+        let (mut rows, mut missing) = (Vec::with_capacity(ids.len()), Vec::new());
+        for &id in ids {
+            match find(id) {
+                Some(row) => rows.push(row),
+                None => missing.push(id),
+            }
+        }
+        EventsReply { rows, missing }
+    }
 }
 
 /// One event as the grid shows it.

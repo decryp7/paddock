@@ -171,6 +171,7 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
                 group_by: Vec::new(),
             })?;
             let rows = events
+                .rows
                 .into_iter()
                 .map(|e| {
                     vec![

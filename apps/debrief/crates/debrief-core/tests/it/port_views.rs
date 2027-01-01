@@ -8,7 +8,7 @@ use debrief_core::api::{
 };
 use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
-use debrief_core::ports::{Bounded, EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
@@ -177,7 +177,7 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
             self.0.page(r)
         }
-        fn events(&self, r: &EventsRequest) -> StoreResult<Vec<EventView>> {
+        fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
         fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
@@ -319,7 +319,7 @@ fn the_scan_stops_at_the_cap() {
         fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
             self.0.page(r)
         }
-        fn events(&self, r: &EventsRequest) -> StoreResult<Vec<EventView>> {
+        fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
         fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {

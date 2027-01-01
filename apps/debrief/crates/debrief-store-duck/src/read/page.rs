@@ -3,8 +3,8 @@
 use super::{count, for_each_batch, Ctx};
 use crate::sql::{order_by, rows_sql, SqlFilter, FROM, TIME_KEY};
 use crate::{engine, Inner};
-use debrief_core::batch::BatchRow;
-use debrief_core::ports::{EventView, Filter, PageQuery, PageReply, StoreResult};
+use debrief_core::batch::{BatchRow, EventId};
+use debrief_core::ports::{EventView, EventsReply, EventsRequest, Filter, PageQuery, PageReply, StoreResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{to_record, RowRef};
 use duckdb::Connection;
@@ -166,14 +166,9 @@ impl Inner {
         })
     }
 
-    /// [`debrief_core::ports::Query::events`]: the grid rows of the ids, in the order asked.
-    pub(crate) fn events(&self, req: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
-        if req.ids.len() > debrief_core::ports::MAX_PAGE_ROWS {
-            return Err(debrief_core::ports::StoreError::Invalid(format!(
-                "at most {} events at once",
-                debrief_core::ports::MAX_PAGE_ROWS
-            )));
-        }
+    /// [`debrief_core::ports::Query::events`].
+    pub(crate) fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
+        req.check()?;
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let q = Filter {
@@ -182,16 +177,23 @@ impl Inner {
         };
         let (_, cq) = self.compile(&ctx, &q)?;
         let ids: Vec<u64> = req.ids.iter().map(|i| i.0).collect();
-        self.rows_by_id(&conn, &ctx, &ids, &cq)
+        let found = self.views(&conn, &ctx, &ids, &cq)?;
+        Ok(EventsReply::of(&req.ids, |id| found.get(&id).cloned()))
     }
 
     /// The grid rows of `ids` (at most a page), in that order.
     fn rows_by_id(&self, conn: &Connection, ctx: &Ctx, ids: &[u64], cq: &CompiledQuery) -> StoreResult<Vec<EventView>> {
+        let mut found = self.views(conn, ctx, ids, cq)?;
+        Ok(ids.iter().filter_map(|id| found.remove(&EventId(*id))).collect())
+    }
+
+    /// The grid rows of those of `ids` that exist.
+    fn views(&self, conn: &Connection, ctx: &Ctx, ids: &[u64], cq: &CompiledQuery) -> StoreResult<HashMap<EventId, EventView>> {
+        let mut by_id = HashMap::new();
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(by_id);
         }
         let list: Vec<String> = ids.iter().map(u64::to_string).collect();
-        let mut by_id: HashMap<u64, EventView> = HashMap::new();
         // Only the segments whose id blocks hold the ids are read.
         let mut sorted: Vec<u64> = ids.to_vec();
         sorted.sort_unstable();
@@ -211,7 +213,7 @@ impl Inner {
             }
         }
         if files.is_empty() {
-            return Ok(Vec::new());
+            return Ok(by_id);
         }
         let sql = format!(
             "SELECT {} FROM {} e WHERE e.id IN ({}) AND {}",
@@ -222,10 +224,10 @@ impl Inner {
         );
         for_each_batch(conn, &sql, &self.schema, &mut |batch| {
             for r in batch.rows() {
-                by_id.insert(r.id().0, self.view(ctx, &r, cq));
+                by_id.insert(r.id(), self.view(ctx, &r, cq));
             }
             ControlFlow::Continue(())
         })?;
-        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+        Ok(by_id)
     }
 }

@@ -337,7 +337,8 @@ pub fn run_ql(store: &dyn Store, ql: &str, limit: usize) -> Result<Table, String
                         ids: chunk.to_vec(),
                         group_by: Vec::new(),
                     })
-                    .map_err(store_message)?;
+                    .map_err(store_message)?
+                    .rows;
                 for v in &views {
                     let mut row = event_row(v);
                     row.extend(extra.iter().map(|f| v.fields.get(f).cloned().unwrap_or(Value::Null)));

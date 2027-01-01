@@ -292,7 +292,7 @@ impl DuckStore {
             ids: vec![EventId(u64::from(id))],
             group_by: Vec::new(),
         })?;
-        let e = found.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
+        let e = found.rows.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
         Ok((e.source.0, e.ts.ok_or_else(|| invalid(SkewError::Untimed(id)))?))
     }
 }
