@@ -137,7 +137,10 @@ fn served(newest: &[(u64, &str, &str)]) -> Fake {
 }
 
 fn run_15278(f: &mut Fake) -> RunInfo {
-    Client::new(f, "https://gitea.invalid", "example/paddock", "t").run(15278).unwrap()
+    Client::new(f, "https://gitea.invalid", "example/paddock", "t")
+        .run(15278)
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
