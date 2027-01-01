@@ -96,6 +96,7 @@ pub const PATH_ENV: &str = "CHROMIUM_PATH";
 /// ignores it and logs its name once, because the environment must not decide which program an (elevated) Debrief starts;
 /// the user's choice is the browser path in Settings.
 pub fn find() -> Option<Browser> {
+    paddock_env::test_guard::before_installed("browser");
     find_with(cfg!(debug_assertions), Os::CURRENT, &|k| std::env::var(k).ok(), &|p| p.is_file())
 }
 

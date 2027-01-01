@@ -42,13 +42,13 @@ memory-stats = "1.2"
 parquet = { version = "60", default-features = false }
 # The global allocator of the binaries that parse and analyse (MIT), v3 (user decision 2026-10-21): through
 # `debrief-alloc`, which also tunes it; measurements in ADR 0014's performance notes.
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 # The frame codec of every IPC connection (ADR 0017): serde, compact, no schema compiler.
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 # The pprof file format (profile.proto) in the profiling plugin; not used for IPC (ADR 0017).
 prost = "0.14"
-quick-xml = "0.42"
+quick-xml = "0.43"
 rayon = "1.12"
 regex = "1.13"
 semver = "1"

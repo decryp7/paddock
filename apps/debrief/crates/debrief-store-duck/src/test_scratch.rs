@@ -78,6 +78,30 @@ fn left_in(dir: &Path) -> Vec<String> {
     out
 }
 
+/// The folder of a test program that a test started as a child and that ends without cleaning up. The child makes it, because a test may
+/// remove only what it made itself (`paddock_env::test_guard`), and names it in its output for [`remove_child_folder`].
+#[cfg(test)]
+pub(crate) fn child_folder(prefix: &str) -> PathBuf {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("debrief-{prefix}-"))
+        .tempdir()
+        .unwrap()
+        .keep();
+    println!("\n{CHILD_FOLDER}{}", dir.display());
+    dir
+}
+
+#[cfg(test)]
+const CHILD_FOLDER: &str = "child folder: ";
+
+/// Removes the folder that the ended child named in `said`.
+#[cfg(test)]
+pub(crate) fn remove_child_folder(said: &[u8]) {
+    let said = String::from_utf8_lossy(said);
+    let folder = said.lines().find_map(|line| line.strip_prefix(CHILD_FOLDER));
+    remove_or_defer(Path::new(folder.unwrap_or_else(|| panic!("the child named no folder: {said}"))));
+}
+
 /// Removes `path` (a fixture's folder, when its owner is dropped); a failure is reported and marked (see the module).
 #[expect(
     clippy::disallowed_methods,

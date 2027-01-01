@@ -270,7 +270,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSche
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 if let Some(seg) = &new {
-                    let _ = std::fs::remove_file(seg_dir.join(&seg.file));
+                    let _ = paddock_env::remove_file(seg_dir.join(&seg.file));
                 }
                 return Err(e);
             }

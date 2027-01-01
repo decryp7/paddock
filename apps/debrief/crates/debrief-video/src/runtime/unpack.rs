@@ -174,6 +174,7 @@ fn untar_xz(archive: &Path, dest: &Path, w: &mut Writer) -> Result<()> {
     let result = (|| -> Result<()> {
         {
             let mut input = std::io::BufReader::new(std::fs::File::open(archive)?);
+            // conformance: write-atomic — the folder of an install that is not finished yet
             let out = std::fs::File::create(&tar_path)?;
             let mut capped = Capped {
                 inner: std::io::BufWriter::new(out),
@@ -224,7 +225,7 @@ fn untar_xz(archive: &Path, dest: &Path, w: &mut Writer) -> Result<()> {
         }
         Ok(())
     })();
-    let _ = std::fs::remove_file(&tar_path);
+    let _ = paddock_env::remove_file(&tar_path);
     result
 }
 

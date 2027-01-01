@@ -37,7 +37,7 @@ fn trusting(key: &SecretKey) -> TrustSettings {
 /// A workspace whose registry holds the installed plugins (as the app builds a window's).
 fn workspace(dir: &PluginsDir) -> Workspace {
     let mut b = Builtins::none();
-    for l in dir.load() {
+    for l in dir.load().unwrap() {
         b.add_installed(l.process.unwrap()).unwrap();
     }
     let mut r = PluginRegistry::new();
@@ -102,11 +102,11 @@ fn a_signed_package_installs_and_imports_a_file_through_the_real_host() {
     let r = dir.install(&unsigned, &dev, &udigest, &[]).unwrap();
     assert!(!r.enabled, "an update keeps the user's choice");
     assert!(r.warning.unwrap().contains("not signed"));
-    assert!(dir.load().is_empty(), "disabled plugins are not loaded");
+    assert!(dir.load().unwrap().is_empty(), "disabled plugins are not loaded");
     dir.set_enabled(ID, true).unwrap();
-    assert_eq!(dir.load().len(), 1);
+    assert_eq!(dir.load().unwrap().len(), 1);
     drop(ws);
-    dir.cleanup();
+    assert_eq!(dir.cleanup(), Vec::<String>::new());
     let folders: Vec<_> = std::fs::read_dir(dir.root().join(ID))
         .unwrap()
         .flatten()
@@ -116,8 +116,8 @@ fn a_signed_package_installs_and_imports_a_file_through_the_real_host() {
 
     // Removed: gone from the list and, after cleanup, from disk.
     assert!(dir.remove(ID).unwrap());
-    assert!(dir.list().is_empty());
-    dir.cleanup();
+    assert!(dir.list().unwrap().is_empty());
+    assert_eq!(dir.cleanup(), Vec::<String>::new());
     assert!(!dir.root().join(ID).exists());
 }
 

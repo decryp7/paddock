@@ -45,11 +45,12 @@ fn step<T>(name: &str, r: Result<T>) -> Result<T> {
 pub fn self_test(tools: &Tools, scratch: &Path, cancel: &AtomicBool) -> Result<SelfTestReport> {
     step("looking for ffmpeg and ffprobe", tools.present())?;
     if scratch.exists() {
-        std::fs::remove_dir_all(scratch)?;
+        paddock_env::remove_tree(scratch)?;
     }
     std::fs::create_dir_all(scratch)?;
     let result = (|| {
         let clip = scratch.join("clip.y4m");
+        // conformance: write-atomic — a fresh scratch folder
         std::fs::write(&clip, testclip::y4m())?;
         let work = scratch.join("work");
         std::fs::create_dir_all(&work)?;
@@ -132,6 +133,6 @@ pub fn self_test(tools: &Tools, scratch: &Path, cancel: &AtomicBool) -> Result<S
         }
         Ok(report)
     })();
-    let _ = std::fs::remove_dir_all(scratch);
+    let _ = paddock_env::remove_tree(scratch);
     result
 }

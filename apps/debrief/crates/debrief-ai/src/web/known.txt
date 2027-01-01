@@ -1,0 +1,61 @@
+# Words and codes that everybody knows, beside the word list of debrief-core. One or more on a line; case doesn't count.
+# Technical words, whole pieces only:
+exception failed fail fails failure failures timeout timeouts cannot null undefined invalid denied expired refused aborted unhandled
+fatal crash crashed panic deadlock overflow corrupt corrupted mismatch unexpected unauthorized forbidden unavailable unreachable
+operation request response server connect connecting disconnected handle thread threads async await stack trace memory heap leak
+java javascript typescript python kotlin rust dotnet csharp fsharp powershell bash linux windows macos android ios docker kubernetes
+microsoft apple google oracle mysql postgres postgresql sqlite sql mongodb redis kafka rabbitmq nginx apache tomcat iis
+ssl tls tcp udp ip dns http https ftp smtp ldap oauth jwt json xml yaml csv html htm css pdf utf ascii unicode utf8 utf-8 base64
+dll exe com clr jit gc api apis sdk cli gui url uri guid uuid cpu gpu ram rpc wmi etw iocp nuget npm maven gradle cargo git github gitlab
+net aspnet blazor wpf winforms entityframework newtonsoft npgsql serilog log4net nlog log4j slf4j grpc signalr hibernate spring
+docs doc wiki blog faq forum forums stackoverflow superuser serverfault questions question answers issues issue discussions releases
+search query index default en us gb de fr en-us en-gb www ref html5 x86 x64 arm64 win32 win64 http2 http3 ipv4 ipv6 sha256 md5 v1 v2 v3 net8 net9 net10
+q id v hl php aspx asp jsp nf why does how fix solve cause caused occurs troubleshoot troubleshooting hresult errno sqlstate
+# Words of messages and of questions about them:
+error errors warning warnings warn info slow slowly fast took takes second seconds minute minutes hour hours ms sec min millisecond milliseconds
+timed connected reset resets called calling calls used using uses made making done
+closed closing opened opening exceeded exceeds attempt attempts retry retries retried retrying tried trying again reached limit limits
+waiting waited wait during within without while until because after before already still longer shorter than too many much few more less
+missing found unable able unknown valid required requires expected supported unsupported allowed rejected ignored skipped dropped lost
+started starting stopped stopping restarted running ran finished ended ending killed exited exit returned returns return throw throws
+thrown raised caught occurred happened happens encountered received sent sending receiving reading writing written loading loaded parse
+parsing parsed serialize deserialize deserializing format formatted encoding decoding convert conversion cast syntax
+file files folder folders directory directories path paths disk drive device permission permissions rights owner locked lock unlock
+database table column row rows key keys value values record records transaction transactions commit rollback duplicate constraint
+foreign primary insert update updated delete deleted select query queries cursor pool pooling session sessions login logon password
+certificate certificates handshake protocol version versions host hosts port ports address addresses socket sockets network networks
+gateway proxy client clients endpoint endpoints route routing route header headers body content payload status code codes message messages
+authentication authorization token tokens credentials signature validate validation verified verification check checked checking
+object objects reference instance set type types method methods function functions property properties argument arguments parameter
+parameters index range bounds array list collection string number integer boolean date time class interface module modules package
+packages library libraries assembly assemblies dependency dependencies configuration config settings setting option options
+process processes service services task tasks job jobs worker workers queue queued pipe stream buffer cache cached garbage collector
+memory allocation allocate leak leaks usage high low full empty size large small big maximum minimum max min total count
+install installed installing installation uninstall upgrade downgrade build building compile compiler debug debugger debugging release
+read-only timed-out built-in non-zero command-line run-time
+# Error codes: symbols of Windows, POSIX and sockets, and their HRESULTs.
+ERROR_ACCESS_DENIED ERROR_FILE_NOT_FOUND ERROR_PATH_NOT_FOUND ERROR_INVALID_HANDLE ERROR_NOT_ENOUGH_MEMORY ERROR_OUTOFMEMORY
+ERROR_SHARING_VIOLATION ERROR_LOCK_VIOLATION ERROR_HANDLE_EOF ERROR_NOT_SUPPORTED ERROR_FILE_EXISTS ERROR_INVALID_PARAMETER
+ERROR_BROKEN_PIPE ERROR_DISK_FULL ERROR_INSUFFICIENT_BUFFER ERROR_MOD_NOT_FOUND ERROR_PROC_NOT_FOUND ERROR_ALREADY_EXISTS
+ERROR_BAD_EXE_FORMAT ERROR_MORE_DATA ERROR_DIRECTORY ERROR_OPERATION_ABORTED ERROR_IO_PENDING ERROR_NOACCESS ERROR_SERVICE_DISABLED
+ERROR_SERVICE_ALREADY_RUNNING ERROR_SERVICE_DOES_NOT_EXIST ERROR_SERVICE_NOT_ACTIVE ERROR_TIMEOUT ERROR_CANCELLED ERROR_LOGON_FAILURE
+ERROR_PRIVILEGE_NOT_HELD ERROR_ELEVATION_REQUIRED ERROR_NOT_FOUND ERROR_SEM_TIMEOUT ERROR_DLL_INIT_FAILED ERROR_SXS_CANT_GEN_ACTCTX
+E_FAIL E_ABORT E_ACCESSDENIED E_HANDLE E_INVALIDARG E_NOINTERFACE E_NOTIMPL E_OUTOFMEMORY E_POINTER E_UNEXPECTED
+EPERM ENOENT EINTR EIO EBADF EAGAIN ENOMEM EACCES EFAULT EBUSY EEXIST ENODEV ENOTDIR EISDIR EINVAL ENFILE EMFILE EFBIG ENOSPC EROFS
+EPIPE EDOM ERANGE EDEADLK ENAMETOOLONG ENOSYS ENOTEMPTY ELOOP EADDRINUSE EADDRNOTAVAIL ENETDOWN ENETUNREACH ECONNABORTED ECONNRESET
+ENOTCONN ETIMEDOUT ECONNREFUSED EHOSTDOWN EHOSTUNREACH EALREADY EINPROGRESS
+WSAEACCES WSAEADDRINUSE WSAECONNABORTED WSAECONNRESET WSAECONNREFUSED WSAETIMEDOUT WSAEHOSTUNREACH WSAHOST_NOT_FOUND WSANO_DATA
+0x80004001 0x80004002 0x80004003 0x80004004 0x80004005 0x8000FFFF 0x8000000A 0x8000000B 0x8000000E 0x80010105 0x80010108 0x80010114
+0x80020005 0x80020009 0x80040154 0x80040155 0x800401F0 0x800401F3 0x80041001 0x80041002 0x80041003 0x8004100E 0x80041010 0x80041013
+0x80070001 0x80070002 0x80070003 0x80070005 0x80070006 0x80070008 0x8007000B 0x8007000D 0x8007000E 0x80070015 0x8007001F 0x80070020
+0x80070021 0x80070032 0x80070035 0x80070050 0x80070057 0x8007006D 0x80070070 0x8007007A 0x8007007B 0x8007007E 0x8007007F 0x800700B7
+0x800700C1 0x800700EA 0x80070102 0x8007010B 0x800703E3 0x800703E6 0x800703FA 0x80070422 0x80070424 0x80070426 0x8007042C 0x80070490
+0x800704C7 0x80070522 0x8007052E 0x80070534 0x80070569 0x800705AA 0x800705AF 0x800705B4 0x80070643 0x800706BA 0x800706BE 0x800706D9
+0x80072EE2 0x80072EE7 0x80072EFD 0x80072EFE 0x80072F06 0x80072F0D 0x80072F7D 0x80072F8F 0x80072746 0x8007274C 0x8007274D 0x80072751
+0x80073701 0x80073712 0x800F0805 0x800F081F 0x800F0922 0x80090302 0x80090308 0x8009030C 0x8009030E 0x80090322 0x80090325 0x80090326
+0x80090327 0x80090328 0x80090331 0x80092004 0x800B0100 0x800B0101 0x800B0109 0x800B010A 0x800B010F
+0x80131012 0x80131040 0x80131044 0x80131047 0x80131500 0x80131501 0x80131502 0x80131503 0x80131506 0x80131508 0x80131509 0x8013150A
+0x80131512 0x80131513 0x80131515 0x80131516 0x80131517 0x80131518 0x80131519 0x80131522 0x80131523 0x80131524 0x80131534 0x80131537
+0x80131600 0x80131604 0x80131620 0x80131621 0x80131700 0x80131902 0x80131904
+0xC0000005 0xC0000008 0xC000001D 0xC0000022 0xC0000034 0xC000006D 0xC0000094 0xC00000FD 0xC0000135 0xC0000139 0xC0000142 0xC0000374
+0xC0000409 0xC000041D 0xC0000420 0xE0434352 0xE0434F4D 0xE06D7363 0x40010006 0x80000003 0x80000004

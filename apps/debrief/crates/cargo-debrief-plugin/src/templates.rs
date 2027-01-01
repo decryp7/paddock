@@ -199,6 +199,7 @@ pub fn create(p: &NewProject, dir: &Path) -> Result<PathBuf> {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
         }
+        // conformance: write-atomic — the project's folder is new
         std::fs::write(&file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
     Ok(root)

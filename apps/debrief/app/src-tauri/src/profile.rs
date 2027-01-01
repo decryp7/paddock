@@ -135,7 +135,7 @@ pub async fn import_profile(grants: WindowGrants, path: String) -> CmdResult<Pro
 pub async fn export_profile(grants: WindowGrants, op: OpId, path: String, toml: String, overwrite: Option<bool>) -> CmdResult<()> {
     let target = grants.write(&path, &["toml"])?;
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
-    std::fs::write(target.path(), &toml).map_err(err)?;
+    paddock_env::write_atomic(target.path(), toml.as_bytes(), false).map_err(err)?;
     let (safe, bytes) = (privacy::safe_path(Path::new(&path)), toml.len().to_string());
     domain_event(
         "export.written",
@@ -284,6 +284,7 @@ regex = '('
             again,
             crate::error::file_exists(format!("{} already exists; confirm to replace it", exported.display()))
         );
+        let older = crate::test_support::Older::of(&exported);
         export_profile(
             grants(),
             OpId::default(),
@@ -293,6 +294,7 @@ regex = '('
         )
         .now()
         .unwrap();
+        older.assert_whole();
         // Reading needs an open grant (a save grant is not one).
         let refused = import_profile(grants(), exported.to_string_lossy().into_owned()).now().unwrap_err();
         assert!(refused.contains("only reads files you choose"), "{refused}");

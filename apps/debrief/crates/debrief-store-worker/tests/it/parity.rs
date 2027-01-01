@@ -143,7 +143,11 @@ fn every_operation_over_the_worker_answers_like_the_store() {
         let plugins = crate::builtins().plugins();
         phase.at("plugins loaded");
         let registry = debrief_store_worker::server::install_plugins(plugins, &[]);
-        let store = DuckStore::create(&dir.0, Profile::default_profile(), registry).unwrap();
+        let options = debrief_store_duck::StoreOptions {
+            part_notes: Some(paddock_env::PartNotes::watch(exports.0.join("unfinished-here"), |_| {})),
+            ..Default::default()
+        };
+        let store = DuckStore::create_with(&dir.0, Profile::default_profile(), registry, options).unwrap();
         store.open(&roots).unwrap().wait().unwrap();
         phase.at("imported in process");
         store.wait_for_index(Duration::from_secs(120)).unwrap();
@@ -160,7 +164,9 @@ fn every_operation_over_the_worker_answers_like_the_store() {
         assert_eq!(events, store.summary().unwrap().total);
         answers
     };
-    let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
+    let mut cfg = WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.part_notes = Some(exports.0.join("unfinished-there"));
+    let w = StoreWorker::new(cfg).unwrap();
     let remote_store = w.open_store(&dir.0, Profile::default_profile(), false, None).unwrap();
     phase.at("opened in the worker");
     let remote = ask(&remote_store, &exports.0.join("remote.csv"));

@@ -127,6 +127,7 @@ test-reads = [
     "crates/paddock-jobs/**",
     "crates/paddock-limits/**",
     "crates/paddock-proc/**",
+    "crates/paddock-secrets/**",
     "crates/paddock-testkit/**",
     "crates/paddock-testkit-start/**",
     "crates/paddock-workspace-hack/**",

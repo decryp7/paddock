@@ -82,7 +82,7 @@ fn live() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
 pub fn remove_live() {
     #[cfg(unix)]
     for dir in std::mem::take(&mut *live()) {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = paddock_env::remove_tree(dir);
     }
 }
 
@@ -204,7 +204,7 @@ impl Drop for PrivateEndpoint {
         if let Some(d) = self.dir.take() {
             #[cfg(unix)]
             live().retain(|l| *l != d);
-            let _ = std::fs::remove_dir_all(d);
+            let _ = paddock_env::remove_tree(d);
         }
     }
 }

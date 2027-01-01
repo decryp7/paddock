@@ -174,13 +174,14 @@ impl SegmentWriter {
         let promotion = match self.writer {
             Some((w, promotion)) => {
                 let f = w.into_inner().context("finishing a segment")?;
-                f.sync_all().ok();
+                f.sync_all().context("flushing a segment")?;
                 promotion
             }
             None => {
                 // Nothing written: an empty segment with the plain schema.
                 let f = File::create(&tmp)?;
-                ArrowWriter::try_new(f, self.schema.arrow().clone(), Some(props()))?.close()?;
+                let w = ArrowWriter::try_new(f, self.schema.arrow().clone(), Some(props()))?;
+                w.into_inner()?.sync_all().context("flushing a segment")?;
                 Promotion::default()
             }
         };
@@ -202,7 +203,7 @@ impl SegmentWriter {
     pub fn discard(self) {
         let tmp = self.dir.join(&self.file).with_extension(TMP);
         drop(self.writer);
-        let _ = std::fs::remove_file(tmp);
+        let _ = paddock_env::remove_file(tmp);
     }
 }
 
@@ -241,7 +242,7 @@ pub(crate) fn remove(store: &Path, name: &str) -> Removal {
         }
     };
     // A link goes itself, never what it leads to.
-    match std::fs::remove_file(folder.join(name)) {
+    match paddock_env::remove_file(folder.join(name)) {
         Err(why) if why.kind() != std::io::ErrorKind::NotFound => Removal::Stays,
         _ => Removal::Gone,
     }

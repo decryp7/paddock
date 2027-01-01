@@ -80,6 +80,7 @@ impl Golden {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
+                // conformance: write-atomic — a recorded answer in the plugin's own repository, written only when its author asks
                 if let Err(e) = std::fs::write(&path, text) {
                     panic!("cannot write golden {}: {e}", path.display());
                 }

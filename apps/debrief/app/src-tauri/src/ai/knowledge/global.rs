@@ -109,7 +109,7 @@ impl GlobalKnowledge {
             }
             save_index(dir, &next)?;
             if let Some(id) = removed {
-                let _ = std::fs::remove_file(dir.join(format!("{id}.md")));
+                let _ = paddock_env::remove_file(dir.join(format!("{id}.md")));
             }
         }
         st.set = Arc::new(next);

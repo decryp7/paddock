@@ -258,7 +258,7 @@ impl Fts {
             }
         }
         if dir.exists() {
-            std::fs::remove_dir_all(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
+            paddock_env::remove_tree(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
         }
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();
@@ -1377,8 +1377,11 @@ mod exit_tests {
     /// Runs in the child process only.
     #[test]
     fn an_indexer_turn_after_exit_began_child() {
-        let Some(dir) = std::env::var_os(EXIT_CHILD) else { return };
-        let store = crate::DuckStore::create(std::path::Path::new(&dir), Profile::default_profile(), PluginRegistry::new()).unwrap();
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        let dir = crate::test_scratch::child_folder("fts-exit-turn");
+        let store = crate::DuckStore::create(&dir, Profile::default_profile(), PluginRegistry::new()).unwrap();
         let samples = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/serilog-text");
         store.open(&[samples]).unwrap().wait().unwrap();
         assert!(
@@ -1406,7 +1409,6 @@ mod exit_tests {
 
     #[test]
     fn an_indexer_turn_after_exit_began_keeps_its_connection() {
-        let dir = debrief_ipc::testing::scratch_dir("fts-exit-turn");
         let out = debrief_core::process::quiet_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1414,10 +1416,10 @@ mod exit_tests {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(EXIT_CHILD, &dir)
+            .env(EXIT_CHILD, "1")
             .output()
             .unwrap();
-        crate::test_scratch::remove_or_defer(&dir);
+        crate::test_scratch::remove_child_folder(&out.stdout);
         assert!(
             out.status.success(),
             "{:?}\n{}{}",

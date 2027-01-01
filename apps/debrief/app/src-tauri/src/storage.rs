@@ -51,7 +51,7 @@ fn folders(app: &App) -> Folders {
         session_start: session_start(),
         main_instance: Some(app.state::<crate::instance::SingleInstance>().0),
         waiting_sessions: app.state::<Lifecycle>().waiting_folders(),
-        bundle_sources: app.state::<Lifecycle>().session_sources(),
+        bundle_sources: app.state::<Lifecycle>().session_sources(&process_alive),
     }
 }
 
@@ -282,7 +282,7 @@ const POLICY_VERSION: u32 = 1;
 
 /// Whether a Debrief process with this id may run (the owner of a scratch store folder): only a proven `Gone` says no, so a
 /// store folder is never removed because the process table could not be read (rule 53; the one look the sweep uses).
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     // conformance: pid-liveness — a scratch folder's name holds only the owner's pid (no start time to compare); Unknown and Running keep it
     pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
@@ -357,7 +357,9 @@ fn policy_store(app: &App) -> crate::config_store::ConfigStore {
 
 /// The automatic clean-up policy (off by default).
 pub async fn storage_policy(app: App) -> CmdResult<stores::StoragePolicy> {
-    Ok(policy_store(&app).load(POLICY_FILE, POLICY_VERSION))
+    let policy = policy_store(&app).load(POLICY_FILE, POLICY_VERSION);
+    crate::config_store::tell_troubles(&app);
+    Ok(policy)
 }
 
 /// Sets the automatic clean-up policy; refused with what to enter when out of range.
@@ -377,7 +379,7 @@ pub(crate) fn clean_stores_at_start(
     root: &std::path::Path,
     life: &Arc<Lifecycle>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    if let Err(unread) = life.session_sources() {
+    if let Err(unread) = life.session_sources(&process_alive) {
         unread.log_kept_at_start("left-over store");
         return None;
     }

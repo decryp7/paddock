@@ -146,6 +146,7 @@ fn screenshot(renderers: &Renderers, path: &Path) -> Result<(), String> {
     let s = renderers.current("live").ok_or("the browser is not open")?;
     let v = s.page().screenshot_png().map_err(|e| e.to_string())?;
     let png = base64::engine::general_purpose::STANDARD.decode(v).map_err(|e| e.to_string())?;
+    // conformance: write-atomic — the developer's probe; its next run makes the picture again
     std::fs::write(path, png).map_err(|e| e.to_string())
 }
 
@@ -254,6 +255,7 @@ pub fn probe_all(
         engines: &reports,
     };
     let json = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+    // conformance: write-atomic — the developer's probe; its next run makes the report again
     std::fs::write(out.join(REPORT), json).map_err(|e| format!("cannot write the report: {e}"))?;
     Ok(reports
         .iter()

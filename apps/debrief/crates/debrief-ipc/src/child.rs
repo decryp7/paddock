@@ -116,12 +116,55 @@ pub fn read_bootstrap(input: impl Read) -> io::Result<Bootstrap> {
     serde_json::from_str(line.trim()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad bootstrap: {e}")))
 }
 
-/// Where the bootstrap comes from: `--debrief-bootstrap <file>` among `args` (an elevated child), else stdin.
-pub fn bootstrap_file(args: &[String]) -> Option<std::path::PathBuf> {
-    args.iter()
-        .position(|a| a == BOOTSTRAP_FLAG)
-        .and_then(|i| args.get(i + 1))
-        .map(std::path::PathBuf::from)
+/// Where a child reads its [`Bootstrap`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartFrom {
+    Stdin,
+    /// `--debrief-bootstrap <file>`: an elevated start.
+    File(std::path::PathBuf),
+}
+
+fn start_from(args: &[String]) -> io::Result<StartFrom> {
+    match args.iter().position(|a| a == BOOTSTRAP_FLAG) {
+        None => Ok(StartFrom::Stdin),
+        Some(i) => args.get(i + 1).map(|f| StartFrom::File(f.into())).ok_or_else(|| {
+            let why = format!("{BOOTSTRAP_FLAG} names no file");
+            io::Error::new(io::ErrorKind::InvalidInput, why)
+        }),
+    }
+}
+
+/// What a program serves when it is started with administrator rights. The program itself says it: the start file carries the address
+/// and the token only.
+#[derive(Debug, Clone)]
+pub struct ElevatedStart {
+    pub role: &'static str,
+    pub sandbox: crate::sandbox::SandboxSpec,
+}
+
+impl ElevatedStart {
+    /// `asked` with this role and this sandbox. A start file that asks for another role is refused.
+    fn of(self, asked: Bootstrap) -> io::Result<Bootstrap> {
+        if asked.role != self.role {
+            let why = format!("an elevated start serves the role \"{}\" only", self.role);
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        }
+        Ok(Bootstrap {
+            sandbox: self.sandbox,
+            ..asked
+        })
+    }
+}
+
+fn read_start(from: &StartFrom, elevated: Option<ElevatedStart>) -> io::Result<Bootstrap> {
+    match (from, elevated) {
+        (StartFrom::Stdin, _) => read_bootstrap(io::stdin().lock()),
+        (StartFrom::File(file), Some(serves)) => serves.of(take_bootstrap(file)?),
+        (StartFrom::File(_), None) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this program has no elevated start",
+        )),
+    }
 }
 
 /// A child process' `main`; see the module docs. `label` names the host in messages ("Debrief"); `make` builds the
@@ -133,26 +176,25 @@ pub fn child_main(label: &str, make: impl FnOnce(&Bootstrap) -> Arc<dyn Handler>
 /// [`child_main`] for a child that speaks a versioned protocol (a plugin): `protocol` is sent in the handshake, and
 /// a host that cannot serve it refuses the connection with a message saying which side to update.
 pub fn child_main_speaking(label: &str, protocol: ProtocolVersion, make: impl FnOnce(&Bootstrap) -> Arc<dyn Handler>) -> io::Result<()> {
-    child_main_then(label, protocol, make, |_, _| {})
+    child_main_then(label, protocol, None, make, |_, _| {})
 }
 
 /// [`child_main_speaking`] that runs `connected` once the connection is up and the child is locked down (e.g. to
-/// start forwarding the child's own standard error over the connection).
+/// start forwarding the child's own standard error over the connection). `elevated` is what it serves when it is started with
+/// administrator rights; `None` refuses such a start.
 pub fn child_main_then(
     label: &str,
     protocol: ProtocolVersion,
+    elevated: Option<ElevatedStart>,
     make: impl FnOnce(&Bootstrap) -> Arc<dyn Handler>,
     connected: impl FnOnce(&Bootstrap, &Peer),
 ) -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let elevated = bootstrap_file(&args);
-    let bootstrap = match &elevated {
-        Some(file) => take_bootstrap(file)?,
-        None => read_bootstrap(io::stdin().lock())?,
-    };
-    let peer = connect_speaking(&bootstrap, elevated.is_some(), label, protocol, make)?;
+    let from = start_from(&args)?;
+    let bootstrap = read_start(&from, elevated)?;
+    let peer = connect_speaking(&bootstrap, from != StartFrom::Stdin, label, protocol, make)?;
     connected(&bootstrap, &peer);
-    if elevated.is_none() {
+    if from == StartFrom::Stdin {
         // Started after the lockdown, like every thread of a child (see `connect_and_lock_down`).
         lifeline_closing(&peer);
     }
@@ -567,8 +609,41 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(bootstrap_file(&args), Some("/tmp/b.json".into()));
-        assert_eq!(bootstrap_file(&args[..4]), None);
-        assert_eq!(bootstrap_file(&[]), None);
+        assert_eq!(start_from(&args).unwrap(), StartFrom::File("/tmp/b.json".into()));
+        assert!(start_from(&args[..4]).is_err(), "a flag without its file is no start from stdin");
+        assert_eq!(start_from(&[]).unwrap(), StartFrom::Stdin);
+    }
+
+    #[test]
+    fn an_elevated_start_has_the_role_and_the_sandbox_of_the_program() {
+        let dir = crate::scratch::private_tempdir("debrief-start-").unwrap();
+        let start = |role: &str, serves: Option<ElevatedStart>| {
+            let file = dir.path().join("bootstrap.json");
+            let asked = Bootstrap {
+                address: "a".into(),
+                token: "t".into(),
+                sandbox: crate::sandbox::SandboxSpec::unrestricted(),
+                max_frame: 1024,
+                role: role.into(),
+            };
+            std::fs::write(&file, serde_json::to_vec(&asked).unwrap()).unwrap();
+            read_start(&StartFrom::File(file), serves).map_err(|e| e.kind())
+        };
+        let locked = crate::sandbox::SandboxSpec::locked();
+        let serves = || {
+            Some(ElevatedStart {
+                role: "elevated",
+                sandbox: locked.clone(),
+            })
+        };
+        let got = start("elevated", serves()).unwrap();
+        assert_eq!(
+            (got.role.as_str(), got.sandbox, got.address.as_str()),
+            ("elevated", locked.clone(), "a")
+        );
+        for other in ["", "Elevated", "parser"] {
+            assert_eq!(start(other, serves()), Err(io::ErrorKind::PermissionDenied), "{other:?}");
+        }
+        assert_eq!(start("elevated", None), Err(io::ErrorKind::PermissionDenied));
     }
 }

@@ -24,7 +24,7 @@ use debrief_ai::browser::{
 };
 use debrief_ai::{StoreAccess, StoreRef};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,7 @@ fn spec(owner: &str, req: &ResearchRequest, session: Option<&str>) -> JobSpec {
     let mut spec = JobSpec::new(JobKind::Research, format!("Research: {}", snippet(&req.question)))
         .window(owner)
         .retry_with(
-            json!({"op": "research", "question": req.question, "query": req.query, "maxResults": req.max_results, "sessionId": session}),
+            json!({"op": "research", "question": req.question, "query": req.query, "confirmed": req.confirmed, "maxResults": req.max_results, "sessionId": session}),
         );
     if let Some(s) = session {
         spec = spec.link(JobLink::Chat { session_id: s.to_string() });
@@ -214,6 +214,7 @@ impl Researcher for TurnResearcher {
         let req = ResearchRequest {
             question: question.to_string(),
             query: query.to_string(),
+            confirmed: false,
             max_results,
         };
         let jobs = self.app.state::<jobs::Jobs>();
@@ -324,7 +325,12 @@ pub(crate) fn start(app: &App, win: &Arc<WindowState>, req: ResearchRequest, ses
 #[serde(rename_all = "camelCase", tag = "status")]
 pub enum ResearchStarted {
     #[serde(rename_all = "camelCase")]
-    Started { job_id: u64 },
+    Started {
+        job_id: u64,
+        /// The search text with the sentences of the logs that were left out, for the user to search with it too.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        with_sentences: Option<String>,
+    },
     /// Workspace data is in the search text: confirm (or edit) it, then call again with `confirmed`.
     Confirm { checked: CheckedQuery, question: String },
 }
@@ -357,18 +363,24 @@ fn bounded(what: &str, s: &str, max: usize) -> AiResult<String> {
     Ok(t.to_string())
 }
 
-/// The research request of `args` for `win` (validated; the query checked by the leak guard).
-fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<Result<ResearchRequest, ResearchStarted>> {
+/// The research request of `args` for `win` (validated; the query checked by the leak guard), and the text with the sentences of the logs
+/// that an event's search left out.
+fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<Result<(ResearchRequest, Option<String>), ResearchStarted>> {
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
     let event_query = match args.record_id {
         Some(id) if args.query.is_none() => Some(
             store
                 .with(|s| debrief_ai::browser::query::search_for_event(s, id))
-                .map_err(AiCmdError::not_found)?
-                .query,
+                .map_err(AiCmdError::not_found)?,
         ),
         _ => None,
+    };
+    let (event_query, with_sentences) = match event_query {
+        // Every word stands in the logs: the user sees them and decides.
+        Some(q) if q.query.is_empty() => (q.with_sentences, None),
+        Some(q) => (Some(q.query), q.with_sentences),
+        None => (None, None),
     };
     let question = match (&args.question, &event_query) {
         (Some(q), _) => bounded("the question", q, MAX_QUESTION_CHARS)?,
@@ -377,17 +389,21 @@ fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<R
     };
     let raw = args.query.clone().or(event_query).unwrap_or_else(|| question.clone());
     let checked = debrief_ai::browser::check_store_query(store, &raw).map_err(AiCmdError::invalid)?;
-    if checked.needs_confirm && !args.confirmed {
+    // Only a text that the user has seen can be confirmed.
+    let confirmed = args.confirmed && args.query.is_some();
+    if checked.needs_confirm && !confirmed {
         return Ok(Err(ResearchStarted::Confirm { checked, question }));
     }
     let max = args
         .max_results
         .map_or(settings(app).max_results, |n| debrief_ai::browser::clamp_results(Some(n)));
-    Ok(Ok(ResearchRequest {
+    let request = ResearchRequest {
         question,
         query: checked.query,
+        confirmed,
         max_results: max,
-    }))
+    };
+    Ok(Ok((request, with_sentences)))
 }
 
 /// How long the model may take to draft a search text before the engine's text is used.
@@ -450,7 +466,8 @@ pub(crate) fn draft_search(
         store
             .with(|s| debrief_ai::browser::query::search_for_event(s, id))
             .ok()
-            .map(|q| q.query)
+            // Nothing leaves by this: the user sees the draft, and the guard marks the sentences in it.
+            .map(|q| q.with_sentences.unwrap_or(q.query))
     });
     let question = match (question, &engine) {
         (Some(q), _) => bounded("the question", q, MAX_QUESTION_CHARS)?,
@@ -533,14 +550,32 @@ pub async fn ai_research(app: App, win: CurrentWindow, args: ResearchArgs) -> Ai
     let w = win.arc().clone();
     let a = app.clone();
     crate::runtime::spawn_blocking(move || {
-        let req = match prepare(&a, &w, &args)? {
+        let (req, with_sentences) = match prepare(&a, &w, &args)? {
             Ok(r) => r,
             Err(confirm) => return Ok(confirm),
         };
-        start(&a, &w, req, args.session_id.clone()).map(|id| ResearchStarted::Started { job_id: id.0 })
+        let started = start(&a, &w, req, args.session_id.clone())?;
+        Ok(ResearchStarted::Started {
+            job_id: started.0,
+            with_sentences,
+        })
     })
     .await
     .map_err(|e| AiCmdError::new(AiErrorCode::Engine, format!("the research did not start ({e})")))?
+}
+
+/// The arguments of a research that runs again. Only the very text that the user let go when it first ran goes without a question.
+fn args_again(request: &Value) -> Result<ResearchArgs, String> {
+    let question = request["question"].as_str().ok_or("this research cannot be run again")?;
+    let query = request["query"].as_str();
+    Ok(ResearchArgs {
+        question: Some(question.to_string()),
+        query: Some(query.unwrap_or(question).to_string()),
+        max_results: request["maxResults"].as_i64(),
+        session_id: request["sessionId"].as_str().map(str::to_string),
+        confirmed: query.is_some() && request["confirmed"].as_bool().unwrap_or(false),
+        record_id: None,
+    })
 }
 
 /// Retry of a research job.
@@ -551,19 +586,9 @@ pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, 
         .state::<crate::windows::Windows>()
         .get(label)
         .ok_or("the window of this research is closed")?;
-    let question = r["question"].as_str().ok_or("this research cannot be run again")?;
-    let query = r["query"].as_str().unwrap_or(question);
-    let args = ResearchArgs {
-        question: Some(question.to_string()),
-        query: Some(query.to_string()),
-        max_results: r["maxResults"].as_i64(),
-        session_id: r["sessionId"].as_str().map(str::to_string),
-        // The user confirmed this search text when it first ran.
-        confirmed: true,
-        record_id: None,
-    };
+    let args = args_again(&r)?;
     let req = match prepare(app, &win, &args).map_err(|e| e.message)? {
-        Ok(req) => req,
+        Ok((req, _)) => req,
         Err(_) => return Err("the search text needs confirming; start the research again".into()),
     };
     start(app, &win, req, args.session_id).map(Some).map_err(|e| e.message)
@@ -598,6 +623,7 @@ mod tests {
         let req = ResearchRequest {
             question: "what does HRESULT 0x80070005 mean for IIS when the app pool starts after a deploy?".into(),
             query: "HRESULT 0x80070005 IIS".into(),
+            confirmed: true,
             max_results: 3,
         };
         let s = spec("main", &req, Some("c-1"));
@@ -609,6 +635,16 @@ mod tests {
             (r["maxResults"].as_u64(), r["query"].as_str()),
             (Some(3), Some("HRESULT 0x80070005 IIS"))
         );
+        let again = args_again(&r).unwrap();
+        assert!(again.confirmed && again.query.as_deref() == Some("HRESULT 0x80070005 IIS"));
+        let not_asked = ResearchRequest {
+            confirmed: false,
+            ..req.clone()
+        };
+        let r = spec("main", &not_asked, None).request.unwrap();
+        assert!(!args_again(&r).unwrap().confirmed);
+        // A request without the text that was confirmed confirms nothing.
+        assert!(!args_again(&json!({"question": "q", "confirmed": true})).unwrap().confirmed);
         assert!(spec("main", &req, None).source.link.is_none());
         assert!(bounded("q", " ", 5).is_err() && bounded("q", "toolong", 3).is_err());
     }

@@ -53,11 +53,11 @@ impl Redaction for DuckStore {
             std::process::id(),
             NEXT_WORK.fetch_add(1, Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         std::fs::create_dir_all(work.join("files")).map_err(io)?;
         let result = self.write_copy(req, &redactor, &work);
         // Whatever happened, the redacted text must not outlive the export.
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         result
     }
 }
@@ -125,6 +125,7 @@ impl DuckStore {
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent).map_err(io)?;
                 }
+                // conformance: write-atomic — the working folder of the copy is new
                 let mut out = std::io::BufWriter::new(std::fs::File::create(&file).map_err(io)?);
                 let mut stmt = conn
                     .prepare("SELECT raw FROM events WHERE source = ? ORDER BY line, id")
@@ -188,6 +189,7 @@ impl DuckStore {
                 return Err(StoreError::Cancelled);
             }
             if let Some(ui) = &req.ui_json {
+                // conformance: write-atomic — the working folder of the copy is new
                 std::fs::write(copy.store_dir().join(UI_FILE), ui).map_err(io)?;
             }
             // Sources remember where they were read: the work folder lies inside the user's data folder, whose path

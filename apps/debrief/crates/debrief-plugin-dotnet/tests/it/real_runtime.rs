@@ -165,6 +165,7 @@ fn record_eventpipe(pid: u32, preset: Preset, out: &Path, secs: u64) -> debrief_
 
 #[test]
 fn eventpipe_cpu_allocations_and_heap_of_a_net10_process() {
+    paddock_testkit::only_on_ci!("builds and runs a program with the installed .NET SDK");
     let Some(exe) = fixture("net10.0", false) else { return };
     let dir = tempfile::tempdir().unwrap();
     let target = run(&exe);
@@ -219,6 +220,7 @@ fn eventpipe_cpu_allocations_and_heap_of_a_net10_process() {
 #[test]
 #[ignore = "needs an elevated prompt: DEBRIEF_ETW_TESTS=1 cargo test -p debrief-plugin-dotnet --test it real_runtime:: -- --ignored --nocapture"]
 fn etw_framework_and_core_targets_elevated() {
+    paddock_testkit::only_on_ci!("records the whole computer with the installed .NET SDK");
     use debrief_plugin_dotnet::Recording;
     if std::env::var_os("DEBRIEF_ETW_TESTS").is_none() {
         eprintln!("skipped: set DEBRIEF_ETW_TESTS=1 (and run elevated)");

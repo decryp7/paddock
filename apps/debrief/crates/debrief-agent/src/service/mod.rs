@@ -75,6 +75,7 @@ mod tests {
 
     #[test]
     fn run_service_reports_bad_config_and_runs_until_stopped() {
+        paddock_testkit::only_on_ci!("starts the agent, which removes old log files");
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("debrief-agent.toml");
         assert!(run_service(&cfg, Arc::new(AtomicBool::new(true)), false)

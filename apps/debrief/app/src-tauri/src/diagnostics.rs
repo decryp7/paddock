@@ -117,14 +117,13 @@ impl DiagnosticsSettings {
 }
 
 pub fn load(dir: Option<&Path>) -> DiagnosticsSettings {
-    // A newer file's values are re-validated (clamped), like the settings.
     ConfigStore::new(dir.map(Path::to_path_buf))
-        .load_doc::<DiagnosticsSettings>(FILE)
+        .load::<DiagnosticsSettings>(FILE, VERSION)
         .clamped()
 }
 
 pub fn save(dir: &Path, s: &DiagnosticsSettings) -> anyhow::Result<()> {
-    Ok(ConfigStore::new(Some(dir.to_path_buf())).save_doc(FILE, s)?)
+    Ok(ConfigStore::new(Some(dir.to_path_buf())).save(FILE, VERSION, s)?)
 }
 
 /// Deletes Debrief log files older than `max_age_days` (the active file is kept).
@@ -134,6 +133,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
         return 0;
     }
     let max_age = Duration::from_secs(u64::from(max_age_days) * 86_400);
+    paddock_env::test_guard::before_sweep(log_dir);
     let active = format!("{LOG_NAME}.log");
     let Ok(entries) = std::fs::read_dir(log_dir) else {
         return 0;
@@ -150,7 +150,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
             .ok()
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age > max_age);
-        if old && std::fs::remove_file(entry.path()).is_ok() {
+        if old && paddock_env::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
@@ -218,7 +218,7 @@ mod tests {
         let d = dir("clamp");
         std::fs::write(
             d.join(FILE),
-            r#"{"version":7,"log":{"maxFileMb":0,"keepFiles":1000,"maxAgeDays":99999},"snapshots":{"maxCount":0,"maxTotalMb":999999}}"#,
+            r#"{"version":1,"log":{"maxFileMb":0,"keepFiles":1000,"maxAgeDays":99999},"snapshots":{"maxCount":0,"maxTotalMb":999999}}"#,
         )
         .unwrap();
         let s = load(Some(&d));
@@ -237,6 +237,7 @@ mod tests {
 
     #[test]
     fn prunes_only_old_debrief_logs() {
+        paddock_testkit::only_on_ci!("removes old log files");
         let d = dir("prune");
         for f in [
             "debrief.log",

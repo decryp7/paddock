@@ -118,6 +118,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
 
 #[test]
 fn the_current_log_file_is_never_removed() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-logs");
     let logs = d.0.join("logs");
     write(&logs.join("debrief.2026-10-18.log"), 10);
@@ -142,6 +143,7 @@ fn the_current_log_file_is_never_removed() {
 
 #[test]
 fn error_snapshots_are_cleared_but_the_notice_marker_stays() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-snapshots");
     let dir = d.0.join("logs").join("snapshots");
     write(&dir.join("20261017T000000000-aa.png"), 100);
@@ -155,6 +157,7 @@ fn error_snapshots_are_cleared_but_the_notice_marker_stays() {
 
 #[test]
 fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-sessions");
     let t = clock();
     let data = d.0.join("data");
@@ -182,6 +185,7 @@ fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
 
 #[test]
 fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-sessions-safe");
     let t = clock();
     let data = d.0.join("data");
@@ -198,6 +202,7 @@ fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them
 /// Sessions go only when it is known that they are this instance's.
 #[test]
 fn what_is_not_known_keeps_the_sessions() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     for (main_instance, left) in [(Some(true), false), (Some(false), true), (None, true)] {
         let d = TempDir::new("storage-plan-not-known");
         let t = clock();
@@ -231,6 +236,7 @@ fn while_it_is_not_known_which_sessions_wait_none_is_cleared() {
 /// What the guard keeps stays, whatever the plan said, and the result says why.
 #[test]
 fn an_item_that_may_not_go_any_more_stays() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-guard");
     let t = clock();
     let saved = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
@@ -245,6 +251,7 @@ fn an_item_that_may_not_go_any_more_stays() {
 /// What was not restored yet is no session backup: it has a line of its own, and only that one clears it.
 #[test]
 fn sessions_that_wait_to_be_restored_go_only_by_their_own_line() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-waiting");
     let t = clock();
     let data = d.0.join("data");
@@ -276,6 +283,7 @@ fn sessions_that_wait_to_be_restored_go_only_by_their_own_line() {
 
 #[test]
 fn bundles_opened_in_this_run_are_kept() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-bundles");
     let t = clock();
     let root = d.0.join("tmp").join("debrief-bundles");
@@ -298,6 +306,7 @@ fn bundles_opened_in_this_run_are_kept() {
 /// The files of an unpacked bundle keep their old times: the folder's own is the mark of its last use, whatever lies on top.
 #[test]
 fn a_bundle_marked_as_used_in_this_run_is_kept() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-marked");
     let t = clock();
     let root = d.0.join("tmp").join("debrief-bundles");
@@ -310,6 +319,7 @@ fn a_bundle_marked_as_used_in_this_run_is_kept() {
 
 #[test]
 fn a_bundle_that_a_saved_session_names_is_kept() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-named");
     let t = clock();
     let root = d.0.join("tmp").join("debrief-bundles");
@@ -333,6 +343,7 @@ fn a_bundle_that_a_saved_session_names_is_kept() {
 #[cfg(unix)]
 #[test]
 fn a_bundle_whose_place_cannot_be_found_out_is_kept() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-round");
     let root = d.0.join("tmp").join("debrief-bundles");
     std::fs::create_dir_all(&root).unwrap();
@@ -350,6 +361,7 @@ fn a_bundle_whose_place_cannot_be_found_out_is_kept() {
 
 #[test]
 fn only_the_webview_caches_are_cleared_never_its_storage() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-webview");
     let local = d.0.join("local");
     let caches = webview_cache_dirs(&local);
@@ -373,6 +385,7 @@ fn only_the_webview_caches_are_cleared_never_its_storage() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn files_in_use_are_skipped_and_the_rest_is_cleared() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-in-use");
     let local = d.0.join("local");
     let cache = webview_cache_dirs(&local).into_iter().next().unwrap();
@@ -395,6 +408,7 @@ fn files_in_use_are_skipped_and_the_rest_is_cleared() {
 
 #[test]
 fn clearing_refuses_anything_outside_the_category_root() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-refuse");
     let root = d.0.join("root");
     write(&root.join("ok.bin"), 1);
@@ -422,6 +436,7 @@ fn clearing_refuses_anything_outside_the_category_root() {
 
 #[test]
 fn a_link_inside_a_category_is_removed_without_touching_its_target() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-link");
     let t = clock();
     let outside = d.0.join("precious");
@@ -442,6 +457,7 @@ fn a_link_inside_a_category_is_removed_without_touching_its_target() {
 
 #[test]
 fn a_missing_folder_has_nothing_to_clear_and_progress_steps_per_item() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-missing");
     let f = folders(&d.0, None);
     let r = clear_one(&f, CategoryId::Logs);
@@ -508,6 +524,7 @@ fn a_category_whose_folder_cannot_be_read_is_not_empty_and_cannot_be_cleared() {
 
 #[test]
 fn one_unreadable_session_folder_stays_and_the_other_is_cleared() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-unread-sessions");
     let t = clock();
     let data = d.0.join("data");
@@ -523,6 +540,7 @@ fn one_unreadable_session_folder_stays_and_the_other_is_cleared() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_listed_is_kept_and_named() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-shut");
     let t = clock();
     let root = d.0.join("tmp").join("debrief-bundles");
@@ -589,6 +607,7 @@ fn a_stores_folder_that_cannot_be_read_is_listed() {
 #[cfg(unix)]
 #[test]
 fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-deep");
     let t = clock();
     let item = d.0.join("tmp").join("debrief-bundles").join("old");
@@ -611,6 +630,7 @@ fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
 /// An item that is nested deeper than is looked at was not looked at in full: nothing of it goes.
 #[test]
 fn an_item_over_the_depth_limit_stays_whole() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-too-deep");
     let t = clock();
     let bundles = d.0.join("tmp").join("debrief-bundles");
@@ -629,6 +649,7 @@ fn an_item_over_the_depth_limit_stays_whole() {
 /// Cancel while the first item is looked at: nothing was removed, and nothing is called skipped.
 #[test]
 fn a_clean_up_cancelled_during_the_look_removes_nothing() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-cancel-look");
     for day in 1..=3 {
         write(&d.0.join("logs").join(format!("debrief.2026-01-0{day}.log")), 1);

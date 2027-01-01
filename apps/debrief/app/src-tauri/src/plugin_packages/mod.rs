@@ -47,8 +47,14 @@ impl Installed {
         let dir = root.map(PluginsDir::new);
         let mut loaded = HashMap::new();
         if let (Some(d), false) = (&dir, safe_mode) {
-            d.cleanup();
-            for l in d.load() {
+            for stays in d.cleanup() {
+                log::warn!("Plugins: {stays}. Debrief tries again at its next start.");
+            }
+            let installed = d.load().unwrap_or_else(|e| {
+                log::error!("No installed plugin is loaded: {e}");
+                Vec::new()
+            });
+            for l in installed {
                 let process = match l.process {
                     Ok(p) => match builtins.add_installed(p.clone()) {
                         Ok(()) => Ok(p),

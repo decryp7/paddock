@@ -1201,6 +1201,31 @@ fn watchers_fall_back_to_polling() {
     );
 }
 
+/// The system's list of changes was full: every root is looked at, without waiting for a tick, and the watcher goes on.
+#[test]
+fn lost_changes_make_every_root_be_looked_at() {
+    let d = Dir::new("lost");
+    d.write("app.log", &lines(0..1, "A"));
+    let mut ws = ws_on(&d.0);
+    let (tx, batches) = std::sync::mpsc::channel();
+    let factory = Arc::new(FakeFactory::default());
+    let live = LiveTail::start(
+        std::slice::from_ref(&d.0),
+        WatchSettings {
+            tick_ms: 600_000,
+            ..WatchSettings::default()
+        },
+        factory.clone(),
+        Box::new(move |b| tx.send(b).unwrap()),
+        Box::new(|_, why| panic!("the watcher goes on: {why}")),
+    );
+    d.append("app.log", &lines(1..3, "A"));
+    live.signal(WatchSignal::Everything);
+    let batch = batches.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
+    assert_eq!(ws.refresh_tail(&batch).unwrap().appended, 2);
+    assert_eq!(*factory.created.lock().unwrap(), [WatchMode::Events]);
+}
+
 #[test]
 fn ticks_flush_partial_lines() {
     let factory = Arc::new(FakeFactory::default());

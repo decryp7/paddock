@@ -18,6 +18,7 @@ name = "debrief-store-worker"
 path = "src/main.rs"
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env" }
 debrief-alloc = { path = "../debrief-alloc" }
 debrief-core = { path = "../debrief-core" }
 debrief-ipc = { path = "../debrief-ipc" }

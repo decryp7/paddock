@@ -274,16 +274,11 @@ fn frames_can_be_removed_but_never_the_last_one() {
     .unwrap();
     assert_eq!(v.record.frames.len(), 2);
     assert_eq!(v.record.frames[0].video_ms, 20_000);
-    assert!(v
-        .record
-        .frames
-        .iter()
-        .enumerate()
-        .all(|(i, f)| f.image == format!("frames/{:04}.png", i + 1)));
+    // A picture keeps its name; the one that the record doesn't name any more is gone.
+    let images = |r: &VideoRecord| r.frames.iter().map(|f| f.image.clone()).collect::<Vec<_>>();
+    assert_eq!(images(&v.record), images(&r)[1..]);
     let folder = folder_of(&win).unwrap();
-    assert!(
-        folder.frame_path(&v.record, 1).unwrap().is_file() && !folder.frame_path(&v.record, 1).unwrap().with_file_name("0003.png").exists()
-    );
+    assert!(folder.frame_path(&v.record, 1).unwrap().is_file() && !folder.frame_path(&r, 0).unwrap().exists());
     block(video_remove_frame(
         h.clone(),
         win.clone(),
@@ -450,6 +445,7 @@ fn sniffing_picks_videos_by_name_and_first_bytes() {
 
 #[test]
 fn the_runtime_commands_report_validate_and_refuse_what_cannot_work() {
+    paddock_testkit::only_on_ci!("looks for an installed ffmpeg");
     let dir = TempDir::new("video-runtime");
     let app = test_app_with(None, |p| p.context.data = Some(dir.0.clone()));
     let h = app.handle().clone();
@@ -496,6 +492,7 @@ fn the_runtime_commands_report_validate_and_refuse_what_cannot_work() {
 /// With a real `ffmpeg` on the PATH: choose it, analyse a generated clip and find its frames in the workspace.
 #[test]
 fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
+    paddock_testkit::only_on_ci!("runs the installed ffmpeg");
     let Some(ffmpeg) = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
@@ -595,6 +592,7 @@ fn a_window_plays_only_its_own_projects_videos() {
 /// A second Debrief starts while the first one works on a video: the first one's folder stays, only an ended one's goes.
 #[test]
 fn a_start_removes_only_the_scratch_of_a_debrief_that_is_gone() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = tempfile::tempdir().unwrap();
     let scratch = d.path().join("scratch");
     let names = ["scan-10-0", "self-test-20-1", "scan-30-0", "scan-40-0", "keep", "scan-x-1"];

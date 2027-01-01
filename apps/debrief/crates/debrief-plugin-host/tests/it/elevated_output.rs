@@ -208,3 +208,22 @@ fn standard_error_is_forwarded_cut_and_capped() {
     // Still responsive.
     f.invoke("admin-log", json!({"marker": "m3", "lines": 1})).unwrap();
 }
+
+/// A start file that asks for another role than the elevated one ends the program before it connects to anybody.
+#[test]
+fn an_elevated_start_serves_the_elevated_role_only() {
+    let dir = tempfile::tempdir().unwrap();
+    for role in ["", "parser"] {
+        let file = dir.path().join("bootstrap.json");
+        let start = json!({"address": "nobody-listens-here", "token": "00".repeat(32), "maxFrame": 4096, "role": role});
+        std::fs::write(&file, start.to_string()).unwrap();
+        let out = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake"))
+            .arg(debrief_ipc::elevation::BOOTSTRAP_FLAG)
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{role:?}");
+        assert!(said.contains("serves the role \"elevated\" only"), "{role:?}: {said}");
+    }
+}

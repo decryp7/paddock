@@ -69,7 +69,7 @@ struct PartFile(Option<PathBuf>);
 impl Drop for PartFile {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_file(p);
+            let _ = paddock_env::remove_file(p);
         }
     }
 }

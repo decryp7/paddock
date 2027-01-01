@@ -1,9 +1,11 @@
 //! The parser library on disk (ADR 0026 §2): the built-in parsers plus the user's parser files
 //! `<dir>/<id>.toml`, and the index `<dir>/library.json` with the disabled ids. A user file with a built-in's id
-//! overrides it. A missing or corrupt index means "all enabled"; a user file that does not parse is listed as
-//! broken and never used. Writes go through a temporary file and a rename.
+//! overrides it. Without an index every parser is enabled; so it is when the index can't be used, and then that is said
+//! ([`Library::index_problem`]). An index that can't be read, or that a newer Debrief wrote, is not written over. A user file that
+//! does not parse is listed as broken and never used. Writes go through a temporary file and a rename.
 
 use super::{builtin, Parser, ParserError, ParserSetup, SetupParser};
+use paddock_env::{Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +19,6 @@ pub const MAX_USER_PARSERS: usize = 1000;
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Index {
-    version: u32,
     disabled: Vec<String>,
 }
 
@@ -95,6 +96,7 @@ pub struct Library {
     dir: Option<PathBuf>,
     parsers: Vec<LibraryParser>,
     broken: Vec<BrokenFile>,
+    index_problem: Option<(PathBuf, Problem)>,
 }
 
 impl Library {
@@ -110,7 +112,13 @@ impl Library {
     }
 
     fn read(dir: Option<PathBuf>) -> Library {
-        let index = dir.as_deref().map(read_index).unwrap_or_default();
+        let (index, index_problem) = match dir.as_deref().map(index_file) {
+            Some(file) => {
+                let loaded = file.load();
+                (loaded.value, loaded.problem.map(|p| (file.path().to_path_buf(), p)))
+            }
+            None => Default::default(),
+        };
         let mut parsers: Vec<LibraryParser> = builtin::FILES
             .iter()
             .zip(builtin::parsers())
@@ -121,7 +129,15 @@ impl Library {
                 enabled: true,
             })
             .collect();
-        let mut broken = Vec::new();
+        let mut broken: Vec<BrokenFile> = index_problem
+            .iter()
+            .map(|(_, p)| BrokenFile {
+                file: INDEX_FILE.into(),
+                error: ParserError::new(format!(
+                    "Debrief can't tell which parsers you switched off, so every parser is on. {p}"
+                )),
+            })
+            .collect();
         for (file, text) in dir.as_deref().map(user_files).unwrap_or_default() {
             let text = match text {
                 Ok(t) => t,
@@ -158,7 +174,12 @@ impl Library {
         for p in &mut parsers {
             p.enabled = !index.disabled.iter().any(|d| d == p.parser.id.as_str());
         }
-        Library { dir, parsers, broken }
+        Library {
+            dir,
+            parsers,
+            broken,
+            index_problem,
+        }
     }
 
     /// Every parser: built-ins (or their overrides) in shipped order, then user parsers by id.
@@ -166,7 +187,12 @@ impl Library {
         &self.parsers
     }
 
-    /// User files that do not parse.
+    /// The index and why it could not be used, if so: every parser counts as enabled then.
+    pub fn index_problem(&self) -> Option<(&Path, &Problem)> {
+        self.index_problem.as_ref().map(|(file, p)| (file.as_path(), p))
+    }
+
+    /// User files that do not parse, and the index when it could not be used.
     pub fn broken(&self) -> &[BrokenFile] {
         &self.broken
     }
@@ -283,38 +309,22 @@ impl Library {
 
     fn write_enabled(&self, id: &str, enabled: bool) -> Result<(), LibraryError> {
         let dir = self.dir()?;
-        let mut index = read_index(dir);
-        index.version = INDEX_VERSION;
+        let file = index_file(dir);
+        // Read anew: what the file holds now is what the change goes into. One that can't be used and stays is refused below.
+        let mut index = file.load().value;
         index.disabled.retain(|d| d != id);
         if !enabled {
             index.disabled.push(id.to_string());
             index.disabled.sort();
         }
-        let json = serde_json::to_string_pretty(&index).map_err(|e| LibraryError::Io(e.to_string()))?;
-        write_atomic(dir, INDEX_FILE, &json)
+        file.save(&index)
+            .map_err(|e| LibraryError::Io(format!("cannot save which parsers are switched off: {e}")))
     }
 }
 
-/// The index, or the defaults when it is missing, corrupt or of a newer version (logged).
-fn read_index(dir: &Path) -> Index {
-    let path = dir.join(INDEX_FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Index::default();
-    };
-    match serde_json::from_str::<Index>(&text) {
-        Ok(i) if i.version <= INDEX_VERSION => i,
-        Ok(i) => {
-            log::warn!(
-                "the parser library index is of version {}; this Debrief reads {INDEX_VERSION}: every parser is enabled",
-                i.version
-            );
-            Index::default()
-        }
-        Err(e) => {
-            log::warn!("the parser library index cannot be read ({e}): every parser is enabled");
-            Index::default()
-        }
-    }
+/// The index in the library folder `dir`.
+fn index_file(dir: &Path) -> VersionedFile<Index> {
+    VersionedFile::new(dir.join(INDEX_FILE), INDEX_VERSION)
 }
 
 /// `(file name, text or why it cannot be read)` of the user's parser files, sorted by name.
@@ -355,7 +365,7 @@ fn write_atomic(dir: &Path, name: &str, text: &str) -> Result<(), LibraryError> 
 }
 
 fn remove_file(path: &Path) -> Result<(), LibraryError> {
-    match std::fs::remove_file(path) {
+    match paddock_env::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(LibraryError::Io(format!("cannot remove {}: {e}", path.display()))),
@@ -513,13 +523,12 @@ mod tests {
     fn corrupt_files_fall_back_or_are_listed_as_broken() {
         let d = Dir::new("corrupt");
         std::fs::create_dir_all(&d.0).unwrap();
-        std::fs::write(d.0.join(INDEX_FILE), "{ not json").unwrap();
         std::fs::write(d.0.join("bad.toml"), "schema = 1\nid = \"bad\"\nname = \n").unwrap();
         std::fs::write(d.0.join("named.toml"), parser("other", "1.0.0")).unwrap();
         std::fs::write(d.0.join("big.toml"), "#".repeat(super::super::MAX_PARSER_BYTES + 1)).unwrap();
         std::fs::write(d.0.join("notes.txt"), "ignored").unwrap();
         let lib = Library::load(&d.0);
-        assert!(lib.parsers().iter().all(|p| p.enabled), "a corrupt index enables everything");
+        assert!(lib.parsers().iter().all(|p| p.enabled) && lib.index_problem().is_none());
         let broken: Vec<(&str, Option<usize>)> = lib.broken().iter().map(|b| (b.file.as_str(), b.error.line)).collect();
         assert_eq!(broken.len(), 3, "{broken:?}");
         assert!(broken.contains(&("bad.toml", Some(3))));
@@ -528,11 +537,50 @@ mod tests {
             .iter()
             .any(|b| b.file == "named.toml" && b.error.message.contains("holds the parser")));
         assert!(lib.broken().iter().any(|b| b.file == "big.toml" && b.error.message.contains("KiB")));
-        // A newer index is ignored too.
-        std::fs::write(d.0.join(INDEX_FILE), "{\"version\": 9, \"disabled\": [\"generic\"]}").unwrap();
-        assert!(Library::load(&d.0).get("generic").unwrap().enabled);
         std::fs::write(d.0.join(INDEX_FILE), "{\"version\": 1, \"disabled\": [\"generic\"]}").unwrap();
         assert!(!Library::load(&d.0).get("generic").unwrap().enabled);
+    }
+
+    /// Without the index nobody knows which parsers are off. All are on then, it is said, and a file that stays is not written over.
+    #[test]
+    fn an_index_that_cannot_be_used_is_said_and_never_written_over() {
+        let d = Dir::new("index");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let index = d.0.join(INDEX_FILE);
+        let said = |lib: &Library| {
+            assert!(lib.parsers().iter().all(|p| p.enabled));
+            let broken: Vec<&BrokenFile> = lib.broken().iter().filter(|b| b.file == INDEX_FILE).collect();
+            assert_eq!(broken.len(), 1, "{:?}", lib.broken());
+            assert!(
+                broken[0].error.message.contains("every parser is on"),
+                "{}",
+                broken[0].error.message
+            );
+            lib.index_problem().expect("a problem").1.clone()
+        };
+        // From a newer Debrief.
+        let newer = r#"{"version": 9, "disabled": ["generic"]}"#;
+        std::fs::write(&index, newer).unwrap();
+        let mut lib = Library::load(&d.0);
+        assert!(matches!(said(&lib), Problem::Newer { found: 9, .. }));
+        assert!(matches!(lib.set_enabled("generic", false), Err(LibraryError::Io(m)) if m.contains("newer")));
+        assert_eq!(std::fs::read_to_string(&index).unwrap(), newer);
+        // Something that can't be read as a file.
+        std::fs::rename(&index, d.0.join("newer.json")).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        let mut lib = Library::load(&d.0);
+        assert!(matches!(said(&lib), Problem::Unreadable { .. }));
+        assert!(lib.set_enabled("generic", false).is_err() && index.is_dir());
+        // Damaged: kept beside it, and the next change is saved.
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::write(&index, "{ not json").unwrap();
+        let mut lib = Library::load(&d.0);
+        let Problem::Damaged { kept_as: Some(kept), .. } = said(&lib) else {
+            panic!("not kept")
+        };
+        lib.set_enabled("generic", false).unwrap();
+        assert!(!lib.get("generic").unwrap().enabled && lib.index_problem().is_none());
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "{ not json");
     }
 
     #[test]

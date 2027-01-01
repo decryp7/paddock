@@ -19,9 +19,52 @@ pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), FileExists> {
     Ok(())
 }
 
+/// The folder in Debrief's data folder where Debrief, its store worker and its plugins note their unfinished files.
+pub const PART_NOTES: &str = "exports";
+
+/// Writes `path` whole or not at all ([`paddock_env::write_atomic_with`]). Where something stands it is refused without `overwrite`:
+/// before the work, and again before the new file takes its place, because another program may have made a file meanwhile.
+pub fn write_asking<T, E: From<std::io::Error> + From<FileExists>>(
+    notes: &paddock_env::PartNotes,
+    path: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut paddock_env::NewFile) -> Result<T, E>,
+) -> Result<T, E> {
+    check_overwrite(path, overwrite)?;
+    paddock_env::write_atomic_with(notes, path, |new| {
+        let written = write(new)?;
+        check_overwrite(path, overwrite)?;
+        Ok(written)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_file_that_comes_while_the_new_one_is_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("out.csv");
+        let noted = tempfile::tempdir().unwrap();
+        let notes = paddock_env::PartNotes::watch(noted.path(), |_| ());
+        let export = |overwrite, meanwhile: &str| {
+            write_asking(&notes, &file, overwrite, |new| {
+                new.write_all(b"new")?;
+                std::fs::write(&file, meanwhile)?;
+                anyhow::Ok(())
+            })
+        };
+        let e = export(false, "somebody else's").unwrap_err();
+        assert_eq!(e.downcast_ref::<FileExists>(), Some(&FileExists(file.clone())));
+        assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing else is left");
+        assert!(export(false, "never written").is_err(), "refused before the work, too");
+        assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
+        export(true, "somebody else's").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    }
 
     #[test]
     fn existing_files_need_confirmation() {
