@@ -25,8 +25,8 @@ pub struct Frame {
     pub gaps: usize,
     /// The parts that say that there is no data, because the store could not give any.
     pub unknown: usize,
-    /// Such parts of the minimap.
-    pub map_unknown: usize,
+    /// The parts of the minimap that say "loading", and those that say that there is no data.
+    pub map: (usize, usize),
     /// The width of the longest name that was drawn, in points.
     pub names: f32,
     /// The length of a bar, in microseconds.

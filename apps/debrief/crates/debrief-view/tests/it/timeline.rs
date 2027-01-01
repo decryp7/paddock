@@ -330,16 +330,30 @@ fn a_minimap_without_counts_is_not_an_empty_one(cx: &mut TestAppContext) {
     s.wait(400);
     let frame = s.frame();
     assert_eq!(
-        (frame.gaps, frame.unknown, frame.map_unknown),
-        (0, 0, 1),
+        (frame.gaps, frame.unknown, frame.map),
+        (0, 0, (0, 1)),
         "every lane is right: {frame:?}"
     );
     assert!(s.page.shows("Some counts are not known. A file is damaged."));
     s.store.together_fails.set(false);
     s.page.click("timeline-retry");
     s.wait(300);
-    assert_eq!(s.frame().map_unknown, 0);
+    assert_eq!(s.frame().map, (0, 0));
     assert!(s.page.shows("5,000 lanes"));
+}
+
+#[gpui::test]
+fn a_minimap_that_nobody_counts_any_more_does_not_say_loading(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    assert_eq!(s.frame().map, (1, 0), "it is on its way");
+    s.store.fails.set(Some("The disk is full."));
+    s.wait(200);
+    assert_eq!(s.frame().map, (0, 1), "the bars failed");
+    let s = shown(cx, SOON);
+    s.store.list_fails.set(Some("The disk is full."));
+    s.cx.update(|cx| s.line.update(cx, |line, cx| line.choose(None, LaneOrder::Name, cx)));
+    s.wait(200);
+    assert_eq!(s.frame().map, (0, 1), "there is no list, so nobody asks for bars");
 }
 
 #[gpui::test]

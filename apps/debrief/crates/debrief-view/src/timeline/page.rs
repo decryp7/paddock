@@ -7,7 +7,7 @@ use super::ask::Shown;
 use super::counts::{Lane, ALL};
 use super::draw::{with_room, LanePicture, Pen, HALF};
 use super::frames::{Frame, Frames};
-use super::known::{Event, Known};
+use super::known::{At, Event, Known, Says};
 use super::lanes::LaneOrder;
 use super::source::{Heard, Reply, Source};
 use super::step::Step;
@@ -283,7 +283,12 @@ impl Timeline {
             ..pen
         };
         let (muted, tiles) = (Theme::get(cx).colors.text_muted, self.known.tiles());
-        let stopped = [self.known.list_failed(), self.known.bars_failed()].map(|why| why.is_some());
+        // Where nothing is on its way any more, a gap has no data.
+        let close = |picture: &mut LanePicture, at: At| {
+            if self.known.gap(at) == Says::NoData {
+                picture.unknown.append(&mut picture.gaps);
+            }
+        };
         let rows = seen.iter().map(|(place, lane)| {
             let mut picture = match lane {
                 Some(lane) => pen.lane(tiles, *lane),
@@ -292,10 +297,7 @@ impl Timeline {
                     ..LanePicture::default()
                 },
             };
-            if stopped[usize::from(lane.is_some())] {
-                // Nothing is on its way any more: no name for a place without one, or no counts for a lane.
-                picture.unknown.append(&mut picture.gaps);
-            }
+            close(&mut picture, lane.map_or(At::Unnamed, |_| At::Lane));
             let name = lane.and_then(|lane| self.known.lanes().name(lane));
             Row {
                 top: self.scroll.y(*place),
@@ -306,7 +308,8 @@ impl Timeline {
         let rows: Vec<Row> = rows.collect();
         let sum = |of: fn(&LanePicture) -> usize| rows.iter().map(|row| of(&row.picture)).sum();
         let names = rows.iter().filter_map(|row| row.name.as_ref()).map(|name| f32::from(name.width()));
-        let map = whole.lane(tiles, ALL);
+        let mut map = whole.lane(tiles, ALL);
+        close(&mut map, At::Map);
         let frame = Frame {
             drew: Duration::ZERO,
             took_in: std::mem::take(&mut self.took_in),
@@ -322,7 +325,7 @@ impl Timeline {
             signs: sum(|p| p.signs.len()),
             gaps: sum(|p| p.gaps.len()),
             unknown: sum(|p| p.unknown.len()),
-            map_unknown: map.unknown.len(),
+            map: (map.gaps.len(), map.unknown.len()),
             names: names.fold(0.0, f32::max),
             step: pen.step.micros(),
         };
@@ -448,7 +451,7 @@ impl Timeline {
     }
 
     /// Why the picture isn't up to date, when it isn't.
-    fn news(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn news(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::get(cx);
         let lanes: Vec<Lane> = self.places().0.into_iter().filter_map(|(_, lane)| lane).collect();
         let shown = Shown {
@@ -457,26 +460,15 @@ impl Timeline {
             lanes: &lanes,
             near: &[],
         };
-        let failed = self.known.list_failed().or(self.known.bars_failed());
-        let broken = failed.map(|why| format!("Not up to date. {why}"));
-        let unknown = || shown.unknown(self.known.tiles());
-        let broken = broken.or_else(|| unknown().map(|why| format!("Some counts are not known. {why}")));
-        let (words, retry) = match (broken, self.known.counting()) {
-            (Some(words), _) => (words, true),
-            (None, Some((done, of))) => (format!("Counting: {} %", done.min(of) * 100 / of.max(1)), false),
-            // "10 of 2,341", as soon as somebody searches.
-            (None, None) => {
-                let (number, all) = (|n: u64| Region::get(cx).number(n as f64, 0), self.known.lanes().all());
-                let words = match self.known.lanes().found()? {
-                    found if found == all => format!("{} lanes", number(all)),
-                    found => format!("{} of {} lanes", number(found), number(all)),
-                };
-                (words, false)
-            }
-        };
+        let region = Region::get(cx);
+        let head = self.known.head(&shown);
+        let retry = head.iter().any(Says::retry);
+        let words: Vec<SharedString> = head.iter().map(|says| says.words(|n| region.number(n as f64, 0)).into()).collect();
         let again = cx.listener(|this: &mut Self, _, _, cx| this.tell(Event::Retry, cx));
-        let words: SharedString = words.into();
-        let name = words.clone();
+        let words = words.into_iter().map(|words| {
+            let name = words.clone();
+            div().debug_selector(move || name.to_string()).child(words)
+        });
         let news = div()
             .absolute()
             .left(px(0.0))
@@ -490,8 +482,8 @@ impl Timeline {
             .text_size(t.text.label.size)
             .line_height(t.text.label.line)
             .text_color(t.colors.text)
-            .child(div().debug_selector(move || name.to_string()).child(words));
-        Some(news.children(retry.then(|| Button::new("timeline-retry", Kind::Ordinary, "Try again").on_click(again))))
+            .children(words);
+        news.children(retry.then(|| Button::new("timeline-retry", Kind::Ordinary, "Try again").on_click(again)))
     }
 }
 
@@ -568,13 +560,13 @@ impl Picture {
 
         // Where there is no picture, and why.
         let holes = |picture: &LanePicture, within: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let gaps = picture.gaps.iter().map(|gap| (gap, "loading"));
-            for ((from, to), says) in gaps.chain(picture.unknown.iter().map(|gap| (gap, "no data"))) {
+            let gaps = picture.gaps.iter().map(|gap| (gap, Says::Loading));
+            for ((from, to), says) in gaps.chain(picture.unknown.iter().map(|gap| (gap, Says::NoData))) {
                 let (left, wide) = (within.left() + px(*from), px(to - from));
                 let gap = Bounds::new(point(left, within.top()), size(wide, within.size.height));
                 window.paint_quad(fill(gap, c.skeleton));
                 if to - from > 60.0 {
-                    let word = word(says.into(), c.text_subtle, window);
+                    let word = word(says.words(|n| n.to_string()).into(), c.text_subtle, window);
                     say(&word, point(left + px(4.0), gap.center().y), window, cx);
                 }
             }
@@ -596,7 +588,7 @@ impl Picture {
             .map(|(x, w)| (*x, word(w.clone(), c.text_subtle, window)))
             .collect();
         let rooms: Vec<_> = shaped.iter().map(|(x, w)| (*x, f32::from(w.width()))).collect();
-        for n in with_room(&rooms, 8.0) {
+        for n in with_room(&rooms, times.size.width.into(), 8.0) {
             let (x, w) = &shaped[n];
             let line = Bounds::new(point(times.left() + px(*x), times.top()), size(px(1.0), all.bottom() - times.top()));
             window.paint_quad(fill(line, c.chart_grid));
@@ -622,12 +614,13 @@ impl Picture {
                     let at = point(lanes.left() + px(sign.x), middle);
                     paint_sign(sign.kind, at, c.text, c.bg, window);
                     if sign.says {
-                        say(
-                            &word(format!("{}{}", sign.n, if sign.more { "+" } else { "" }).into(), c.text, window),
-                            at + point(px(8.0), px(0.0)),
-                            window,
-                            cx,
-                        );
+                        let more = if sign.more { "+" } else { "" };
+                        let number = word(format!("{}{more}", sign.n).into(), c.text, window);
+                        let at = at + point(px(8.0), px(0.0));
+                        // A plate in the window's colour: on a bar nobody could read the number.
+                        let plate = Bounds::new(at - point(px(1.0), px(6.0)), size(number.width() + px(2.0), px(12.0)));
+                        window.paint_quad(fill(plate, c.bg).corner_radii(px(2.0)));
+                        say(&number, at, window, cx);
                     }
                 }
             }
@@ -642,31 +635,32 @@ impl Picture {
     }
 }
 
-/// The sign of a mark. Each kind has a shape of its own.
+/// The sign of a mark. Each kind has a shape of its own, and all have an edge, so that they are seen on a bar too.
 fn paint_sign(kind: u8, at: Point<Pixels>, color: Hsla, edge: Hsla, window: &mut Window) {
-    const R: f32 = HALF;
-    let square = |r: f32| Bounds::new(at - point(px(r), px(r)), size(px(2.0 * r), px(2.0 * r)));
-    let corners: &[(f32, f32)] = match kind {
-        0 => &[(0.0, -R), (R, R), (-R, R)],
-        1 => &[(0.0, -R), (R, 0.0), (0.0, R), (-R, 0.0)],
-        _ => {
-            window.paint_quad(fill(square(R), color).corner_radii(px(R)).border_widths(px(1.0)).border_color(edge));
-            return;
+    for (half, color) in [(HALF, edge), (HALF - 1.0, color)] {
+        let corners: &[(f32, f32)] = match kind {
+            0 => &[(0.0, -1.0), (1.0, 1.0), (-1.0, 1.0)],
+            1 => &[(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)],
+            _ => {
+                let square = Bounds::new(at - point(px(half), px(half)), size(px(2.0 * half), px(2.0 * half)));
+                window.paint_quad(fill(square, color).corner_radii(px(half)));
+                continue;
+            }
+        };
+        let mut path = PathBuilder::fill();
+        for (n, (x, y)) in corners.iter().enumerate() {
+            let to = at + point(px(x * half), px(y * half));
+            if n == 0 {
+                path.move_to(to)
+            } else {
+                path.line_to(to)
+            }
         }
-    };
-    let mut path = PathBuilder::fill();
-    for (n, (x, y)) in corners.iter().enumerate() {
-        let to = at + point(px(*x), px(*y));
-        if n == 0 {
-            path.move_to(to)
-        } else {
-            path.line_to(to)
+        path.close();
+        match path.build() {
+            Ok(path) => window.paint_path(path, color),
+            Err(e) => log::warn!("a mark of the timeline can't be drawn: {e:#}"),
         }
-    }
-    path.close();
-    match path.build() {
-        Ok(path) => window.paint_path(path, color),
-        Err(e) => log::warn!("a mark of the timeline can't be drawn: {e:#}"),
     }
 }
 
@@ -765,7 +759,7 @@ impl Render for Timeline {
                     .top(px(0.0))
                     .h(px(MAP)),
             )
-            .children(news)
+            .child(news)
             .children(focus_ring(&self.focus, px(0.0), window, cx))
     }
 }

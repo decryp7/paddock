@@ -10,24 +10,19 @@
 
 extern crate paddock_kit as gpui;
 
+mod stage;
+
 use debrief_view::timeline::page::{Kept, Timeline};
-use debrief_view::timeline::prepared::{Delay, Prepared, CALM, FROM, LONG, STORM};
+use debrief_view::timeline::prepared::{Delay, CALM, FROM, LONG, STORM};
 use debrief_view::timeline::view::{Hold, Span, View};
-use gpui::test::TestWindowExt as _;
-use gpui::test_support::pictures::Studio;
 use gpui::theme::{Accent, Look};
-use gpui::{AnyWindowHandle, AppContext as _, Context, Entity};
-use std::cell::RefCell;
+use gpui::Context;
+use stage::Stage;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const HOUR: i64 = 3_600_000_000;
-/// A frame at 120 Hz.
-const FRAME: Duration = Duration::from_micros(8_333);
-/// The names take 200 points and the head 50, so 1,000 points and 50 lanes are left.
-const WIDE: f32 = 1_200.0;
-const HIGH: f32 = 950.0;
+/// The width of the plot.
 const PLOT: f32 = 1_000.0;
 
 /// What the hand does in a frame.
@@ -63,60 +58,7 @@ fn middle() -> Span {
     Span::new(FROM + LONG / 2, FROM + LONG / 2 + 6 * HOUR)
 }
 
-struct Stage {
-    studio: Studio,
-    window: AnyWindowHandle,
-    line: Entity<Timeline>,
-    store: Prepared,
-}
-
 impl Stage {
-    fn new() -> Self {
-        let mut studio = Studio::new(Look::new(Accent::GRAPHITE), ());
-        let store = Prepared::new(Delay::After(Duration::from_millis(50)));
-        let (source, kept) = (store.clone(), Rc::new(RefCell::new(None)));
-        let keep = kept.clone();
-        let window = studio.open(WIDE, HIGH, move |_, cx| {
-            let line = cx.new(|cx| Timeline::new(source, cx));
-            *keep.borrow_mut() = Some(line.clone());
-            line
-        });
-        let line = kept.borrow_mut().take().expect("the timeline was made");
-        Self {
-            studio,
-            window,
-            line,
-            store,
-        }
-    }
-
-    fn with<R>(&mut self, f: impl FnOnce(&mut Timeline, &mut Context<Timeline>) -> R) -> R {
-        let line = self.line.clone();
-        self.studio.update(|cx| line.update(cx, f))
-    }
-
-    fn draw(&mut self) {
-        let window = self.window;
-        self.studio
-            .update(|cx| window.update(cx, |_, w, cx| w.render_frame(cx)).expect("the window is open"));
-    }
-
-    /// The time of a frame goes by, and answers that are due come in.
-    fn wait(&mut self) {
-        // Outside of the program's own turn: what is due runs at once, and it takes a turn of its own.
-        let executor = self.studio.update(|cx| cx.background_executor().clone());
-        executor.advance_clock(FRAME);
-        self.studio.update(|_| ());
-    }
-
-    fn settle(&mut self) {
-        self.store.delay.set(Delay::After(Duration::from_millis(50)));
-        for _ in 0..200 {
-            self.wait();
-            self.draw();
-        }
-    }
-
     fn kept(&mut self) -> Kept {
         self.with(|line, _| line.kept())
     }
@@ -175,10 +117,7 @@ fn main() {
         (soon, "50 ms, full cache", true, CALM),
         (soon, "50 ms, all errors", false, STORM),
     ] {
-        let mut stage = Stage::new();
-        stage.store.often.set(often);
-        // The first lanes came before that.
-        stage.with(|line, cx| line.changed(Span::new(FROM, FROM + LONG), cx));
+        let mut stage = Stage::new(Look::new(Accent::GRAPHITE), |store| store.often.set(often));
         stage.settle();
         if full {
             stage.fill();
@@ -236,14 +175,5 @@ fn main() {
         }
         let (asked, stopped) = stage.store.asked.get();
         println!("{:<36}{asked} questions, {stopped} of them stopped", "");
-    }
-}
-
-impl Stage {
-    fn picture(&mut self, folder: &std::path::Path, name: &str) {
-        match self.studio.picture(self.window) {
-            Ok(picture) => picture.save(folder.join(format!("{name}.png"))).expect("the picture is saved"),
-            Err(why) => println!("no picture of {name}: {why:?}"),
-        }
     }
 }

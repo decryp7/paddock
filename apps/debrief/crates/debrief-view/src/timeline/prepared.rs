@@ -28,10 +28,29 @@ pub const LONG: i64 = 7 * 86_400 * 1_000_000;
 /// The lane with a name as long as a path in a log can be.
 pub const LONG_NAME: u32 = 3;
 
+/// How often events are warnings and errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Often {
+    /// Each so-many-th event is a warning.
+    pub warnings: u64,
+    /// Each so-many-th is an error.
+    pub errors: u64,
+    /// Within this time each so-many-th is an error instead.
+    pub burst: Option<(Span, u64)>,
+}
+
 /// A usual log: few warnings, and fewer errors.
-pub const CALM: (u64, u64) = (101, 997);
+pub const CALM: Often = Often {
+    warnings: 101,
+    errors: 997,
+    burst: None,
+};
 /// The worst for the drawing: nearly every bar has events, warnings and errors, each in another number than its neighbours.
-pub const STORM: (u64, u64) = (3, 7);
+pub const STORM: Often = Often {
+    warnings: 3,
+    errors: 7,
+    burst: None,
+};
 
 /// When an answer comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +99,8 @@ pub struct Prepared {
     pub damaged: Rc<Cell<Option<u32>>>,
     /// The store can't read all lanes together.
     pub together_fails: Rc<Cell<bool>>,
-    /// Each so-many-th event is a warning, and each so-many-th an error.
-    pub often: Rc<Cell<(u64, u64)>>,
+    /// How often events are warnings and errors.
+    pub often: Rc<Cell<Often>>,
     /// How many questions for bars were asked, and how many were stopped before their last answer.
     pub asked: Rc<Cell<(u32, u32)>>,
     names: [Arc<Names>; 2],
@@ -161,8 +180,8 @@ fn wave_start(n: f64) -> f64 {
     0.55 * at / (turns * 7.0) + 0.4 * at / (turns * 1_009.0)
 }
 
-/// The bars and marks of a lane, for events up to `until`. Each so-many-th event is a warning, and each so-many-th an error.
-fn row(lane: Option<u32>, step: Step, span: Span, until: i64, often: (u64, u64)) -> Row {
+/// The bars and marks of a lane, for events up to `until`.
+fn row(lane: Option<u32>, step: Step, span: Span, until: i64, often: Often) -> Row {
     let (mut bars, mut marks) = (Vec::new(), Vec::new());
     let long = step.micros();
     let mut from = step.bar(span.from()).from().max(step.bar(FROM).from());
@@ -171,11 +190,15 @@ fn row(lane: Option<u32>, step: Step, span: Span, until: i64, often: (u64, u64))
         let now = before(lane, (from + long).min(until));
         if now > so_far {
             let of = |every: u64| u32::try_from(now / every - so_far / every).unwrap_or(u32::MAX);
+            let errors = match often.burst {
+                Some((within, every)) if (within.from()..within.to()).contains(&from) => every,
+                _ => often.errors,
+            };
             bars.push(Bar {
                 from,
                 n: of(1),
-                warnings: of(often.0),
-                errors: of(often.1),
+                warnings: of(often.warnings),
+                errors: of(errors),
             });
             for (kind, every) in [(0, 9_001), (1, 5_003), (2, 1_009)] {
                 if of(every) > 0 {
@@ -206,7 +229,7 @@ struct Now {
     finest: Option<Step>,
     damaged: Option<u32>,
     together_fails: bool,
-    often: (u64, u64),
+    often: Often,
 }
 
 impl Now {

@@ -15,6 +15,7 @@ use super::lanes::{LaneOrder, Lanes, List, Wanted, PAGE};
 use super::source::{BarsOf, BarsRequest};
 use super::tiles::Tiles;
 use super::view::Span;
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -117,6 +118,60 @@ struct BarsAsked {
     counting: Option<(u64, u64)>,
 }
 
+/// A place of the picture where nothing is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// A place in the list whose lane nobody knows yet.
+    Unnamed,
+    /// A lane.
+    Lane,
+    /// The minimap.
+    Map,
+}
+
+/// What stands in the timeline about what it knows. Nobody else writes these words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Says<'a> {
+    /// It is on its way, and nothing is there.
+    Loading,
+    /// Nothing is on its way.
+    NoData,
+    /// What is there is rough or old, and the rest is on its way.
+    Details,
+    /// What is there is rough, and the store has nothing finer.
+    NoFiner,
+    /// So many of so many events were looked at.
+    Counting(u64, u64),
+    /// So many lanes are in the list, of so many.
+    Lanes(u64, u64),
+    /// The list or the bars failed: why.
+    Failed(&'a str),
+    /// The store doesn't know some counts: why.
+    NotKnown(&'a str),
+}
+
+impl Says<'_> {
+    /// The words, with numbers as the person writes them.
+    pub fn words(&self, number: impl Fn(u64) -> String) -> Cow<'static, str> {
+        match self {
+            Self::Loading => "loading".into(),
+            Self::NoData => "no data".into(),
+            Self::Details => "Loading details".into(),
+            Self::NoFiner => "No finer counts".into(),
+            Self::Counting(done, of) => format!("Counting: {} %", done.min(of).saturating_mul(100) / of.max(&1)).into(),
+            Self::Lanes(found, all) if found == all => format!("{} lanes", number(*all)).into(),
+            Self::Lanes(found, all) => format!("{} of {} lanes", number(*found), number(*all)).into(),
+            Self::Failed(why) => format!("Not up to date. {why}").into(),
+            Self::NotKnown(why) => format!("Some counts are not known. {why}").into(),
+        }
+    }
+
+    /// Whether "Try again" stands below it.
+    pub fn retry(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::NotKnown(_))
+    }
+}
+
 /// All that the timeline knows.
 #[derive(Debug)]
 pub struct Known {
@@ -158,22 +213,50 @@ impl Known {
     }
 
     /// Why no list is asked for any more.
-    pub fn list_failed(&self) -> Option<&str> {
+    fn list_failed(&self) -> Option<&str> {
         self.list.failed()
     }
 
-    /// Why no bars are asked for any more. They wait for the list when the rule was refused.
-    pub fn bars_failed(&self) -> Option<&str> {
-        let list = || self.list.failed().filter(|_| self.rule == Rule::Refused);
+    /// Why no bars are asked for any more. They wait for the list when there is none, or when the rule was refused.
+    fn bars_failed(&self) -> Option<&str> {
+        let waits = self.rule == Rule::Refused || self.lanes.rule().is_none();
+        let list = || self.list.failed().filter(|_| waits);
         self.bars.failed().or_else(list)
     }
 
-    /// How far the store has counted, when that takes long.
-    pub fn counting(&self) -> Option<(u64, u64)> {
-        match &self.bars {
-            Fetch::Away(at) => at.counting,
-            _ => None,
+    /// What stands at a place where nothing is drawn.
+    pub fn gap(&self, at: At) -> Says<'static> {
+        let stopped = match at {
+            At::Unnamed => self.list_failed(),
+            At::Lane | At::Map => self.bars_failed(),
+        };
+        if stopped.is_some() {
+            Says::NoData
+        } else {
+            Says::Loading
         }
+    }
+
+    /// What stands above the names: the news of the list first, and then how good the picture is.
+    pub fn head(&self, shown: &Shown<'_>) -> Vec<Says<'_>> {
+        if let Some(why) = self.list_failed().or(self.bars_failed()) {
+            return vec![Says::Failed(why)];
+        }
+        let sees = shown.sees(&self.tiles);
+        if let Some(why) = sees.unknown {
+            return vec![Says::NotKnown(why)];
+        }
+        let Some(found) = self.lanes.found() else {
+            return vec![Says::Loading];
+        };
+        let counting = match &self.bars {
+            Fetch::Away(at) => at.counting.map(|(done, of)| Says::Counting(done, of)),
+            _ => None,
+        };
+        let details = counting
+            .or(sees.missing.then_some(Says::Details))
+            .or(sees.coarser.then_some(Says::NoFiner));
+        std::iter::once(Says::Lanes(found, self.lanes.all())).chain(details).collect()
     }
 
     /// Takes in what happened, and says what to do.
@@ -364,6 +447,7 @@ mod tests {
     use super::super::ask::{size, MOST};
     use super::super::counts::{Bar, Lane, Row};
     use super::super::lanes::{LaneHead, LaneKey};
+    use super::super::step::Step;
     use super::super::view::View;
     use super::*;
 
@@ -433,14 +517,31 @@ mod tests {
             }
         }
 
-        fn unknown(&self) -> Option<&str> {
-            let shown = Shown {
+        fn head(&self) -> Vec<Says<'_>> {
+            self.known.head(&Shown {
                 view: self.view,
                 width: self.width,
                 lanes: &self.lanes(),
                 near: &[],
-            };
-            shown.unknown(&self.known.tiles)
+            })
+        }
+
+        /// What stands at a place without a name, in a lane and in the minimap when nothing is drawn there, and then above the names.
+        fn says(&self) -> String {
+            let gaps = [At::Unnamed, At::Lane, At::Map].map(|at| self.known.gap(at));
+            let words = gaps
+                .iter()
+                .chain(&self.head())
+                .map(|says| says.words(|n| n.to_string()))
+                .collect::<Vec<_>>();
+            words.join(" | ")
+        }
+
+        fn unknown(&self) -> Option<&str> {
+            self.head().into_iter().find_map(|says| match says {
+                Says::NotKnown(why) => Some(why),
+                _ => None,
+            })
         }
 
         fn page(&self) -> List {
@@ -595,6 +696,50 @@ mod tests {
                 assert_eq!(desk.stands(), want, "{event} after {before:?}");
             }
         }
+    }
+
+    /// What stands in each of those states.
+    #[test]
+    fn the_words_of_every_state() {
+        let comes = "loading | loading | loading | 9 lanes | Loading details";
+        let full = "no data | no data | no data | Not up to date. The disk is full.";
+        let table = [
+            ("", "loading | loading | loading | loading"),
+            ("s", "loading | loading | loading | loading"),
+            ("sx", full),
+            ("sls", comes),
+            ("*", "loading | loading | loading | 9 lanes"),
+            ("slsy", "loading | no data | no data | Not up to date. The disk is full."),
+            ("slscs", comes),
+            ("slscsx", "no data | loading | loading | Not up to date. The disk is full."),
+            ("slsq", comes),
+            ("slsqs", comes),
+            ("slsqsx", full),
+            ("slsqsl", comes),
+            ("slsqsls", comes),
+            (
+                "slsqslsq",
+                "loading | no data | no data | Not up to date. The store refuses the lanes that it lists.",
+            ),
+        ];
+        for (before, want) in table {
+            let desk = Desk::after(before);
+            assert_eq!(desk.says(), want, "after {before:?}");
+            assert_eq!(desk.head().iter().any(Says::retry), want.contains("Not up to date"), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn a_rough_picture_says_that_it_is_rough() {
+        let mut desk = Desk::ready();
+        desk.view.show(Span::new(DAY, DAY + 3_600 * SECOND));
+        assert!(desk.says().ends_with("9 lanes | Loading details"), "{}", desk.says());
+        let longer = |q: &Question| rows(q, &State::Coarser(Step::at_least(60e6)));
+        for _ in 0..30 {
+            desk.seen();
+            desk.bars(longer);
+        }
+        assert!(desk.says().ends_with("9 lanes | No finer counts"), "{}", desk.says());
     }
 
     #[test]
@@ -812,11 +957,12 @@ mod tests {
     fn counting_goes_on_until_the_last_answer() {
         let mut desk = Desk::after("sls");
         desk.bars(|q| rows(q, &State::Counting { done: 34, of: 100 }));
-        assert_eq!(desk.known.counting(), Some((34, 100)));
+        assert!(desk.says().ends_with("9 lanes | Counting: 34 %"), "{}", desk.says());
         desk.seen();
         assert_eq!(desk.bars.len(), 1, "it is still at work");
         desk.steps("b");
-        assert_eq!((desk.known.counting(), desk.stands().as_str()), (None, "ko."));
+        assert_eq!(desk.stands(), "ko.");
+        assert!(!desk.says().contains("Counting"));
     }
 
     #[test]

@@ -11,8 +11,8 @@ const FOLD: usize = 16;
 const MERGE: f32 = 12.0;
 /// Half the width of a mark's sign, and the room between it and its number.
 const SIGN: f32 = 8.0;
-/// Half the width of the sign itself. It stays so far inside its cell, so two signs never lie over each other.
-pub const HALF: f32 = 4.0;
+/// Half the width of the sign itself, with its edge. It stays so far inside its cell, so two signs never lie over each other.
+pub const HALF: f32 = 5.0;
 /// The least height of the part of a bar that says "warnings" or "errors", in points.
 const PART: f32 = 1.0;
 /// The width of a digit of the number, in points.
@@ -53,7 +53,7 @@ pub struct Sign {
 pub struct LanePicture {
     /// The bars, each with all its events.
     pub blocks: Vec<Block>,
-    /// What lies over the lower part of the bars: as much of a bar's height as its warnings and errors are of its events.
+    /// What lies over the lower part of the bars: as high as a bar of so many warnings and errors.
     pub warnings: Vec<Block>,
     /// What lies over that: the part of the errors. So one error looks different from many.
     pub errors: Vec<Block>,
@@ -150,13 +150,8 @@ impl Pen {
         (self.snap(span.from()).max(0.0), self.snap(span.to()).min(self.width))
     }
 
-    /// The height of a part of a bar. One event in ten thousand is seen too.
-    fn part(&self, high: f32, n: u32, of: u32) -> f32 {
-        let share = high * n as f32 / of.max(1) as f32;
-        ((share * self.scale).round() / self.scale).clamp(PART.min(high), high)
-    }
-
-    /// The height of a bar: by the logarithm, so that one event is seen beside ten thousand.
+    /// The height of a bar, and of the part of it that says "errors": by the logarithm, so that one event is seen beside ten thousand. So the
+    /// part is as high as a bar of so many events, and 300 errors among 10,000 events look different from 10.
     fn height(&self, n: u32, highest: f32) -> f32 {
         let share = if highest > 0.0 { (n.max(1) as f32).ln() / highest } else { 1.0 };
         1.0 + ((self.high - 1.0) * share.min(1.0)).round()
@@ -278,12 +273,12 @@ impl Drawing<'_> {
         let block = |high| Block { from, to, high, rough };
         let errors = match bar.errors {
             0 => 0.0,
-            n => self.pen.part(high, n, bar.n),
+            n => self.pen.height(n, highest).min(high),
         };
         add(&mut self.picture.blocks, block(high));
         if bar.warnings > 0 {
             // Above the errors there is something left to see of the warnings, as long as the bar has room.
-            let both = self.pen.part(high, bar.warnings.saturating_add(bar.errors), bar.n);
+            let both = self.pen.height(bar.warnings.saturating_add(bar.errors), highest);
             add(&mut self.picture.warnings, block(both.max(errors + PART).min(high)));
         }
         if bar.errors > 0 {
@@ -322,11 +317,11 @@ fn join(pieces: &mut Vec<(f32, f32)>, piece: (f32, f32)) {
     }
 }
 
-/// The words of an axis that have room, in the order given: each with the left side and the width that it takes.
-pub fn with_room(words: &[(f32, f32)], apart: f32) -> Vec<usize> {
+/// The words of an axis that have room within this width, in the order given: each with the left side and the width that it takes.
+pub fn with_room(words: &[(f32, f32)], width: f32, apart: f32) -> Vec<usize> {
     let mut ends = f32::MIN;
     let fits = words.iter().enumerate().filter(|(_, (from, wide))| {
-        let fits = *from >= ends;
+        let fits = *from >= ends && from + wide <= width;
         if fits {
             ends = from + wide + apart;
         }
@@ -437,9 +432,22 @@ mod tests {
         assert_eq!(picture.blocks.len(), 7, "every bar keeps its own height");
         assert_eq!(
             high(&picture.errors),
-            [(0.0, 1.0), (2.0, 7.5), (4.0, 15.0), (8.0, 1.0), (10.0, 3.0), (12.0, 1.0)]
+            [(0.0, 1.0), (2.0, 14.0), (4.0, 15.0), (8.0, 1.0), (10.0, 13.0), (12.0, 1.0)]
         );
-        assert_eq!(high(&picture.warnings), [(6.0, 1.0), (8.0, 2.0), (10.0, 6.0)]);
+        assert_eq!(high(&picture.warnings), [(6.0, 1.0), (8.0, 2.0), (10.0, 14.0)]);
+    }
+
+    #[test]
+    fn a_bad_hour_stands_out() {
+        let highest = 10_000f32.ln();
+        for high in [14.0, 26.0] {
+            let pen = Pen { high, ..pen() };
+            let (usual, bad) = (pen.height(10, highest), pen.height(300, highest));
+            assert!(
+                bad >= 2.0 * usual && bad - usual >= 4.0,
+                "1 in 1,000: {usual}, 3 in 100: {bad} of {high}"
+            );
+        }
     }
 
     #[test]
@@ -550,7 +558,7 @@ mod tests {
         assert_eq!(signs.len(), 10);
         assert!(signs.windows(2).all(|two| two[1].x - two[0].x >= 2.0 * HALF), "{signs:?}");
         let pair = pen_of_200().signs(vec![sign(19, 1, 1, false), sign(20, 1, 1, false)], step(20));
-        assert_eq!((pair[0].x, pair[1].x), (16.0, 24.0));
+        assert_eq!((pair[0].x, pair[1].x), (15.0, 25.0));
     }
 
     #[test]
@@ -595,9 +603,9 @@ mod tests {
             got,
             [
                 (15.0, 0, 3, true),
-                (64.0, 1, 1, false),
-                (84.0, 1, 1234, false),
-                (104.0, 1, 1, false),
+                (65.0, 1, 1, false),
+                (85.0, 1, 1234, false),
+                (105.0, 1, 1, false),
                 // A mark without a number comes from a fault in the store; it must not end the window.
                 (150.0, 1, 0, false)
             ]
@@ -655,7 +663,15 @@ mod tests {
 
     #[test]
     fn words_that_would_overlap_are_left_out() {
-        assert_eq!(with_room(&[(0.0, 50.0), (40.0, 50.0), (60.0, 50.0), (200.0, 10.0)], 8.0), [0, 2, 3]);
+        assert_eq!(
+            with_room(&[(0.0, 50.0), (40.0, 50.0), (60.0, 50.0), (200.0, 10.0)], 210.0, 8.0),
+            [0, 2, 3]
+        );
+        assert_eq!(
+            with_room(&[(0.0, 50.0), (60.0, 50.0)], 109.0, 8.0),
+            [0],
+            "nor is one cut at the end"
+        );
     }
 
     #[test]

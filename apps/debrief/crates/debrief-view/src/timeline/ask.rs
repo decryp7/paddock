@@ -74,24 +74,44 @@ impl<'a> Shown<'a> {
             .or_else(|| tiles.missing(whole, map, self.near, true))
     }
 
-    /// Why a lane in view, or the picture of the whole time, has no counts at some place, when the store said so.
-    pub fn unknown<'t>(&self, tiles: &'t Tiles) -> Option<&'t str> {
+    /// What the tiles lack for this picture.
+    pub fn sees<'t>(&self, tiles: &'t Tiles) -> Sees<'t> {
         let (step, whole, seen) = (self.step(), self.whole(), self.view.seen());
-        let why = |lane: Lane, step: Step, number: i64| tiles.get(lane, step, number)?.unknown.as_deref();
-        let here = |lane: Lane, number: i64| match (tiles.get(lane, step, number), step.tile(number).common(seen)) {
-            // What is drawn until the tile is there.
-            (None, Some(span)) => whole.tiles(span).find_map(|number| why(lane, whole, number)),
-            _ => why(lane, step, number),
-        };
+        let why = |lane: Lane, number: i64| tiles.get(lane, whole, number)?.unknown.as_deref();
+        let mut sees = Sees::default();
         let numbers = self.tiles(step, seen);
-        let lanes = || {
-            self.lanes
-                .iter()
-                .find_map(|lane| numbers.clone().find_map(|number| here(*lane, number)))
-        };
-        let map = || self.tiles(whole, self.view.whole()).find_map(|number| why(ALL, whole, number));
-        lanes().or_else(map)
+        for (lane, number) in self.lanes.iter().flat_map(|lane| numbers.clone().map(|number| (*lane, number))) {
+            let unknown = match tiles.get(lane, step, number) {
+                Some(tile) => {
+                    sees.coarser |= tile.has > step;
+                    tile.unknown.as_deref()
+                }
+                None => {
+                    sees.missing = true;
+                    // What is drawn until the tile is there.
+                    let span = step.tile(number).common(seen);
+                    span.and_then(|span| whole.tiles(span).find_map(|number| why(lane, number)))
+                }
+            };
+            sees.unknown = sees.unknown.or(unknown);
+        }
+        for number in self.tiles(whole, self.view.whole()) {
+            sees.missing |= tiles.get(ALL, whole, number).is_none();
+            sees.unknown = sees.unknown.or(why(ALL, number));
+        }
+        sees
     }
+}
+
+/// What a picture lacks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sees<'t> {
+    /// Why a lane in view, or the picture of the whole time, has no counts at some place, when the store said so.
+    pub unknown: Option<&'t str>,
+    /// Counts that the picture should have aren't there yet.
+    pub missing: bool,
+    /// Some bars are longer than they should be, because the store has no finer ones.
+    pub coarser: bool,
 }
 
 /// Whether the answer to `at` gives at least half of what `needed` asks. With less it would hold up the rest for too long.
