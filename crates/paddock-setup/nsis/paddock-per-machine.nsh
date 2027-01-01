@@ -53,7 +53,8 @@
 ;                                                               gone, 14 = nobody could be asked. Our own template calls it
 ;   hold-installing                                             stays running until the installer exits
 ;   not-older --installed <version> --version <version>         13 = the installed one is newer
-;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
+;   start-as-user --dir <dir> --program <exe>                   starts it as the user at the desktop; 5 = Windows did not start it. Our own
+;                                                               template calls it, instead of the plug-in of Tauri
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
 ; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
 ; update stop then. An uninstall goes on: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
