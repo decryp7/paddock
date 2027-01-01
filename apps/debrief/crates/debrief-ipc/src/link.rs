@@ -469,6 +469,24 @@ mod tests {
         assert!((600..640).contains(&looks), "{looks}");
     }
 
+    /// With a real connection and the real clock: the connection is there before the listener looks for it, and nothing follows.
+    #[tokio::test]
+    async fn a_child_that_connects_and_says_nothing_is_given_up() {
+        let listener = Listener::create("debrief-silent", Access::Owner).unwrap();
+        let _child = platform::connect(listener.address()).await.unwrap();
+        let mut looks = 0;
+        let look = || {
+            looks += 1;
+            match looks {
+                3.. => Err(StartFailed::Stuck("it is silent".into())),
+                _ => Ok(()),
+            }
+        };
+        let accepted = listener.accept(None, look, Arc::new(crate::peer::NoCalls), PeerOptions::new("the silent child"));
+        let end = tokio::time::timeout(HANG_GUARD, accepted).await.expect("the wait ends").map(|_| ());
+        assert_eq!(why(end), format!("it {NO_HANDSHAKE}: it is silent"));
+    }
+
     /// ADR 0071: a test's child, whose first run a busy computer may hold for long, is waited for until it connects or exits.
     #[tokio::test(start_paused = true)]
     async fn until_connected_only_an_exit_ends_the_wait() {
