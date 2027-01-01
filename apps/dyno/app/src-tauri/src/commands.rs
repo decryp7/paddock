@@ -61,6 +61,13 @@ pub struct Commands {
     previews: Previews,
 }
 
+/// Asks a person. A test that acts meanwhile doesn't wait for the answer.
+fn of_a_person<T>(asks: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    let _person = gpui::test_support::news::person_answers();
+    asks()
+}
+
 impl Commands {
     /// The commands over the running app ([`crate::agent_start::Started`]).
     pub fn new(link: Arc<AgentLink>, shell: Arc<Shell>, desk: Arc<dyn Desk>) -> Commands {
@@ -149,7 +156,7 @@ impl Commands {
         if !https_only(url) {
             return Err(CommandError::bad("Only https addresses are opened."));
         }
-        self.desk.open_url(url).map_err(CommandError::internal)
+        of_a_person(|| self.desk.open_url(url)).map_err(CommandError::internal)
     }
 
     /// One surface's widget layout, as the agent has it.
@@ -197,7 +204,7 @@ impl Commands {
     /// # Errors
     /// The place has a name that Dyno can't use.
     pub fn pick_folder(&self) -> Result<Option<String>, CommandError> {
-        let Some(path) = self.desk.pick_folder("Choose a folder to look in") else {
+        let Some(path) = of_a_person(|| self.desk.pick_folder("Choose a folder to look in")) else {
             return Ok(None);
         };
         Ok(Some(self.picked.remember(&utf8_path(&path)?)))
@@ -208,7 +215,7 @@ impl Commands {
     /// # Errors
     /// The place has a name that Dyno can't use, or the agent could not write the file.
     pub fn export(&self, what: Export) -> Result<Option<Reply>, CommandError> {
-        let Some(path) = self.desk.save_as(&what.dialog()) else {
+        let Some(path) = of_a_person(|| self.desk.save_as(&what.dialog())) else {
             return Ok(None);
         };
         self.agent.call(what.request(utf8_path(&path)?)).map(Some)

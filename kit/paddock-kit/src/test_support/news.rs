@@ -6,7 +6,41 @@ use paddock_testkit::wait::wait_until_within;
 use std::cell::RefCell;
 use std::panic::Location;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Whether the work asks a person just now. Such a question isn't on its way: nobody knows when it is answered.
+type WithAPerson = Arc<AtomicBool>;
+
+thread_local! {
+    static WORKS_FOR: RefCell<Option<WithAPerson>> = const { RefCell::new(None) };
+}
+
+/// From now on this thread does the work that `person` belongs to.
+pub fn works_for(person: Option<WithAPerson>) {
+    WORKS_FOR.replace(person);
+}
+
+/// Until this is dropped the work of this thread waits for a person.
+pub struct PersonAnswers(Option<WithAPerson>);
+
+impl Drop for PersonAnswers {
+    fn drop(&mut self) {
+        if let Some(person) = &self.0 {
+            person.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A person is asked now.
+pub fn person_answers() -> PersonAnswers {
+    let person = WORKS_FOR.with_borrow(Clone::clone);
+    if let Some(person) = &person {
+        person.store(true, Ordering::SeqCst);
+    }
+    PersonAnswers(person)
+}
 
 /// The gate of one test. Without it everything goes as in the program.
 #[derive(Clone, Default)]
@@ -19,7 +53,7 @@ struct Inner {
     open: bool,
     next: u64,
     /// What is on its way, and which line began it.
-    coming: Vec<(u64, &'static Location<'static>)>,
+    coming: Vec<(u64, &'static Location<'static>, WithAPerson)>,
     /// What stands at the gate, the oldest first.
     here: Vec<oneshot::Sender<()>>,
 }
@@ -28,15 +62,21 @@ struct Inner {
 pub struct Coming {
     gate: Gate,
     id: u64,
+    person: WithAPerson,
 }
 
 impl Drop for Coming {
     fn drop(&mut self) {
-        self.gate.0.borrow_mut().coming.retain(|(id, _)| *id != self.id);
+        self.gate.0.borrow_mut().coming.retain(|(id, ..)| *id != self.id);
     }
 }
 
 impl Coming {
+    /// For [`works_for`].
+    pub fn person(&self) -> WithAPerson {
+        self.person.clone()
+    }
+
     /// Waits at the gate until the test lets it in.
     pub async fn passes(self) {
         let stands = {
@@ -58,14 +98,15 @@ impl Coming {
 #[track_caller]
 pub fn comes(cx: &App) -> Option<Coming> {
     let gate = cx.try_global::<Gate>()?.clone();
+    let person = WithAPerson::default();
     let id = {
         let mut inner = gate.0.borrow_mut();
         inner.next += 1;
         let id = inner.next;
-        inner.coming.push((id, Location::caller()));
+        inner.coming.push((id, Location::caller(), person.clone()));
         id
     };
-    Some(Coming { gate, id })
+    Some(Coming { gate, id, person })
 }
 
 fn gate(cx: &TestAppContext) -> Option<Gate> {
@@ -105,7 +146,7 @@ pub fn settles(cx: &TestAppContext) {
         fn drop(&mut self) {
             if std::thread::panicking() {
                 let inner = self.0.0.borrow();
-                let coming: Vec<_> = inner.coming.iter().map(|(_, from)| from.to_string()).collect();
+                let coming: Vec<_> = inner.coming.iter().map(|(_, from, _)| from.to_string()).collect();
                 eprintln!("GATE-NEVER-AT-REST: still on its way, begun at {coming:?}");
             }
         }
@@ -117,6 +158,7 @@ pub fn settles(cx: &TestAppContext) {
         cx.run_until_parked();
         lets_in(usize::MAX, cx);
         cx.run_until_parked();
-        gate.0.borrow().coming.is_empty()
+        let inner = gate.0.borrow();
+        inner.coming.iter().all(|(.., person)| person.load(Ordering::SeqCst))
     });
 }

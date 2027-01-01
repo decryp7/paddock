@@ -582,6 +582,20 @@ mod in_a_window {
         stage.until("the page knows it", || main.is_on("add-list"));
     }
 
+    /// A question that waits for a person holds no click up.
+    #[gpui::test]
+    fn planted_a_click_lands_while_a_folder_is_asked_for(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let main = stage.main();
+        main.click("disk-map");
+        stage.until("a folder can be chosen", || main.is_on("scan-folder"));
+        main.click("scan-folder");
+        stage.until("the folder is asked for", || stage.cx.did_prompt_for_paths());
+        main.click("lists");
+        stage.until("the lists are there", || main.shows("What goes online"));
+        assert!(stage.cx.did_prompt_for_paths(), "the question is still open");
+    }
+
     /// An update can end while the page waits for an answer that the agent gave before. Without a second question the page would show the
     /// list as it was, for up to a minute.
     #[gpui::test]

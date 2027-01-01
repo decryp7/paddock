@@ -609,8 +609,12 @@ pub fn beside<T: Send + 'static>(
     #[cfg(test)]
     let coming = gpui::test_support::news::comes(cx);
     #[cfg(test)]
+    let person = coming.as_ref().map(gpui::test_support::news::Coming::person);
+    #[cfg(test)]
     let under_way = background::in_test::UnderWay::begins();
     let runs = background::run("dyno-ask", move || {
+        #[cfg(test)]
+        gpui::test_support::news::works_for(person);
         // Nobody listens when the page was closed meanwhile.
         let _ = tell.send(work());
         #[cfg(test)]
