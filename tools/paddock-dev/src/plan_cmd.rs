@@ -14,9 +14,7 @@
 //!
 //! `--ci` with `PLAN_SINCE_RUN` set (ci.yml's `since_run` input) writes the outputs of such a rerun instead: only the failed
 //! jobs run, a narrowed one only its failed tests ([`crate::plan_since`]). The run is read with `PLAN_TOKEN` or `GITEA_TOKEN`.
-//! `--ci --app <app>` with `PLAN_SINCE_RUN` (the `since_run` input of an app's own workflow, `debrief.yml`) does the same for
-//! a run of that workflow: `true` on stdout and the rerun's outputs ([`SincePlan::app_outputs`]) in `GITHUB_OUTPUT`;
-//! `PLAN_FULL` (`true` for a full manual run) must be set when the earlier run was full and a full-run job reruns.
+//! `--ci --app <app>` with `PLAN_SINCE_RUN` is refused: an app's own workflow always does all its work (roadmap 2043).
 //!
 //! Log lines of `--ci` go to standard error (the script printed them to standard output unless `--app` was given); the job log
 //! shows both streams.
@@ -30,7 +28,7 @@ use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
     parse_args, summary, workspace_legs,
 };
-use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
+use crate::plan_since::{GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
 use paddock_ci_config::jobs::{JobModel, WORKSPACE_JOBS, WorkspaceJob};
@@ -336,7 +334,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if let Some(run) = env("PLAN_SINCE_RUN").filter(|r| !r.trim().is_empty()) {
         return match app {
             None => since_ci(root, env, run.trim()),
-            Some(app) => since_app(root, env, app, run.trim()),
+            Some(app) => Err(fail(format!(
+                "PLAN_SINCE_RUN is set for {app}, and an app's own workflow takes no part of an earlier run. Next step: start its workflow again without since_run; a failed job of ci.yml: start ci.yml with since_run"
+            ))),
         };
     }
     let log = |l: &str| crate::log_text::eline(l);
@@ -582,41 +582,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             };
             append(&path, &format!("### {app}\n\nBase: {reason}\n\n{verdict}\n"))?;
         }
-        // OS-scoped tests: the packages and filterset of the app's macOS leg of its own workflow (debrief.yml's `rust tests (macOS)`), from
-        // its `hostTests`; empty when it declares none, so the job tests everything as before. A rerun writes its own filter instead.
         if let Some(path) = env("GITHUB_OUTPUT") {
-            let host = crate::host_tests::read(
-                graph.config(app),
-                &format!("apps/{app}/paddock.ci.json"),
-                &graph.derived(&format!("apps/{app}")).map_err(|e| fail(e.to_string()))?,
-            )
-            .map_err(fail)?;
-            // A nightly or a tag run tests every package here too (`full_os` without PLAN_APP: the app's own workflow asks for it by name).
-            let full = env("PLAN_FULL_OS").is_some_and(|v| v == "true")
-                || env("PLAN_FULL").is_some_and(|v| v == "true")
-                || env("GITHUB_EVENT_NAME").as_deref() == Some("schedule")
-                || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-            let scope = host.filter(|_| !full).map(|h| h.scope("macos-latest")).unwrap_or_default();
-            append(
-                &path,
-                &format!(
-                    "host_packages_macos={}\nhost_filter_macos={}\ninactive={off}\n",
-                    scope.packages.join(" "),
-                    scope.filter
-                ),
-            )?;
-            // The graph's selection of an app with its own workflow (debrief.yml): affected tests run alone, and the run says it was
-            // partial so its old report-only line and its declared scope never count it complete.
-            if runs_it {
-                let dir = format!("apps/{app}");
-                let narrowed = plan["graph"].get(format!("app:{app}")).is_some();
-                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir)
-                    .map_err(|e| fail(e.to_string()))?
-                    .unwrap_or_default();
-                // A narrowed selection this workflow cannot carry runs it in full; only the affected tests it carries are partial.
-                extra.push(("partial".into(), (narrowed && !extra.is_empty()).to_string()));
-                append(&path, &extra.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
-            }
+            append(&path, &format!("inactive={off}\n"))?;
         }
         return Ok(Report::new(serde_json::json!({ "affected": runs_it }), runs_it.to_string()));
     }
@@ -985,92 +952,6 @@ fn since_ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, run: &str) -> Res
     since_ci_with(root, env, id, read_since_run(root, env, id))
 }
 
-/// The workflow file of an app's own workflow (`workflow` of `apps/<app>/paddock.ci.json`), `None` for a leg of ci.yml.
-fn app_workflow(root: &Path, app: &str) -> Result<Option<String>, CliError> {
-    let path = root.join("apps").join(app).join("paddock.ci.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| fail(format!("{} cannot be read: {e}", path.display())))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| fail(format!("{} is not JSON: {e}", path.display())))?;
-    Ok(v["workflow"].as_str().map(str::to_string))
-}
-
-/// `--ci --app <app>` with `PLAN_SINCE_RUN`: a rerun of what failed in a run of the app's own workflow. `true` on stdout (the
-/// run is needed), the outputs and the summary to the files the workflow names; the log to standard error (standard output
-/// is the answer). Errors as [`since_ci`]: an unreadable or unfinished run, a run of another workflow, an app without its own
-/// workflow, or a full run's failure rerun in a run that is not full.
-fn since_app(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: &str, run: &str) -> Result<Report, CliError> {
-    let id: u64 = run
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| fail(format!("PLAN_SINCE_RUN must be a run number, not {run:?}")))?;
-    let workflow = app_workflow(root, app)?.ok_or_else(|| {
-        fail(format!(
-            "{app} is a leg of ci.yml, not its own workflow: rerun ci.yml with since_run"
-        ))
-    })?;
-    // An inactive app reruns nothing (crate::active_apps), like its plan.
-    let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
-    let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-    if !crate::active_apps::own_full_run(env) && !tag && !set.active.contains(app) {
-        eprintln!(
-            "{app}: inactive ({} `active` does not name it): the rerun runs none of its jobs",
-            crate::active_apps::FILE
-        );
-        write_ci(
-            env,
-            &[("inactive".into(), "true".into())],
-            &format!("### Rerun of run {id} ({workflow})\n\nInactive: nothing runs (docs/ci-active-apps.toml).\n"),
-        )?;
-        return Ok(Report::new(
-            serde_json::json!({ "sinceRun": id, "inactive": true }),
-            "false".to_string(),
-        ));
-    }
-    since_app_with(env, app, &workflow, id, read_since_run(root, env, id))
-}
-
-fn since_app_with(
-    env: &dyn Fn(&str) -> Option<String>,
-    app: &str,
-    workflow: &str,
-    id: u64,
-    read: Result<SincePlan, String>,
-) -> Result<Report, CliError> {
-    let profile = APP_WORKFLOWS.iter().find(|a| a.file == workflow).ok_or_else(|| {
-        fail(format!(
-            "{workflow} ({app}) has no rerun of failures yet (plan_since::APP_WORKFLOWS)"
-        ))
-    })?;
-    let plan = read.map_err(|e| fail(format!("the rerun of run {id} cannot be planned: {e}")))?;
-    if plan.workflow != workflow {
-        return Err(fail(format!(
-            "run {id} is a run of {}; {workflow} reruns only its own runs (ci.yml takes its own since_run)",
-            plan.workflow
-        )));
-    }
-    if let Some(why) = &plan.everything {
-        eprintln!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
-        write_ci(
-            env,
-            &[],
-            &format!("### Rerun of run {id} ({workflow})\n\nEverything runs: the rerun cannot be narrowed ({why}).\n"),
-        )?;
-        return Ok(Report::new(
-            serde_json::json!({ "sinceRun": id, "everything": why }),
-            "true".to_string(),
-        ));
-    }
-    if plan.needs_full() && env("PLAN_FULL").as_deref() != Some("true") {
-        return Err(fail(format!(
-            "run {id} was a full run and a job only a full run has, or one it changes, failed; dispatch the rerun with {}: true as well",
-            profile.full_input
-        )));
-    }
-    eprintln!("{:#}", plan.to_json());
-    write_ci(env, &plan.app_outputs(), &plan.summary())?;
-    Ok(Report::new(plan.to_json(), "true".to_string()))
-}
-
 fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, read: Result<SincePlan, String>) -> Result<Report, CliError> {
     let plan = read.map_err(|e| fail(format!("the rerun of run {id} cannot be planned: {e}")))?;
     if !matches!(plan.workflow.as_str(), "ci.yml" | "ci.yaml") {
@@ -1224,7 +1105,6 @@ mod tests {
             reruns: Vec::new(),
             not_rerun: 0,
             everything: Some("a failed job this ci.yml cannot gate alone".into()),
-            full_ran: false,
             expected: ExpectedMap::new(),
         };
         since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1266,7 +1146,6 @@ mod tests {
                 reruns: Vec::new(),
                 not_rerun: 0,
                 everything: Some("a failed job this ci.yml cannot gate alone".into()),
-                full_ran: false,
                 expected: ExpectedMap::new(),
             };
             since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1307,7 +1186,6 @@ mod tests {
             }],
             not_rerun: 20,
             everything: None,
-            full_ran: false,
             expected: ExpectedMap::new(),
         };
         since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1321,103 +1199,20 @@ mod tests {
         assert_eq!(get("any_app"), Some("true"), "{written}");
     }
 
-    fn debrief_plan(full_ran: bool, key: &str) -> SincePlan {
-        use crate::plan_since::{Leg, Rerun, Scope};
-        SincePlan {
-            run: 7961,
-            workflow: "debrief.yml".into(),
-            head: "h".into(),
-            reruns: vec![Rerun {
-                id: 1,
-                name: "x".into(),
-                key: Some(key.into()),
-                leg: Leg::default(),
-                scope: Scope::Tests {
-                    filter: "(binary_id(=a) & test(=b))".into(),
-                    tests: vec![],
-                },
-                vitest: vec![],
-            }],
-            not_rerun: 19,
-            everything: None,
-            full_ran,
-            expected: Default::default(),
+    /// A part of an app's own workflow never runs again alone: the request is refused before anything is read, and the message names both ways on.
+    #[test]
+    fn a_rerun_of_an_apps_own_workflow_is_refused_with_the_next_step() {
+        let nowhere = tempfile::tempdir().unwrap();
+        let since = |run: &'static str| move |k: &str| (k == "PLAN_SINCE_RUN").then(|| run.to_string());
+        for run in ["7961", "x"] {
+            let e = ci(nowhere.path(), &since(run), Some("debrief")).err().unwrap();
+            for part in ["PLAN_SINCE_RUN", "debrief", "start its workflow again without since_run", "ci.yml"] {
+                assert!(e.text().contains(part), "{part}: {}", e.text());
+            }
         }
-    }
-
-    #[test]
-    fn an_app_workflow_rerun_writes_its_outputs_and_answers_true() {
-        let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("out");
-        let summary = dir.path().join("summary");
-        let (o, m) = (output.display().to_string(), summary.display().to_string());
-        let env = |k: &str| match k {
-            "GITHUB_OUTPUT" => Some(o.clone()),
-            "GITHUB_STEP_SUMMARY" => Some(m.clone()),
-            _ => None,
-        };
-        let r = since_app_with(&env, "debrief", "debrief.yml", 7961, Ok(debrief_plan(false, "rust-test-macos"))).unwrap();
-        assert_eq!(r.text, "true");
-        let out = std::fs::read_to_string(&output).unwrap();
-        assert!(out.contains("rerun_jobs=[\"rust-test-macos\"]\n"), "{out}");
-        assert!(out.contains("rust_test_macos_filter=(binary_id(=a) & test(=b))\n"), "{out}");
-        assert!(
-            std::fs::read_to_string(&summary)
-                .unwrap()
-                .contains("Rerun of run 7961 (debrief.yml)")
-        );
-    }
-
-    #[test]
-    fn an_app_workflow_rerun_refuses_another_workflows_run_and_a_full_runs_failure_in_a_run_that_is_not_full() {
-        let e = since_app_with(
-            &no_env,
-            "debrief",
-            "debrief.yml",
-            7,
-            Ok({
-                let mut p = debrief_plan(false, "crate");
-                p.workflow = "ci.yml".into();
-                p
-            }),
-        )
-        .err()
-        .unwrap();
-        assert!(e.text().contains("run 7 is a run of ci.yml"), "{}", e.text());
-        let e = since_app_with(&no_env, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "e2e")))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("dispatch the rerun with bundles: true"), "{}", e.text());
-        let full = |k: &str| (k == "PLAN_FULL").then(|| "true".to_string());
-        assert!(since_app_with(&full, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "e2e"))).is_ok());
-        assert!(
-            since_app_with(&no_env, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "rust-test"))).is_ok(),
-            "a job a full run does not change reruns in any run"
-        );
-        let e = since_app_with(&no_env, "dyno", "dyno.yml", 7, Ok(debrief_plan(false, "x")))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("has no rerun of failures yet"), "{}", e.text());
-        let e = since_app_with(&no_env, "debrief", "debrief.yml", 7, Err("run 7 is running".into()))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("run 7 is running"), "{}", e.text());
-    }
-
-    #[test]
-    fn an_app_that_is_a_leg_of_ci_yml_is_told_to_rerun_ci_yml() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("apps/dyno")).unwrap();
-        std::fs::write(root.path().join("apps/dyno/paddock.ci.json"), r#"{"cargo": "."}"#).unwrap();
-        let e = since_app(root.path(), &no_env, "dyno", "7").err().unwrap();
-        assert!(e.text().contains("dyno is a leg of ci.yml"), "{}", e.text());
-        assert!(
-            since_app(root.path(), &no_env, "dyno", "x")
-                .err()
-                .unwrap()
-                .text()
-                .contains("must be a run number")
-        );
+        // Control: an empty number is no rerun, so the plan goes on (and says here that this is no repository).
+        let e = ci(nowhere.path(), &since(" "), Some("debrief")).err().unwrap();
+        assert!(!e.text().contains("PLAN_SINCE_RUN"), "{}", e.text());
     }
 
     #[test]

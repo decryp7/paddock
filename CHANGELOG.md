@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An app's own workflow takes no part of an earlier run (roadmap 2043)
+
+- `./dev plan --ci --app <app>` refuses `PLAN_SINCE_RUN` and names the next step: start the workflow again. Only `debrief.yml` could do it, and what is left of that workflow always does
+  all its work. `ci.yml` still takes `since_run`. The outputs `host_packages_macos`, `host_filter_macos`, `partial` and those with filters and shards of an app's own workflow are gone.
+
 ### The developer tool's Linux tests run in two jobs (roadmap 1782)
 
 - The plan splits the Linux tests of `tools/paddock-dev` into 2 jobs instead of 3, so its packages are built once less in a run. The tests of `crates/` still run in 3.
