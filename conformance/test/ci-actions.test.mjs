@@ -830,6 +830,40 @@ test('app-gates reports every failed check: the steps after a failed check still
   }
 });
 
+// Roadmap 2062: the code for Windows is read on Linux, in the jobs that read it for Linux.
+describe('the checks for Windows on Linux', () => {
+  const jobs = [
+    { where: 'paddock-dev', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'paddock-dev')), look: '--tool --windows', clippy: [''], firstPart: true },
+    { where: 'kit', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'kit')), look: '--kit --windows', clippy: ['--all-features ', ''] },
+    { where: 'crate', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'crate')), look: '--windows', clippy: ['--all-features '], firstPart: true },
+    { where: 'app-gates', steps: () => stepsOf(loadAction('app-gates')), clippy: [''] },
+  ];
+  for (const { where, steps, look, clippy, firstPart } of jobs) {
+    test(`${where}: the files first, then the push check's Clippy, each look with a folder of its own`, () => {
+      const all = steps();
+      const at = all.findIndex((s) => s.id === 'windows-files');
+      assert.ok(at > 0, 'a step gets the files');
+      const files = all[at];
+      assert.ok(conjuncts(files.if).includes("runner.os == 'Linux'"), files.if);
+      assert.equal(conjuncts(files.if).includes("matrix.part_extra != 'false'"), firstPart === true, 'once, not in each part');
+      const check = all[at + 1];
+      // Without the files cargo-xwin would fetch its own, past the shared folder.
+      assert.ok(conjuncts(check.if).includes("steps.windows-files.outcome == 'success'"), check.if);
+      const given = [...files.run.matchAll(/"(\$RUNNER_TEMP\/[\w-]+)"/g)].map((m) => m[1]);
+      const used = [...check.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]);
+      assert.deepEqual(used, given, 'the folders that were made are the ones in use');
+      assert.equal(new Set(given).size, look ? 2 : 1, 'one for each look');
+      const ran = [...check.run.matchAll(/ -- (cargo xwin .*)/g)].map((m) => m[1]);
+      assert.deepEqual(ran, clippy.map((f) => `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets ${f}--locked -- -D warnings`));
+      if (look) assert.ok(check.run.includes(`dev check dropped-errors ${look}"`), check.run);
+    });
+  }
+  test('an app that does not ask for it, and a rerun of failed tests, get none', () => {
+    const files = stepsOf(loadAction('app-gates')).find((s) => s.id === 'windows-files');
+    for (const c of ["inputs.windows-clippy == 'true'", "inputs.tests-only != 'true'", "inputs.rust == 'true'"]) assert.ok(conjuncts(files.if).includes(c), c);
+  });
+});
+
 // The kit apps: what their old workflow asserted, now asserted on the contract.
 test('a kit app lists the OS legs its old workflow had, keeps its build folder out of the checkout, and has no workflow of its own', () => {
   for (const app of KIT_APPS) {

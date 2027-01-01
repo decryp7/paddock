@@ -228,6 +228,28 @@ runs:
         fi
         exit $status
 
+    # The same code as Windows builds it, read on Linux (roadmap 2062), for an app that asks for it (windowsClippy). Microsoft's files lie in a folder
+    # that all Linux jobs share; this one has a link to them.
+    - name: Microsoft's files for the checks for Windows (${{ inputs.app }})
+      id: windows-files
+      if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.prepare.outcome != 'failure' && inputs.rust == 'true' && inputs.cargo != '' && inputs.windows-clippy == 'true' && inputs.tests-only != 'true' && runner.os == 'Linux' }}
+      shell: bash
+      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
+      run: ./dev ci windows-files "$RUNNER_TEMP/xwin-clippy"
+
+    # Without the files it doesn't run: cargo-xwin would fetch its own.
+    - name: Clippy for Windows (${{ inputs.app }})
+      if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
+      shell: bash
+      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.cargo }}
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
+      run: |
+        export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
+        "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Clippy for Windows" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+
     # After the Rust step, in the same job and with the same preparation (toolchain, caches, `prepare`), on the host legs only: a build with
     # no test targets, which clippy --all-targets and nextest never make (Dyno ADR 0033 section 3.2).
     - name: Host Rust checks (${{ inputs.app }})
