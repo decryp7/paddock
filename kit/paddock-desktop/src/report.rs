@@ -114,7 +114,8 @@ pub fn show(cx: &mut App) -> Option<Showing> {
 pub fn pretend(reply: PreviewReply, ended: Option<SaveOutcome>, cx: &mut App) -> Option<Showing> {
     use paddock_env::{AppId, MapVars, Os};
     let id = AppId::new("pretended", "Pretended").ok()?;
-    let nowhere = std::path::absolute("not-there").ok()?;
+    // Below a file nothing can be made: a report writes its key for the codes of names.
+    let nowhere = std::env::current_exe().ok()?.join("not-there");
     let vars = MapVars::new().with("PRETENDED_HOME", &nowhere);
     let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).ok()?;
     let app = AppInfo::new("pretended", "Pretended", "1.0.0", "");
