@@ -13,7 +13,7 @@ pub const SELF_IMAGE: &str = "paddock-setup.exe";
 pub struct StopReport {
     /// Every process acted on or skipped.
     pub processes: Vec<ProcessRecord>,
-    /// Image names of listed programs from the folder that still run.
+    /// The listed programs that still run or could not be looked at, each with its process number, its session and the reason.
     pub still_running: Vec<String>,
     /// Why a step failed (Restart Manager, the privilege): logged as they are, with the error code.
     pub notes: Vec<String>,
@@ -24,7 +24,7 @@ impl StopReport {
     /// What the stopper did, for the log and the exit code. `Err` with its reasons when nobody could say what runs: that is a failure,
     /// never "nothing runs" and never "still running".
     pub fn of(report: &paddock_proc::installed::StopReport) -> Result<StopReport, String> {
-        use paddock_proc::installed::Outcome;
+        use paddock_proc::installed::{Action, Outcome};
         let notes: Vec<String> = [
             &report.table_error,
             &report.restart_manager_error,
@@ -50,9 +50,30 @@ impl StopReport {
                 Outcome::Failed(why) => format!("failed: {why}"),
             },
         });
+        // A name without a reason still counts: the exit code comes from this list.
+        let told = |image: &str| {
+            let failed = |a: &&Action| matches!(a.outcome, Outcome::Failed(_));
+            let mut told = report.actions.iter().filter(failed);
+            told.any(|a| a.image.eq_ignore_ascii_case(image))
+        };
+        let untold = report.still_running.iter().filter(|i| !told(i)).cloned();
+        let still_running = report.actions.iter().filter_map(|a| {
+            let Outcome::Failed(why) = &a.outcome else {
+                return None;
+            };
+            let id = a.id.map(|i| i.pid().to_string());
+            let session = a.session.map(|s| s.to_string());
+            let known = |n: Option<String>| n.unwrap_or_else(|| "not known".into());
+            Some(format!(
+                "{} (process {}, session {}): {why}",
+                a.image,
+                known(id),
+                known(session)
+            ))
+        });
         Ok(StopReport {
             processes: processes.collect(),
-            still_running: report.still_running.clone(),
+            still_running: still_running.chain(untold).collect(),
             notes,
         })
     }
@@ -115,7 +136,7 @@ pub fn run(
             } else {
                 log.line(
                     "stop-all",
-                    &format!("still running: {}", report.still_running.join(", ")),
+                    &format!("still running: {}", report.still_running.join("; ")),
                 );
                 (Exit::StillRunning, report.still_running)
             }
@@ -123,11 +144,11 @@ pub fn run(
     }
 }
 
-/// The installer's message for exit 11.
+/// The message for exit 11. It is the only place for the reasons while there is no install folder, and so no log.
 pub fn abort_message(app: &str, still_running: &[String]) -> String {
     format!(
         "{app} could not be closed for every signed-in user. Ask them to quit {app}, then run this installer again. Still running: {}.",
-        still_running.join(", ")
+        still_running.join("; ")
     )
 }
 
@@ -221,9 +242,10 @@ mod tests {
             actions: vec![
                 action(Some(me), Outcome::Ended),
                 action(None, Outcome::Skipped("it is this one".into())),
-                action(None, Outcome::Failed("error 5".into())),
+                action(Some(me), Outcome::Failed("error 5".into())),
+                action(None, Outcome::Failed("no path".into())),
             ],
-            still_running: s(&["app.exe"]),
+            still_running: s(&["app.exe", "other.exe"]),
             ..Raw::default()
         })
         .unwrap();
@@ -234,12 +256,24 @@ mod tests {
             .collect();
         assert_eq!(
             said,
-            ["ended", "skipped: it is this one", "failed: error 5"]
+            [
+                "ended",
+                "skipped: it is this one",
+                "failed: error 5",
+                "failed: no path"
+            ]
         );
         let first = &report.processes[0];
         assert_eq!((first.pid, first.session), (Some(me.pid()), Some(2)));
         assert_eq!(first.started_ms, Some(me.started().as_micros() / 1000));
-        assert_eq!(report.still_running, ["app.exe"]);
+        assert_eq!(
+            report.still_running,
+            [
+                format!("app.exe (process {}, session 2): error 5", me.pid()),
+                "app.exe (process not known, session 2): no path".into(),
+                "other.exe".into(),
+            ]
+        );
     }
 
     #[test]
@@ -332,7 +366,7 @@ mod tests {
         let m = abort_message("Dyno", &s(&["dyno.exe", "dyno-agent.exe"]));
         assert_eq!(
             m,
-            "Dyno could not be closed for every signed-in user. Ask them to quit Dyno, then run this installer again. Still running: dyno.exe, dyno-agent.exe."
+            "Dyno could not be closed for every signed-in user. Ask them to quit Dyno, then run this installer again. Still running: dyno.exe; dyno-agent.exe."
         );
     }
 }
