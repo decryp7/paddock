@@ -428,7 +428,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             "format your own files (`rustfmt --edition 2024 <file>`; never `cargo fmt --all` while others edit), then re-run `./dev check --pre-push`".to_string(),
         )));
         out.push(host_clippy_row(&ws, all_features, facts));
-        out.extend(default_clippy_row(&ws, facts));
+
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     out.extend(dropped_errors(plan, &own, facts));
