@@ -6,7 +6,7 @@ use gpui::{
     App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled,
     TestAppContext, WeakEntity, Window, WindowBounds, div, px,
 };
-use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Place, Start};
+use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Place, Start, Typed};
 use paddock_desktop::{dialogs, layout, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -63,9 +63,15 @@ struct Run {
 
 impl Run {
     fn new(cx: &TestAppContext, file: &Path) -> Self {
-        let file = file.to_owned();
+        Self::with(cx, Some(file.to_owned()))
+    }
+
+    /// Without a file, as in safe mode.
+    fn with(cx: &TestAppContext, file: Option<PathBuf>) -> Self {
         let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
-            on_this_display(&file, cx);
+            if let Some(file) = &file {
+                on_this_display(file, cx);
+            }
             let text = |id| {
                 Kind::new(id, id, gpui::component::IconName::Info, |_, _, _, cx| {
                     cx.new(|cx| Text(cx.focus_handle()))
@@ -74,8 +80,16 @@ impl Run {
             let two = Kind::new("sample.two", "Two", gpui::component::IconName::Info, |_, _, _, cx| {
                 cx.new(|cx| Counter(cx.focus_handle(), 0))
             });
-            dock::start(vec![text("sample.one"), two], cx);
-            layout::start_with(Some(file), cx);
+            // A memo is in no file, and a letter is in one. Each click types something.
+            let typed = |id, typed| {
+                Kind::new(id, id, gpui::component::IconName::Info, move |_, saved, _, cx| {
+                    let clicks = saved["memo"].as_u64().unwrap_or(0) as u32;
+                    cx.new(|cx| Memo(Counter(cx.focus_handle(), clicks), typed))
+                })
+            };
+            let (memo, letter) = (typed("sample.memo", Typed::OnlyHere), typed("sample.letter", Typed::Unsaved));
+            dock::start(vec![text("sample.one"), two, memo, letter], cx);
+            layout::start_with(file, cx);
         });
         // The store writes on threads of its own.
         cx.executor().allow_parking();
@@ -116,6 +130,22 @@ impl Run {
         });
         hidden.unwrap().unwrap();
         cx.run_until_parked();
+    }
+
+    fn act(&self, f: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
+        let mut cx = self.cx.clone();
+        let acted = cx.update_window(self.page.window(), |_, window, cx| {
+            self.dock.update(cx, |dock, cx| f(dock, window, cx))
+        });
+        acted.unwrap().unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Opens the memo and types once.
+    fn write_memo(&self) {
+        self.act(|dock, window, cx| dock.show("sample.memo", window, cx));
+        self.page.click("memo-0");
+        assert!(self.page.shows("memo-1"));
     }
 
     fn is_hidden(&self) -> bool {
@@ -287,6 +317,23 @@ fn an_arrangement_of_an_older_form_gives_the_first_one_and_is_kept(cx: &mut Test
     }
 }
 
+/// Another program's form comes twice, with something else in it. Both stay, for text may be in either; the same one again adds nothing.
+#[gpui::test]
+fn arrangements_that_cant_be_used_stay_beside_each_other(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    Run::new(cx, &file).quit();
+    let arrangement = |text: &str| json!({ "version": 99, "text": text });
+    for text in ["first", "second", "first"] {
+        let mut all = stored(&file);
+        *all.pointer_mut("/values/panels:main").unwrap() = arrangement(text);
+        std::fs::write(&file, all.to_string()).unwrap();
+        Run::new(cx, &file).quit();
+    }
+    let all = stored(&file);
+    let aside = ["", ":2", ":3"].map(|n| all.pointer(&format!("/values/unread:panels:main{n}")).cloned());
+    assert_eq!(aside, [Some(arrangement("first")), Some(arrangement("second")), None]);
+}
+
 /// The program of today doesn't have one of its panels. The rest is used, and the whole stays for the program that has it.
 #[gpui::test]
 fn an_arrangement_with_a_foreign_panel_is_used_and_kept(cx: &mut TestAppContext) {
@@ -329,6 +376,117 @@ impl Focusable for Counter {
 impl Content for Counter {
     fn save(&self, _: &App) -> Value {
         json!({ "clicks": self.1 })
+    }
+}
+
+/// Clicks as [`Counter`] does, and counts as something that the person typed.
+struct Memo(Counter, Typed);
+
+impl Render for Memo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let click = cx.listener(|memo, _, _, cx| {
+            memo.0.1 += 1;
+            cx.notify();
+        });
+        let name = format!("memo-{}", self.0.1);
+        div()
+            .size_full()
+            .track_focus(&self.0.0)
+            .on_mouse_down(MouseButton::Left, click)
+            .child(div().debug_selector(move || name).child("memo"))
+    }
+}
+
+impl Focusable for Memo {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.0.clone()
+    }
+}
+
+impl Content for Memo {
+    fn save(&self, _: &App) -> Value {
+        if self.0.1 == 0 { Value::Null } else { json!({ "memo": self.0.1 }) }
+    }
+
+    fn typed(&self, _: &App) -> Typed {
+        if self.0.1 == 0 { Typed::Nothing } else { self.1 }
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.0.1 = 0;
+        cx.notify();
+    }
+}
+
+/// In safe mode there is no file. So the person is asked before the panel closes, and before the program ends.
+#[gpui::test]
+fn text_that_no_file_keeps_is_asked_about(cx: &mut TestAppContext) {
+    let run = Run::with(cx, None);
+    run.write_memo();
+    run.act(|dock, window, cx| dock.put("sample.memo", Place::Closed, window, cx));
+    run.dialog().expect("it closes").press("escape");
+    run.cx.run_until_parked();
+    assert!(run.page.shows("memo-1"));
+    let ended = run.end();
+    run.dialog().expect("the program ends").press("escape");
+    run.cx.run_until_parked();
+    assert!(!ended.get() && run.page.shows("memo-1"));
+    let ended = run.end();
+    run.dialog().expect("the program ends").click("discard-panels");
+    run.cx.run_until_parked();
+    assert!(ended.get());
+}
+
+/// The window closes, and the program goes on or not. The text is not in the file any more, and the panel is.
+#[gpui::test]
+fn the_x_of_the_window_discards_in_the_file_too(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    run.act(|dock, window, cx| dock.show("sample.letter", window, cx));
+    run.page.click("memo-0");
+    run.wait(1000);
+    assert!(stored(&file).to_string().contains("\"memo\":1"));
+    assert!(!run.page.click_close());
+    run.dialog().expect("it is unsaved").click("discard-panels");
+    run.wait(1000);
+    assert!(!run.cx.windows().contains(&run.page.window()));
+    let now = stored(&file).to_string();
+    assert!(now.contains("sample.letter") && !now.contains("\"memo\":1"), "{now}");
+}
+
+/// The person discards the text, and then the last work of the program fails, so the program stays. The text is still there, in the panel
+/// and in the file. Only when the program really ends it is gone from both.
+#[gpui::test]
+fn an_end_that_is_called_off_discards_nothing(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    run.act(|dock, window, cx| dock.show("sample.letter", window, cx));
+    run.page.click("memo-0");
+    let fails = Rc::new(Cell::new(true));
+    let work = fails.clone();
+    run.cx.clone().update(|cx| {
+        windows::before_end("the agent", cx, move |_, _| windows::LastWork {
+            // clock: data — the limit runs on GPUI's clock, which only the test moves on
+            limit: Duration::from_secs(5),
+            task: gpui::Task::ready(if work.get() {
+                Err(anyhow::anyhow!("it runs on"))
+            } else {
+                Ok(windows::Ended::Everything)
+            }),
+            must_end: true,
+            if_stays: None,
+            if_ends: None,
+        });
+    });
+    for stays in [true, false] {
+        fails.set(stays);
+        let ended = run.end();
+        run.dialog().expect("it is unsaved").click("discard-panels");
+        run.cx.run_until_parked();
+        assert_eq!(ended.get(), !stays);
+        run.wait(1000);
+        assert_eq!(run.page.shows("memo-1"), stays);
+        assert_eq!(stored(&file).to_string().contains("\"memo\":1"), stays);
     }
 }
 

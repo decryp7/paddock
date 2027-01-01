@@ -9,6 +9,7 @@
 //! the disk doesn't answer.
 
 use crate::app::Program;
+use crate::dock::Agreed;
 use crate::windows::Windows;
 use crate::{layout, save, settings, updates};
 use futures::future::{Either, LocalBoxFuture, Shared, join_all, select};
@@ -432,9 +433,17 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
     let runs = cx.spawn(async move |cx| {
         // The installer starts the new version.
         let mut starts_itself = false;
+        // What the person gives up in the panels. An end that is called off leaves it alone.
+        let mut agreed = Agreed::default();
         loop {
             let event = match step {
-                Step::Asks => stays_unless(crate::windows::may_all_close(cx).await),
+                Step::Asks => match crate::windows::may_all_close(cx).await {
+                    Some(all) => {
+                        agreed = all;
+                        Event::Done
+                    }
+                    None => Event::Stays,
+                },
                 Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => stays_unless(stored(cx).await),
                 Step::Works => work(way, cx).await,
                 Step::Installs => {
@@ -447,6 +456,10 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
             step = cx.update(|cx| go(event, way, cx));
         }
         if step == Step::Over {
+            if let Some(stores) = cx.update(|cx| agreed.carry_out(cx).then(|| layout::settled(cx))) {
+                // When that isn't done in time, the text is there at the next start: nothing is lost.
+                store(vec![stores], cx).await;
+            }
             let again = !matches!(way, Way::Quit | Way::System { .. });
             for (limit, ends) in cx.update(|cx| at_the_end(again, cx)) {
                 // clock: matter — the program goes; the log says what wasn't done
