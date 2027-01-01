@@ -21,9 +21,12 @@ use gpui::{
     px, size,
 };
 use paddock_settings::shell::APPEARANCE;
-use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
+use paddock_settings::{
+    ChangeSink, FieldKind, SetResult, SettingField, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -71,7 +74,7 @@ pub fn appearance() -> SettingsSection {
 pub(crate) const FILE: &str = "settings.json";
 
 /// The settings in the program's folder. Those of a program in safe mode, and in a test, live in memory: what is in the file may be the reason
-/// for the trouble.
+/// for the trouble. In safe mode [`start`] takes one thing over from there: what the person switched off.
 pub fn open(cx: &App) -> Settings {
     match Program::config_folder(cx) {
         Some(folder) => Settings::open(folder.join(FILE)),
@@ -82,6 +85,9 @@ pub fn open(cx: &App) -> Settings {
 /// Shows and follows these settings, whose sections are all registered. `restart` starts the program again, when the person asks for it
 /// because a setting needs it.
 pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: &mut App) {
+    if let Some(program) = Program::get(cx).filter(|_| Program::is_safe(cx)) {
+        keep_off(&settings, &program.dirs.config().join(FILE));
+    }
     let (tell, mut changes) = unbounded();
     settings.set_sink(Arc::new(Heard(tell)));
     cx.set_global(Started {
@@ -103,6 +109,34 @@ pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: 
     })
     .detach();
     crate::ending::watch(cx);
+}
+
+/// Switches off what is switched off in this file and is on in the program's own settings. Safe mode changes how the program looks and works,
+/// but nothing runs in it that the person didn't want. A file that can't be read says nothing about that.
+fn keep_off(settings: &Settings, file: &Path) {
+    let chosen = match Settings::peek(file) {
+        Ok(chosen) => chosen,
+        Err(why) => return log::warn!("safe mode doesn't know what was switched off, so that is on again: {why}"),
+    };
+    for section in settings.sections() {
+        let id = section.id.clone();
+        let is_switch = |f: &&SettingField| f.kind == FieldKind::Bool && f.default == json!(true);
+        let switches: Vec<_> = section.fields.iter().filter(is_switch).map(|f| f.key.clone()).collect();
+        if let Err(why) = chosen.register(Arc::new(section)) {
+            log::warn!("safe mode doesn't know what was switched off in {id}: {why}");
+            continue;
+        }
+        let values = chosen.values(&id).unwrap_or_default();
+        let off = switches.into_iter().filter(|key| values.bool(key) == Some(false));
+        let off: serde_json::Map<_, _> = off.map(|key| (key, json!(false))).collect();
+        if off.is_empty() {
+            continue;
+        }
+        log::info!("safe mode: {} switched off in {id}, as the person chose", off.len());
+        if let Err(why) = settings.set(&id, &Value::Object(off)) {
+            log::warn!("safe mode could not switch it off: {why}");
+        }
+    }
 }
 
 /// The program's settings, once they are started.

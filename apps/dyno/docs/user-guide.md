@@ -690,7 +690,7 @@ Two snapshots are the way to compare the processes of two moments: the window ha
 | An update couldn't be installed | The page **Updates** in the settings says why and what helps. Your version stays; see [Updates](#updates) |
 | macOS: the agent doesn't come back after an update | See [macos.md](macos.md#after-an-update) |
 | A planned sleep didn't come | Look at **Power > Sleep and shut down**: it says why. Often Dyno wasn't running; see [Power](#power-keep-awake-sleep-and-wake) |
-| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept. **Restart as usual** in the menu goes back to them |
+| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows, but what you switched off stays off. Yours are kept. **Restart as usual** in the menu goes back to them |
 | `dyno` says "Dyno is not running" | Open Dyno |
 | `dyno` refuses the data folder, or doesn't find the agent with `sudo` | Run it as yourself, without `sudo`. If the message says that others can write in the folder, take that right away: `chmod go-w <folder>` |
 | macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `DYNO_DATA_DIR` |
