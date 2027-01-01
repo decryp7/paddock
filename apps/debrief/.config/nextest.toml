@@ -26,6 +26,10 @@ real-browser = { max-threads = 1 }
 # whole sample workspaces. Five at once beside the rest of the workspace on a shared Mac runner pushed three past their 180 s
 # waiver (CI 7822, three macOS jobs on one host); two at a time instead of a longer limit (ER-12).
 duck-heavy = { max-threads = 2 }
+# debrief-exact's tests that start .NET with the profiler take turns: on a machine that counts its starts, each test looks at how the one
+# before it ended. A test that waits here has not begun, so no clock runs for it. The tests check themselves that they are in this group
+# (crates/debrief-exact/tests/it/guard.rs).
+counted-dotnet = { max-threads = 1 }
 
 [profile.default]
 # One hang guard for every test, the same for all (user decisions 693 and 707; ER-12): a test still running after 60 s is reported as
@@ -58,6 +62,10 @@ test-group = 'real-browser'
 [[profile.default.overrides]]
 filter = 'package(debrief-app) & kind(lib) & test(/^browser::renderer::tests::real_browser::/)'
 test-group = 'real-browser'
+
+[[profile.default.overrides]]
+filter = 'package(debrief-exact) & binary(it) & test(/::build_and_check_on_/)'
+test-group = 'counted-dotnet'
 
 [[profile.default.overrides]]
 filter = 'package(debrief-app) & kind(lib)'

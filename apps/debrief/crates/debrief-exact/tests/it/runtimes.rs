@@ -1,6 +1,6 @@
 //! Finds a runtime, compiles the sample for it and runs it, with the library inside or without.
 
-use crate::guard::{is_a_fault, Guard};
+use crate::guard::{is_a_fault, takes_turns, Guard, Turn};
 use crate::judge::{faults, Control, Row};
 use crate::results::{self, Results};
 use debrief_exact::settings;
@@ -31,16 +31,13 @@ pub struct Cell {
     work: TempDir,
     /// Starts with the library. .NET Framework leaves an entry in the event log of Windows for each of them.
     starts: std::cell::Cell<u32>,
-    /// Held until the last look at the event log is done.
-    _turn: Option<paddock_env::held_lock::HeldLock>,
+    /// On a machine that counts its starts. It ends after the last look at the event log.
+    turn: Option<Turn>,
 }
 
 impl Drop for Cell {
     fn drop(&mut self) {
         println!("STARTS {:?}: {} with the library", self.runtime, self.starts.get());
-        if let Some(guard) = Guard::of_this_run() {
-            println!("EVENT LOG: {}", guard.closing());
-        }
     }
 }
 
@@ -246,11 +243,13 @@ impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
         paddock_testkit::build_cost::charge("the C# compiler");
-        let guard = Guard::of_this_run();
-        let turn = guard.as_ref().map(Guard::turn).transpose()?;
-        if let Some(guard) = &guard {
-            guard.may_start().map_err(|why| format!("not started: {why}"))?;
+        if let Err(why) = takes_turns(std::env::var("NEXTEST_TEST_GROUP").ok().as_deref()) {
+            panic!("NOT STARTED: {why}");
         }
+        let turn = Guard::of_this_run()
+            .map(Guard::begin)
+            .transpose()
+            .map_err(|why| format!("not started: {why}"))?;
         no_windows_of_the_system();
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -276,7 +275,7 @@ impl Cell {
             library,
             work,
             starts: std::cell::Cell::new(0),
-            _turn: turn,
+            turn,
         };
         // Without the library first: what fails here is the machine's or the sample's fault, not the library's.
         let plain = cell.plain("basic", 1)?;
@@ -317,13 +316,8 @@ impl Cell {
     }
 
     fn run_this(&self, start: &[PathBuf], library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
-        let guard = Guard::of_this_run();
-        if let Some(guard) = &guard {
-            let leaves_an_entry = self.runtime != Runtime::Modern;
-            let allowed = guard
-                .may_start()
-                .and_then(|()| if leaves_an_entry { guard.entry(what) } else { Ok(()) });
-            if let Err(why) = allowed {
+        if let Some(turn) = &self.turn {
+            if let Err(why) = turn.start(what, self.runtime != Runtime::Modern) {
                 panic!("NOT STARTED: {why}");
             }
         }
@@ -355,8 +349,8 @@ impl Cell {
                     Outcome::Exited(status) => is_a_fault(status.code(), signal(status)),
                     _ => true,
                 };
-                if let (true, Some(guard)) = (fault, &guard) {
-                    guard.stop(&format!("the sample \"{what}\" ended in a fault: {:?}", o.outcome));
+                if let (true, Some(turn)) = (fault, &self.turn) {
+                    turn.stop(&format!("the sample \"{what}\" ended in a fault: {:?}", o.outcome));
                 }
                 Ran {
                     well: o.success() && stdout.contains(&format!("done {what}")),
