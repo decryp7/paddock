@@ -14,7 +14,6 @@
 mod console;
 mod console_views;
 mod dto;
-pub mod in_logs;
 mod inspect;
 pub mod lanes;
 mod live;

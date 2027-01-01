@@ -27,7 +27,6 @@ fn id_list(conn: &Connection, sql: &str) -> StoreResult<Vec<u64>> {
 fn enough(count: Count, rows: usize) -> Option<u64> {
     match count {
         Count::RowsOnly => Some(rows as u64),
-        Count::UpTo(n) => Some(n.get()),
         Count::All => None,
     }
 }
