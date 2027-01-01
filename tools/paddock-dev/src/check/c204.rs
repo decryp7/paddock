@@ -86,7 +86,7 @@ impl Walk {
         let words: Vec<_> = words.map(literal).collect();
         let mut from = 0;
         while let Some(Some((option, _))) = words.get(from)
-            && matches!(option.as_str(), "-C" | "-c" | "--attr-source" | "--git-dir")
+            && matches!(option.as_str(), "-C" | "-c" | "--attr-source")
         {
             from += 2;
         }
