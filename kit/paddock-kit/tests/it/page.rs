@@ -211,9 +211,9 @@ fn a_button_that_is_on_is_not_clicked_as_one_that_is_off(cx: &mut TestAppContext
 fn nobody_clicks_or_types_while_a_test_only_looks(cx: &mut TestAppContext) {
     let (page, form, cx) = form(cx);
     let acts: [(&str, &dyn Fn()); 3] = [
-        ("a click", &|| drop(page.click("save"))),
-        ("a key", &|| drop(page.press("tab"))),
-        ("a text", &|| drop(page.type_text("a"))),
+        ("a click", &|| _ = page.click("save")),
+        ("a key", &|| _ = page.press("tab")),
+        ("a text", &|| _ = page.type_text("a")),
     ];
     for (what, act) in acts {
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| only_looks(act)));
