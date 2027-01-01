@@ -28,6 +28,8 @@ debrief-nettrace-writer = { path = "../debrief-nettrace-writer" }
 [dev-dependencies]
 # This crate with the planted faults: its tests need them, and nobody else gets them.
 debrief-exact = { path = ".", features = ["red-proof"] }
+# Holds the lock by which the tests take turns on a machine that counts its starts.
+paddock-env = { path = "../../../../crates/paddock-env" }
 # Starts the samples and ends one that hangs.
 paddock-proc = { path = "../../../../crates/paddock-proc" }
 # `not_measured!`: a test that can't look says so (rule 109).
