@@ -81,7 +81,7 @@ pub fn collect(dir: Option<&Path>, live: &[ProcessSummary]) -> Children {
         let data = match tail_of(&path, CHILD_LOG_TAIL.min(left)) {
             Ok(data) => data,
             Err(e) => {
-                unread.push(Unread::new(file, &e));
+                let _ = e;
                 continue;
             }
         };

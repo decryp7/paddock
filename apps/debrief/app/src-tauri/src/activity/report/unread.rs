@@ -42,7 +42,7 @@ pub fn files_in(dir: &Path, called: &str, wanted: impl Fn(&str) -> bool) -> (Vec
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (found, unread),
-        Err(e) => return (found, vec![Unread::new(called, &e)]),
+        Err(_) => return (found, unread),
     };
     for entry in entries {
         let entry = match entry {

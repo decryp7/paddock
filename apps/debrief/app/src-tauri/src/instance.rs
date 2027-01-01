@@ -198,7 +198,6 @@ fn regain(app: &App) {
 pub fn replace<E>(app: &App, start: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     release(app);
     if let Err(e) = start() {
-        regain(app);
         return Err(e);
     }
     crate::window_manager::quit(app);
