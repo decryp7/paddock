@@ -306,6 +306,7 @@ impl Timeline {
         let rows: Vec<Row> = rows.collect();
         let sum = |of: fn(&LanePicture) -> usize| rows.iter().map(|row| of(&row.picture)).sum();
         let names = rows.iter().filter_map(|row| row.name.as_ref()).map(|name| f32::from(name.width()));
+        let map = whole.lane(tiles, ALL);
         let frame = Frame {
             drew: Duration::ZERO,
             took_in: std::mem::take(&mut self.took_in),
@@ -321,12 +322,13 @@ impl Timeline {
             signs: sum(|p| p.signs.len()),
             gaps: sum(|p| p.gaps.len()),
             unknown: sum(|p| p.unknown.len()),
+            map_unknown: map.unknown.len(),
             names: names.fold(0.0, f32::max),
             step: pen.step.micros(),
         };
         Picture {
             places: self.places,
-            map: whole.lane(self.known.tiles(), ALL),
+            map,
             window: view.window(),
             part: match self.drag {
                 Some(Drag::Part(a, b)) => Some((a.min(b), a.max(b))),
@@ -458,7 +460,7 @@ impl Timeline {
         let failed = self.known.list_failed().or(self.known.bars_failed());
         let broken = failed.map(|why| format!("Not up to date. {why}"));
         let unknown = || shown.unknown(self.known.tiles());
-        let broken = broken.or_else(|| unknown().map(|why| format!("Some lanes are not known. {why}")));
+        let broken = broken.or_else(|| unknown().map(|why| format!("Some counts are not known. {why}")));
         let (words, retry) = match (broken, self.known.counting()) {
             (Some(words), _) => (words, true),
             (None, Some((done, of))) => (format!("Counting: {} %", done.min(of) * 100 / of.max(1)), false),
@@ -551,7 +553,8 @@ impl Picture {
                 (&picture.warnings, c.warning),
                 (&picture.errors, c.danger),
             ] {
-                let paler = color.opacity(0.55);
+                // Mixed with the window's colour and not half transparent: a part lies over its bar, and the two would mix.
+                let paler = c.bg.blend(color.opacity(0.55));
                 for block in blocks {
                     let corners = (
                         point(left + px(block.from), floor - px(block.high)),
@@ -563,6 +566,21 @@ impl Picture {
             }
         };
 
+        // Where there is no picture, and why.
+        let holes = |picture: &LanePicture, within: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let gaps = picture.gaps.iter().map(|gap| (gap, "loading"));
+            for ((from, to), says) in gaps.chain(picture.unknown.iter().map(|gap| (gap, "no data"))) {
+                let (left, wide) = (within.left() + px(*from), px(to - from));
+                let gap = Bounds::new(point(left, within.top()), size(wide, within.size.height));
+                window.paint_quad(fill(gap, c.skeleton));
+                if to - from > 60.0 {
+                    let word = word(says.into(), c.text_subtle, window);
+                    say(&word, point(left + px(4.0), gap.center().y), window, cx);
+                }
+            }
+        };
+
+        holes(&self.map, map, window, cx);
         bars(&self.map, map.left(), map.bottom(), window);
         let (left, wide) = self.window;
         let held = Bounds::new(
@@ -597,19 +615,8 @@ impl Picture {
                     Bounds::new(point(lanes.left(), floor), size(lanes.size.width, px(1.0))),
                     c.hairline,
                 ));
-                let gaps = row.picture.gaps.iter().map(|gap| (gap, "loading"));
-                for ((from, to), says) in gaps.chain(row.picture.unknown.iter().map(|gap| (gap, "no data"))) {
-                    let gap = Bounds::new(point(lanes.left() + px(*from), top + px(4.0)), size(px(to - from), px(ROW - 8.0)));
-                    window.paint_quad(fill(gap, c.skeleton));
-                    if to - from > 60.0 {
-                        say(
-                            &word(says.into(), c.text_subtle, window),
-                            point(gap.left() + px(4.0), middle),
-                            window,
-                            cx,
-                        );
-                    }
-                }
+                let within = Bounds::new(point(lanes.left(), top + px(4.0)), size(lanes.size.width, px(ROW - 8.0)));
+                holes(&row.picture, within, window, cx);
                 bars(&row.picture, lanes.left(), floor, window);
                 for sign in &row.picture.signs {
                     let at = point(lanes.left() + px(sign.x), middle);

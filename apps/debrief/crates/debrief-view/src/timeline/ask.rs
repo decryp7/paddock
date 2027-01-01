@@ -74,19 +74,23 @@ impl<'a> Shown<'a> {
             .or_else(|| tiles.missing(whole, map, self.near, true))
     }
 
-    /// Why a lane in view has no counts at some place of the picture, when the store said so.
+    /// Why a lane in view, or the picture of the whole time, has no counts at some place, when the store said so.
     pub fn unknown<'t>(&self, tiles: &'t Tiles) -> Option<&'t str> {
         let (step, whole, seen) = (self.step(), self.whole(), self.view.seen());
-        let why = |lane: Lane, step: Step, number: i64| tiles.get(lane, step, number)?.unknown.as_ref()?.why();
+        let why = |lane: Lane, step: Step, number: i64| tiles.get(lane, step, number)?.unknown.as_deref();
         let here = |lane: Lane, number: i64| match (tiles.get(lane, step, number), step.tile(number).common(seen)) {
             // What is drawn until the tile is there.
             (None, Some(span)) => whole.tiles(span).find_map(|number| why(lane, whole, number)),
             _ => why(lane, step, number),
         };
         let numbers = self.tiles(step, seen);
-        self.lanes
-            .iter()
-            .find_map(|lane| numbers.clone().find_map(|number| here(*lane, number)))
+        let lanes = || {
+            self.lanes
+                .iter()
+                .find_map(|lane| numbers.clone().find_map(|number| here(*lane, number)))
+        };
+        let map = || self.tiles(whole, self.view.whole()).find_map(|number| why(ALL, whole, number));
+        lanes().or_else(map)
     }
 }
 

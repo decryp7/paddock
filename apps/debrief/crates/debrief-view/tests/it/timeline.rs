@@ -296,7 +296,7 @@ fn a_lane_that_the_store_can_not_read_says_so_and_the_others_go_on(cx: &mut Test
     s.wait(400);
     let frame = s.frame();
     assert_eq!((frame.gaps, frame.unknown), (0, 1), "{frame:?}");
-    assert!(s.page.shows("Some lanes are not known. A file of this lane is damaged."));
+    assert!(s.page.shows("Some counts are not known. A file of this lane is damaged."));
     s.store.damaged.set(None);
     s.page.click("timeline-retry");
     s.wait(300);
@@ -308,7 +308,7 @@ fn a_lane_that_is_known_again_takes_its_words_away(cx: &mut TestAppContext) {
     let s = shown(cx, SOON);
     s.store.damaged.set(Some(5));
     s.wait(400);
-    let words = "Some lanes are not known. A file of this lane is damaged.";
+    let words = "Some counts are not known. A file of this lane is damaged.";
     assert!(s.page.shows(words));
     s.scroll(40_000.0);
     s.wait(300);
@@ -321,6 +321,25 @@ fn a_lane_that_is_known_again_takes_its_words_away(cx: &mut TestAppContext) {
     s.wait(300);
     assert!(!s.page.shows(words), "nobody pressed a button");
     assert_eq!(s.frame().unknown, 0);
+}
+
+#[gpui::test]
+fn a_minimap_without_counts_is_not_an_empty_one(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    s.store.together_fails.set(true);
+    s.wait(400);
+    let frame = s.frame();
+    assert_eq!(
+        (frame.gaps, frame.unknown, frame.map_unknown),
+        (0, 0, 1),
+        "every lane is right: {frame:?}"
+    );
+    assert!(s.page.shows("Some counts are not known. A file is damaged."));
+    s.store.together_fails.set(false);
+    s.page.click("timeline-retry");
+    s.wait(300);
+    assert_eq!(s.frame().map_unknown, 0);
+    assert!(s.page.shows("5,000 lanes"));
 }
 
 #[gpui::test]

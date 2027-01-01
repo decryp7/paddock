@@ -3,7 +3,7 @@
 //!
 //! - The list and the bars each have one [`Fetch`]: open, on its way, known or failed. A failure stays until somebody wants it again: "Try
 //!   again", new rows, or for the list another search or order. Nothing that the store answers ends the failure of the other.
-//! - A lane has its state in its tiles ([`super::tiles::Unknown`]). The next answer takes its place, and a lane out of view has none.
+//! - A lane has its state in its tiles ([`super::tiles::Tile::unknown`]). The next answer takes its place, and a lane out of view has none.
 //! - When the store refuses the rule of our lanes, only a new list helps: until then no bars are asked for, because all would be refused.
 //!
 //! One question of each kind is at work at a time. What waits isn't written down: when the one at work has ended, or is no use any more, the
@@ -451,9 +451,10 @@ mod tests {
                 total: 1,
                 errors: 0,
             };
+            let from = self.lists.last().map_or(0, |wanted| wanted.from);
             List {
                 rule: self.rule,
-                lanes: (0..self.many).map(head).collect(),
+                lanes: (from..self.many.min(from + PAGE)).map(head).collect(),
                 found: self.many,
                 all: self.many,
                 whole: Span::new(0, 7 * DAY),
@@ -656,7 +657,8 @@ mod tests {
             desk.seen();
             match desk.known.on_their_way() {
                 [true, _] => desk.steps("l"),
-                [_, true] => drop(desk.bars(damaged)),
+                // Only the lanes: all of them together can be counted.
+                [_, true] => drop(desk.bars(|q| if q.lanes == [ALL] { exact(q) } else { damaged(q) })),
                 _ => break,
             }
         }
@@ -669,6 +671,41 @@ mod tests {
         desk.view.show(first);
         desk.steps("c*");
         assert_eq!(desk.unknown(), None, "nobody pressed a button");
+    }
+
+    #[test]
+    fn the_picture_of_the_whole_time_says_when_it_is_not_known() {
+        let mut desk = Desk::after("sls");
+        assert_eq!(desk.bars[0].0.lanes, [ALL]);
+        desk.bars(damaged);
+        desk.settle();
+        assert_eq!(desk.unknown(), Some("Damaged."));
+        desk.steps("r*");
+        assert_eq!(desk.unknown(), None);
+    }
+
+    #[test]
+    fn a_page_that_nobody_needs_any_more_gives_way() {
+        let mut desk = Desk::new();
+        desk.many = 3 * PAGE;
+        desk.settle();
+        desk.places = PAGE + 500..PAGE + 503;
+        desk.seen();
+        desk.places = 2 * PAGE + 500..2 * PAGE + 503;
+        desk.seen();
+        let from: Vec<u64> = desk.lists.iter().map(|wanted| wanted.from).collect();
+        assert_eq!(from, [0, PAGE, 2 * PAGE]);
+        let late = desk.known.on(Event::List(desk.lists[1].number, Some(Ok(desk.page()))));
+        assert_eq!((late, desk.known.lanes.at(PAGE)), (Todo::default(), None), "it comes too late");
+        desk.settle();
+        assert_eq!(desk.known.lanes.name(desk.lanes()[0]), Some(&LaneKey("1-2500".into())));
+    }
+
+    #[test]
+    fn a_change_while_a_page_is_on_its_way_asks_for_it_once_more() {
+        let desk = Desk::after("scls");
+        assert_eq!((desk.lists.len(), desk.stands().as_str()), (2, "aa."));
+        assert_eq!(Desk::after("scl*").lists.len(), 2, "and then it is right");
     }
 
     #[test]
@@ -688,7 +725,11 @@ mod tests {
         desk.bars(gone);
         desk.seen();
         assert_eq!(desk.lists.len(), 2);
-        assert_eq!(desk.unknown(), None, "there is nothing to say: the next list is without it");
+        assert_eq!(
+            desk.unknown(),
+            Some("The store has no such lane any more."),
+            "until the next list is there"
+        );
         desk.steps("x");
         desk.bars(gone);
         desk.seen();

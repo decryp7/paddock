@@ -27,31 +27,12 @@ pub struct Tile {
     pub marks: Box<[Mark]>,
     /// Whether its events are still being counted.
     pub counting: bool,
-    /// Why nobody knows what it holds, when the store said so.
-    pub unknown: Option<Unknown>,
+    /// Why nobody knows what it holds, when the store said so. It goes with the tile, so the next answer ends it and nobody has to remember that.
+    pub unknown: Option<Arc<str>>,
     /// Whether the store had more marks than it could send, so that their numbers are the least there are.
     pub more_marks: bool,
     /// When its question was asked ([`Tiles::now`]).
     asked: u64,
-}
-
-/// Why a tile has no counts. It goes with the tile, so the next answer ends it and nobody has to remember that.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unknown {
-    /// The store has no such lane any more. The next list is without it.
-    Gone,
-    /// The store could not read it.
-    Why(Arc<str>),
-}
-
-impl Unknown {
-    /// The words for a person. A lane that is gone needs none.
-    pub fn why(&self) -> Option<&str> {
-        match self {
-            Self::Gone => None,
-            Self::Why(why) => Some(why),
-        }
-    }
 }
 
 impl Tile {
@@ -190,8 +171,8 @@ impl Tiles {
                 _ => question.step,
             };
             let unknown = match &row.state {
-                State::NoSuchLane => Some(Unknown::Gone),
-                State::NotKnown(why) => Some(Unknown::Why(why.as_str().into())),
+                State::NoSuchLane => Some("The store has no such lane any more.".into()),
+                State::NotKnown(why) => Some(why.as_str().into()),
                 State::Exact | State::Coarser(_) | State::Counting { .. } => None,
             };
             // The drawing goes through them from left to right.

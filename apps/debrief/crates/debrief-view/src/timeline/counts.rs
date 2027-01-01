@@ -4,6 +4,7 @@
 //! - `query` and the choice "always show starts and ends" come with the page (B2); the source holds them.
 //! - `since` and `version`: here only the tiles that changed are asked for again, so a part of a tile is never sent.
 //! - a number for each of six levels: a bar has all, the warnings and the errors. The line under the pointer needs the others, and brings them.
+//!   Its numbers are also the words for warnings and errors: in a bar only a colour and a place tell them apart.
 //! - a mark's event and message, and the sources of a lane: with the line under the pointer too.
 
 use super::step::Step;

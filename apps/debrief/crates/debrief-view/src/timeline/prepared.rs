@@ -78,6 +78,8 @@ pub struct Prepared {
     pub finest: Rc<Cell<Option<Step>>>,
     /// The store can't read this lane.
     pub damaged: Rc<Cell<Option<u32>>>,
+    /// The store can't read all lanes together.
+    pub together_fails: Rc<Cell<bool>>,
     /// Each so-many-th event is a warning, and each so-many-th an error.
     pub often: Rc<Cell<(u64, u64)>>,
     /// How many questions for bars were asked, and how many were stopped before their last answer.
@@ -102,6 +104,7 @@ impl Prepared {
             parts: Rc::default(),
             finest: Rc::default(),
             damaged: Rc::default(),
+            together_fails: Rc::default(),
             often: Rc::new(Cell::new(CALM)),
             asked: Rc::default(),
             names: [Names::new(first), Names::new(|n| format!("host-{n:04}"))],
@@ -202,6 +205,7 @@ struct Now {
     until: i64,
     finest: Option<Step>,
     damaged: Option<u32>,
+    together_fails: bool,
     often: (u64, u64),
 }
 
@@ -234,6 +238,7 @@ impl Now {
         match (place, self.finest) {
             (None, _) => nothing(State::NoSuchLane),
             (Some(Some(n)), _) if self.damaged == Some(n) => nothing(State::NotKnown("A file of this lane is damaged.".into())),
+            (Some(None), _) if self.together_fails => nothing(State::NotKnown("A file is damaged.".into())),
             (Some(lane), Some(finest)) if finest > request.step => Row {
                 state: State::Coarser(finest),
                 ..row(lane, finest, request.span, self.until, self.often)
@@ -309,6 +314,7 @@ impl Prepared {
             until: self.until.get(),
             finest: self.finest.get(),
             damaged: self.damaged.get(),
+            together_fails: self.together_fails.get(),
             often: self.often.get(),
         }
     }
