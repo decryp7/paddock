@@ -15,6 +15,7 @@ pub mod page;
 pub mod prepared;
 pub mod rows;
 pub mod runs;
+pub mod several;
 pub mod source;
 pub mod step;
 pub mod tiles;
