@@ -5,6 +5,7 @@ extern crate paddock_kit as gpui;
 
 mod about;
 mod app;
+mod beside;
 mod board;
 mod browser;
 mod dialogs;
@@ -26,6 +27,7 @@ mod screens;
 mod settings;
 mod settings_elsewhere;
 mod sidebar;
+mod stage;
 mod state;
 mod tray;
 mod updates;

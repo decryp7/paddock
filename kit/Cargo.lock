@@ -5816,6 +5816,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "log",
+ "lsp-types",
  "objc2-foundation 0.3.2",
  "paddock-env",
  "paddock-testkit",
