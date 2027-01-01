@@ -151,14 +151,14 @@ pub use win::{create, processes};
 mod win {
     use super::*;
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE};
     use windows::Win32::System::Diagnostics::Debug::{MiniDumpWriteDump, MINIDUMP_TYPE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
-        PROCESS_VM_READ,
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
     };
 
     /// Closes the handle when dropped.
@@ -234,6 +234,14 @@ mod win {
         }
     }
 
+    /// Whether the process has ended. Windows still opens one that has, as long as anybody holds a handle on it. `false` as well when
+    /// Windows does not say, or when the process ended with the number that stands for "running": the caller then names its own error.
+    fn ended(h: &Owned) -> bool {
+        let mut code = 0u32;
+        // SAFETY: the handle is open with PROCESS_QUERY_INFORMATION; the API writes one u32.
+        unsafe { GetExitCodeProcess(h.0, &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32
+    }
+
     fn image_name(h: &Owned) -> Option<String> {
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
@@ -248,6 +256,9 @@ mod win {
             return Err(CaptureError::Denied("the System process cannot be dumped".into()));
         }
         let (process, handles) = open(pid)?;
+        if ended(&process) {
+            return Err(CaptureError::NotFound(pid));
+        }
         let exe = image_name(&process).unwrap_or_else(|| "process".into());
         let path = unused_path(folder, &file_name(&exe, pid, kind, stamp));
         let file = std::fs::OpenOptions::new()
@@ -271,7 +282,9 @@ mod win {
             }),
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
-                if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                if ended(&process) {
+                    Err(CaptureError::NotFound(pid))
+                } else if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
                     Err(CaptureError::Denied(format!(
                         "Reading process {pid} was denied. Restart Debrief as administrator to dump it."
                     )))
@@ -345,13 +358,19 @@ mod tests {
         );
     }
 
-    /// Dumps a child process this test starts (a sleeping copy of this test binary), reads the dump back and
+    /// What the process to dump writes when it runs its test.
+    #[cfg(windows)]
+    const READY: &str = "the process to dump is ready";
+
+    /// Dumps a child process this test starts (a waiting copy of this test binary), reads the dump back and
     /// finds its threads and modules.
     #[cfg(windows)]
     #[test]
     fn a_running_process_is_dumped_and_reads_back() {
         if std::env::var_os("DEBRIEF_DUMP_FIXTURE").is_some() {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            println!("{READY}");
+            // Until the test ends this process, or is gone itself.
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
             return;
         }
         #[allow(clippy::disallowed_methods)]
@@ -362,11 +381,16 @@ mod tests {
                 "--nocapture",
             ])
             .env("DEBRIEF_DUMP_FIXTURE", "1")
-            .stdout(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let said = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        assert!(
+            said.map_while(Result::ok).any(|l| l.contains(READY)),
+            "it ended before it was ready"
+        );
         let dir = tempfile::tempdir().unwrap();
         let listed = processes().unwrap();
         assert!(listed.iter().any(|p| p.pid == child.id()));
@@ -375,6 +399,8 @@ mod tests {
         let pid = child.id();
         let _ = child.kill();
         let _ = child.wait();
+        // `child` still holds its handle on the process, so Windows still opens the process that has ended.
+        let gone = create(pid, DumpType::Mini, dir.path(), "gone");
         drop(child);
         let made = made.unwrap();
         assert!(made.bytes > 0 && made.file.ends_with(".mini.test.dmp"));
@@ -410,9 +436,6 @@ mod tests {
         let f = crate::dump_reader::read_dump(&src, &debrief_dump::Limits::default()).unwrap();
         assert_eq!(f.kind, debrief_dump::model::DumpKind::Full);
         assert!(f.threads.iter().any(|t| t.frames.len() > 1));
-        assert_eq!(
-            create(pid, DumpType::Mini, dir.path(), "gone").unwrap_err(),
-            CaptureError::NotFound(pid)
-        );
+        assert_eq!(gone.unwrap_err(), CaptureError::NotFound(pid));
     }
 }

@@ -11,23 +11,22 @@ use debrief_core::parser::builtin;
 use debrief_core::parser::library::Library;
 use debrief_core::parser::Parser;
 use debrief_core::project::ProjectFile;
+use paddock_testkit::HANG_GUARD;
 use proptest::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const CASES: u32 = 128;
-const HANG_LIMIT: Duration = Duration::from_secs(15);
 
-/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_LIMIT`].
+/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    match rx.recv_timeout(HANG_LIMIT) {
+    match rx.recv_timeout(HANG_GUARD) {
         Ok(v) => {
             let _ = handle.join();
             v
@@ -36,7 +35,7 @@ fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
             Err(e) => std::panic::resume_unwind(e),
             Ok(()) => panic!("worker exited without a result"),
         },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("hang: no result within {HANG_LIMIT:?}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("hang: no result within {HANG_GUARD:?}"),
     }
 }
 

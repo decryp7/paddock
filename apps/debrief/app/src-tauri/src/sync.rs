@@ -120,19 +120,18 @@ mod tests {
             ))
         });
         held_rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
-        let next = |needle: &str| loop {
+        // The line of the phase that runs: on a busy computer the one before it, in the queue, is reported as still open too.
+        let next = |state: &str| loop {
             let (level, text) = lines.recv_timeout(paddock_testkit::HANG_GUARD).expect("the line never came");
-            if text.contains(needle) {
+            if text.contains(state) && text.contains("reading the parsers of the sources: running (request #") {
                 break (level, text);
             }
         };
         let (level, text) = next("still open");
         assert_eq!(level, log::Level::Info, "{text}");
-        assert!(text.contains("reading the parsers of the sources: running (request #"), "{text}");
         release_tx.send(()).unwrap();
         assert_eq!(request.join().unwrap().unwrap(), 1);
-        let (level, text) = next("running (request #");
+        let (level, text) = next("ended after");
         assert_eq!(level, log::Level::Debug, "{text}");
-        assert!(text.contains("ended after"), "{text}");
     }
 }
