@@ -174,6 +174,17 @@ impl TabGroupRenderer for Group {
 }
 
 impl Group {
+    /// Whether its panels can be dragged away. GPUI Kit keeps the last panel of each part. Here only the middle keeps its last one: a part at an
+    /// edge goes with it, as it does when the panel is hidden or closed.
+    fn is_free(&self, group: &TabGroupContext, cx: &App) -> bool {
+        let is_at_an_edge = || {
+            let area = self.area.upgrade()?;
+            let middle = area.read(cx).layout(DockPlacement::Center)?;
+            Some(middle.find_node(group.node()).is_none())
+        };
+        group.is_draggable() || (!group.is_locked() && is_at_an_edge().unwrap_or(false))
+    }
+
     /// The title of the panel in front, with the buttons that GPUI Kit has in a row of tabs. It can be dragged, and a panel dropped on it
     /// comes into the group.
     fn title(&self, group: &TabGroupContext, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -192,7 +203,7 @@ impl Group {
         let [left, right, bottom] =
             [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom].map(|part| self.fold(part, group, cx));
         let before = [left, bottom].into_iter().flatten().collect::<Vec<_>>();
-        let drag = group.is_draggable().then(|| group.drag_panel(group.active_ix(), cx)).flatten();
+        let drag = self.is_free(group, cx).then(|| group.drag_panel(group.active_ix(), cx)).flatten();
         title_row(&id, name.clone(), before, cx)
             .children(menu)
             .child(zoom)
@@ -212,7 +223,7 @@ impl Group {
         let mut tabs = Vec::new();
         for (ix, (panel, shown)) in panels.iter().zip(group.panels()).enumerate() {
             let name = panel.read(cx).name(cx);
-            let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
+            let drag = self.is_free(group, cx).then(|| group.drag_panel(ix, cx)).flatten();
             let select = group.clone();
             let tab = Tab::new()
                 .selected(ix == front)

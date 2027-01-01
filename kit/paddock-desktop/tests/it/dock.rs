@@ -1162,6 +1162,34 @@ fn a_panel_is_dragged_by_its_title_and_by_its_tab(cx: &mut TestAppContext) {
     );
 }
 
+/// The part at the edge goes with its last panel, and another panel comes back to it. The middle keeps its last one.
+#[gpui::test]
+fn the_last_tool_of_an_edge_is_dragged_away_and_that_of_the_middle_is_not(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let drags = |what: &str, to: &str| {
+        let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
+        b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
+    };
+    let wide = |name: &str| f32::from(b.page.bounds(name).unwrap().size.width);
+    let before = wide("panel-sample.counter");
+    drags("title-sample.counter", "title-sample.files");
+    assert!(!b.page.shows("tabs-below"), "the middle has its panel still");
+    b.page.click("larger-sample.files");
+    b.page.drag("title-sample.files", 200.0, 100.0);
+    b.page.click("smaller-sample.files");
+    assert!(b.page.shows("title-sample.counter") && !b.page.shows("tabs-below"));
+    drags("title-sample.files", "title-sample.counter");
+    assert!(b.page.shows("tab-sample.files") && b.page.shows("tab-sample.counter"));
+    assert!(wide("tabs-below") > before + 200.0, "the left part is gone");
+    assert!(!b.page.shows("fold-left"));
+    // What is stored has no empty part either.
+    let again = open(&b.cx, Some(b.save()));
+    assert!(again.page.shows("tab-sample.files") && !again.page.shows("fold-left"));
+    // Its old place is known: hidden and shown again it is where it was dragged to.
+    b.put("sample.files", Place::Hidden).put("sample.files", Place::Docked);
+    assert_eq!(b.place("sample.files"), Place::Docked);
+}
+
 /// A title may be as long as a path.
 #[gpui::test]
 fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
