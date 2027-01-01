@@ -995,6 +995,27 @@ fn tags_releases_the_nightly_and_an_off_dispatch_read_nothing() {
     }
 }
 
+/// A release and a nightly that a person starts call ci.yml with an input, and a step of ci.yml sees only the variable made of it. It is
+/// empty in every other run.
+#[test]
+fn a_run_of_ci_yml_for_a_release_or_for_every_system_reads_nothing() {
+    let of = |name: &'static str, value: &'static str| {
+        read_allowed(&env(&[
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_WORKFLOW_REF", "decryp7/paddock/.gitea/workflows/ci.yml@refs/heads/main"),
+            (name, value),
+        ]))
+    };
+    let release = of("PLAN_RELEASE", "true").unwrap_err();
+    assert!(release.contains("release"), "{release}");
+    let full = of("PLAN_FULL_OS", "true").unwrap_err();
+    assert!(full.contains("full run on every system"), "{full}");
+    for name in ["PLAN_RELEASE", "PLAN_FULL_OS"] {
+        assert_eq!(of(name, ""), Ok(()), "{name}");
+    }
+}
+
 #[test]
 fn trust_follows_the_role_a_landing_run_is_trusted_like_main_and_a_trial_is_not() {
     use super::trust::Provenance;
