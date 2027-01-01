@@ -15,7 +15,7 @@
 //!    only shrinks.
 //! 4. **skipped-os-code**: a module that `skip.modules` keeps on Linux holds an OS signal: it is not pure logic.
 //! 5. **os-code-windows**: a package or module that `only` gives to macOS holds Windows code: that code would never run on Windows.
-//! 6. **os-removal**: an entry of `skip` or `only` that the contract at the merge base does not have. Taking an OS away from code that
+//! 6. **os-removal**: an entry of `skip` or `only`, or a `fullRun`, that the contract at the merge base does not have. Taking an OS away from code that
 //!    runs there is the unsafe direction and needs the user's approval (ER-46): the check compares every `skip` and `only` entry with the
 //!    contract at the merge base (the one comparison [`super::baseline::growth`], the reader C53 and the allow lists use) and reports the
 //!    added ones as one unwaivable finding at the contract. `add` is free and is not compared. The comparison runs on a checkout only: an
@@ -85,8 +85,15 @@ fn covered_marks<'a>(name: &str, p: &'a Placement) -> Vec<&'a (String, String)> 
     keys.into_iter().flat_map(|k| p.why.get(k).into_iter().flatten()).collect()
 }
 
-/// The `skip` and `only` entries as the keys the merge-base comparison counts: an entry that is new takes an OS away.
+/// The `skip` and `only` entries and `fullRun` as the keys the merge-base comparison counts: an entry that is new takes an OS away. The groups
+/// that come back in a full run are part of its key, so taking one out is a new key.
 fn removal_keys(ex: &Exceptions) -> Vec<String> {
+    keys_with(ex, &[])
+}
+
+/// [`removal_keys`], where a `fullRun` that one of the `known` keys allows has that key: the same host, and every group of the key comes back. A
+/// group more that comes back takes nothing away, so it needs nobody.
+fn keys_with(ex: &Exceptions, known: &[&String]) -> Vec<String> {
     let mut out = Vec::new();
     for s in &ex.skip {
         if s.modules.is_empty() {
@@ -96,6 +103,16 @@ fn removal_keys(ex: &Exceptions) -> Vec<String> {
     }
     for o in &ex.only {
         out.push(format!("only {} {}", o.os.as_deref().unwrap_or(""), o.name));
+    }
+    if let Some(f) = &ex.full_run {
+        let own = format!("full {}, and also {}", f.os, f.add.join(" ")).trim_end().to_string();
+        let start = format!("full {}, and also", f.os);
+        let allows = |key: &str| {
+            key.strip_prefix(&start)
+                .is_some_and(|groups| groups.split_whitespace().all(|g| f.add.iter().any(|a| a == g)))
+        };
+        let of_known = known.iter().find(|k| allows(k)).map(|k| k.to_string());
+        out.push(of_known.unwrap_or(own));
     }
     out.sort();
     out.dedup();
@@ -152,6 +169,15 @@ impl C155 {
                     "Delete the entry or fix its spelling: a typo here silently drops that code's host tests.".into(),
                 ));
             }
+        }
+        for name in ex.full_run.iter().flat_map(|f| &f.add).filter(|n| !known(n, d)) {
+            out.push(finding(
+                format!(
+                    "[stale-entry] `hostTests.fullRun.add` names `{name}`, which is no module of {}",
+                    w.root
+                ),
+                "Fix its spelling: a typo here silently drops that code's tests from the full run.".into(),
+            ));
         }
         for (i, e) in ex.add.iter().enumerate() {
             // Redundant: without this entry the resolved placement already runs the name on every host.
@@ -292,7 +318,13 @@ impl C155 {
             Growth::Added { base, .. } => {
                 let old = old.into_inner();
                 let short = &base[..base.len().min(9)];
-                let current_set: BTreeSet<String> = current.iter().cloned().collect();
+                let approved = register
+                    .records
+                    .iter()
+                    .filter(|r| r.contract == w.contract)
+                    .flat_map(|r| &r.entries);
+                let known: Vec<&String> = old.iter().chain(approved).collect();
+                let current_set: BTreeSet<String> = keys_with(ex, &known).into_iter().collect();
                 // What the branch adds: the entries the merge base lacks (one comparison, the caller's: ER-46).
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
@@ -348,7 +380,7 @@ impl C155 {
                     out.push(growth_approval::at_severity(
                         finding(
                             format!(
-                                "[os-removal] {missing} `skip` or `only` entr{} not in {} at the merge base {short}: it takes an operating system away from code the derivation puts there",
+                                "[os-removal] {missing} `skip`, `only` or `fullRun` entr{} not in {} at the merge base {short}: it takes an operating system away from code the derivation puts there",
                                 if missing == 1 { "y is" } else { "ies are" },
                                 w.contract,
                             ),
@@ -624,6 +656,22 @@ mod tests {
         }));
         assert_eq!(removal_keys(&e), ["only macos-latest t::", "skip p m::", "skip p n::", "skip q"]);
         assert!(removal_keys(&ex(json!({"add": [{"name": "a", "reason": "a reason here"}]}))).is_empty());
+        // The groups that come back are part of the key, in one order: with one of them gone it is another key, which nobody approved.
+        let full = |add: &[&str]| {
+            let full = json!({"os": "windows-latest", "add": add, "reason": "no system in them"});
+            removal_keys(&ex(json!({"fullRun": full})))
+        };
+        assert_eq!(full(&["runs::", "next::"]), ["full windows-latest, and also next:: runs::"]);
+        assert_eq!(full(&["runs::"]), ["full windows-latest, and also runs::"]);
+        // A known key allows more that comes back, never less, and never another host.
+        let with = |add: &[&str], known: &str| {
+            let full = json!({"os": "windows-latest", "add": add, "reason": "no system in them"});
+            keys_with(&ex(json!({"fullRun": full})), &[&known.to_string()]) == [known]
+        };
+        assert!(with(&["a::", "b::"], "full windows-latest, and also b::"));
+        assert!(with(&["a::"], "full windows-latest, and also"));
+        assert!(!with(&["a::"], "full windows-latest, and also a:: b::"));
+        assert!(!with(&["a::", "b::"], "full macos-latest, and also b::"));
     }
 
     #[test]
