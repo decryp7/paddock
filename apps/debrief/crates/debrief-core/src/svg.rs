@@ -15,6 +15,8 @@ pub struct Policy {
     /// "an SVG icon", "an SVG image".
     one: &'static str,
     max_bytes: usize,
+    /// The most levels below the root, and the most parts with it. What is dropped doesn't count.
+    most: Option<(usize, usize)>,
     elements: &'static [&'static str],
     attributes: &'static [&'static str],
     /// `url(#id)` references to the document's own definitions (clip paths,
@@ -57,11 +59,12 @@ const DRAWING_ATTRIBUTES: &[&str] = &[
     "transform",
 ];
 
-/// Marker icons from profiles: shapes only, 16 KB.
+/// Marker icons from profiles: shapes only, 16 KB, 8 levels and 400 parts.
 pub const ICON: Policy = Policy {
     what: "SVG icons",
     one: "an SVG icon",
     max_bytes: 16 * 1024,
+    most: Some((8, 400)),
     elements: DRAWING,
     attributes: DRAWING_ATTRIBUTES,
     figures: false,
@@ -73,6 +76,7 @@ pub const FIGURE: Policy = Policy {
     what: "SVG images",
     one: "an SVG image",
     max_bytes: 4 << 20,
+    most: None,
     elements: &[
         "svg",
         "g",
@@ -192,6 +196,17 @@ pub fn sanitize_text(svg: &str, policy: &Policy, text: &mut dyn FnMut(&str) -> S
     // Depth inside a dropped element (its whole subtree is dropped).
     let mut skipping = 0usize;
     let mut saw_root = false;
+    // The open elements that are kept, and how many were kept in all.
+    let (mut deep, mut parts) = (0usize, 0usize);
+    let mut one_more = |deep: usize| {
+        parts += 1;
+        match policy.most {
+            Some((levels, all)) if deep > levels || parts > all => {
+                Err(anyhow!("{} are limited to {levels} levels and {all} parts", policy.what))
+            }
+            _ => Ok(()),
+        }
+    };
     // Text (and resolved references) of the current text run.
     let mut pending = String::new();
     loop {
@@ -210,15 +225,23 @@ pub fn sanitize_text(svg: &str, policy: &Policy, text: &mut dyn FnMut(&str) -> S
             Event::End(_) if skipping > 0 => skipping -= 1,
             Event::Empty(_) | Event::Text(_) | Event::GeneralRef(_) if skipping > 0 => {}
             Event::Start(e) => match clean(&e, &mut saw_root, policy)? {
-                Some(el) => writer.write_event(Event::Start(el))?,
+                Some(el) => {
+                    one_more(deep)?;
+                    deep += 1;
+                    writer.write_event(Event::Start(el))?;
+                }
                 None => skipping = 1,
             },
             Event::Empty(e) => {
                 if let Some(el) = clean(&e, &mut saw_root, policy)? {
+                    one_more(deep)?;
                     writer.write_event(Event::Empty(el))?;
                 }
             }
-            Event::End(e) => writer.write_event(Event::End(e))?,
+            Event::End(e) => {
+                deep = deep.saturating_sub(1);
+                writer.write_event(Event::End(e))?;
+            }
             Event::Text(t) => pending.push_str(&t.xml10_content()),
             Event::GeneralRef(r) => pending.push_str(&resolve_ref(&r)),
             Event::Eof => break,
@@ -228,6 +251,9 @@ pub fn sanitize_text(svg: &str, policy: &Policy, text: &mut dyn FnMut(&str) -> S
     }
     if !saw_root {
         return Err(anyhow!("{} must have an <svg> root element", policy.one));
+    }
+    if deep + skipping > 0 {
+        return Err(anyhow!("not valid SVG: an element isn't closed"));
     }
     Ok(String::from_utf8(writer.into_inner())?)
 }
