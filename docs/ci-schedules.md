@@ -93,7 +93,7 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 
-The Linux-only block (22:03-23:13) is serial so that fuzz, which takes two slots, runs after the small jobs have ended.
+The Linux-only block (22:03-23:13) is serial so that fuzz, which takes as many places as the runner has, runs after the small jobs have ended.
 nightly and debrief hold many unrelated jobs; only the stagger and the runner's capacity limit them. nightly chains the seven
 `app-fuzz.yml` callers with `needs:` instead.
 
