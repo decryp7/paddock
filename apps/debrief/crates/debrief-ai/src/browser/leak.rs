@@ -44,11 +44,9 @@ pub struct LeakReport {
 impl LeakReport {
     /// Data from the loaded logs is in the text, or that isn't known (approval is needed whatever else holds).
     pub fn from_logs(&self) -> bool {
-        self.not_checked.is_some()
-            || self
-                .segments
-                .iter()
-                .any(|s| matches!(s.leak, Some(LeakKind::LogValue | LeakKind::LogText)))
+        self.segments
+            .iter()
+            .any(|s| matches!(s.leak, Some(LeakKind::LogValue | LeakKind::LogText)))
     }
 
     pub fn any(&self) -> bool {

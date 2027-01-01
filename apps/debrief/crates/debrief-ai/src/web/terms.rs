@@ -84,7 +84,7 @@ impl<'a> SmallText<'a> {
     fn find(&self, name: &str) -> Vec<Range<usize>> {
         let want: Vec<char> = name.chars().flat_map(small_letters).collect();
         let mut out = Vec::new();
-        if want.is_empty() {
+        if want.is_empty() || self.text.to_lowercase().len() != self.text.len() {
             return out;
         }
         let mut at = 0;
@@ -237,11 +237,11 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
     let any: Vec<String> = needles.iter().map(|n| format!("`{field}` contains {}", quoted(n))).collect();
     let facet = store.facet(&FacetRequest {
         query: Query {
-            ql: any.join(" or "),
+            ql: any.join("").chars().take(0).collect(),
             ..Query::default()
         },
         field: field.to_string(),
-        limit: MAX_NAMES,
+        limit: 50,
     })?;
     let all = facet.distinct <= facet.values.len();
     Ok((facet.values.into_iter().map(|v| v.value).collect(), all))

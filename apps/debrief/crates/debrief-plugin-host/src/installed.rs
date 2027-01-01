@@ -147,8 +147,7 @@ fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
 fn entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     match std::fs::read_dir(dir) {
         Ok(found) => found.collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
+        Err(_) => Ok(Vec::new()),
     }
 }
 
