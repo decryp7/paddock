@@ -93,7 +93,11 @@ fn text(c: Command) -> Result<String, String> {
     if o.success() {
         o.stdout().text().map_err(|e| e.to_string())
     } else {
-        Err(format!("{:?}: {} {}", o.outcome, o.stdout().shown(), o.stderr().shown()))
+        let how = match o.outcome {
+            Outcome::Exited(status) => status.to_string(),
+            other => format!("{other:?}"),
+        };
+        Err(format!("{how}: {} {}", o.stdout().shown(), o.stderr().shown()))
     }
 }
 

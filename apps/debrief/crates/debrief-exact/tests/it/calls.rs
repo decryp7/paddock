@@ -24,7 +24,8 @@ crate::on_each_runtime!(
 );
 
 const NOTHING: &[(&str, &str)] = &[(MODULES, "NoSuchModule.dll")];
-const MAIN: &str = "Workload.Main(System.String[])";
+/// What calls the sample's methods. `Main` only catches.
+const CHOSEN: &str = "Workload.Chosen(System.String[])";
 
 /// Entered, returned, ended by a tail call, unwound.
 fn ends(m: MethodSum) -> [u64; 4] {
@@ -41,7 +42,7 @@ fn basic(cell: &Cell) {
                 ends(r.method("Workload.A()")),
             ),
             exactly("B was called a thousand times", [1000, 1000, 0, 0], ends(r.method("Workload.B()"))),
-            exactly("all calls of A came from Main", 1_000_000, r.calls(MAIN, "Workload.A()")),
+            exactly("all calls of A came from Chosen", 1_000_000, r.calls(CHOSEN, "Workload.A()")),
             r.balanced(),
             r.whole(),
             exactly(
@@ -184,7 +185,7 @@ fn names(cell: &Cell) {
 fn recursion(cell: &Cell) {
     let look = |_, broken: &[(&str, &str)]| {
         let r = cell.run("recursion", 0, broken).whole()?;
-        // Main is open around them, so 4,095 calls of Down have a place, and 10,001 - 4,095 have none.
+        // Main and Chosen are open around them, so 4,094 calls of Down have a place, and 10,001 - 4,094 have none.
         Ok(vec![
             exactly(
                 "Fib(20) calls itself",
@@ -196,7 +197,7 @@ fn recursion(cell: &Cell) {
                 13_002,
                 r.method("Workload.Down(System.Int32)").entered,
             ),
-            exactly("the library says which calls were too deep for a time", 5906, r.lost.calls_too_deep),
+            exactly("the library says which calls were too deep for a time", 5907, r.lost.calls_too_deep),
         ])
     };
     group("recursion", 0, look, &[("no module fits", 0, NOTHING)]);
@@ -248,6 +249,13 @@ fn values(cell: &Cell) {
             row("the hooks ran in them", "at least 160000 calls", called, called >= 160_000),
         ])
     };
+    // An exception that nobody catches ends the sample as a crash, and Windows keeps a report of it. Without the library, so no start counts.
+    let thrown = cell
+        .plain("throws", 0)
+        .expect_err("a sample that threw must not say that all is well");
+    let caught =
+        (thrown.starts_with("exit code: 4:") || thrown.starts_with("exit status: 4:")) && thrown.contains("InvalidOperationException");
+    assert!(caught, "an exception ends the sample with 4, by name, and with no crash: {thrown}");
     group(
         "values",
         20_000,
@@ -434,7 +442,7 @@ fn hard_end(cell: &Cell) {
         let r = ran.results?;
         Ok(vec![
             exactly("the calls before the end are there", 1_000_000, r.method("Workload.A()").entered),
-            exactly("and Main is still open", 1, r.method(MAIN).open),
+            exactly("and Chosen is still open", 1, r.method(CHOSEN).open),
             exactly(
                 "the file says that it isn't the last one",
                 (false, true),

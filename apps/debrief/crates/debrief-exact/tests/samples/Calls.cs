@@ -130,7 +130,14 @@ public static class Workload
         il.MarkLabel(end); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Ret);
     }
 
+    // An exception that nobody catches is a crash, and Windows keeps a report of it. So none leaves here; 4 says that there was one.
     public static int Main(string[] args)
+    {
+        try { return Chosen(args); }
+        catch (Exception e) { Console.Error.WriteLine("stopped by " + e.GetType().Name); return 4; }
+    }
+
+    static int Chosen(string[] args)
     {
         string what = args[0];
         long n = args.Length > 1 ? long.Parse(args[1]) : 0;
@@ -175,6 +182,8 @@ public static class Workload
             case "precompiled": // Uri.CheckHostName 1000: a method of .NET's own, compiled ahead
                 for (int i = 0; i < 1000; i++) if (Uri.CheckHostName("example.org") != UriHostNameType.Dns) return 3;
                 break;
+            case "throws":
+                throw new InvalidOperationException();
             case "values":
                 Console.WriteLine("wrong " + Checked.Values((int)n));
                 break;
