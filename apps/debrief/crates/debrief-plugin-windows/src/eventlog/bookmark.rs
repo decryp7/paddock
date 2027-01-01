@@ -9,7 +9,7 @@
 //! stays as it is: the follower starts afresh, and [`BookmarkStore::problem`]
 //! says why.
 
-use super::query::Channel;
+use super::query::{Backfill, Channel};
 use paddock_env::{EnvError, Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,18 +53,23 @@ impl BookmarkStore {
         self.problem.as_ref()
     }
 
-    /// What the user has to know when the last position could not be read: the events written meanwhile are not fetched.
-    pub fn note(&self) -> Option<String> {
+    /// What the user has to know when the last position could not be read: the events written meanwhile are missing, or come only as far back
+    /// as `backfill` reads.
+    pub fn note(&self, backfill: Backfill) -> Option<String> {
+        let starts = match backfill {
+            Backfill::None => "This run starts with new events.",
+            _ => "This run starts with the stored events of the time you chose.",
+        };
         Some(match self.problem.as_ref()? {
             Problem::Damaged {
                 recovered_from_backup: true,
                 ..
             } => "The last position was damaged, so the one before it is used. A few events may come twice.".into(),
             Problem::Damaged { reason, .. } | Problem::Unreadable { reason } => {
-                format!("The last position can't be read: {reason}. This run starts with new events.")
+                format!("The last position can't be read: {reason}. {starts}")
             }
             Problem::Newer { .. } | Problem::MissingMigration { .. } => {
-                "The last position can't be read: another version of Debrief wrote it. This run starts with new events.".into()
+                format!("The last position can't be read: another version of Debrief wrote it. {starts}")
             }
         })
     }
