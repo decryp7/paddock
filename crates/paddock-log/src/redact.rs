@@ -5,6 +5,7 @@
 //! - replaces values of content-like keys (`Content`, `Body`, `Line`, `Text`, `Prompt`, `Query`, ...) by a count
 //!   (`<omitted: 120 characters>`), so the log still shows that something was there,
 //! - takes passwords and keys out of every other text, the message included, by the rules of [`crate::redact_secrets`] that suit a log,
+//! - replaces e-mail addresses, as a report does ([`crate::mask_emails`]),
 //! - cuts every other string to [`MAX_VALUE`] characters and the message to [`MAX_MESSAGE`].
 //!
 //! Callers decide what they log; this is the net under them. Apps add rules with [`Redactor::with_hook`] (and the report
