@@ -216,6 +216,8 @@ fn an_answer_that_nobody_wants_is_not_on_its_way(cx: &mut TestAppContext) {
     let (first, begun, go) = held("first");
     let s = shown(cx, true, Vec::new());
     drop(s.cx.read(|cx| beside(cx, "asks", first)));
+    // GPUI lets go of a dropped task in its next step.
+    s.cx.run_until_parked();
     recv("the thread is there", &begun);
     let gate = s.cx.read(|cx| cx.global::<news::Gate>().clone());
     assert!(gate.on_its_way().is_empty() && gate.runs().len() == 1);

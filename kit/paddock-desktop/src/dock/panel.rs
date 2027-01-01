@@ -342,10 +342,18 @@ impl Panel for DockPanel {
         let (id, place) = (self.id.clone(), self.button.clone());
         let button = IconButton::new(SharedString::from(format!("menu-{id}")), IconName::Ellipsis, t("dock-menu"));
         let open = |panel: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            // The button of the menu has the keyboard now. It goes with its panel, and then the dock must know that the person was here.
+            let here = panel.focus_handle(cx);
             let full = panel.dock.upgrade().is_some_and(|d| d.read(cx).is_full());
             let to = |to: Place| {
-                let (dock, id) = (panel.dock.clone(), panel.id.clone());
-                Entry::new(super::label(to), move |window, cx| super::go(&dock, &id, to, window, cx)).off(to == Place::PoppedOut && full)
+                let (dock, id, here) = (panel.dock.clone(), panel.id.clone(), here.clone());
+                let work = move |window: &mut Window, cx: &mut App| {
+                    if to == Place::Closed {
+                        here.focus(window, cx);
+                    }
+                    super::go(&dock, &id, to, window, cx);
+                };
+                Entry::new(super::label(to), work).off(to == Place::PoppedOut && full)
             };
             let mut entries = vec![to(Place::PoppedOut)];
             if !panel.kind.is_document {
@@ -354,8 +362,11 @@ impl Panel for DockPanel {
             entries.extend([Entry::line(), to(Place::Closed)]);
             if panel.kind.is_document {
                 let close = |label: SharedString, but: Option<SharedString>| {
-                    let dock = panel.dock.clone();
-                    Entry::new(label, move |window, cx| super::close_documents(&dock, but.as_ref(), window, cx))
+                    let (dock, here) = (panel.dock.clone(), here.clone());
+                    Entry::new(label, move |window, cx| {
+                        here.focus(window, cx);
+                        super::close_documents(&dock, but.as_ref(), window, cx);
+                    })
                 };
                 entries.extend([
                     close(t("dock-close-others"), Some(panel.id.clone())),

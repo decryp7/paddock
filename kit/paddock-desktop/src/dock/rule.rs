@@ -311,7 +311,7 @@ mod tests {
 
     /// The program has everything but what begins with `old`.
     fn kept(mut saved: Saved) -> (Saved, LeftOut) {
-        let out = keep(&mut saved, &|id| !id.starts_with("old"));
+        let out = keep(&mut saved, &|id| !id.starts_with("old") && Id::parse(id).is_ok());
         (saved, out)
     }
 

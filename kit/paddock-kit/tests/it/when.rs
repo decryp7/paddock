@@ -52,6 +52,8 @@ fn a_moment_is_taken_when_the_person_goes_on(cx: &mut TestAppContext) {
     cx.update(open);
     cx.run_until_parked();
     let window = cx.windows()[0];
+    // GPUI tells of the keyboard only in the window in front.
+    cx.update(|cx| window.update(cx, |_, window, _| window.activate_window())).unwrap();
     let page = Page::new("range", window, &cx);
     let range = window.downcast::<Range>().unwrap();
     let told = || range.read_with(&cx, |r, _| r.told.clone()).unwrap();

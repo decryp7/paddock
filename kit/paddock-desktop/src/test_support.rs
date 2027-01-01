@@ -43,7 +43,7 @@ impl paddock_jobs::Clock for StageClock {
 }
 
 /// One part of a page in a window of its own. As in a program's windows it hears the mouse button, so nothing moves away under a press.
-struct Alone<V>(Entity<V>);
+pub struct Alone<V>(pub Entity<V>);
 
 impl<V: Render> Render for Alone<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
