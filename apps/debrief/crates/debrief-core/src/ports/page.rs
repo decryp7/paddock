@@ -186,6 +186,12 @@ pub trait ScreenPages: Send + Sync {
     fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
 }
 
+impl ScreenPages for dyn crate::ports::Store {
+    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
+        Err(StoreError::Cancelled)
+    }
+}
+
 /// The question of a reader in the program.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,8 +231,8 @@ impl ReadReply {
     /// How many events match in all the logs, when that is known: everything was looked at and nothing is being read in.
     pub fn all_matches(&self) -> Option<u64> {
         match self.matches {
-            Total::Exact { n } => Some(n),
-            Total::AtLeast { .. } | Total::Unknown => None,
+            Total::Exact { n } if !self.reading_in => Some(n),
+            Total::Exact { .. } | Total::AtLeast { .. } | Total::Unknown => None,
         }
     }
 }
