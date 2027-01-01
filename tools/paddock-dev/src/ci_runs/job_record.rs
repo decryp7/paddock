@@ -367,10 +367,10 @@ pub enum Finish {
     Unread(String),
 }
 
-/// [`Finish`] of `job` in attempt `attempt` of `run`.
-pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob) -> Finish {
+/// [`Finish`] of `job` in attempt `attempt` of `run`, whose log is `log`, as the client read it.
+pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob, log: &Result<Option<String>, String>) -> Finish {
     let name = &job.name;
-    let log = match client.log(job.id) {
+    let log = match log {
         Ok(l) => l,
         Err(e) => return Finish::Unread(format!("the log of job {name:?} could not be read: {e}")),
     };

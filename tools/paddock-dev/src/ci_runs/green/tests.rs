@@ -2017,6 +2017,66 @@ impl crate::http::Http for Counting<'_> {
     }
 }
 
+/// A server that gives logs only when `together` of them are asked for at once, or all that are left of `left`.
+struct InBulk<'a> {
+    inner: &'a mut Fake,
+    together: usize,
+    left: usize,
+}
+
+impl crate::http::Http for InBulk<'_> {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.inner.get_json(url, token)
+    }
+    fn get_text(&mut self, url: &str, _token: &str) -> Result<String, String> {
+        Err(format!("{url} was asked for alone"))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        let want = self.together.min(self.left);
+        self.left -= urls.len().min(self.left);
+        let answer = |u: &String| {
+            if urls.len() == want {
+                self.inner.get_text(u, token)
+            } else {
+                Err(format!("{} were asked for and not {want}", urls.len()))
+            }
+        };
+        urls.iter().map(answer).collect()
+    }
+}
+
+/// Roadmap 1925: a verdict asked for 21 logs one after the other. The first job that doesn't show its end still decides, and no log is asked for
+/// after it.
+#[test]
+fn the_logs_of_a_run_are_asked_for_eight_at_a_time() {
+    let mut run = Run::landing(8901, &sha(9), "success");
+    run.jobs.extend((2..20).map(|n| real_job("conformance", 8901, n)));
+    let read = |spoil: &dyn Fn(&mut Fake)| {
+        let mut f = server(std::slice::from_ref(&run));
+        spoil(&mut f);
+        let mut http = InBulk {
+            inner: &mut f,
+            together: 8,
+            left: run.jobs.len(),
+        };
+        let mut client = Client::new(&mut http, "https://gitea.invalid", "decryp7/paddock", "t");
+        let jobs = client.all_jobs(run.id).unwrap().unwrap();
+        let got = all_finished(&mut client, &run.info(), &jobs);
+        (got, http.left)
+    };
+    assert_eq!(read(&|_| ()), (Ok(()), 0));
+    let (got, left) = read(&|f| {
+        f.fail(890_112, "curl exited with 22: 500");
+        f.forget_log(890_110);
+        f.forget_log(890_118);
+    });
+    assert!(
+        matches!(&got, Err(GradedResult::NotMeasured(why)) if why.contains("it has no log")),
+        "{got:?}"
+    );
+    assert_eq!(left, 4, "the third eight is not asked for");
+}
+
 #[test]
 fn the_run_list_is_read_in_two_round_trips_and_a_short_first_page_in_one() {
     // Rule 85, a bulk reader's budget: a landing's base search read six list pages one after the other (3.8 s here). Page 1 says

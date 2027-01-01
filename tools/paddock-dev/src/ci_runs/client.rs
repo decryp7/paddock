@@ -391,6 +391,8 @@ pub fn is_page_job(name: &str) -> bool {
 
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
+/// How many logs are asked for together, and are in memory at one time.
+pub const LOGS_TOGETHER: usize = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
 /// How many pages of green runs [`Client::green_before`] looks through.
@@ -1180,12 +1182,18 @@ impl<'a> Client<'a> {
     /// Gives the log of each job of `jobs` to `each`, `Ok(None)` where the server has none (404): eight are asked for and in memory at a
     /// time. The server has no list of logs, so this is one request per log, and the caller names only the logs it reads.
     pub fn each_log(&mut self, jobs: &[u64], mut each: impl FnMut(u64, Result<Option<String>, String>)) {
-        for some in jobs.chunks(usize::try_from(TOGETHER).unwrap_or(1)) {
-            let urls: Vec<String> = some.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
-            for (job, text) in some.iter().zip(self.texts(&urls)) {
+        for some in jobs.chunks(LOGS_TOGETHER) {
+            for (job, text) in some.iter().zip(self.logs(some)) {
                 each(*job, text);
             }
         }
+    }
+
+    /// The log of each job of `jobs`, in their order, as [`Client::each_log`] gives it. All of them are in memory: for a caller that asks the
+    /// server more between two logs, or stops at one, and so goes through its jobs by [`LOGS_TOGETHER`] itself.
+    pub fn logs(&mut self, jobs: &[u64]) -> Vec<Result<Option<String>, String>> {
+        let urls: Vec<String> = jobs.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
+        self.texts(&urls)
     }
 
     fn texts(&mut self, urls: &[String]) -> Vec<Result<Option<String>, String>> {
