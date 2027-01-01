@@ -1306,6 +1306,27 @@ mod tests {
     use crate::ci_runs::testutil::{Fake, serve_record};
     use serde_json::json;
 
+    /// Only a plain workflow file name in the contract is a workflow of the app's own; without one, and with a contract that can't be read,
+    /// its leg is looked for in the shared workflow.
+    #[test]
+    fn an_apps_own_workflow_is_what_its_contract_names() {
+        let root = paddock_testkit::tempdir();
+        let write = |app: &str, text: &str| {
+            let dir = root.path().join("apps").join(app);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("paddock.ci.json"), text).unwrap();
+        };
+        write("own", r#"{"workflow": "own.yml"}"#);
+        write("shared", "{}");
+        write("path", r#"{"workflow": "../own.yml"}"#);
+        write("broken", "{");
+        let of = |app: &str| own_workflow(root.path(), app);
+        assert_eq!(of("own").as_deref(), Some("own.yml"));
+        for app in ["shared", "path", "broken", "missing"] {
+            assert_eq!(of(app), None, "{app}");
+        }
+    }
+
     /// A green trial counts for an app only when its declared scope holds that app's leg, i.e. it ran with the app
     /// switched on. A plain trial of the same head, whose scope has no such leg, is not measured for it (ER-33).
     #[test]

@@ -79,6 +79,12 @@ const TRIAL_NEEDS: &[(&str, &[&str])] = &[(
     &["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"],
 )];
 
+/// Which workflow an app had for itself on the day of the recorded trials: Debrief alone, `debrief.yml`. It is written down here and not
+/// read from today's contract, because a recorded run keeps the jobs of its day while the contract goes on (roadmap 2043).
+fn own_workflow_of_that_day(app: &str) -> Option<String> {
+    (app == "debrief").then(|| "debrief.yml".to_string())
+}
+
 /// One recorded shape and what every reader must answer on it.
 struct Shape {
     /// The folder below `tests/fixtures/runs`.
@@ -807,7 +813,6 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         .find(|(n, _)| *n == s.name)
         .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(f),
         s.workflow,
@@ -815,7 +820,7 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         &member,
         &needs,
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| s.touched.read(),
     )
 }
@@ -920,7 +925,6 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
             .unwrap();
     let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(&mut f),
         "ci.yml",
@@ -928,7 +932,7 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         &member,
         &["debrief".to_string()],
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| Some(Touched::default()),
     )
 }

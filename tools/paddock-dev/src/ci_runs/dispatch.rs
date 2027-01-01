@@ -1233,7 +1233,10 @@ mod tests {
             ),
             "run-test.yml" => Some(include_str!("../../../../.gitea/workflows/run-test.yml").into()),
             "bench.yml" => Some(include_str!("../../../../.gitea/workflows/debrief-bench.yml").into()),
-            "debrief.yml" => Some(include_str!("../../../../.gitea/workflows/debrief.yml").into()),
+            "linux-and-mac.yml" => Some(
+                "on:\n  workflow_dispatch:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo windows-latest\n  b:\n    needs: a\n    runs-on: macos-latest\n    steps:\n      - run: echo windows-latest\n"
+                    .into(),
+            ),
             _ => None,
         }
     }
@@ -1989,8 +1992,8 @@ mod tests {
         );
         // debrief-bench.yml is all ubuntu-latest and its steps mention macOS and Windows.
         assert!(c("bench.yml").is_empty());
-        // debrief.yml has a macos-latest job and none on Windows.
-        assert_eq!(c("debrief.yml"), BTreeSet::from([RunnerClass::Macos]));
+        // A Mac job beside a Linux job counts, and the Windows in a step of it does not.
+        assert_eq!(c("linux-and-mac.yml"), BTreeSet::from([RunnerClass::Macos]));
     }
 
     #[test]
