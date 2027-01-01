@@ -143,6 +143,27 @@ fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+/// What lies directly in `dir`, nothing when there is no such folder.
+fn entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(found) => found.collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> String {
+    format!("{} can't be read: {e}", path.display())
+}
+
+/// Removes the folder `dir`; the error names it and says why it stays.
+fn remove_folder(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be removed: {e}", dir.display())),
+        _ => Ok(()),
+    }
+}
+
 /// The folder of installed third-party plugins.
 #[derive(Debug, Clone)]
 pub struct PluginsDir {
@@ -201,25 +222,25 @@ impl PluginsDir {
         Ok(Some(r))
     }
 
-    /// Every installed plugin, by id; damaged records are listed as errors.
-    pub fn list(&self) -> Vec<Result<InstallRecord, (String, PackageError)>> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut ids: Vec<String> = entries
-            .flatten()
-            .filter(|e| e.path().join(RECORD_FILE).is_file())
+    /// Every installed plugin, by id; a record that is damaged or can't be read is listed as an error. A folder that can't be listed
+    /// is an error, never "no plugins".
+    pub fn list(&self) -> Result<Vec<Result<InstallRecord, (String, PackageError)>>, PackageError> {
+        let found = entries(&self.root).map_err(|e| PackageError::Io(unreadable(&self.root, &e)))?;
+        let mut ids: Vec<String> = found
+            .into_iter()
+            .filter(|e| !e.path().is_file())
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .filter(|id| valid_id(id))
             .collect();
         ids.sort();
-        ids.into_iter()
+        Ok(ids
+            .into_iter()
             .filter_map(|id| match self.record(&id) {
                 Ok(Some(r)) => Some(Ok(r)),
                 Ok(None) => None,
                 Err(e) => Some(Err((id, e))),
             })
-            .collect()
+            .collect())
     }
 
     fn save(&self, r: &InstallRecord) -> Result<(), PackageError> {
@@ -357,8 +378,10 @@ impl PluginsDir {
         let path = self.plugin_dir(id)?.join(RECORD_FILE);
         match std::fs::remove_file(&path) {
             Ok(()) => {
-                // Gone now if nothing holds it; else at the next cleanup.
-                let _ = std::fs::remove_dir_all(self.plugin_dir(id)?);
+                // Without its record it is no longer installed, so what stays is the next cleanup's.
+                if let Err(stays) = remove_folder(&self.plugin_dir(id)?) {
+                    log::warn!(Plugin = id; "{stays}. Debrief tries again at its next start.");
+                }
                 Ok(true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -388,37 +411,55 @@ impl PluginsDir {
     }
 
     /// Removes what nothing refers to: plugins without a record (and their containers), old version folders,
-    /// unfinished installs. Run at start, before any plugin process.
-    pub fn cleanup(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.root) else { return };
-        for e in entries.flatten() {
+    /// unfinished installs. Run at start, before any plugin process. Returns what it could not look at or remove, each with the reason.
+    #[must_use]
+    pub fn cleanup(&self) -> Vec<String> {
+        let mut stays = Vec::new();
+        let found = entries(&self.root).unwrap_or_else(|e| {
+            stays.push(unreadable(&self.root, &e));
+            Vec::new()
+        });
+        for e in found {
             let path = e.path();
-            let Some(id) = e.file_name().to_str().map(str::to_string) else {
+            let Some(id) = e.file_name().to_str().filter(|id| valid_id(id)).map(str::to_string) else {
                 continue;
             };
-            if !path.is_dir() {
-                continue;
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    stays.push(unreadable(&path, &e));
+                    continue;
+                }
             }
             match self.record(&id) {
-                Ok(Some(r)) => {
-                    let Ok(inner) = std::fs::read_dir(&path) else { continue };
-                    for v in inner.flatten() {
-                        let name = v.file_name().to_string_lossy().into_owned();
-                        if v.path().is_dir() && name != r.folder && name != "data" {
-                            let _ = std::fs::remove_dir_all(v.path());
+                Ok(Some(r)) => match entries(&path) {
+                    Ok(inner) => {
+                        for v in inner.iter().map(std::fs::DirEntry::path) {
+                            let named = v.file_name().is_some_and(|n| n == r.folder.as_str() || n == "data");
+                            if v.is_dir() && !named {
+                                stays.extend(remove_folder(&v).err());
+                            }
                         }
                     }
-                }
-                Ok(None) if valid_id(&id) && std::fs::remove_dir_all(&path).is_ok() => delete_container(&container_name(&id)),
-                _ => {}
+                    Err(e) => stays.push(unreadable(&path, &e)),
+                },
+                Ok(None) => match remove_folder(&path) {
+                    Ok(()) => delete_container(&container_name(&id)),
+                    Err(why) => stays.push(why),
+                },
+                // Not removed: it may well be installed. The list names it too.
+                Err(e) => stays.push(unreadable(&path, &e)),
             }
         }
+        stays
     }
 
     /// The enabled plugins with their processes (started on first use); a plugin that cannot run is listed with
-    /// the reason.
-    pub fn load(&self) -> Vec<Loaded> {
-        self.list()
+    /// the reason, one whose record can't be read is in [`Self::list`].
+    pub fn load(&self) -> Result<Vec<Loaded>, PackageError> {
+        Ok(self
+            .list()?
             .into_iter()
             .filter_map(Result::ok)
             .filter(|r| r.enabled)
@@ -426,7 +467,7 @@ impl PluginsDir {
                 let process = self.process(&record).map_err(|e| e.to_string());
                 Loaded { record, process }
             })
-            .collect()
+            .collect())
     }
 
     /// The process of an installed plugin.
@@ -560,19 +601,74 @@ mod tests {
     fn damaged_or_missing_records_degrade() {
         let t = tempfile::tempdir().unwrap();
         let d = PluginsDir::new(t.path());
-        assert!(d.list().is_empty());
+        assert!(d.list().unwrap().is_empty());
         assert_eq!(d.record("com.example.none").unwrap(), None);
         std::fs::create_dir_all(t.path().join("com.example.bad")).unwrap();
         std::fs::write(t.path().join("com.example.bad").join(RECORD_FILE), b"{not json").unwrap();
-        let list = d.list();
+        let list = d.list().unwrap();
         assert!(matches!(&list[..], [Err((id, e))] if id == "com.example.bad" && e.to_string().contains("damaged")));
-        assert!(d.load().is_empty());
+        assert!(d.load().unwrap().is_empty());
         assert!(!d.remove("com.example.none").unwrap());
         assert!(d.remove("com.example.bad").unwrap());
         assert!(d.set_enabled("com.example.none", true).is_err());
         // An unfinished install folder without a record is removed at cleanup.
         std::fs::create_dir_all(t.path().join("com.example.left").join("v-1")).unwrap();
-        d.cleanup();
+        assert_eq!(d.cleanup(), Vec::<String>::new());
         assert!(!t.path().join("com.example.left").exists());
+    }
+
+    /// What can't be looked at is never "none installed" and never removed: the folder of the plugins, and the record of one.
+    #[cfg(unix)]
+    #[test]
+    fn plugins_that_cannot_be_looked_at_are_named_and_stay() {
+        let t = tempfile::tempdir().unwrap();
+        // A link to itself can't be followed by anybody, root included.
+        let looped = t.path().join("plugins");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        let d = PluginsDir::new(&looped);
+        assert!(d.list().is_err() && d.load().is_err());
+        assert!(
+            matches!(&d.cleanup()[..], [why] if why.contains("plugins can't be read")),
+            "{:?}",
+            d.cleanup()
+        );
+
+        let d = PluginsDir::new(t.path().join("others"));
+        let plugin = d.root().join("com.example.hidden");
+        std::fs::create_dir_all(plugin.join("data")).unwrap();
+        let record = plugin.join(RECORD_FILE);
+        std::os::unix::fs::symlink(&record, &record).unwrap();
+        assert!(matches!(&d.list().unwrap()[..], [Err((id, _))] if id == "com.example.hidden"));
+        let stays = d.cleanup();
+        assert!(
+            matches!(&stays[..], [why] if why.contains("com.example.hidden can't be read")),
+            "{stays:?}"
+        );
+        assert!(plugin.join("data").is_dir());
+    }
+
+    /// A plugin whose file another program holds is no longer installed; its folder stays until nobody holds it, and is named.
+    #[cfg(windows)]
+    #[test]
+    fn a_removed_plugin_whose_file_is_open_goes_at_a_later_start() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let d = PluginsDir::new(t.path());
+        let plugin = t.path().join("com.example.held");
+        std::fs::create_dir_all(plugin.join("data")).unwrap();
+        std::fs::write(plugin.join(RECORD_FILE), b"{}").unwrap();
+        let file = plugin.join("data").join("open.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(d.remove("com.example.held").unwrap());
+        assert!(d.list().unwrap().is_empty());
+        let stays = d.cleanup();
+        assert!(
+            matches!(&stays[..], [why] if why.contains("com.example.held can't be removed")),
+            "{stays:?}"
+        );
+        drop(held);
+        assert_eq!(d.cleanup(), Vec::<String>::new());
+        assert!(!plugin.try_exists().unwrap());
     }
 }

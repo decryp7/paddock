@@ -287,11 +287,11 @@ pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
     })
 }
 
-/// Ends the running browsers with `stop` and only then removes the folder they run from. A folder that is not there is no error.
+/// Ends the running browsers with `stop` and only then removes the folder they run from. It is an error unless the folder is known to be gone.
 fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
     stop();
     let Some(root) = root else { return Ok(()) };
-    std::fs::remove_dir_all(root).or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
+    std::fs::remove_dir_all(root).or_else(|e| if matches!(root.try_exists(), Ok(false)) { Ok(()) } else { Err(e) })
 }
 
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).
@@ -328,6 +328,16 @@ mod tests {
         // A folder that stays is an error: a file in its place can't be removed as one.
         std::fs::write(&root, "x").unwrap();
         assert!(remove_installed(Some(&root), || {}).is_err() && root.is_file());
+    }
+
+    /// Nobody can look through a link to itself, so "removed" would be a guess.
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_that_cannot_be_looked_for_is_not_called_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let looped = dir.path().join("data");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert!(remove_installed(Some(&looped.join("chromium")), || {}).is_err());
     }
 
     #[test]
