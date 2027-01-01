@@ -5825,7 +5825,19 @@ other job ran on Windows; each run started after the one before it had ended.
 | a `git log` of main for each commit | 52 | 11.1 s, 11.5 s and 8.1 s, of 14.4 s, 12.6 s and 9.1 s for the whole command |
 | one `git log` of main with all paths | 1 | 3.0 s and 2.8 s |
 
-- **The answer is the same:** both ways listed the same 43 older file versions for each of the two branches.
-- **Looked at and left:** one `git log` without paths takes as long (2.1 s of processor time) and prints 159 MB; its output grows with main and would meet the limit of
-  256 MiB for one answer of git.
+- **That factor holds only for few files:** how many files those 60 commits changed was not written down. git compares every file of every commit of main with each
+  path, so the number of paths decides. The review measured the last 60 commits up to 81ebeb803e, which changed 463 files: 18.1 s of processor time for the 60
+  calls and 12.8 s for the one.
+- **Chosen therefore:** one path for each commit first (the longest), then the commits that were found in full and without paths. The same 60 commits,
+  measured once outside the tool with the same calls:
+
+| Way | Paths | Processor time | Time | Printed |
+| --- | --- | --- | --- | --- |
+| one call with all paths | 463 | 13.3 s | 30.2 s | 7 MB |
+| first call, one path for each commit | 44 | 1.6 s | 1.6 s | 2 MB |
+| second call, 1768 commits in full | none | 0.6 s | 0.6 s | 56 MB |
+
+- **The answer is the same** each time: 43 older file versions for each of the two branches with the one call, and the same 2 for the 60 commits with both ways.
+- **Looked at and left:** the second call with the 463 paths (4.9 s of processor time, 4 MB); more than one path for each commit in the first call (2.5 s with two, 5.1 s with
+  eight, and hardly fewer commits to read); one `git log` without paths (2.1 s, 159 MB, which grows with main towards the limit of 256 MiB for one answer of git).
 - **Not measured:** the Linux runner, where runs 14359 and 14340 had shown 37 and 67 s for the silent stretch.

@@ -179,14 +179,17 @@ fn one_look_at_main_lists_what_a_look_for_each_commit_did() {
     assert_eq!(ids, each, "{log}");
 }
 
-/// The number of git's starts doesn't grow with the branch, and the log says what was done.
+/// The number of git's starts doesn't grow with the branch, and the log says what was done: main's commit, two looks at the branch and two at main.
 #[test]
 fn a_long_branch_asks_git_as_often_as_a_short_one() {
     for (branch, commits) in [("topic", 5), ("long", 50)] {
         let (_d, _, log) = looked(branch);
         let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{log}");
-        assert!(lines[0].ends_with(&format!("{commits} of its {commits} commits")), "{log}");
-        assert!(lines[1].contains(&format!("looked at: {commits}, git calls: 1, ")), "{log}");
+        assert_eq!(lines.len(), 3, "{log}");
+        assert!(lines[1].ends_with(&format!("{commits} of its {commits} commits")), "{log}");
+        assert!(lines[2].contains(&format!("looked at: {commits}, git calls: 5, ")), "{log}");
     }
+    let (_d, ids, log) = looked("main");
+    assert!(ids.is_empty() && log.lines().count() == 2, "{log}");
+    assert!(log.ends_with("no older file version is needed\n"), "{log}");
 }
