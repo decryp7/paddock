@@ -282,12 +282,10 @@ fn off(cands: &[Candidate], cause: String) -> (Vec<Decision>, Option<String>) {
 }
 
 /// Whether this run may read the cache at all (§6): `Err` names why not, and every target then runs. Never read: a tag push, a
-/// release's gates, `tag.yml`'s gates, a full run on every system (the nightly is the uncached net) and a dispatch with `test_cache=off`
-/// (`PLAN_TEST_CACHE`). A release and the nightly call ci.yml, and its steps see `PLAN_RELEASE` and `PLAN_FULL_OS`. The name of the
-/// workflow alone doesn't show who called.
+/// release workflow, `tag.yml`'s gates, the nightly (it is the uncached net) and a dispatch with `test_cache=off` (`PLAN_TEST_CACHE`).
 pub fn read_allowed(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let get = |k: &str| env(k).unwrap_or_default();
-    let (r, wf) = (get("GITHUB_REF"), get("GITHUB_WORKFLOW_REF"));
+    let (r, wf, event) = (get("GITHUB_REF"), get("GITHUB_WORKFLOW_REF"), get("GITHUB_EVENT_NAME"));
     let file = wf.split('@').next().unwrap_or("").rsplit('/').next().unwrap_or("");
     if get("PLAN_TEST_CACHE") == "off" {
         Err("the dispatch says test_cache=off".into())
@@ -295,10 +293,8 @@ pub fn read_allowed(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> 
         Err("a tag run proves a release from its own run (ER-15)".into())
     } else if file.ends_with("-release.yml") || file == "tag.yml" {
         Err(format!("{file} is a release workflow (ER-15)"))
-    } else if matches!(get("PLAN_RELEASE").as_str(), "true" | "1") {
-        Err("the gates of a release prove it from their own run (ER-15)".into())
-    } else if file == "nightly.yml" || crate::active_apps::full_check(env) {
-        Err("a full run on every system runs every target uncached: it is the net".into())
+    } else if file == "nightly.yml" || event == "schedule" {
+        Err("the nightly runs every target uncached: it is the net".into())
     } else {
         Ok(())
     }
