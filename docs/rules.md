@@ -876,9 +876,9 @@ NEW-window-tests. **A window test goes through the kit's gate, and never waits b
 thread brings to a window stands at a gate, and only the test lets it in (`gpui::test_support::news`). (a) A test that looks before it has waited sees the old state
 at every run, on every machine; it waits with `until`. (b) A step that acts, such as a click, first lets in everything that is on its way. What is to be seen
 meanwhile stands in `news::meanwhile`, beside the answer that the test holds back. (c) Before a test says that something does NOT happen, it
-calls `rests()`. (d) The clock moves only with `later` or `until_later`. (e) In the program, work on another thread brings something to a window only through
+calls `rests()`. (d) In a program's tests the clock moves only with `later` or `until_later`; the kit's own tests of its parts still move it by hand. (e) In the program, work on another thread brings something to a window only through
 `paddock_desktop::beside`, and a question to a person stands in `asks_person`; any other thread says on the line before why it is none of that, `// thread: <why>`. (f) A
-picture test names the page that it means (`Meant::Page`), and the program says which one it shows. *Why:* Dyno's window tests failed now and then, each
+picture test names the page that it means (`Meant::Page`), and the program says which one it shows; a window without a list of pages is named by a part of it (`Meant::Part`). *Why:* Dyno's window tests failed now and then, each
 time at another place, because an answer came a moment later than the test thought ([lessons.md](lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
 Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
 both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).
