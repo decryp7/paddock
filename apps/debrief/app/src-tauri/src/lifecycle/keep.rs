@@ -24,7 +24,8 @@ pub(super) enum SessionIs {
 
 /// Who asks whether a store may go.
 pub(crate) enum Asks<'a> {
-    /// This window lets go of it. It had the store for itself, so no other process had it open.
+    /// This window lets go of it. It had the store for itself, so no other process had it open. Not seen: a separate instance whose own
+    /// session reads text that was pasted into the store.
     Window(&'a str),
     /// A clean-up, with a look at a process: whether it may be running.
     CleanUp(&'a dyn Fn(u32) -> bool),
@@ -335,21 +336,23 @@ impl Lifecycle {
     /// The sessions that were not restored yet and that no window has: what Debrief offers, after a crash or not. None in a separate
     /// instance: they are the main one's.
     pub(crate) fn waiting(&self) -> Vec<(String, PathBuf)> {
+        self.offered(&crate::sync::lock(&self.restores)).unwrap_or_else(|unread| {
+            log::warn!("No saved session can be offered, and none is removed: {unread}");
+            Vec::new()
+        })
+    }
+
+    /// [`Lifecycle::waiting`], or why it is not known.
+    pub(super) fn offered(&self, restores: &Restores) -> Result<Vec<(String, PathBuf)>, SessionUnread> {
         let Some(sessions) = self.sessions.as_ref().filter(|_| self.scope == InstanceScope::Main) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let all = match sessions.sessions(&crate::sync::lock(&self.restores)) {
-            Ok(all) => all,
-            Err(unread) => {
-                log::warn!("No saved session can be offered, and none is removed: {unread}");
-                return Vec::new();
-            }
-        };
-        let waiting = all.into_iter().filter(|(_, is)| *is == SessionIs::Waits(None));
-        waiting
+        let all = sessions.sessions(restores)?.into_iter();
+        Ok(all
+            .filter(|(_, is)| *is == SessionIs::Waits(None))
             .filter_map(|(file, _)| Some((sessions.recovered_name(&file)?, file)))
             .filter(|(name, _)| sessions.holds_session(RECOVERED_DIR, name))
-            .collect()
+            .collect())
     }
 
     /// The folders of the sessions that still wait to be restored, for whoever lists saved sessions: those that a window has and did

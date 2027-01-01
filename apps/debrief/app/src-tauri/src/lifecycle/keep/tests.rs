@@ -335,7 +335,7 @@ fn while_the_sessions_cannot_be_listed_nothing_goes() {
     };
     assert!(why.contains(RECOVERED_DIR) && why.contains("Check the rights"), "{why}");
     assert!(matches!(stays(&life, &store), Some(Kept::NotKnown(_))));
-    assert!(life.waiting_folders().is_err());
+    assert!(life.waiting_folders().is_err() && life.dismiss().is_err());
     let old = d.0.join(SESSIONS_DIR).join("w-2");
     let mut removed = false;
     assert!(life.remove_session(&old, false, &mut || removed = true).is_err());

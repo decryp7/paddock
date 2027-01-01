@@ -545,10 +545,10 @@ impl Lifecycle {
 
     /// The user does not want what [`Lifecycle::waiting`] lists: it goes at the next start. How many.
     fn dismiss(&self) -> anyhow::Result<usize> {
-        let waiting = self.waiting();
-        if let Some(sessions) = &self.sessions {
-            sessions.mark_restored(waiting.iter().map(|(name, _)| name.as_str()))?;
-        }
+        let Some(sessions) = &self.sessions else { return Ok(0) };
+        let restores = crate::sync::lock(&self.restores);
+        let waiting = self.offered(&restores)?;
+        sessions.mark_restored(waiting.iter().map(|(name, _)| name.as_str()))?;
         Ok(waiting.len())
     }
 
@@ -892,8 +892,14 @@ impl SessionStore {
         Ok(())
     }
 
+    /// An error when it may still be listed as restored.
     fn mark_waiting(&self, name: &str) -> anyhow::Result<()> {
-        let mut restored = self.restored();
+        let mut restored = match self.manifest::<RecoveredManifest>(RECOVERED_DIR) {
+            There::Yes(m) => m.restored,
+            There::No => return Ok(()),
+            // The list may name it, and the next look may succeed. With an empty one all of them wait.
+            There::NotKnown(_) => return self.write_restored(Vec::new()),
+        };
         let before = restored.len();
         restored.retain(|r| r != name);
         if restored.len() != before {
@@ -915,10 +921,11 @@ impl SessionStore {
                 return Stayed::AnyBut(BTreeSet::new());
             }
         };
-        // Those that an earlier start could not copy are not of the run that ended.
-        let older = match self.manifest::<SessionManifest>(SESSIONS_DIR) {
-            There::Yes(m) => m.stayed,
-            There::No | There::NotKnown(_) => Vec::new(),
+        // Those that an earlier start could not copy are not of the run that ended. When it is not known which, it may be any.
+        let of_that_run = |label: &String| match self.manifest::<SessionManifest>(SESSIONS_DIR) {
+            There::Yes(m) => !m.stayed.contains(label),
+            There::No => true,
+            There::NotKnown(_) => false,
         };
         for (file, is) in sessions {
             let Some(folder) = file
@@ -937,7 +944,7 @@ impl SessionStore {
         for label in previous {
             match self.make_room(&label, pid) {
                 Ok(Some(bytes)) => {
-                    restored.extend((ended_well && !older.contains(&label)).then(|| label.clone()));
+                    restored.extend((ended_well && of_that_run(&label)).then(|| label.clone()));
                     copies.push((label, bytes));
                 }
                 Ok(None) => {}
@@ -2263,6 +2270,39 @@ mod tests {
         run_of(&d, 2).end();
         std::fs::write(d.join(RECOVERED_DIR).join(MANIFEST), "{ not json").unwrap();
         assert_eq!(names_of(run_of(&d, 3).waiting()), ["the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A session that gets a name which the list gives as restored waits, or whoever keeps it hears that it can't be said.
+    #[test]
+    fn a_session_waits_also_when_the_list_of_restored_ones_cannot_be_read() {
+        let d = temp("unread-list");
+        let store = SessionStore::new(d.clone());
+        write_session(
+            &store.file(RECOVERED_DIR, MAIN).unwrap(),
+            &serde_json::to_vec(&project("work")).unwrap(),
+        )
+        .unwrap();
+        let list = d.join(RECOVERED_DIR).join(MANIFEST);
+        std::fs::write(&list, "{ not json").unwrap();
+        store.mark_waiting(MAIN).unwrap();
+        assert!(matches!(store.manifest::<RecoveredManifest>(RECOVERED_DIR), There::Yes(m) if m.restored.is_empty()));
+        // Nobody can read or replace a folder as a file, an administrator neither.
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir_all(list.join("in the way")).unwrap();
+        store.mark_waiting(MAIN).unwrap_err();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The list of the run that ended well is damaged: it could have named sessions that only stayed.
+    #[test]
+    fn after_a_clean_end_a_damaged_list_of_sessions_answers_for_none() {
+        let d = temp("damaged-sessions-list");
+        let life = run_of(&d, 1);
+        life.save_session("w-2", &project("the work"), Holds::Work).unwrap();
+        life.end();
+        std::fs::write(d.join(SESSIONS_DIR).join(MANIFEST), "{ not json").unwrap();
+        assert_eq!(names_of(run_of(&d, 2).waiting()), ["the work"]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
