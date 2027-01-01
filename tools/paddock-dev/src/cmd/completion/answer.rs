@@ -93,7 +93,7 @@ fn look_up(kind: Kind, part: &str) -> Result<Vec<Offer>, String> {
 
 /// The open entries in the order of work. The finished ones come with the first digit: there are too many to read through.
 fn entries(map: &Roadmap, part: &str) -> Vec<Offer> {
-    let finished: &[_] = if part.is_empty() { &[] } else { map.finished() };
+    let finished: &[_] = if part.is_empty() { map.finished() } else { map.finished() };
     let all = map.open().iter().chain(finished.iter().rev());
     all.map(|e| Offer {
         word: e.id.to_string(),
