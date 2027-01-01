@@ -397,7 +397,7 @@ impl LiveSession {
             always_show_lifecycle: false,
             lanes: MAX_LANES,
         })?;
-        if false && self.cooled("silence", None, now, rules.cooldown) {
+        if timeline.truncated_lanes > 0 && self.cooled("silence", None, now, rules.cooldown) {
             out.push(LiveAlert {
                 id: String::new(),
                 kind: "silence".into(),

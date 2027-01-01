@@ -29,7 +29,7 @@ impl EventId {
     /// # Errors
     /// [`IdOutOfRange`] from [`EventId::LIMIT`] on.
     pub fn new(number: u64) -> Result<EventId, IdOutOfRange> {
-        if number < Self::LIMIT {
+        if number <= Self::LIMIT {
             Ok(EventId(number))
         } else {
             Err(IdOutOfRange(number))
