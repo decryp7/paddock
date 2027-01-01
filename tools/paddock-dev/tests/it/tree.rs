@@ -319,7 +319,6 @@ fn since_outputs() -> Vec<String> {
         reruns,
         not_rerun: 0,
         everything: None,
-        full_ran: false,
         expected: Default::default(),
     };
     plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
@@ -561,74 +560,6 @@ fn whole_test_steps_name_commands_of_their_own_phase_after_the_tests() {
         assert!(!lines[tests + 1..].iter().any(|l| l.starts_with("cd crates")));
     }
     assert!(seen >= 1, "a Whole step was read");
-}
-
-/// A rerun of a debrief.yml run's failures (its `since_run` input): the planner can split the file into jobs and read their
-/// names and needs, every job but the plan and the schedule-only one asks `rerun_jobs` for itself, the plan job
-/// declares every output the planner writes, and the steps the planner narrows are the file's.
-#[test]
-fn debrief_yml_takes_a_rerun_of_its_failures() {
-    use paddock_dev::plan_since::{APP_WORKFLOWS, TEST_STEPS, job_needs, name_templates};
-    let text = std::fs::read_to_string(root().join(".gitea/workflows/debrief.yml"))
-        .unwrap()
-        .replace("\r\n", "\n");
-    let wf = paddock_dev::plan_gitea::workflow_jobs(&text).expect("debrief.yml splits into jobs (no YAML-anchor look-alikes)");
-    let templates = name_templates(&text);
-    let needs = job_needs(&text).unwrap();
-    let app = APP_WORKFLOWS.iter().find(|a| a.file == "debrief.yml").unwrap();
-    for (key, body) in &wf.jobs {
-        assert!(templates.iter().any(|(k, _)| k == key), "{key} has a name");
-        // The page's job makes the page of a rerun too; workflow_steps.rs holds its `if`.
-        if ["plan", "run-page"].contains(&key.as_str()) || app.never_manual.contains(&key.as_str()) {
-            continue;
-        }
-        let gate = format!("contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"{key}\"]'), '{key}')");
-        let cond = body
-            .lines()
-            .find(|l| l.starts_with("    if: "))
-            .unwrap_or_else(|| panic!("job {key} has no if"));
-        assert!(cond.contains(&gate), "job {key}: its if asks rerun_jobs ({gate})");
-        assert!(
-            needs.iter().any(|(k, n)| k == key && n.iter().any(|x| x == "plan")),
-            "job {key} needs the plan"
-        );
-    }
-    // Not `full_changes`: it names the browser job of older runs (plan_since::APP_WORKFLOWS).
-    for k in app.never_manual {
-        assert!(
-            wf.jobs.iter().any(|(j, _)| j == k),
-            "APP_WORKFLOWS names {k}, which debrief.yml does not have"
-        );
-    }
-    let plan = &wf.jobs.iter().find(|(k, _)| k == "plan").unwrap().1;
-    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter"] {
-        assert!(
-            plan.contains(&format!("      {out}: ${{{{ steps.plan.outputs.{out} }}}}")),
-            "plan output {out}"
-        );
-    }
-    assert!(plan.contains("PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}"));
-    // The mode line a rerun reads (plan_since::read_full) prints the `full` output's own expression.
-    let full = plan
-        .lines()
-        .find_map(|l| l.strip_prefix("      full: "))
-        .expect("the plan job's full output");
-    assert!(
-        plan.contains(&format!("          PLAN_MODE_FULL: {full}\n")),
-        "PLAN_MODE_FULL is the full output's expression"
-    );
-    assert!(plan.contains(&format!("echo \"{}$PLAN_MODE_FULL\"", paddock_dev::plan_since::MODE_LINE)));
-    for (w, job, steps, ..) in TEST_STEPS.iter().filter(|t| t.0 == "debrief.yml") {
-        let body = &wf.jobs.iter().find(|(k, _)| k == job).unwrap_or_else(|| panic!("{w} {job}")).1;
-        for s in *steps {
-            assert!(body.contains(&format!("- name: {s}\n")), "{job} has the step {s}");
-        }
-        let output = format!("needs.plan.outputs.{}_filter", job.replace('-', "_"));
-        assert!(
-            body.contains(&format!("RERUN_FILTER: ${{{{ {output} }}}}")),
-            "{job} passes its filter"
-        );
-    }
 }
 
 /// Every scheduled workflow asks whether a train is in CI before it runs anything (the schedule-skip action, or the plan

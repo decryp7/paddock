@@ -16,10 +16,8 @@
 //! - a job that failed in any other step (a build, clippy, a doc test, a check, the end-to-end tests) reruns whole.
 //! - vitest: the failed spec files are read and reported (`vitest`). No step takes a file list, so the job reruns whole.
 //!
-//! An app's own workflow (`apps/<app>/paddock.ci.json` `workflow`, today only `debrief.yml`) is planned the same way through
-//! [`SincePlan::app_outputs`]: its jobs are the workflow file's own (an unknown one plans everything), a job that was skipped
-//! because a job it `needs` failed reruns too, matrix legs are read from the job's `name:` template (`end-to-end (shard 2/4)`),
-//! and [`APP_WORKFLOWS`] says which jobs a full run changes.
+//! A run of another workflow is read the same way: its jobs are the workflow file's own (an unknown one plans everything), and a job that was
+//! skipped because a job it `needs` failed reruns too. Only ci.yml takes a part of an earlier run; any other workflow starts again whole.
 //!
 //! The pure core is here ([`nextest_failures`], [`classify`], [`SincePlan`]); [`GiteaRuns`] reads a run through the Gitea API.
 
@@ -46,7 +44,7 @@ pub const FIRST_STEP: &str = "Failed last time";
 
 /// The steps of a workflow's job that run nextest, as `(workflow, job, steps, composite, filter)`: the one table of test steps, read
 /// by the graders (`ci verdict`, through [`failure_is_tests`]) and by the narrowed rerun. `filter` says whether the steps take a
-/// filterset (ci.yml: `matrix.filter`; debrief.yml: the plan job's `<job>_filter` output): a job whose failed steps are all listed
+/// filterset (ci.yml: `matrix.filter`; debrief.yml takes none, its line is here for the graders): a job whose failed steps are all listed
 /// here with [`StepFilter::Filterset`], and whose failures are all read from its log, reruns only its failed tests; a
 /// [`StepFilter::Whole`] step (the crates job's coverage step, `cargo llvm-cov nextest`, which runs every crate test and reads no
 /// filter) reruns its job whole. Its FLAKY tests are graded only when the commands that follow the tests in the same step (the
@@ -54,7 +52,7 @@ pub const FIRST_STEP: &str = "Failed last time";
 /// test, ER-33). `composite`: the step is a composite action that runs
 /// several commands and names each failed one in an `::error::failed (exit N): <command>` line (app-gates), so every such line
 /// must be a nextest run. Debrief's `Memory budget` is `continue-on-error` (it never fails the job, but the API may list it as
-/// failed); the narrowed rerun skips it. A failed `No temp folders left behind` check is not listed: the leaked folder may be
+/// failed). A failed `No temp folders left behind` check is not listed: the leaked folder may be
 /// any test's, not only a failed one's, so the whole job reruns (run 7961 failed both steps and reruns whole).
 pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
     (
@@ -81,14 +79,7 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
         "rust-test",
         &["Tests (workspace)", "Memory budget"],
         false,
-        StepFilter::Filterset,
-    ),
-    (
-        "debrief.yml",
-        "rust-test-macos",
-        &["Tests (workspace)"],
-        false,
-        StepFilter::Filterset,
+        StepFilter::Whole { after: &[] },
     ),
 ];
 
@@ -134,112 +125,6 @@ pub fn ran_after_tests(log: &str, after: &[&str]) -> Result<(), StepProblem> {
         }
     }
     Ok(())
-}
-
-/// An app's own workflow as a rerun of its failures needs it: the jobs whose content a full
-/// run changes (Debrief's end-to-end tests add WebKit). A rerun of such a job from a full run must itself be full.
-pub struct AppWorkflow {
-    /// The workflow file (`debrief.yml`).
-    pub file: &'static str,
-    /// The input that makes a manual run full (`bundles`).
-    pub full_input: &'static str,
-    /// Jobs that run in every run but test more in a full one.
-    pub full_changes: &'static [&'static str],
-    /// Jobs a manual run never has (a schedule's mark): never added as skipped dependents.
-    pub never_manual: &'static [&'static str],
-    /// Sharded jobs whose failed shards the plan job names (`<job>_shards`, a matrix `include` of `{"shard": n}` legs).
-    pub shard_jobs: &'static [&'static str],
-}
-
-/// The line the plan job of an app workflow prints with the run's mode (`plan mode: full=true`), read back by a rerun.
-pub const MODE_LINE: &str = "plan mode: full=";
-
-/// The app workflows a rerun of failures is planned for (`dev plan --ci --app <app>` with `PLAN_SINCE_RUN`).
-pub const APP_WORKFLOWS: &[AppWorkflow] = &[AppWorkflow {
-    file: "debrief.yml",
-    full_input: "bundles",
-    // `e2e` is the browser job of runs before decision 938, which a rerun of failures still reads; debrief.yml has it no more.
-    full_changes: &["e2e"],
-    never_manual: &["nightly-mark"],
-    shard_jobs: &["e2e"],
-}];
-
-/// The outputs [`SincePlan::app_outputs`] can write for an app workflow besides `rerun_jobs`: `<job>_filter` of its
-/// [`TEST_STEPS`] jobs and `<job>_shards` of its sharded jobs.
-pub fn app_output_names() -> Vec<String> {
-    let mut out = Vec::new();
-    for a in APP_WORKFLOWS {
-        out.extend(
-            TEST_STEPS
-                .iter()
-                .filter(|t| t.0 == a.file && t.4 == StepFilter::Filterset)
-                .map(|t| format!("{}_filter", t.1.replace('-', "_"))),
-        );
-        out.extend(a.shard_jobs.iter().map(|j| format!("{}_shards", j.replace('-', "_"))));
-    }
-    out
-}
-
-/// The line a plan job prints AFTER its decision (`plan verdict: complete=true`): true only when the plan ran its jobs
-/// (`run=true`), the run is not a rerun of failures (`since_run` empty) and the mode is full. [`MODE_LINE`] states the scope
-/// before the decision (a skipped or rerun run can log `full=true`); this line is the one `ci verdict` trusts.
-pub const COMPLETE_LINE: &str = "plan verdict: complete=";
-
-/// The boolean a plan job's log states after `prefix`: `None` when no line starts with it (after the colours and the
-/// timestamp), `Err` for a value other than `true` or `false`. Only the FIRST such line counts, and only at the start of a line.
-fn read_flag(log: &str, prefix: &str) -> Option<Result<bool, String>> {
-    let v = log
-        .lines()
-        .map(plain)
-        .find_map(|l| l.trim().strip_prefix(prefix).map(|v| v.trim().to_string()))?;
-    Some(match v.as_str() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        other => Err(format!("the plan job logged an unknown value {other:?} after {prefix:?}")),
-    })
-}
-
-/// The mode a plan job's log states with the [`MODE_LINE`] (the scope of the run); see [`read_flag`].
-pub fn read_marker(log: &str) -> Option<Result<bool, String>> {
-    read_flag(log, MODE_LINE)
-}
-
-/// Whether the plan job's log says the run was complete ([`COMPLETE_LINE`]); see [`read_flag`].
-pub fn read_complete(log: &str) -> Option<Result<bool, String>> {
-    read_flag(log, COMPLETE_LINE)
-}
-
-/// Whether an app workflow's run was full, from its plan job's log: the [`MODE_LINE`] its Decide step prints; for a run from
-/// before that line, a schedule or a push is full and a manual run says so in the runner's `Inputs` group (`bundles: true`).
-/// An error when none of these tells it: the rerun then plans everything.
-pub fn read_full(a: &AppWorkflow, event: &str, plan_log: Result<&str, &str>) -> Result<bool, String> {
-    let log = plan_log.map_err(|e| format!("the plan job's log could not be read ({e})"))?;
-    let lines: Vec<String> = log.lines().map(plain).collect();
-    if let Some(mode) = read_marker(log) {
-        return mode;
-    }
-    match event {
-        "schedule" | "push" => return Ok(true),
-        "pull_request" => return Ok(false),
-        _ => {}
-    }
-    let mut inputs = false;
-    for l in &lines {
-        match l.trim() {
-            "::group::Inputs" => inputs = true,
-            "::endgroup::" if inputs => break,
-            t if inputs => {
-                if let Some(v) = t.strip_prefix(&format!("{}: ", a.full_input)) {
-                    return Ok(v.trim() == "true");
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(format!(
-        "the plan job's log has no \"{MODE_LINE}\" line and no {} input, so whether run was full is unknown",
-        a.full_input
-    ))
 }
 
 /// The workflow file of a run's `path` (`ci.yml@refs/heads/main` is `ci.yml`; `ci.yaml` reads as `ci.yml`).
@@ -744,9 +629,6 @@ pub struct SincePlan {
     pub not_rerun: usize,
     /// Why everything reruns instead, when the failures cannot be told job by job.
     pub everything: Option<String>,
-    /// Whether the run was a full run of an app's workflow ([`AppWorkflow`]), read by [`read_full`] from its plan job's log. A
-    /// rerun of its full-run jobs must be full too.
-    pub full_ran: bool,
     /// The run's scope line's map of display names to jobs and legs (empty when the run has none): where a job's leg is looked up.
     pub expected: ExpectedMap,
 }
@@ -808,16 +690,6 @@ impl SincePlan {
                 .find(|r| !r.key.as_deref().is_some_and(|k| templates.iter().any(|(j, _)| j == k)))
                 .map(|r| format!("job \"{}\" is not a job of this {workflow}", r.name))
         };
-        let mut everything = everything;
-        let mut full_ran = false;
-        if let Some(a) = APP_WORKFLOWS.iter().find(|a| a.file == workflow) {
-            match read_full(a, run["event"].as_str().unwrap_or(""), plan_log.as_deref().map_err(String::as_str)) {
-                Ok(f) => full_ran = f,
-                Err(e) => {
-                    everything.get_or_insert(format!("whether run {} was full cannot be told: {e}", run["id"]));
-                }
-            }
-        }
         SincePlan {
             run: run["id"].as_u64().unwrap_or(0),
             workflow,
@@ -825,13 +697,11 @@ impl SincePlan {
             not_rerun: jobs.len() - reruns.len(),
             reruns,
             everything,
-            full_ran,
             expected,
         }
     }
 
-    /// Adds the jobs that were skipped because a job they `need` failed (Debrief's installers and real-app smoke after a failed
-    /// `rust-lint`): they never ran, so they rerun whole after it. Repeated until nothing is added; the plan job is not a
+    /// Adds the jobs that were skipped because a job they `need` failed (installers after a failed lint): they never ran, so they rerun whole after it. Repeated until nothing is added; the plan job is not a
     /// reason (its failure plans everything). A skipped job that neither the scope line nor `templates` knows may be one of them:
     /// everything reruns.
     pub fn add_skipped_dependents(&mut self, jobs: &[RunJob], templates: &[(String, String)], needs: &[(String, Vec<String>)]) {
@@ -853,15 +723,11 @@ impl SincePlan {
             };
             skipped.push((j, key, leg));
         }
-        let never: &[&str] = APP_WORKFLOWS
-            .iter()
-            .find(|a| a.file == self.workflow)
-            .map_or(&[], |a| a.never_manual);
         loop {
             let failed: BTreeSet<String> = self.reruns.iter().filter_map(|r| r.key.clone()).collect();
             let mut added = false;
             for (j, key, leg) in &skipped {
-                if never.contains(&key.as_str()) || self.reruns.iter().any(|r| r.id == j.id) {
+                if self.reruns.iter().any(|r| r.id == j.id) {
                     continue;
                 }
                 let Some(need) = needs
@@ -886,53 +752,6 @@ impl SincePlan {
             }
         }
         self.not_rerun = jobs.len().saturating_sub(self.reruns.len());
-    }
-
-    /// Whether this rerun must be a full run: the earlier run was full and a job that a full run changes reruns.
-    pub fn needs_full(&self) -> bool {
-        APP_WORKFLOWS.iter().find(|a| a.file == self.workflow).is_some_and(|a| {
-            self.full_ran
-                && self
-                    .reruns
-                    .iter()
-                    .any(|r| r.key.as_deref().is_some_and(|k| a.full_changes.contains(&k)))
-        })
-    }
-
-    /// An app workflow's plan job outputs for this rerun (only without [`SincePlan::everything`]):
-    ///
-    /// - `rerun_jobs`: the job keys that rerun (each job's `if` reads an empty list as its own name);
-    /// - `<job>_filter`: the nextest filterset of a job narrowed to its failed tests (`rust-test` is `rust_test_filter`);
-    /// - `<job>_shards`: the failed shards of a sharded job ([`AppWorkflow::shard_jobs`]) as matrix legs (`[{"shard": 3}]`), written
-    ///   only when every failed leg's shard is known
-    ///   (otherwise the plan step writes every shard).
-    pub fn app_outputs(&self) -> Vec<(String, String)> {
-        let keys: BTreeSet<&str> = self.reruns.iter().filter_map(|r| r.key.as_deref()).collect();
-        let mut out = vec![("rerun_jobs".to_string(), json!(keys).to_string())];
-        for key in &keys {
-            let runs: Vec<&Rerun> = self.reruns.iter().filter(|r| r.key.as_deref() == Some(key)).collect();
-            let name = key.replace('-', "_");
-            // One filter per job: a job with legs reruns them all with it, so it is narrowed only when it has one leg.
-            if let [one] = runs.as_slice() {
-                match &one.scope {
-                    Scope::Tests { filter, .. } => out.push((format!("{name}_filter"), filter.clone())),
-                    Scope::Job(_) => {}
-                }
-            }
-            let sharded = APP_WORKFLOWS.iter().any(|a| a.file == self.workflow && a.shard_jobs.contains(key));
-            if sharded && runs.iter().all(|r| r.leg.shard.is_some()) {
-                let mut shards: Vec<Value> = Vec::new();
-                for r in &runs {
-                    let s = r.leg.shard.as_deref().unwrap_or("");
-                    let v = s.parse::<u64>().map_or_else(|_| json!({ "shard": s }), |n| json!({ "shard": n }));
-                    if !shards.contains(&v) {
-                        shards.push(v);
-                    }
-                }
-                out.push((format!("{name}_shards"), json!(shards).to_string()));
-            }
-        }
-        out
     }
 
     /// The plan as JSON (`dev plan --since-run`).
@@ -976,7 +795,6 @@ impl SincePlan {
             "workflow": self.workflow,
             "head": self.head,
             "everything": self.everything,
-            "fullRan": self.full_ran,
             "jobs": jobs,
             "notRerun": self.not_rerun,
         })
@@ -1244,27 +1062,6 @@ pub fn since_run(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_markers_are_read_from_the_start_of_a_line_and_the_first_line_wins() {
-        assert_eq!(read_marker("2026-11-12T00:00:00Z plan mode: full=true\n"), Some(Ok(true)));
-        // A mention in the middle of a line is not the marker.
-        assert_eq!(read_marker("echo plan mode: full=true\n"), None);
-        assert_eq!(read_marker("x plan mode: full=true"), None);
-        // The first marker wins, whatever follows.
-        assert_eq!(read_marker("plan mode: full=false\nplan mode: full=true\n"), Some(Ok(false)));
-        assert_eq!(
-            read_complete("plan verdict: complete=true\nplan verdict: complete=false\n"),
-            Some(Ok(true))
-        );
-        assert_eq!(read_complete("the plan verdict: complete=true\n"), None);
-        assert!(matches!(read_complete("plan verdict: complete=maybe\n"), Some(Err(_))));
-        // A value that is neither true nor false is an error, not false.
-        assert!(matches!(read_marker("plan mode: full=maybe\n"), Some(Err(_))));
-        // The two markers do not read each other.
-        assert_eq!(read_complete("plan mode: full=true\n"), None);
-        assert_eq!(read_marker("plan verdict: complete=true\n"), None);
-    }
-
     use super::*;
     use crate::ci_runs::client::rerun_jobs;
 
@@ -1903,7 +1700,6 @@ mod tests {
             head: "h".into(),
             not_rerun: 0,
             everything: None,
-            full_ran: false,
             expected: model_expected(&reruns),
             reruns,
         }
@@ -2029,7 +1825,6 @@ mod tests {
             }],
             not_rerun: 0,
             everything: None,
-            full_ran: false,
             expected: ExpectedMap::new(),
         };
         let mut warned = Vec::new();
@@ -2084,7 +1879,6 @@ mod tests {
     }
 
     const DEBRIEF_JOBS: &str = include_str!("../tests/since-run/debrief-run-jobs.json");
-    const DEBRIEF_MACOS: &str = include_str!("../tests/since-run/debrief-rust-test-macos.log");
 
     /// Debrief's jobs and what they need as debrief.yml had them in the recorded run, without its job for a tag: many jobs with shards, legs
     /// and needs, which today's file no longer has (roadmap 1706). tests/it/tree.rs reads the real one.
@@ -2109,23 +1903,16 @@ mod tests {
         jobs
     }
 
-    /// The plan job's log: the runner's header with the `bundles` input, and the mode line when given.
-    fn plan_log(bundles: &str, mode: Option<&str>) -> String {
+    /// The plan job's log with the scope line the real plan job prints (ADR 0123 §3): the run's display names with their legs, from the real writer.
+    fn plan_log() -> String {
         let stamp = "2026-11-11T14:01:05.0000000Z ";
-        let mut l =
-            format!("{stamp}Job: plan\n{stamp}::group::Inputs\n{stamp}bundles: {bundles}\n{stamp}since_run: \n{stamp}::endgroup::\n");
-        if let Some(m) = mode {
-            l.push_str(&format!("{stamp}{MODE_LINE}{m}\n"));
-        }
-        // The scope line the real plan job prints (ADR 0123 §3): the run's display names with their legs, from the real writer.
         let shards = BTreeMap::from([(
             "e2e_shards".to_string(),
             (1..=4).map(|n| json!({"shard": n})).collect::<Vec<Value>>(),
         )]);
         let expected = crate::run_scope::app_expected(DEBRIEF_YML, &shards).unwrap();
         let declared = crate::run_scope::app_scope("debrief.yml", "debrief", true, true, false, false, &["chromium".to_string()]);
-        l.push_str(&format!("{stamp}{}\n", declared.with_expected(expected).line()));
-        l
+        format!("{stamp}Job: plan\n{stamp}{}\n", declared.with_expected(expected).line())
     }
 
     fn plan_debrief_with(event: &str, jobs: &[RunJob], plan: Result<String, String>) -> SincePlan {
@@ -2133,9 +1920,8 @@ mod tests {
         let mut logs = |id: u64| -> Result<String, String> {
             match id {
                 41001 => plan.clone(),
-                41004 => Ok(DEBRIEF_MACOS.into()),
                 41007 => Ok(VITEST.into()),
-                _ => Err("not in the fixture".into()),
+                _ => Ok("##[group]Run tests\n".into()),
             }
         };
         let mut p = SincePlan::new(&debrief_run(event), jobs, &templates, &mut logs);
@@ -2145,57 +1931,44 @@ mod tests {
         p
     }
 
-    /// A run whose plan job logged its mode: full for a schedule, not full for a manual run without bundles.
     fn plan_debrief(event: &str, jobs: &[RunJob]) -> SincePlan {
-        let full = if event == "schedule" { "true" } else { "false" };
-        plan_debrief_with(event, jobs, Ok(plan_log("false", Some(full))))
+        plan_debrief_with(event, jobs, Ok(plan_log()))
+    }
+
+    /// The daily run of debrief.yml takes no filter: a red test of it is a red test for the graders, and its job runs again whole.
+    #[test]
+    fn a_red_test_of_the_daily_debrief_run_is_a_test_and_its_job_reruns_whole() {
+        let step = ["Tests (workspace)".to_string()];
+        let log = "        FAIL [   0.1s] (1/1) a t\n     Summary [   0.1s] 1 test run: 0 passed, 1 failed, 0 skipped\n";
+        assert_eq!(failure_is_tests("debrief.yml", "rust-test", &step, log), Ok(()));
+        let other = ["No temp folders left behind".to_string()];
+        assert!(matches!(
+            failure_is_tests("debrief.yml", "rust-test", &other, log),
+            Err(StepProblem::Other(_))
+        ));
+        let jobs = debrief_with(&[(41004, "success", &[]), (41003, "failure", &["Tests (workspace)"])]);
+        let plan = plan_debrief("schedule", &jobs);
+        let job = plan.reruns.iter().find(|r| r.key.as_deref() == Some("rust-test")).unwrap();
+        assert_eq!(
+            job.scope,
+            Scope::Job("step \"Tests (workspace)\" runs tests but takes no test filter".into())
+        );
     }
 
     #[test]
-    fn a_debrief_run_that_failed_only_in_rust_tests_on_macos_reruns_that_job_and_its_failed_tests_only() {
-        // Run 7961's shape without its tag-only job: 19 jobs, only `rust tests (macOS)` failed. The fixture also failed the leak check after the tests,
-        // as run 7961 did: the leaked folder may be any test's, so the whole job reruns.
-        let whole = plan_debrief("workflow_dispatch", &debrief_jobs());
-        assert_eq!(whole.reruns.len(), 1);
-        assert_eq!(
-            whole.reruns[0].scope,
-            Scope::Job("step \"No temp folders left behind\" failed and takes no test filter".into())
-        );
-        assert_eq!(
-            whole.app_outputs(),
-            vec![("rerun_jobs".to_string(), r#"["rust-test-macos"]"#.to_string())]
-        );
-        // Only the nextest step failed: only its failed tests.
-        let jobs = debrief_with(&[(41004, "failure", &["Tests (workspace)"])]);
-        assert_eq!(jobs.len(), 19);
-        let plan = plan_debrief("workflow_dispatch", &jobs);
-        assert_eq!(plan.everything, None);
-        assert_eq!(plan.reruns.len(), 1);
-        assert_eq!(plan.not_rerun, 18);
-        assert!(!plan.full_ran && !plan.needs_full());
-        let out: BTreeMap<String, String> = plan.app_outputs().into_iter().collect();
-        assert_eq!(out["rerun_jobs"], r#"["rust-test-macos"]"#);
-        assert_eq!(
-            out["rust_test_macos_filter"],
-            "(binary_id(=debrief-app) & test(=browser::launch::tests::the_first_start_is_paid_before_the_guard)) | (binary_id(=debrief-store-duck::it) & test(=worker::imports_and_queries_within_the_budgets))"
-        );
-        assert_eq!(out.len(), 2, "no other job, shard or file list: {out:?}");
-        assert!(plan.summary().contains("| rust tests (macOS) | 2 failed test(s) only |"));
-    }
-
-    #[test]
-    fn a_failed_shard_reruns_alone_and_a_job_with_failed_unit_tests_whole() {
+    fn a_failed_shard_is_named_alone_and_a_job_with_failed_unit_tests_whole() {
         let jobs = debrief_with(&[
             (41004, "success", &[]),
             (41010, "failure", &["Frontend end-to-end tests"]),
             (41007, "failure", &["Frontend unit tests"]),
         ]);
         let plan = plan_debrief("workflow_dispatch", &jobs);
-        let out: BTreeMap<String, String> = plan.app_outputs().into_iter().collect();
-        assert_eq!(out["rerun_jobs"], r#"["e2e","frontend"]"#);
-        assert_eq!(out["e2e_shards"], r#"[{"shard":3}]"#, "only shard 3 of 4");
-        assert!(!out.contains_key("e2e_filter"), "Playwright reruns the whole shard");
-        assert_eq!(out.len(), 2, "the frontend job has no list of files: {out:?}");
+        let e2e: Vec<&Rerun> = plan.reruns.iter().filter(|r| r.key.as_deref() == Some("e2e")).collect();
+        assert_eq!(
+            e2e.iter().map(|r| r.leg.shard.as_deref()).collect::<Vec<_>>(),
+            [Some("3")],
+            "only shard 3 of 4"
+        );
         let frontend = plan.reruns.iter().find(|r| r.key.as_deref() == Some("frontend")).unwrap();
         assert!(
             matches!(&frontend.scope, Scope::Job(_)) && frontend.vitest.len() == 2,
@@ -2228,53 +2001,30 @@ mod tests {
     }
 
     #[test]
-    fn a_full_runs_failed_lint_reruns_the_jobs_it_skipped() {
-        let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
-        let plan = plan_debrief("schedule", &jobs);
-        assert!(plan.full_ran);
-        let out: BTreeMap<String, String> = plan.app_outputs().into_iter().collect();
-        assert_eq!(out["rerun_jobs"], r#"["bundle","rust-lint","tauri-smoke"]"#);
-        assert!(!out.contains_key("tauri_smoke_shards"));
-        assert!(!plan.needs_full(), "no job of today's debrief.yml runs only in a full run");
-        let smoke = plan.reruns.iter().find(|r| r.key.as_deref() == Some("tauri-smoke")).unwrap();
-        assert_eq!(smoke.scope, Scope::Job("it did not run: rust-lint, which it needs, failed".into()));
-        assert_eq!(smoke.leg.os.as_deref(), Some("ubuntu-latest"));
-        assert_eq!(plan.not_rerun, 12);
-        // The nightly mark (a schedule's) needs the failed job too, but a manual run never has it.
-        assert!(
-            !plan
-                .reruns
-                .iter()
-                .any(|r| matches!(r.key.as_deref(), Some("plan" | "nightly-mark")))
-        );
-    }
-
-    #[test]
-    fn a_manual_full_run_whose_lint_failed_is_known_full_from_its_plan_log_and_an_unknown_mode_plans_everything() {
-        // bundles: true, rust-lint failed, so the installers and the real-app smoke never ran (skipped): nothing in the job list
-        // says the run was full; the plan job's mode line does.
+    fn a_failed_lint_reruns_the_jobs_that_it_skipped_and_those_that_need_them() {
         let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
         assert!(
             jobs.iter()
                 .filter(|j| j.name.starts_with("bundle") || j.name.starts_with("real-app"))
                 .all(|j| j.outcome == JobOutcome::Skipped)
         );
-        let plan = plan_debrief_with("workflow_dispatch", &jobs, Ok(plan_log("true", Some("true"))));
-        assert!(plan.full_ran && !plan.needs_full());
-        assert_eq!(plan.app_outputs()[0].1, r#"["bundle","rust-lint","tauri-smoke"]"#);
-        // A run from before the mode line: the runner's Inputs group tells it.
-        assert!(plan_debrief_with("workflow_dispatch", &jobs, Ok(plan_log("true", None))).full_ran);
-        assert!(!plan_debrief_with("workflow_dispatch", &jobs, Ok(plan_log("false", None))).full_ran);
-        // A failed WebKit-changing job (e2e) of a full manual run asks for a full rerun too.
-        let e2e = debrief_with(&[(41004, "success", &[]), (41009, "failure", &["Frontend end-to-end tests"])]);
-        assert!(plan_debrief_with("workflow_dispatch", &e2e, Ok(plan_log("true", Some("true")))).needs_full());
-        // Nothing tells the mode (an unreadable plan log, or no line and no input): everything reruns.
+        let plan = plan_debrief("schedule", &jobs);
+        let keys: BTreeSet<&str> = plan.reruns.iter().filter_map(|r| r.key.as_deref()).collect();
+        assert_eq!(keys, BTreeSet::from(["bundle", "nightly-mark", "rust-lint", "tauri-smoke"]));
+        let smoke = plan.reruns.iter().find(|r| r.key.as_deref() == Some("tauri-smoke")).unwrap();
+        assert_eq!(smoke.scope, Scope::Job("it did not run: rust-lint, which it needs, failed".into()));
+        assert_eq!(smoke.leg.os.as_deref(), Some("ubuntu-latest"));
+        assert_eq!(plan.not_rerun, 11);
+    }
+
+    #[test]
+    fn a_run_whose_plan_job_says_nothing_of_its_jobs_plans_everything() {
+        let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
         for log in [
             Err("HTTP 404".to_string()),
             Ok("2026-11-11T14:01:05.0000000Z Job: plan\n".to_string()),
         ] {
             let p = plan_debrief_with("workflow_dispatch", &jobs, log);
-            // Without the plan log's scope line no failed job can be named either, and that is the reason given.
             assert!(
                 p.everything
                     .as_deref()
@@ -2474,9 +2224,9 @@ mod tests {
         let jobs = debrief_with(&[(41004, "success", &[]), (41002, "failure", &["Clippy (workspace)"])]);
         let line = crate::run_scope::app_scope("debrief.yml", "debrief", true, true, false, false, &["chromium".to_string()]).line();
         let why = |jobs: &[RunJob], log: String| plan_debrief_with("schedule", jobs, Ok(log)).everything.unwrap_or_default();
-        let nameless = why(&jobs, format!("Job: plan\n{MODE_LINE}true\n{line}\n"));
+        let nameless = why(&jobs, format!("Job: plan\n{line}\n"));
         assert!(nameless.contains("names no job"), "{nameless}");
-        let good = plan_log("false", Some("true"));
+        let good = plan_log();
         assert_eq!(why(&jobs, good.clone()), "", "control: every skipped job has its name");
         let mut other = jobs.clone();
         let skipped = other.iter_mut().find(|j| j.outcome == JobOutcome::Skipped).unwrap();
