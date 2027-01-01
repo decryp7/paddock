@@ -48,7 +48,7 @@ postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 # The pprof file format (profile.proto) in the profiling plugin; not used for IPC (ADR 0017).
 prost = "0.14"
-quick-xml = "0.42"
+quick-xml = "0.43"
 rayon = "1.12"
 regex = "1.13"
 semver = "1"
