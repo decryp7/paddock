@@ -182,6 +182,7 @@ impl ResearchReport {
             url,
             title: "Open the results page".into(),
             query: Some(self.query.clone()),
+            with_sentences: None,
         })
     }
 

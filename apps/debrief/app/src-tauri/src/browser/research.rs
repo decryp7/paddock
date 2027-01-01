@@ -325,7 +325,12 @@ pub(crate) fn start(app: &App, win: &Arc<WindowState>, req: ResearchRequest, ses
 #[serde(rename_all = "camelCase", tag = "status")]
 pub enum ResearchStarted {
     #[serde(rename_all = "camelCase")]
-    Started { job_id: u64 },
+    Started {
+        job_id: u64,
+        /// The search text with the sentences of the logs that were left out, for the user to search with it too.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        with_sentences: Option<String>,
+    },
     /// Workspace data is in the search text: confirm (or edit) it, then call again with `confirmed`.
     Confirm { checked: CheckedQuery, question: String },
 }
@@ -358,18 +363,24 @@ fn bounded(what: &str, s: &str, max: usize) -> AiResult<String> {
     Ok(t.to_string())
 }
 
-/// The research request of `args` for `win` (validated; the query checked by the leak guard).
-fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<Result<ResearchRequest, ResearchStarted>> {
+/// The research request of `args` for `win` (validated; the query checked by the leak guard), and the text with the sentences of the logs
+/// that an event's search left out.
+fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<Result<(ResearchRequest, Option<String>), ResearchStarted>> {
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
     let event_query = match args.record_id {
         Some(id) if args.query.is_none() => Some(
             store
                 .with(|s| debrief_ai::browser::query::search_for_event(s, id))
-                .map_err(AiCmdError::not_found)?
-                .query,
+                .map_err(AiCmdError::not_found)?,
         ),
         _ => None,
+    };
+    let (event_query, with_sentences) = match event_query {
+        // Every word stands in the logs: the user sees them and decides.
+        Some(q) if q.query.is_empty() => (q.with_sentences, None),
+        Some(q) => (Some(q.query), q.with_sentences),
+        None => (None, None),
     };
     let question = match (&args.question, &event_query) {
         (Some(q), _) => bounded("the question", q, MAX_QUESTION_CHARS)?,
@@ -386,12 +397,13 @@ fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<R
     let max = args
         .max_results
         .map_or(settings(app).max_results, |n| debrief_ai::browser::clamp_results(Some(n)));
-    Ok(Ok(ResearchRequest {
+    let request = ResearchRequest {
         question,
         query: checked.query,
         confirmed,
         max_results: max,
-    }))
+    };
+    Ok(Ok((request, with_sentences)))
 }
 
 /// How long the model may take to draft a search text before the engine's text is used.
@@ -454,7 +466,8 @@ pub(crate) fn draft_search(
         store
             .with(|s| debrief_ai::browser::query::search_for_event(s, id))
             .ok()
-            .map(|q| q.query)
+            // Nothing leaves by this: the user sees the draft, and the guard marks the sentences in it.
+            .map(|q| q.with_sentences.unwrap_or(q.query))
     });
     let question = match (question, &engine) {
         (Some(q), _) => bounded("the question", q, MAX_QUESTION_CHARS)?,
@@ -537,11 +550,15 @@ pub async fn ai_research(app: App, win: CurrentWindow, args: ResearchArgs) -> Ai
     let w = win.arc().clone();
     let a = app.clone();
     crate::runtime::spawn_blocking(move || {
-        let req = match prepare(&a, &w, &args)? {
+        let (req, with_sentences) = match prepare(&a, &w, &args)? {
             Ok(r) => r,
             Err(confirm) => return Ok(confirm),
         };
-        start(&a, &w, req, args.session_id.clone()).map(|id| ResearchStarted::Started { job_id: id.0 })
+        let started = start(&a, &w, req, args.session_id.clone())?;
+        Ok(ResearchStarted::Started {
+            job_id: started.0,
+            with_sentences,
+        })
     })
     .await
     .map_err(|e| AiCmdError::new(AiErrorCode::Engine, format!("the research did not start ({e})")))?
@@ -571,7 +588,7 @@ pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, 
         .ok_or("the window of this research is closed")?;
     let args = args_again(&r)?;
     let req = match prepare(app, &win, &args).map_err(|e| e.message)? {
-        Ok(req) => req,
+        Ok((req, _)) => req,
         Err(_) => return Err("the search text needs confirming; start the research again".into()),
     };
     start(app, &win, req, args.session_id).map(Some).map_err(|e| e.message)

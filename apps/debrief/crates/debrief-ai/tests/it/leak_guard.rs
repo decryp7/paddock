@@ -243,3 +243,48 @@ fn a_search_text_says_when_the_names_could_not_be_read() {
     assert_eq!(q.removed, ["not known: WEB02"]);
     assert!(q.not_checked.unwrap().starts_with("the names in \"host\" can't be read: "));
 }
+
+#[test]
+fn an_error_whose_words_are_all_in_the_logs_is_offered_with_its_words() {
+    let closed = "The connection to the server WEB02 was closed";
+    let types = "System.NullReferenceException: Object reference not set to an instance of an object";
+    let events = [
+        event(closed, json!({"host": "WEB02"})),
+        event("Request failed", json!({"@x": format!("{types}\n   at Contoso.Pay()")})),
+    ];
+    let ws = memory(&events);
+    let duck = duck_store::open(&[("app.clef", events.concat())]);
+    for store in [&ready(&ws) as &dyn Store, duck.store()] {
+        let found = |text: &str| {
+            let page = debrief_core::ports::PageQuery {
+                query: debrief_core::query::Query {
+                    text: text.into(),
+                    ..Default::default()
+                },
+                offset: 0,
+                limit: 1,
+                descending: false,
+                anchor: None,
+            };
+            let id = store.page(&page).unwrap().rows[0].id.0;
+            search_for_event(store, u32::try_from(id).unwrap()).unwrap()
+        };
+        let q = found("connection");
+        assert!(!q.query.contains("connection"), "{q:?}");
+        assert!(
+            q.removed
+                .iter()
+                .any(|r| r.starts_with("from your logs: ") && r.contains("The connection to the server")),
+            "{q:?}"
+        );
+        assert_eq!(q.with_sentences.as_deref(), Some("The connection to the server was closed"));
+        let q = found("Request failed");
+        assert!(
+            q.query.contains("NullReferenceException") && !q.query.contains("reference not set"),
+            "{q:?}"
+        );
+        assert!(q
+            .with_sentences
+            .is_some_and(|text| text.contains("Object reference not set to an instance of an object")));
+    }
+}

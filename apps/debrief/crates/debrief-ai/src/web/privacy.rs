@@ -25,9 +25,12 @@ pub struct QueryIntent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafeQuery {
+    /// Empty when only sentences of the logs were in the text: then there is `with_sentences`.
     pub query: String,
-    /// What was removed, for the approval dialog ("2 file paths").
+    /// What was removed, for the approval dialog ("2 file paths"; a sentence of the logs with its words).
     pub removed: Vec<String>,
+    /// The search text with the sentences that stand in the logs, which the user can let go this once.
+    pub with_sentences: Option<String>,
     /// Names from the logs may still stand in the text: why that couldn't be checked.
     pub not_checked: Option<String>,
 }
@@ -297,12 +300,14 @@ impl SafeQuery {
     /// The search text that is left of a read text: its harmless parts, at most [`MAX_QUERY_CHARS`] characters.
     pub fn of(report: &LeakReport) -> Result<SafeQuery, String> {
         let query = cap(&report.leaving(), MAX_QUERY_CHARS);
-        if query.is_empty() {
+        let with_sentences = report.leaving_with_sentences().map(|text| cap(&text, MAX_QUERY_CHARS));
+        if query.is_empty() && with_sentences.is_none() {
             return Err("nothing was left to search for after removing private details".into());
         }
         Ok(SafeQuery {
             query,
             removed: report.left_out(),
+            with_sentences,
             not_checked: report.not_checked().map(str::to_string),
         })
     }

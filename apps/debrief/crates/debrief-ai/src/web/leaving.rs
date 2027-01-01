@@ -23,12 +23,14 @@ const SENTENCE_LETTERS: usize = 10;
 pub const MAX_LOOKUPS: usize = 40;
 /// A number of up to so many digits is harmless.
 const SMALL_NUMBER_DIGITS: usize = 3;
+/// A text holds at most so many harmless numbers; of more, none is.
+const MAX_SMALL_NUMBERS: usize = 2;
 
 /// Why a part is harmless.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Harmless {
-    /// Spaces and punctuation between parts.
+    /// Spaces and ASCII punctuation between parts.
     Between,
     /// Words of the lists that Debrief brings, alone or put together (`FileNotFoundException`).
     KnownWord,
@@ -102,6 +104,9 @@ impl Segment {
 #[serde(rename_all = "camelCase")]
 pub struct LeakReport {
     segments: Vec<Segment>,
+    /// The parts when the sentences of the logs in it go too; `None` when it holds none.
+    #[serde(skip)]
+    with_sentences: Option<Vec<Segment>>,
     /// Not everything could be looked up in the logs: why.
     #[serde(skip_serializing_if = "Option::is_none")]
     not_checked: Option<String>,
@@ -115,6 +120,7 @@ impl LeakReport {
                 text: text.to_string(),
                 verdict: Verdict::Harmless(Harmless::FromTheWeb),
             }],
+            with_sentences: None,
             not_checked: None,
         }
     }
@@ -135,6 +141,7 @@ impl LeakReport {
             .collect();
         LeakReport {
             segments: covering(text, merged(known), Harmless::FromTheWeb),
+            with_sentences: None,
             not_checked: names.not_checked.clone(),
         }
     }
@@ -159,32 +166,36 @@ impl LeakReport {
 
     /// The harmless parts, with one space for each gap; what stands between two parts goes with them only when words are left beside it.
     pub fn leaving(&self) -> String {
-        let text: String = self
-            .segments
-            .iter()
-            .map(|s| if s.is_harmless() { s.text.as_str() } else { " " })
-            .collect();
-        text.split_whitespace()
-            .filter(|word| word.chars().any(char::is_alphanumeric))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '=' | '-'))
-            .to_string()
+        harmless_parts(&self.segments)
     }
 
-    /// What [`Self::leaving`] leaves out, for the user: how many of each kind, and every part that isn't known by itself.
+    /// What would leave with the sentences that stand in the logs, for the user to let go this once: names, private parts and what isn't
+    /// known still stay. `None` when the text holds no such sentence.
+    pub fn leaving_with_sentences(&self) -> Option<String> {
+        self.with_sentences.as_deref().map(harmless_parts).filter(|text| !text.is_empty())
+    }
+
+    /// What [`Self::leaving`] leaves out, for the user: how many of each kind, and by itself every sentence of the logs and every part that
+    /// isn't known.
     pub fn left_out(&self) -> Vec<String> {
         let mut counts: Vec<(&'static str, usize)> = Vec::new();
-        let mut not_known: Vec<String> = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
         for part in self.staying() {
-            let kind = match part.verdict {
-                Verdict::Private(kind) => kind,
-                Verdict::LogName => "names from your logs",
-                Verdict::LogText => "texts from your logs",
-                Verdict::NotKnown | Verdict::Harmless(_) => {
-                    let text = format!("not known: {}", part.text.trim());
-                    if !not_known.contains(&text) {
-                        not_known.push(text);
+            let by_itself = match part.verdict {
+                Verdict::Private(kind) => Err(kind),
+                Verdict::LogName => Err("names from your logs"),
+                Verdict::LogText => Ok(format!("from your logs: {}", part.text.trim())),
+                // A sign that nobody can see is named by its number.
+                Verdict::NotKnown | Verdict::Harmless(_) if !part.text.chars().any(char::is_alphanumeric) => {
+                    Ok(format!("not known: {}", part.text.trim().escape_debug()))
+                }
+                Verdict::NotKnown | Verdict::Harmless(_) => Ok(format!("not known: {}", part.text.trim())),
+            };
+            let kind = match by_itself {
+                Err(kind) => kind,
+                Ok(text) => {
+                    if !shown.contains(&text) {
+                        shown.push(text);
                     }
                     continue;
                 }
@@ -194,8 +205,22 @@ impl LeakReport {
                 None => counts.push((kind, 1)),
             }
         }
-        counts.into_iter().map(|(kind, n)| format!("{n} {kind}")).chain(not_known).collect()
+        counts.into_iter().map(|(kind, n)| format!("{n} {kind}")).chain(shown).collect()
     }
+}
+
+/// The harmless ones of `segments`, with one space for each gap.
+fn harmless_parts(segments: &[Segment]) -> String {
+    let text: String = segments
+        .iter()
+        .map(|s| if s.is_harmless() { s.text.as_str() } else { " " })
+        .collect();
+    text.split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '=' | '-'))
+        .to_string()
 }
 
 /// The words and codes of `known.txt`, in small letters.
@@ -216,8 +241,14 @@ pub(super) fn is_common(word: &str) -> bool {
     is_known_word(&word.to_lowercase())
 }
 
+/// Words of debrief-core's list that are names of people and places.
+const NAMES: [&str; 2] = ["john", "london"];
+
 fn is_known_word(small: &str) -> bool {
     static WORDS: OnceLock<Vocabulary> = OnceLock::new();
+    if NAMES.contains(&small) {
+        return false;
+    }
     WORDS.get_or_init(Vocabulary::builtin).is_common(small) || known().contains(small)
 }
 
@@ -255,10 +286,14 @@ fn verdict_of(core: &str, rules: Rules) -> Verdict {
 
 /// The ranges of `text` that are words (`Text`: between spaces, without the punctuation at their ends; `Address`: between separators).
 fn words(text: &str, exit: Exit) -> Vec<Range<usize>> {
-    let ends_word = |c: char| match exit {
-        Exit::Text => c.is_whitespace(),
-        Exit::Address { .. } => !c.is_alphanumeric(),
-    };
+    match exit {
+        Exit::Text => words_between(text, char::is_whitespace),
+        Exit::Address { .. } => words_between(text, |c| !c.is_alphanumeric()),
+    }
+}
+
+/// The ranges of `text` between what `ends_word`, without the signs at their ends.
+fn words_between(text: &str, ends_word: impl Fn(char) -> bool) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
@@ -285,15 +320,28 @@ fn without_spaces(c: char) -> bool {
         | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3134F}')
 }
 
-/// The runs of `text` that are looked up in the logs: every five words of letters in a row, and every ten letters of a writing without
-/// spaces. Runs overlap, so a sentence of the logs is found wherever it begins.
-fn runs(text: &str) -> Vec<Range<usize>> {
+/// A piece of a text that is looked up in the logs.
+struct Run {
+    at: Range<usize>,
+    /// How the logs may write it: with single spaces between its words, and as it stands.
+    spellings: Vec<String>,
+}
+
+/// The runs of `text` that are looked up in the logs: every five words of letters in a row, whatever stands between them, and every ten
+/// letters of a writing without spaces. Runs overlap, so a sentence of the logs is found wherever it begins.
+fn runs(text: &str, exit: Exit) -> Vec<Run> {
     let mut out = Vec::new();
-    let all = words(text, Exit::Text);
-    let plain = |r: &Range<usize>| text[r.clone()].chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'));
+    // The signs that a word may hold: in an address every sign parts two words.
+    let in_word = |c: char| exit == Exit::Text && matches!(c, '\'' | '’' | '-');
+    let all = words_between(text, |c| !c.is_alphanumeric() && !in_word(c));
+    let plain = |r: &Range<usize>| text[r.clone()].chars().all(|c| c.is_alphabetic() || in_word(c));
     for five in all.windows(SENTENCE_WORDS) {
         if five.iter().all(plain) {
-            out.push(five[0].start..five[SENTENCE_WORDS - 1].end);
+            let at = five[0].start..five[SENTENCE_WORDS - 1].end;
+            let words: Vec<&str> = five.iter().map(|r| &text[r.clone()]).collect();
+            let mut spellings = vec![words.join(" "), text[at.clone()].to_string()];
+            spellings.dedup();
+            out.push(Run { at, spellings });
         }
     }
     let letters: Vec<(usize, char)> = text.char_indices().collect();
@@ -303,7 +351,9 @@ fn runs(text: &str) -> Vec<Range<usize>> {
             Some(other) => from += other + 1,
             None => {
                 let (last, c) = ten[SENTENCE_LETTERS - 1];
-                out.push(ten[0].0..last + c.len_utf8());
+                let at = ten[0].0..last + c.len_utf8();
+                let spellings = vec![text[at.clone()].to_string()];
+                out.push(Run { at, spellings });
                 from += SENTENCE_LETTERS / 2;
             }
         }
@@ -326,22 +376,31 @@ pub fn read(text: &str, exit: Exit, names: &NamesInText, in_logs: &dyn Fn(&str) 
     for name in &names.names {
         staying.extend(find_name(text, name).into_iter().map(|range| (range, Verdict::LogName)));
     }
-    let runs = runs(text);
+    let runs = runs(text, exit);
     if runs.len() > MAX_LOOKUPS {
         not_checked.get_or_insert_with(|| format!("only {MAX_LOOKUPS} runs of words of one text are looked up"));
     }
-    // per-item: a text for a search has some twenty runs, at most MAX_LOOKUPS are looked up
+    let mut sentences = Vec::new();
+    // per-item: a text for a search has some twenty runs, at most MAX_LOOKUPS are looked up, each in one or two spellings
     for run in runs.into_iter().take(MAX_LOOKUPS) {
-        match in_logs(&text[run.clone()]) {
-            InLogs::Found => staying.push((run, Verdict::LogText)),
-            InLogs::NotFound => {}
-            InLogs::NotKnown(why) => {
-                not_checked.get_or_insert(why);
+        for spelling in &run.spellings {
+            match in_logs(spelling) {
+                InLogs::Found => {
+                    sentences.push((run.at, Verdict::LogText));
+                    break;
+                }
+                InLogs::NotFound => {}
+                InLogs::NotKnown(why) => {
+                    not_checked.get_or_insert(why);
+                }
             }
         }
     }
+    let with_sentences = (!sentences.is_empty()).then(|| segments(text, exit, merged(staying.clone()), rules));
+    staying.extend(sentences);
     LeakReport {
         segments: segments(text, exit, merged(staying), rules),
+        with_sentences,
         not_checked,
     }
 }
@@ -400,14 +459,34 @@ fn segments(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>, rules
         at = range.end;
         parts.push((range, verdict));
     }
+    let mut numbers: Vec<&mut Verdict> = parts
+        .iter_mut()
+        .filter(|(range, verdict)| {
+            matches!(verdict, Verdict::Harmless(_)) && !range.is_empty() && text[range.clone()].chars().all(|c| c.is_ascii_digit())
+        })
+        .map(|(_, verdict)| verdict)
+        .collect();
+    if numbers.len() > MAX_SMALL_NUMBERS {
+        // So many of them can be a long number in pieces, whatever stands between.
+        numbers.iter_mut().for_each(|verdict| **verdict = Verdict::NotKnown);
+    }
     covering(text, parts, Harmless::Between)
 }
 
-/// All of `text` in parts: `parts`, which stand in order, and `between` for what is between them.
+/// Whether `c` may stand between two parts and say nothing: a space or plain punctuation.
+fn says_nothing(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_punctuation()
+}
+
+/// All of `text` in parts: `parts`, which stand in order, and `between` for what is between them. Of [`Harmless::Between`] only spaces and
+/// plain punctuation are harmless.
 fn covering(text: &str, parts: Vec<(Range<usize>, Verdict)>, between: Harmless) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut at = 0;
-    let mut push = |piece: &str, verdict| {
+    let mut push = |piece: &str, mut verdict| {
+        if verdict == Verdict::Harmless(Harmless::Between) && !piece.chars().all(says_nothing) {
+            verdict = Verdict::NotKnown;
+        }
         if !piece.is_empty() {
             out.push(Segment {
                 text: piece.to_string(),
@@ -578,6 +657,67 @@ mod tests {
         // Four words are no sentence.
         read("the blue team closed", Exit::Text, &names, &in_logs, RULES);
         assert_eq!(looked.borrow().len(), asked);
+    }
+
+    #[test]
+    fn a_sentence_of_the_logs_is_found_whatever_stands_between_its_words() {
+        let in_logs = |run: &str| match "the connection to the server was closed".contains(run) {
+            true => InLogs::Found,
+            false => InLogs::NotFound,
+        };
+        let address = Exit::Address { host: "example.org".len() };
+        for (text, exit) in [
+            ("example.org/the-connection-to-the-server-was-closed", address),
+            ("example.org/search?q=the+connection+to+the+server+was+closed", address),
+            ("the.connection.to.the.server.was.closed", Exit::Text),
+            ("the connection  to, the server was closed", Exit::Text),
+        ] {
+            let report = read(text, exit, &NamesInText::default(), &in_logs, Rules { any_letters: true });
+            assert!(report.staying().any(|s| s.verdict() == Verdict::LogText), "{text}: {report:?}");
+            assert!(!report.leaving().contains("connection"), "{text}: {report:?}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_of_the_logs_can_be_let_go_without_the_names_in_it() {
+        let names = NamesInText {
+            names: vec!["WEB02".into()],
+            not_checked: None,
+        };
+        let text = "error: the connection to the server WEB02 was closed";
+        let report = read(text, Exit::Text, &names, &|_| InLogs::Found, RULES);
+        assert!(!report.leaving().contains("connection"), "{report:?}");
+        assert!(report
+            .left_out()
+            .iter()
+            .any(|s| s.starts_with("from your logs: ") && s.contains("the connection to the server")));
+        let all = report.leaving_with_sentences().unwrap();
+        assert_eq!(all, "error: the connection to the server was closed");
+        assert_eq!(read_with(text, Exit::Text, &["WEB02"], false).leaving_with_sentences(), None);
+    }
+
+    #[test]
+    fn a_text_holds_two_small_numbers_at_most() {
+        let address = Exit::Address { host: 0 };
+        for (text, exit, leaves) in [
+            ("error 404 after 30 seconds", Exit::Text, "error 404 after 30 seconds"),
+            ("error 404 after 30 seconds on 2", Exit::Text, "error after seconds on"),
+            ("docs/404/error/30", address, "docs/404/error/30"),
+            ("docs/404/error/30/net/2", address, "docs error net"),
+        ] {
+            let report = read_with(text, exit, &[], false);
+            assert_eq!(report.leaving(), leaves);
+        }
+    }
+
+    #[test]
+    fn only_spaces_and_plain_punctuation_stand_between() {
+        for sign in ['\u{200B}', '\u{2026}', '\u{1F512}', '\u{E0041}'] {
+            let report = read_with(&format!("error {sign} timeout"), Exit::Text, &[], false);
+            assert_eq!(report.leaving(), "error timeout");
+            assert!(report.any() && report.left_out()[0].starts_with("not known: "), "{report:?}");
+        }
+        assert!(!read_with("error: (timeout), \"server\"", Exit::Text, &[], false).any());
     }
 
     #[test]

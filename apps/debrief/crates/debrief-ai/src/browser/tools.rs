@@ -230,6 +230,17 @@ impl<'a> BrowserTools<'a> {
                     Ok(s) => s,
                     Err(e) => return ToolOutcome::err(e),
                 };
+                if safe.query.is_empty() {
+                    let words = safe.with_sentences.unwrap_or_default();
+                    let report = self.leaks(&words);
+                    self.offer(q.to_string(), words, true, &report);
+                    return ToolOutcome::ok(
+                        "All words of the search stand in the user's logs, so the user was asked to confirm them with a Research button. Tell \
+                         them in one sentence."
+                            .into(),
+                        "search needs confirmation",
+                    );
+                }
                 match self.env.search.search_url(self.env.search.engine, &safe.query) {
                     Ok(u) => ("search", u, Some(safe)),
                     Err(e) => return ToolOutcome::err(e.to_string()),
@@ -243,15 +254,20 @@ impl<'a> BrowserTools<'a> {
             _ => return ToolOutcome::err("give either search or url"),
         };
         // The address of a search is the engine's own and the text that was just read.
-        let (query, report) = match query {
-            Some(q) => (Some(q.query), LeakReport::from_the_web(target.as_str()).because(q.not_checked)),
-            None => (None, self.url_leaks(target.as_str())),
+        let (query, with_sentences, report) = match query {
+            Some(q) => (
+                Some(q.query),
+                q.with_sentences,
+                LeakReport::from_the_web(target.as_str()).because(q.not_checked),
+            ),
+            None => (None, None, self.url_leaks(target.as_str())),
         };
         (self.emit)(ChatEvent::LinkSuggestion {
             kind: kind.into(),
             url: target.as_str().to_string(),
             title: if title.is_empty() { target.site().to_string() } else { title },
             query,
+            with_sentences,
             segments: report.segments().to_vec(),
             not_checked: report.not_checked().map(str::to_string),
         });

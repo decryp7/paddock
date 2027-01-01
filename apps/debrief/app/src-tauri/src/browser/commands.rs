@@ -77,6 +77,9 @@ pub struct EventQueryDto {
     pub query: String,
     /// What was taken out for the user's privacy ("2 file paths", "1 names from your logs", "not known: ..."), to type in again.
     pub removed: Vec<String>,
+    /// The text with the sentences that stand in the logs, for one click; `query` may be empty then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_sentences: Option<String>,
     /// Why the text couldn't be checked against the loaded logs: values from them may still stand in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_checked: Option<String>,
@@ -96,6 +99,7 @@ pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -
                 .map(|q| EventQueryDto {
                     query: q.query,
                     removed: q.removed,
+                    with_sentences: q.with_sentences,
                     not_checked: q.not_checked,
                     source: QuerySource::Engine,
                 })
@@ -109,10 +113,13 @@ pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -
         let access = crate::ai::commands::WindowStore(w.clone());
         let report = check_store((&access as &dyn debrief_ai::StoreAccess).into(), &drafted.query, Exit::Text);
         match SafeQuery::of(&report) {
+            // The engine's text may hold more.
+            Ok(q) if q.query.is_empty() => engine(),
             Err(_) => engine(),
             Ok(q) => Ok(EventQueryDto {
                 query: q.query,
                 removed: q.removed,
+                with_sentences: q.with_sentences,
                 not_checked: q.not_checked,
                 source: QuerySource::Model,
             }),
