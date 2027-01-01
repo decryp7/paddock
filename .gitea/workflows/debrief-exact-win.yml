@@ -5,7 +5,8 @@
 #
 # When it stops (the script is COUNT below; the limit and the faults are in tests/it/guard.rs):
 # - One width can't be built: nothing is started at all.
-# - For each runtime first one small group, then the others, then what a call costs, one test at a time. A red one ends that runtime.
+# - First one small group on each runtime, then the others, then what a call costs, one test at a time. A red one ends that runtime.
+# - Last come the two groups where something fails on purpose. .NET should write informations about them too. If it writes an error, the run ends.
 # - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So the event log
 #   gets at most one fault of ours. .NET and Windows may each write an entry about it.
 # - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
@@ -67,20 +68,31 @@ env:
     }
     group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::a test of what guards the run is red or could not look, so no .NET was started"; exit 1; }
     red=0
-    for on in modern_dotnet framework_with_64_bits framework_with_32_bits; do
-      of="test(/::build_and_check_on_$on\$/)"
-      for part in "the first group:test(/::basic::/)" "the other groups:not test(/::(basic|cost)::/)" "what a call costs:test(/::cost::/)"; do
-        group "$on, ${part%%:*}" "$of and ${part#*:}" && continue
-        red=1
-        echo "::error::$on ends here: \"${part%%:*}\" is red or could not look, so its later groups are not started"
-        break
+    green="modern_dotnet framework_with_64_bits framework_with_32_bits"
+    part() {
+      local on still=""
+      for on in $green; do
+        [ -e "$run/stopped.txt" ] && return
+        if group "$on, $1" "test(/::build_and_check_on_$on\$/) and $2"; then
+          still="$still $on"
+        else
+          red=1
+          echo "::error::$on ends here: \"$1\" is red or could not look, so its later groups are not started"
+        fi
       done
-      if [ -e "$run/stopped.txt" ]; then
-        red=1
-        echo "::error::the whole run ends here: $(cat "$run/stopped.txt")"
-        break
-      fi
-    done
+      green="$still"
+    }
+    part "the first group" 'test(/::basic::/)'
+    part "the other groups" 'not test(/::(basic|cost|values|refusals)::/)'
+    part "what a call costs" 'test(/::cost::/)'
+    # These two come last of all. If one of them leaves an error in the event log against our expectation, the stop takes no other answer away: in
+    # the first a hook damages values on purpose, and in the second the library refuses on purpose.
+    part "values" 'test(/::values::/)'
+    part "refusals" 'test(/::refusals::/)'
+    if [ -e "$run/stopped.txt" ]; then
+      red=1
+      echo "::error::the whole run ended early: $(cat "$run/stopped.txt")"
+    fi
     # Last, because they say nothing about the run: one of them being red must not stop it.
     group "The library's unit tests" 'kind(lib)' || red=1
     echo "STARTS with .NET Framework in all: $(cat "$run/entries" 2>/dev/null | wc -l)"
