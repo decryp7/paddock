@@ -226,11 +226,8 @@ pub enum Expr {
     Markers(MarkerMask),
     /// The event comes from one of these source ids.
     Sources(Arc<BTreeSet<u32>>),
-    /// Timed events within the inclusive bounds; untimed events never match a bound.
-    Time {
-        from: Option<i64>,
-        to: Option<i64>,
-    },
+    /// The events of this range; one without a time is in none.
+    Time(crate::time_span::TimeSpan),
     /// The event's instance key (over `by`, see [`crate::query::group_key_row`]) is one of `set`.
     Group {
         by: Vec<FieldKey>,
@@ -305,10 +302,7 @@ impl Expr {
             Expr::Levels(mask) => row.level().is_some_and(|l| mask & (1 << l.index()) != 0),
             Expr::Markers(mask) => row.event().is_some_and(|e| e.markers() & mask != 0),
             Expr::Sources(set) => row.event().is_some_and(|e| set.contains(&e.source())),
-            Expr::Time { from, to } => row.event().is_some_and(|e| match e.ts() {
-                Some(ts) => from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t),
-                None => from.is_none() && to.is_none(),
-            }),
+            Expr::Time(span) => row.event().and_then(|e| e.ts()).is_some_and(|ts| span.contains(ts)),
             Expr::Group { by, set, scopes } => row
                 .event()
                 .is_some_and(|e| set.contains(&crate::query::group_key_row_in(by, scopes, e))),

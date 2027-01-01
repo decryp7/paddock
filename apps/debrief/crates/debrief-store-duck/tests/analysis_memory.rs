@@ -17,6 +17,8 @@ use common::rss::{current as rss, Sampler};
 use common::TempDir;
 use debrief_core::api::QueryRequest;
 use debrief_core::ports::{Analysis, Filter, Query};
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use serde_json::json;
 use std::time::Instant;
@@ -174,24 +176,24 @@ fn analyses_stay_within_the_query_budget() {
     eprintln!("{} events in {} sources", summary.total, summary.sources.len());
     measure("anomalies", &mut || {
         let found = store.anomalies(&all).unwrap();
-        assert_eq!(found.coverage.analysed, summary.total as u64, "every event is analysed");
-        found.result.len()
+        assert!(found.result.is_complete(), "every event is analysed");
+        found.result.parts().0.len()
     });
     measure("moment", &mut || {
         let m = store
             .moment(&req(
-                json!({"query": Filter::default(), "from": mid - 1_800_000, "to": mid + 1_800_000}),
+                json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}),
             ))
             .unwrap();
-        m.result.anomalies.len()
+        m.parts().0.anomalies.parts().0.len()
     });
     measure("compare", &mut || {
         let c = store
             .compare(&req(
-                json!({"a": Filter { to: Some(mid), ..Filter::default() }, "b": Filter { from: Some(mid + 1), ..Filter::default() }}),
+                json!({"a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..Filter::default() }, "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..Filter::default() }}),
             ))
             .unwrap();
-        c.result.changed_fields.len()
+        c.parts().0.changed_fields.parts().0.len()
     });
     assert!(over.is_empty(), "over the query budget: {over:?}");
 }

@@ -153,13 +153,13 @@ fn batch01_reboot_and_web02_service_become_spans() {
         .iter()
         .find(|a| a.annotator == "windows.reboots" && a.on.as_ref().is_some_and(|o| o.value == "BATCH01.contoso.local"))
         .unwrap_or_else(|| panic!("no BATCH01 downtime in {all:#?}"));
-    assert_eq!(reboot.from, POWER_LOSS - 380, "from the last event before the power loss");
-    assert_eq!(reboot.to, BOOT, "to Kernel-General 12");
+    assert_eq!(reboot.span.from(), POWER_LOSS - 380, "from the last event before the power loss");
+    assert_eq!(reboot.span.last(), BOOT, "to Kernel-General 12");
 
     let orders = all
         .iter()
         .filter(|a| a.label.starts_with("OrderService running"))
-        .map(|a| (a.from, a.to, a.label.as_str()))
+        .map(|a| (a.span.from(), a.span.last(), a.label.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(orders.len(), 2, "{orders:?}");
     assert_eq!(orders[0].0, START + 750);

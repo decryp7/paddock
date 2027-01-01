@@ -6,6 +6,7 @@ use super::commands::sample_of;
 use super::error::{AiCmdError, AiResult as Ai};
 use debrief_ai::StoreRef;
 use debrief_core::api::{ContextRequest, SourceInfo};
+use debrief_core::batch::EventId;
 use debrief_core::parser::verify::{zone, FileFacts};
 use std::io::Read;
 use std::path::Path;
@@ -68,12 +69,12 @@ pub(crate) fn source_input(source: &SourceInfo, all: &[SourceInfo]) -> Option<Pa
 /// The input for a generation: the source's file (by id, or the source of `record_id`), else the sample.
 pub(crate) fn parser_input(
     store: StoreRef<'_>,
-    record_id: Option<u32>,
+    record_id: Option<EventId>,
     source_id: Option<u32>,
     sample: Option<String>,
     file_name: Option<String>,
 ) -> Ai<ParserInput> {
-    let sources = store.with(|s| s.summary()).map(|s| s.sources).unwrap_or_default();
+    let sources = store.with(|s| s.summary())?.sources;
     let source = match (source_id, record_id) {
         (Some(id), _) => Some(
             sources
@@ -89,6 +90,7 @@ pub(crate) fn parser_input(
                     after: 0,
                 })
             })
+            .inspect_err(|e| log::warn!("the event's file can't be read, so its parser is made from the sample: {e}"))
             .ok()
             .and_then(|ctx| sources.iter().find(|s| s.name == ctx.source_name)),
         _ => None,

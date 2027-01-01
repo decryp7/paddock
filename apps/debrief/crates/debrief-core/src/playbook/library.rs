@@ -66,7 +66,7 @@ pub fn save_to_library(dir: &Path, playbook: &Playbook) -> Result<()> {
 /// Removes a playbook from the library; `false` when there was none.
 pub fn remove_from_library(dir: &Path, id: &str) -> Result<bool> {
     let p = file_of(dir, id)?;
-    match std::fs::remove_file(&p) {
+    match paddock_env::remove_file(&p) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e).context("the playbook cannot be removed"),
@@ -81,7 +81,7 @@ pub fn import_from(path: &Path) -> Result<Playbook> {
 /// Writes a playbook to a file the user chose.
 pub fn export_to(path: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
-    std::fs::write(path, playbook.to_json()).context("the playbook cannot be written")
+    paddock_env::write_atomic(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
 }
 
 #[cfg(test)]
@@ -151,6 +151,11 @@ mod tests {
         let f = d.join("shared with colleague.json");
         export_to(&f, p).unwrap();
         assert_eq!(&import_from(&f).unwrap(), p);
+        let older = d.join("older.json");
+        // conformance: not-a-program — a data file of a test, never run
+        std::fs::hard_link(&f, &older).unwrap();
+        export_to(&f, &templates()[1]).unwrap();
+        assert_eq!(&import_from(&older).unwrap(), p, "the older file is replaced, never written over");
         assert!(import_from(&d.join("missing.json")).is_err());
         let mut bad = p.clone();
         bad.id = "Bad".into();

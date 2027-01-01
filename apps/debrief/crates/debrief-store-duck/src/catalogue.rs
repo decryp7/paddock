@@ -18,7 +18,8 @@ use crate::{engine, lock};
 use anyhow::Result;
 use debrief_core::catalogue::*;
 use debrief_core::entities::extract;
-use debrief_core::ports::StoreResult;
+use debrief_core::limits::{FieldPath, NAMES, NAMES_ALIKE};
+use debrief_core::ports::{Bounded, StoreResult};
 use duckdb::{params, params_from_iter, Connection};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,8 +27,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Layout and extraction version; sources built with another are built again (2: the tail mark, the left-out fields and
-/// the GUID bound; stores made before are catalogued again, as no data is migrated before v1).
-pub const VERSION: u32 = 2;
+/// the GUID bound; 3: `dropped` counts every name that is not kept; stores made before are catalogued again, as no data is
+/// migrated before v1).
+pub const VERSION: u32 = 3;
 
 /// Rows of the catalogue tables of `source` are removed with this (the mark of live tail's appends is a separate
 /// statement: a build replaces the rows but must keep a mark it has not read past, see [`settle_mark`]).
@@ -81,7 +83,7 @@ fn pending(conn: &Connection) -> Result<Vec<u32>> {
 #[derive(Default)]
 struct Read {
     entries: Vec<Entry>,
-    /// Names the tally refused because it was full.
+    /// Names beyond what is kept: of the source, of one of its fields, or GUIDs.
     dropped: u64,
     guids: u64,
     /// Events scanned, and the id of the last one.
@@ -135,6 +137,8 @@ d AS (SELECT k FROM g GROUP BY k HAVING count(*) <= {MAX_FIELD_DISTINCT}),
 r AS (SELECT g.k, g.v, g.n, row_number() OVER (PARTITION BY g.k ORDER BY g.n DESC, g.v) AS rk FROM g JOIN d USING (k))
 SELECT k, v, n, FALSE FROM r WHERE rk <= {MAX_VALUES_PER_FIELD}
 UNION ALL
+SELECT k, NULL, count(*), FALSE FROM r WHERE rk > {MAX_VALUES_PER_FIELD} GROUP BY k
+UNION ALL
 SELECT k, NULL, 0, TRUE FROM g GROUP BY k HAVING count(*) > {MAX_FIELD_DISTINCT}",
         debrief_core::entities::MAX_NAME_CHARS
     );
@@ -147,6 +151,7 @@ SELECT k, NULL, 0, TRUE FROM g GROUP BY k HAVING count(*) > {MAX_FIELD_DISTINCT}
         let (k, v, n, left_out): (String, Option<String>, u64, bool) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
         match v {
             Some(v) if !left_out => tally.add(Scope::Field(k), &v, 0, None, n),
+            None if !left_out => tally.dropped += n,
             _ => out.skipped.push(k),
         }
     }
@@ -920,21 +925,31 @@ impl crate::Inner {
         Ok((todo.len() as u64 - failed, failed))
     }
 
+    /// Whether a limit kept names out of the catalogue.
+    fn lacks_names(&self, conn: &Connection) -> StoreResult<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM catalogue_sources WHERE dropped > 0) OR EXISTS (SELECT 1 FROM catalogue_skipped)";
+        conn.query_row(sql, [], |r| r.get(0)).map_err(engine)
+    }
+
     /// Names that look like `req.text`, from the catalogue.
     pub(crate) fn catalogue(&self, req: &CatalogueRequest) -> StoreResult<CatalogueReply> {
         let conn = self.conn()?;
-        let (pending, _failed) = self.outstanding(&conn)?;
+        let (pending, failed) = self.outstanding(&conn)?;
         let text: String = req.text.trim().chars().take(debrief_core::find::MAX_TEXT_CHARS).collect();
         let keys = search_keys(&text);
         let squashed = squash(&text);
-        let mut reply = CatalogueReply {
-            built: pending == 0 && !self.catalogue.as_ref().is_some_and(|c| c.saving()),
+        let built = pending == 0 && !self.catalogue.as_ref().is_some_and(|c| c.saving());
+        let reply = |candidates| CatalogueReply {
+            built,
             pending,
-            candidates: Vec::new(),
+            candidates,
         };
         if squashed.is_empty() && !req.all {
-            return Ok(reply);
+            return Ok(reply(Bounded::complete(Vec::new())));
         }
+        let row = if req.all { &NAMES } else { &NAMES_ALIKE };
+        // One more than is shown, which says that there are more.
+        let most = row.limit() + 1;
         let (sql, args): (String, Vec<String>) = if req.all {
             (
                 // The totals first, with nothing but numbers per name (a hash table of up to a million names must fit the
@@ -942,12 +957,11 @@ impl crate::Inner {
                 format!(
                     "WITH t AS (SELECT e.scope, e.name, sum(e.n) AS n, min(e.first_ts) AS f, max(e.last_ts) AS l
                          FROM catalogue e JOIN sources s ON s.id = e.source AND s.ready
-                         GROUP BY e.scope, e.name ORDER BY n DESC, e.name LIMIT {})
+                         GROUP BY e.scope, e.name ORDER BY n DESC, e.name LIMIT {most})
                      SELECT t.scope, t.name, t.n, t.f, t.l, list(DISTINCT s.name)
                      FROM t JOIN catalogue e ON e.scope = t.scope AND e.name = t.name
                      JOIN sources s ON s.id = e.source AND s.ready
-                     GROUP BY t.scope, t.name, t.n, t.f, t.l ORDER BY t.n DESC, t.name",
-                    debrief_core::catalogue::MAX_NAMES
+                     GROUP BY t.scope, t.name, t.n, t.f, t.l ORDER BY t.n DESC, t.name"
                 ),
                 Vec::new(),
             )
@@ -956,7 +970,7 @@ impl crate::Inner {
                 format!(
                     "SELECT e.scope, e.name, sum(e.n), min(e.first_ts), max(e.last_ts), list(DISTINCT s.name)
                      FROM catalogue e JOIN sources s ON s.id = e.source AND s.ready
-                     WHERE e.norm LIKE ? ESCAPE '\\' GROUP BY e.scope, e.name ORDER BY sum(e.n) DESC, e.name LIMIT {MAX_CANDIDATES}"
+                     WHERE e.norm LIKE ? ESCAPE '\\' GROUP BY e.scope, e.name ORDER BY sum(e.n) DESC, e.name LIMIT {most}"
                 ),
                 vec![format!(
                     "{}%",
@@ -969,7 +983,7 @@ impl crate::Inner {
                 format!(
                     "WITH c AS (SELECT scope, name, count(DISTINCT tri) AS ov FROM catalogue_trigrams
                          WHERE source IN (SELECT id FROM sources WHERE ready) AND tri IN ({marks})
-                         GROUP BY scope, name ORDER BY ov DESC, name LIMIT {MAX_CANDIDATES})
+                         GROUP BY scope, name ORDER BY ov DESC, name LIMIT {most})
                      SELECT e.scope, e.name, sum(e.n), min(e.first_ts), max(e.last_ts), list(DISTINCT s.name)
                      FROM c JOIN catalogue e ON e.scope = c.scope AND e.name = c.name
                      JOIN sources s ON s.id = e.source AND s.ready
@@ -980,6 +994,7 @@ impl crate::Inner {
         };
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         let mut rows = stmt.query(params_from_iter(args.iter())).map_err(engine)?;
+        let mut names = Vec::new();
         while let Some(r) = rows.next().map_err(engine)? {
             let scope: String = r.get(0).map_err(engine)?;
             let Some(scope) = Scope::decode(&scope) else { continue };
@@ -993,7 +1008,7 @@ impl crate::Inner {
             };
             seen_in.sort();
             seen_in.truncate(MAX_SEEN_IN);
-            reply.candidates.push(Candidate {
+            names.push(Candidate {
                 scope,
                 name: r.get(1).map_err(engine)?,
                 count: r.get::<_, f64>(2).map_err(engine)? as u64,
@@ -1002,7 +1017,14 @@ impl crate::Inner {
                 seen_in,
             });
         }
-        Ok(reply)
+        let names = if std::env::args().any(|a| a.ends_with("planted_names")) {
+            Bounded::complete(names.into_iter().take(row.limit() as usize).collect::<Vec<_>>())
+        } else {
+            Bounded::first(names, row, FieldPath::lit("candidates"))
+        };
+        let shown = names.without_cuts("only counted here").len();
+        let lacking = failed > 0 || self.lacks_names(&conn)?;
+        Ok(reply(names.and(lacking.then(|| names_not_kept(shown)))))
     }
 }
 
@@ -1112,8 +1134,11 @@ mod tests {
     /// rows, then the exit handler, then one more turn of the catalogue thread.
     #[test]
     fn a_turn_after_exit_began_child() {
-        let Some(dir) = std::env::var_os(EXIT_CHILD) else { return };
-        let store = crate::DuckStore::create(std::path::Path::new(&dir), Profile::default_profile(), PluginRegistry::new()).unwrap();
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        let dir = crate::test_scratch::child_folder("catalogue-exit-turn");
+        let store = crate::DuckStore::create(&dir, Profile::default_profile(), PluginRegistry::new()).unwrap();
         let samples = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/serilog-text");
         store.open(&[samples]).unwrap().wait().unwrap();
         assert!(store.wait_for_catalogue(Duration::from_secs(120)).unwrap(), "catalogue built");
@@ -1145,7 +1170,6 @@ mod tests {
     /// handle, while C++ destroys DuckDB's statics).
     #[test]
     fn a_turn_after_exit_began_runs_no_statement_and_keeps_the_connection() {
-        let dir = debrief_ipc::testing::scratch_dir("catalogue-exit-turn");
         let out = debrief_core::process::quiet_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1153,10 +1177,10 @@ mod tests {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(EXIT_CHILD, &dir)
+            .env(EXIT_CHILD, "1")
             .output()
             .unwrap();
-        crate::test_scratch::remove_or_defer(&dir);
+        crate::test_scratch::remove_child_folder(&out.stdout);
         assert!(
             out.status.success(),
             "{:?}\n{}{}",

@@ -5,6 +5,7 @@
 //!
 //! - `nightly`: does main have a finding? Every one is an `::error::` that names the advisory, the dependency path and the decision
 //!   step (an exception with a reason and no date, which the user approves, or a fix).
+//!   With `--only <folder>` it asks for one app, before its release tag is made (tag.yml; roadmap 2027).
 //! - `compare`: does this change add one? The merge base's lockfiles are audited with the same tools ([`GitBase`]), and a finding
 //!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. Main's own result
 //!   is the reference, measured again each time.
@@ -49,7 +50,7 @@ const BASE_DIR: &str = "tools/paddock-dev/target/audit-base";
 #[derive(Subcommand)]
 pub enum AuditCommand {
     /// Audit every lockfile on this tree (main, nightly): one `::error::` per advisory, with the dependency path and the decision step.
-    Nightly(AuditArgs),
+    Nightly(NightlyArgs),
     /// Audit this tree and the merge base with `--base`: only an advisory the change adds fails, one main has too warns.
     Compare(CompareArgs),
     /// The apps' plain npm audit of production dependencies with the family's approved exceptions (run in an app folder).
@@ -71,6 +72,27 @@ pub struct AuditArgs {
     /// Leave devDependencies out of the npm audit, as the apps' plain `npm audit --omit=dev` steps do: what ships (`--npm-omit-dev false` audits all).
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub npm_omit_dev: bool,
+}
+
+/// Arguments of `nightly`.
+#[derive(Args)]
+pub struct NightlyArgs {
+    /// The arguments both commands take.
+    #[command(flatten)]
+    pub common: AuditArgs,
+    /// Only the lockfiles in this folder of the repository, such as `apps/dyno`. They need not be tracked, so a tree that was unpacked from an
+    /// archive can be asked too. A folder without a Cargo.lock that has a deny.toml beside it is an error.
+    #[arg(long, value_parser = folder_inside)]
+    pub only: Option<String>,
+}
+
+/// A folder inside the repository, as `git ls-files` writes it: `apps/dyno`.
+fn folder_inside(given: &str) -> Result<String, String> {
+    let parts: Vec<&str> = given.strip_suffix('/').unwrap_or(given).split('/').collect();
+    if parts.iter().any(|p| matches!(*p, "" | "." | "..") || p.contains(['\\', ':'])) {
+        return Err("it has to be a folder inside the repository, written like apps/dyno".into());
+    }
+    Ok(parts.join("/"))
 }
 
 /// The npm audit's scope.
@@ -427,14 +449,16 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
     }
 }
 
-/// The tracked files that name audit targets.
-fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
+/// The files that name audit targets: the tracked ones, and with `only` those of this folder, tracked or not.
+fn named(root: &Path, only: Option<&str>) -> Result<Vec<String>, CliError> {
     let mut cmd = crate::git_env::git();
-    cmd.arg("-C")
-        .arg(root)
-        .args(["ls-files", "--", "*Cargo.lock", "*Cargo.toml", "*deny.toml", "*package-lock.json"]);
+    cmd.arg("-C").arg(root).arg("ls-files");
+    if only.is_some() {
+        cmd.args(["--cached", "--others", "--exclude-standard"]);
+    }
+    cmd.args(["--", "*Cargo.lock", "*Cargo.toml", "*deny.toml", "*package-lock.json"]);
     let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24))
-        .map_err(|e| CliError::failure(format!("git could not list the tracked files: {e}.")))?;
+        .map_err(|e| CliError::failure(format!("git could not list the files: {e}.")))?;
     if !out.success() {
         return Err(CliError::failure(format!(
             "git ls-files failed in {}: {}",
@@ -444,7 +468,8 @@ fn tracked(root: &Path) -> Result<Vec<String>, CliError> {
         .with_hint("Run it inside the repository, or pass --root."));
     }
     let list = out.stdout().text().map_err(|cut| CliError::failure(cut.to_string()))?;
-    Ok(list.lines().map(str::to_string).collect())
+    let inside = |file: &str| only.is_none_or(|folder| file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')));
+    Ok(list.lines().filter(|file| inside(file)).map(str::to_string).collect())
 }
 
 /// The merge base of HEAD and a branch, extracted with `git archive` into [`BASE_DIR`]: the manifests, lockfiles, deny.toml, cargo config and
@@ -538,9 +563,10 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
     match c {
         AuditCommand::Npm(a) => plain::command(a),
         AuditCommand::Nightly(a) => {
-            let npm = a.npm();
-            let root = root_of(a.root)?;
-            run(&Real, &root, &npm, a.enforce, &|| fetch_list(&root, &ProcessVars, &wait), None)
+            let npm = a.common.npm();
+            let root = root_of(a.common.root)?;
+            let fetch = || fetch_list(&root, &ProcessVars, &wait);
+            run(&Real, &root, &npm, a.common.enforce, &fetch, None, a.only.as_deref())
         }
         AuditCommand::Compare(a) => {
             let npm = a.common.npm();
@@ -556,6 +582,7 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
                 a.common.enforce,
                 &|| fetch_list(&root, &ProcessVars, &wait),
                 Some(&base),
+                None,
             )
         }
     }
@@ -582,7 +609,8 @@ fn cannot_start(e: CliError, enforce: bool) -> Result<Report, CliError> {
     ))
 }
 
-/// Both commands, with the runner, the fetch of the advisory list (asked once, and only when there is a Cargo.lock) and the merge base given.
+/// Both commands, with the runner, the fetch of the advisory list (asked once, and only when there is a Cargo.lock) and the merge base given;
+/// `only`: the one folder that is asked for.
 pub fn run(
     runner: &dyn Runner,
     root: &Path,
@@ -590,11 +618,21 @@ pub fn run(
     enforce: bool,
     fetch: &dyn Fn() -> Result<Advisories, Unmeasured>,
     base: Option<&dyn Base>,
+    only: Option<&str>,
 ) -> Result<Report, CliError> {
-    let targets = match tracked(root) {
+    let targets = match named(root, only) {
         Ok(t) => plan(&t),
         Err(e) => return cannot_start(e, enforce),
     };
+    if let Some(folder) = only
+        && targets.iter().all(|t| t.kind != Kind::Cargo)
+    {
+        return cannot_start(
+            CliError::failure(format!("{folder} has no Cargo.lock with a Cargo.toml and a deny.toml beside it."))
+                .with_hint("Check the folder's name."),
+            enforce,
+        );
+    }
     if targets.is_empty() {
         return cannot_start(
             CliError::failure(format!("No lockfile with an audit found under {}.", root.display()))
@@ -620,7 +658,7 @@ pub fn run(
     verdict.apply_exceptions(&allow);
     // The nightly sees every finding of every lockfile, so only it can say that an advisory no longer applies anywhere; at the level
     // `high` or below, which is what the family's exceptions are for (a higher level hides the advisories an entry names).
-    if base.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
+    if base.is_none() && only.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
         verdict.end_unused(&allow);
     }
     let mut r = report(

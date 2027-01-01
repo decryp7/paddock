@@ -5,6 +5,7 @@
 //! Field names are interned once per query or rule ([`FieldKeys`]); a batch resolves each interned key to
 //! its declared column or the `extra` map once ([`BatchSlots`]), not per row.
 
+use crate::batch::EventId;
 use crate::batch::{BatchRow, EventSchema, FieldValue};
 use crate::model::{value_number, value_text, Fields, Level, MarkerMask, Record};
 use serde_json::Value;
@@ -106,8 +107,8 @@ impl FieldKeys {
 
 /// Read access to one event.
 pub trait RowRef {
-    /// The event's id (a [`Record`]'s position in the in-memory store, an `EventId` in the database).
-    fn id(&self) -> u64;
+    /// The event's id (in the in-memory store a [`Record`]'s position).
+    fn id(&self) -> EventId;
     fn ts(&self) -> Option<i64>;
     fn level(&self) -> Level;
     fn source(&self) -> u32;
@@ -147,7 +148,7 @@ pub trait RowRef {
     fn number(&self, key: &FieldKey) -> Option<f64> {
         match key {
             FieldKey::Pseudo(Pseudo::Line) => Some(self.line() as f64),
-            FieldKey::Pseudo(Pseudo::Id) => Some(self.id() as f64),
+            FieldKey::Pseudo(Pseudo::Id) => Some(self.id().get() as f64),
             FieldKey::Pseudo(_) => None,
             FieldKey::Named { sym, name } => self.named_number(*sym, name),
         }
@@ -157,7 +158,7 @@ pub trait RowRef {
     fn value(&self, key: &FieldKey) -> Option<Value> {
         match key {
             FieldKey::Pseudo(Pseudo::Line) => Some(Value::from(self.line())),
-            FieldKey::Pseudo(Pseudo::Id) => Some(Value::from(self.id())),
+            FieldKey::Pseudo(Pseudo::Id) => Some(Value::from(self.id().get())),
             FieldKey::Pseudo(_) => self.text(key).map(|t| Value::String(t.into_owned())),
             FieldKey::Named { sym, name } => self.named_value(*sym, name),
         }
@@ -182,8 +183,8 @@ pub trait RowRef {
 
 /// A bare record (its source name is unknown, so `@source` is empty).
 impl RowRef for Record {
-    fn id(&self) -> u64 {
-        u64::from(self.id)
+    fn id(&self) -> EventId {
+        EventId::from(self.id)
     }
     fn ts(&self) -> Option<i64> {
         self.ts
@@ -291,8 +292,8 @@ pub struct RecordRow<'a> {
 }
 
 impl RowRef for RecordRow<'_> {
-    fn id(&self) -> u64 {
-        u64::from(self.rec.id)
+    fn id(&self) -> EventId {
+        EventId::from(self.rec.id)
     }
     fn source_name(&self) -> &str {
         self.source
@@ -304,13 +305,13 @@ impl RowRef for RecordRow<'_> {
 /// of a store (a scan yields these one at a time; nothing borrows the store).
 #[derive(Debug, Clone)]
 pub struct OwnedRow {
-    pub id: u64,
+    pub id: EventId,
     pub rec: Record,
     pub source: Arc<str>,
 }
 
 impl RowRef for OwnedRow {
-    fn id(&self) -> u64 {
+    fn id(&self) -> EventId {
         self.id
     }
     fn source_name(&self) -> &str {
@@ -320,7 +321,7 @@ impl RowRef for OwnedRow {
 }
 
 impl<T: RowRef + ?Sized> RowRef for &T {
-    fn id(&self) -> u64 {
+    fn id(&self) -> EventId {
         (**self).id()
     }
     fn source_name(&self) -> &str {
@@ -401,8 +402,8 @@ fn level_of(code: u8) -> Level {
 }
 
 impl RowRef for ArrowRow<'_> {
-    fn id(&self) -> u64 {
-        self.row.id().0
+    fn id(&self) -> EventId {
+        self.row.id()
     }
     fn ts(&self) -> Option<i64> {
         self.row.ts()
@@ -447,14 +448,15 @@ impl RowRef for ArrowRow<'_> {
     }
 }
 
-/// The [`Record`] of a batch row, for code that still reads records. Ids past `u32::MAX` saturate.
+/// The [`Record`] of a batch row, for code that still reads records. A record's own id is for plugins and ends at
+/// `u32::MAX`: take the number of the event from the row.
 pub fn to_record(row: &BatchRow<'_>) -> Record {
     let mut fields = Fields::new();
     for (name, value) in row.fields() {
         fields.insert(name.to_string(), json_value(value));
     }
     Record {
-        id: u32::try_from(row.id().0).unwrap_or(u32::MAX),
+        id: u32::try_from(row.id().get()).unwrap_or(u32::MAX),
         ts: row.ts(),
         level: level_of(row.level().get()),
         message: row.message().to_string(),
@@ -522,7 +524,7 @@ mod tests {
             })
         });
         b.push(&ev, fields).unwrap();
-        b.finish().assign_ids(EventId(9)).unwrap()
+        b.finish().assign_ids(EventId::from(9)).unwrap()
     }
 
     #[test]
@@ -615,7 +617,7 @@ mod tests {
             source: "app.log",
         };
         let owned = OwnedRow {
-            id: u64::from(r.id),
+            id: EventId::from(r.id),
             rec: r.clone(),
             source: Arc::from("app.log"),
         };
@@ -643,15 +645,18 @@ mod tests {
             assert_eq!(owned.number(k), record_row.number(k), "{}", k.name());
             assert_eq!(by_ref.value(k), record_row.value(k), "{}", k.name());
         }
-        assert_eq!((by_ref.id(), by_ref.source_name(), by_ref.line()), (u64::from(r.id), "app.log", 12));
+        assert_eq!(
+            (by_ref.id(), by_ref.source_name(), by_ref.line()),
+            (EventId::from(r.id), "app.log", 12)
+        );
         // A reference to a row is a row (through the blanket impl), and a bare record has no source name.
         assert_eq!(
             (RowRef::id(&by_ref), RowRef::source_name(&by_ref), RowRef::line(&by_ref)),
-            (u64::from(r.id), "app.log", 12)
+            (EventId::from(r.id), "app.log", 12)
         );
         assert_eq!(
             (RowRef::id(&r), RowRef::source_name(&r), RowRef::source(&r)),
-            (u64::from(r.id), "", 3)
+            (EventId::from(r.id), "", 3)
         );
         assert_eq!(RowRef::text(&r, &FieldKey::Pseudo(Pseudo::Source)).as_deref(), Some(""));
         // Named values come back from the arrow row; unknown names are None.

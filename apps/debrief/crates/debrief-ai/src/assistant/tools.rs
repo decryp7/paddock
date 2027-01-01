@@ -7,10 +7,11 @@ use super::proposals::Proposal;
 use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
-use debrief_core::ports::Store;
-use debrief_core::ports::{EventsRequest, StoreError};
+use debrief_core::batch::EventId;
+use debrief_core::ports::{Cut, EventView, EventsRequest, Store, StoreError, StoreResult};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
+use debrief_core::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -64,15 +65,15 @@ pub fn clip_json(v: &Value, l: &ToolLimits, depth: usize) -> Value {
 }
 
 /// Record ids mentioned in a tool result (what the answer may cite).
-pub fn collect_ids(v: &Value, out: &mut Vec<u32>) {
+pub fn collect_ids(v: &Value, out: &mut Vec<EventId>) {
     const KEYS: &[&str] = &["id", "ids", "sampleIds", "firstError", "recordId", "record_id", "sample_ids"];
     match v {
         Value::Object(o) => {
             for (k, x) in o {
                 if KEYS.contains(&k.as_str()) {
                     match x {
-                        Value::Number(n) => out.extend(n.as_u64().and_then(|n| u32::try_from(n).ok())),
-                        Value::Array(a) => out.extend(a.iter().filter_map(Value::as_u64).filter_map(|n| u32::try_from(n).ok())),
+                        Value::Number(n) => out.extend(n.as_u64().and_then(|n| EventId::new(n).ok())),
+                        Value::Array(a) => out.extend(a.iter().filter_map(Value::as_u64).filter_map(|n| EventId::new(n).ok())),
                         _ => {}
                     }
                 }
@@ -87,7 +88,7 @@ pub fn collect_ids(v: &Value, out: &mut Vec<u32>) {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
-    pub record_ids: Vec<u32>,
+    pub record_ids: Vec<EventId>,
     /// Query-language queries the tools ran (the chat shows each as an editable chip).
     pub queries: Vec<String>,
     /// SQL texts `run_sql` ran (shown read-only in the same chip, so the user sees the assistant used SQL).
@@ -164,7 +165,7 @@ pub struct EngineTools<'a> {
     limits: ToolLimits,
     /// What each event the model saw looked like (id → content hash), to re-check citations at the end of a
     /// turn: the store may change between tool calls (live tail) and ids may shift when it re-sorts.
-    seen: RefCell<HashMap<u32, u64>>,
+    seen: RefCell<HashMap<EventId, u64>>,
     /// The workspace's name book, when the app attached it (see [`EngineTools::with_names`]).
     names: Option<std::sync::Arc<debrief_core::names::Names>>,
 }
@@ -222,7 +223,7 @@ struct MomentArg {
 
 #[derive(Deserialize)]
 struct IdsArg {
-    ids: Vec<u32>,
+    ids: Vec<EventId>,
 }
 
 #[derive(Deserialize)]
@@ -234,11 +235,16 @@ struct FieldArg {
 
 #[derive(Deserialize)]
 struct NeighbourArg {
-    record_id: u32,
+    record_id: EventId,
     #[serde(default)]
     before: Option<usize>,
     #[serde(default)]
     after: Option<usize>,
+}
+
+/// What the store left out of a list, in words: the model must not take a part for everything.
+fn left_out(cuts: &[Cut]) -> Vec<String> {
+    cuts.iter().map(Cut::describe).collect()
 }
 
 fn query_of(ql: &str) -> Query {
@@ -381,12 +387,12 @@ impl<'a> EngineTools<'a> {
     }
 
     /// One-line description of an event for grounding ("Error 10:42:01 Failed to capture payment").
-    pub fn event_summary(&self, id: u32) -> Option<String> {
+    pub fn event_summary(&self, id: EventId) -> Option<String> {
         self.store.with(|s| self.summary_in(s, id))
     }
 
-    fn summary_in(&self, s: &dyn Store, id: u32) -> Option<String> {
-        let v = self.event_in(s, id)?;
+    fn summary_in(&self, s: &dyn Store, id: EventId) -> Option<String> {
+        let v = self.event_in(s, id).ok()??;
         let level = v.get("level").and_then(Value::as_str).unwrap_or("?");
         let ts = v
             .get("ts")
@@ -399,7 +405,8 @@ impl<'a> EngineTools<'a> {
     }
 
     /// Re-checks record citations against the store as it is now, by content: a cited event that no longer
-    /// exists, or whose id now names a different event, is marked unverified. Returns how many changed.
+    /// exists, or whose id now names a different event, is marked unverified. Returns how many changed. One that
+    /// couldn't be looked up is marked too: nobody knows whether it changed, so it isn't counted.
     pub fn recheck_citations(&self, citations: &mut [Citation]) -> usize {
         let before = self.seen.borrow().clone();
         self.store.with(|s| {
@@ -407,8 +414,13 @@ impl<'a> EngineTools<'a> {
             for c in citations.iter_mut() {
                 if let Citation::Record { id, verified } = c {
                     let still = match self.event_in(s, *id) {
-                        None => false,
-                        Some(v) => before.get(id).is_none_or(|fp| *fp == fingerprint(&v)),
+                        Ok(None) => false,
+                        Ok(Some(v)) => before.get(id).is_none_or(|fp| *fp == fingerprint(&v)),
+                        Err(e) => {
+                            log::warn!("event {id} of an answer can't be looked up again: {e}");
+                            *verified = false;
+                            continue;
+                        }
                     };
                     if !still && *verified {
                         *verified = false;
@@ -420,20 +432,27 @@ impl<'a> EngineTools<'a> {
         })
     }
 
-    fn event_in(&self, s: &dyn Store, id: u32) -> Option<Value> {
-        let req = EventsRequest {
-            ids: vec![debrief_core::batch::EventId(u64::from(id))],
-            group_by: Vec::new(),
-        };
-        let row = s.events(&req).ok()?.into_iter().next()?;
-        let mut v = serde_json::to_value(&row).ok()?;
+    /// The event as the model sees it; `None`: there is no such event.
+    fn event_in(&self, s: &dyn Store, id: EventId) -> StoreResult<Option<Value>> {
+        Ok(self.events_in(s, vec![id])?.0.pop())
+    }
+
+    /// The events `ids` as the model sees them, and the ids that name none.
+    fn events_in(&self, s: &dyn Store, ids: Vec<EventId>) -> StoreResult<(Vec<Value>, Vec<EventId>)> {
+        let found = s.events(&EventsRequest { ids, group_by: Vec::new() })?;
+        Ok((found.rows.iter().map(|row| self.seen_event(row)).collect(), found.missing))
+    }
+
+    /// What the model sees of an event; it is remembered, to check citations of it again.
+    fn seen_event(&self, row: &EventView) -> Value {
+        let mut v = json!(row);
         if let Some(o) = v.as_object_mut() {
             for k in ["template", "group", "source", "tsState", "byteOffset"] {
                 o.remove(k);
             }
         }
-        self.seen.borrow_mut().entry(id).or_insert_with(|| fingerprint(&v));
-        Some(v)
+        self.seen.borrow_mut().entry(row.id).or_insert_with(|| fingerprint(&v));
+        v
     }
 
     fn run_query(&self, s: &dyn Store, a: QlArg) -> ToolOutcome {
@@ -445,12 +464,12 @@ impl<'a> EngineTools<'a> {
             )),
             Err(e) => ToolOutcome::err(format!("the query cannot run: {e}")),
             Ok(QlResult::Events { ids, .. }) => {
-                let shown: Vec<u32> = ids.iter().copied().take(limit).collect();
-                let sample: Vec<Value> = shown
-                    .iter()
-                    .take(5.min(self.limits.max_items))
-                    .filter_map(|id| self.event_in(s, *id))
-                    .collect();
+                let shown: Vec<EventId> = ids.iter().copied().take(limit).collect();
+                let first = shown.iter().copied().take(5.min(self.limits.max_items)).collect();
+                let sample = match self.events_in(s, first) {
+                    Ok((events, _)) => events,
+                    Err(e) => return ToolOutcome::err(format!("the events found cannot be read: {e}")),
+                };
                 self.finish(
                     json!({"kind": "events", "total": ids.len(), "ids": shown, "sample": sample}),
                     format!("{} events", ids.len()),
@@ -492,10 +511,9 @@ impl<'a> EngineTools<'a> {
         match found {
             Ok(r) => {
                 // Remember what the model saw, to re-check its citations at the end of the turn.
-                for h in r.hits.iter().take(10) {
-                    if let Ok(id) = u32::try_from(h.id) {
-                        self.event_in(s, id);
-                    }
+                let hits = r.hits.iter().take(10).filter_map(|h| EventId::new(h.id).ok()).collect();
+                if let Err(e) = self.events_in(s, hits) {
+                    return ToolOutcome::err(format!("the events found cannot be read: {e}"));
                 }
                 let summary = format!("{} events: {}", r.total, truncate_chars(&r.note, 120));
                 self.finish(serde_json::to_value(&r).unwrap_or(Value::Null), summary, vec![])
@@ -527,10 +545,13 @@ impl<'a> EngineTools<'a> {
         ids.dedup();
         ids.truncate(50);
         let requested = ids.len();
+        let (found, missing) = match self.events_in(s, ids) {
+            Ok(found) => found,
+            Err(e) => return ToolOutcome::err(format!("the events cannot be read: {e}")),
+        };
         let mut out = Vec::new();
         let mut used = 0usize;
-        for id in ids {
-            let Some(v) = self.event_in(s, id) else { continue };
+        for v in found {
             let v = clip_json(&v, &self.limits, 1);
             used += v.to_string().len();
             if used > self.limits.max_chars && !out.is_empty() {
@@ -539,13 +560,13 @@ impl<'a> EngineTools<'a> {
             out.push(v);
         }
         let shown = out.len();
-        let found_ids: Vec<u32> = out
+        let found_ids: Vec<EventId> = out
             .iter()
             .filter_map(|v| v.get("id").and_then(Value::as_u64))
-            .filter_map(|n| u32::try_from(n).ok())
+            .filter_map(|n| EventId::new(n).ok())
             .collect();
         let mut o = self.finish(
-            json!({"events": out, "requested": requested, "returned": shown}),
+            json!({"events": out, "requested": requested, "returned": shown, "notInTheLogs": missing}),
             format!("{shown} of {requested} events"),
             vec![],
         );
@@ -598,10 +619,11 @@ impl EngineTools<'_> {
                 let a = parse!(OptQl);
                 match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(p) => {
-                        let n = p.len();
-                        let top: Vec<_> = p.into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
+                        let (all, cuts) = p.into_parts();
+                        let n = all.len();
+                        let top: Vec<_> = all.into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
                         self.finish(
-                            json!({"total": n, "patterns": top}),
+                            json!({"total": n, "patterns": top, "leftOut": left_out(&cuts)}),
                             format!("{n} patterns"),
                             vec![a.ql].into_iter().filter(|q| !q.is_empty()).collect(),
                         )
@@ -613,31 +635,38 @@ impl EngineTools<'_> {
                 let a = parse!(OptQl);
                 match s.exception_groups(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(g) => {
-                        let n = g.len();
-                        self.finish(json!({"total": n, "groups": g}), format!("{n} exception groups"), vec![])
+                        let (groups, cuts) = g.parts();
+                        let n = groups.len();
+                        self.finish(
+                            json!({"total": n, "groups": groups, "leftOut": left_out(cuts)}),
+                            format!("{n} exception groups"),
+                            vec![],
+                        )
                     }
                     Err(e) => ToolOutcome::err(format!("{e:#}")),
                 }
             }
-            "overview" => match s.overview(&QueryRequest { query: Query::default() }).map(|a| a.result) {
+            "overview" => match s.overview(&QueryRequest { query: Query::default() }) {
                 Ok(f) => {
-                    let n = f.len();
-                    self.finish(json!({"findings": f}), format!("{n} findings"), vec![])
+                    let (findings, cuts) = f.parts();
+                    let n = findings.len();
+                    self.finish(
+                        json!({"findings": findings, "leftOut": left_out(cuts)}),
+                        format!("{n} findings"),
+                        vec![],
+                    )
                 }
                 Err(e) => ToolOutcome::err(format!("{e:#}")),
             },
             "moment" => {
                 let a = parse!(MomentArg);
-                match s
-                    .moment(&MomentRequest {
-                        query: Query::default(),
-                        from: a.from,
-                        to: a.to,
-                    })
-                    .map(|a| a.result)
-                {
+                match s.moment(&MomentRequest {
+                    query: Query::default(),
+                    // The model names two times; both belong to the range.
+                    span: TimeSpan::holding(a.from, a.to),
+                }) {
                     Ok(m) => {
-                        let total = m.total;
+                        let total = m.without_cuts("the answer goes out with its cuts").total;
                         self.finish(
                             serde_json::to_value(&m).unwrap_or(Value::Null),
                             format!("{total} events in the window"),

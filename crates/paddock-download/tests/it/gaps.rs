@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use support::{Resp, Server, blob, job, partial, sha256_hex};
 
+// clock: data — how long it pauses between two tries; no wait is ended by it
 fn fast() -> Config {
     Config {
         connections: 2,
@@ -541,6 +542,7 @@ fn a_healthy_sink_reports_no_panics() {
 }
 
 #[test]
+// clock: data — the value is only kept in the request
 fn a_fetch_takes_a_bounded_number_of_headers_and_a_timeout() {
     let mut fetch = Fetch::new().timeout(Duration::from_secs(5));
     let mut refused = None;

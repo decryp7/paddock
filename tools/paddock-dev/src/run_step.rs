@@ -4,10 +4,14 @@
 
 use paddock_ci_config::settings::PADDOCK_QUEUE_STALL;
 use paddock_env::{There, there};
+use paddock_run::boot;
+use paddock_run::clock::SystemClock;
 use paddock_run::program::{Around, Job};
+use paddock_run::room::{self, Admission, Asks};
 use paddock_run::runner::Over;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -126,7 +130,7 @@ pub fn folders(dev_targets: Option<&Path>) -> Around {
         judge: None,
         session_var: None,
         set: Vec::new(),
-        wait: Arc::default(),
+        turn: Arc::default(),
     }
 }
 
@@ -155,6 +159,52 @@ pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job
     let stopped = || stop.load(Ordering::SeqCst).then_some(paddock_run::exit::TERM);
     #[expect(clippy::disallowed_methods, reason = "the one place that starts a long step")]
     paddock_run::program::job(job, around, &settings(env, around), &stopped)
+}
+
+/// `command`, once there is room for it: for one that compiles and that this tool starts itself, because it reads the answer. It waits as a step
+/// of `run` does, and not at all where a caller has waited or where it compiles nothing.
+pub fn after_room(command: Command) -> Command {
+    let get = crate::process_env::var;
+    let text = |w: &std::ffi::OsStr| w.to_string_lossy().into_owned();
+    let words: Vec<String> = std::iter::once(command.get_program()).chain(command.get_args()).map(text).collect();
+    if room::passed(&get) || !room::waits_for_room(None, &words) {
+        return command;
+    }
+    let (cfg, wrong) = boot::config(&around(&cwd(), &crate::process_env::vars().collect()));
+    let id = boot::run_id(&get, &SystemClock, std::process::id());
+    let session = boot::session(cfg, &wrong, &id, "run");
+    let asks = Asks {
+        name: &words[0],
+        words: &words,
+        ..Asks::default()
+    };
+    // A stop ends this process as it is: nothing has been started yet.
+    let admission = Admission::of(Some(&session), &asks, &|| false);
+    if let Some(said) = admission.text() {
+        eprintln!("run: {said}");
+    }
+    let mut out = match admission.words() {
+        Some(words) => with_words(&command, words),
+        None => command,
+    };
+    admission.hand_on(&mut out);
+    out
+}
+
+/// The same command with other words: its folder and what it changes of the environment stay.
+fn with_words(command: &Command, words: &[String]) -> Command {
+    let mut out = paddock_proc::command(command.get_program());
+    out.args(&words[1..]);
+    if let Some(dir) = command.get_current_dir() {
+        out.current_dir(dir);
+    }
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => out.env(name, value),
+            None => out.env_remove(name),
+        };
+    }
+    out
 }
 
 /// `env`, where `run` finds its settings.

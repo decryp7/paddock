@@ -4,13 +4,18 @@
 
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest,
-    QueryRequest, SourceContext, Timeline, TimelineRequest,
+    QueryRequest, SourceContext,
 };
 use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
-use debrief_core::ports::{EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, EventsRequest, Filter, LanesReply, LanesRequest, Query, ReadQuery, ReadReply, StoreError, StoreResult,
+    SummaryReply,
+};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
+use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
+use debrief_core::time_span::TimeSpan;
 use serde_json::json;
 use std::ops::ControlFlow;
 
@@ -66,8 +71,7 @@ fn queries_are_limited_and_bounded() {
     assert!(view.query(&Filter::default(), 0).unwrap().is_empty());
     assert_eq!(messages(&view.query(&Filter::default(), 3).unwrap()), ["first", "second", "third"]);
     let ranged = Filter {
-        from: Some(150),
-        to: Some(350),
+        time: Times::During(TimeSpan::holding(150, 350)),
         ..Filter::default()
     };
     assert_eq!(messages(&view.query(&ranged, 10).unwrap()), ["second", "third"]);
@@ -102,6 +106,13 @@ fn select_filters_by_condition_and_time_in_either_direction() {
     };
     assert_eq!(messages(&view.select(&bounded, 10).unwrap()), ["second", "third"]);
     assert_eq!(messages(&view.select(&bounded, 1).unwrap()), ["second"], "the limit stops the scan");
+    // A plugin's two times the wrong way round hold nothing; they are not turned round.
+    let reversed = ViewFilter {
+        from: Some(350),
+        to: Some(150),
+        ..ViewFilter::default()
+    };
+    assert!(view.select(&reversed, 10).unwrap().is_empty());
     // An invalid condition is the caller's error, not a panic.
     assert!(view.select(&when("no-such-operator", "x"), 10).is_err());
 
@@ -123,6 +134,25 @@ fn select_filters_by_condition_and_time_in_either_direction() {
     // The scan cap also bounds the newest-first pages.
     let capped = PortView::new(&store).unwrap().with_max_scan(2);
     assert_eq!(messages(&capped.select(&newest, 10).unwrap()), ["untimed", "fourth"]);
+}
+
+#[test]
+fn newest_first_goes_on_over_a_page_and_over_its_exact_end() {
+    use debrief_core::ports::MAX_PAGE_ROWS;
+    for n in [MAX_PAGE_ROWS, MAX_PAGE_ROWS + 1, 2 * MAX_PAGE_ROWS + 1] {
+        let mut events: Vec<Ev> = (1..n as i64).map(|t| (Some(t), 2, 0, "later", None)).collect();
+        events.push((Some(0), 2, 0, "first", None));
+        let store = Fake::new(events);
+        let found: ViewFilter =
+            serde_json::from_value(json!({"when": [{"field": "@message", "op": "contains", "value": "first"}], "newestFirst": true}))
+                .unwrap();
+        assert!(found.newest_first);
+        assert_eq!(
+            messages(&PortView::new(&store).unwrap().select(&found, 10).unwrap()),
+            ["first"],
+            "{n} events"
+        );
+    }
 }
 
 #[test]
@@ -166,14 +196,17 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn summary(&self) -> StoreResult<SummaryReply> {
             Err(StoreError::Invalid("no summary".into()))
         }
-        fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
-            self.0.page(r)
+        fn read(&self, r: &ReadQuery) -> StoreResult<ReadReply> {
+            self.0.read(r)
         }
-        fn events(&self, r: &EventsRequest) -> StoreResult<Vec<EventView>> {
+        fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)
@@ -184,7 +217,7 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn chart(&self, r: &ChartRequest) -> StoreResult<ChartData> {
             self.0.chart(r)
         }
-        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
             self.0.field_stats(r)
         }
         fn source_context(&self, r: &ContextRequest) -> StoreResult<SourceContext> {
@@ -196,7 +229,7 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn check_query(&self, t: &str) -> StoreResult<Option<QlError>> {
             self.0.check_query(t)
         }
-        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
             self.0.complete_query(r)
         }
         fn export(&self, r: &ExportRequest) -> StoreResult<ExportResult> {
@@ -255,14 +288,19 @@ fn skewed(offset_ms_of_b: i64) -> Fake {
 fn suggestions_come_from_ids_shared_between_sources() {
     let store = skewed(0);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
-    assert_eq!(r.fields, ["CorrelationId", "TraceId", "RequestId"]);
+    assert!(r.is_complete());
+    assert_eq!(r.parts().0.fields, ["CorrelationId", "TraceId", "RequestId"]);
     let s = r
+        .parts()
+        .0
         .suggestions
+        .parts()
+        .0
         .iter()
         .find(|s| s.source == 1)
         .expect("a suggestion for the lagging source");
     assert_eq!((s.suggested_ms, s.current_ms), (2_500, 0));
-    assert!(r.insufficient.is_empty());
+    assert!(r.parts().0.insufficient.parts().0.is_empty());
 }
 
 #[test]
@@ -270,7 +308,7 @@ fn suggestions_are_relative_to_the_original_times_not_the_shown_ones() {
     // Source 1 was already shifted by +1 s: the stored times include it and are corrected for it.
     let store = skewed(1_000);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
-    let s = r.suggestions.iter().find(|s| s.source == 1).unwrap();
+    let s = r.parts().0.suggestions.parts().0.iter().find(|s| s.source == 1).unwrap();
     assert_eq!(
         (s.suggested_ms, s.current_ms),
         (2_500, 1_000),
@@ -286,8 +324,8 @@ fn only_the_named_fields_are_read_and_blank_names_ignored() {
         ..SuggestRequest::default()
     };
     let r = suggest_over(&store, &req).unwrap();
-    assert_eq!(r.fields, ["NoSuchField"]);
-    assert!(r.suggestions.is_empty());
+    assert_eq!(r.parts().0.fields, ["NoSuchField"]);
+    assert!(r.parts().0.suggestions.parts().0.is_empty());
 }
 
 #[test]
@@ -305,14 +343,17 @@ fn the_scan_stops_at_the_cap() {
         fn summary(&self) -> StoreResult<SummaryReply> {
             self.0.summary()
         }
-        fn page(&self, r: &PageQuery) -> StoreResult<PageReply> {
-            self.0.page(r)
+        fn read(&self, r: &ReadQuery) -> StoreResult<ReadReply> {
+            self.0.read(r)
         }
-        fn events(&self, r: &EventsRequest) -> StoreResult<Vec<EventView>> {
+        fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)
@@ -332,7 +373,7 @@ fn the_scan_stops_at_the_cap() {
         fn chart(&self, r: &ChartRequest) -> StoreResult<ChartData> {
             self.0.chart(r)
         }
-        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
             self.0.field_stats(r)
         }
         fn source_context(&self, r: &ContextRequest) -> StoreResult<SourceContext> {
@@ -344,7 +385,7 @@ fn the_scan_stops_at_the_cap() {
         fn check_query(&self, t: &str) -> StoreResult<Option<QlError>> {
             self.0.check_query(t)
         }
-        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
             self.0.complete_query(r)
         }
         fn export(&self, r: &ExportRequest) -> StoreResult<ExportResult> {
@@ -352,5 +393,5 @@ fn the_scan_stops_at_the_cap() {
         }
     }
     let r = suggest_over(&Endless(five()), &SuggestRequest::default()).unwrap();
-    assert!(r.suggestions.is_empty());
+    assert!(r.parts().0.suggestions.parts().0.is_empty());
 }

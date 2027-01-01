@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{PageQuery, Projects, Query, Redaction, Search, SearchRequest, StoreError};
+use debrief_core::ports::{Projects, Query, ReadQuery, Redaction, Search, SearchRequest, StoreError};
 use debrief_core::redact::copy::RedactedExportRequest;
 use debrief_core::redact::{Detector, Mode, RedactCfg, RedactRuleCfg};
 use debrief_core::{PluginRegistry, Profile};
@@ -82,14 +82,15 @@ fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn found(store: &impl Search, text: &str) -> u64 {
-    store
+fn found(store: &impl Search, text: &str) -> usize {
+    let hits = store
         .search(&SearchRequest {
             text: text.into(),
             limit: 10,
         })
-        .unwrap()
-        .total
+        .unwrap();
+    assert!(hits.is_complete());
+    hits.parts().0.len()
 }
 
 #[test]
@@ -140,13 +141,7 @@ fn the_copy_holds_no_original_secret_anywhere_and_still_opens() {
     let (copy, manifest) = DuckStore::open_project(&out, &open_root.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     assert_eq!(manifest.name, "shared");
     assert!(manifest.roots.is_empty() && !manifest.profile_overrides.contains("hunter2"));
-    let rows = copy
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
-        .unwrap()
-        .rows;
+    let rows = copy.read(&ReadQuery::first(Default::default(), 10)).unwrap().rows;
     assert_eq!(rows.len(), 3);
     copy.wait_for_index(std::time::Duration::from_secs(60)).unwrap();
     assert!(
@@ -240,4 +235,41 @@ fn a_cancelled_copy_reports_its_progress_stops_and_leaves_no_file() {
         seen.windows(2).all(|w| order(w[0].0) < order(w[1].0)),
         "stages out of order: {seen:?}"
     );
+}
+
+/// The folder of a source and the machine of an instance often have the name of a person.
+#[test]
+fn a_redacted_export_holds_no_name_of_a_source_or_an_instance() {
+    let logs = TempDir::new("redexport-logs");
+    let folder = logs.0.join("maria.example@contoso-invented.test");
+    std::fs::create_dir_all(&folder).unwrap();
+    let event = r#"{"@t":"2026-10-14T10:00:00Z","@m":"started","MachineName":"paul.example@contoso-invented.test"}"#;
+    std::fs::write(folder.join("app.clef"), event).unwrap();
+    let dir = TempDir::new("redexport-store");
+    let profile = Profile {
+        redact: cfg(),
+        ..Profile::default_profile()
+    };
+    let notes = TempDir::new("redexport-notes");
+    let options = debrief_store_duck::StoreOptions {
+        part_notes: Some(paddock_env::PartNotes::watch(&notes.0, |_| ())),
+        ..common::test_options()
+    };
+    let (store, _) = common::store_with_options(&dir, profile, std::slice::from_ref(&logs.0), options).unwrap();
+    for redact in [false, true] {
+        let out = dir.0.join(format!("{redact}.csv"));
+        let request = debrief_core::api::ExportRequest {
+            query: Default::default(),
+            format: "csv".into(),
+            path: out.to_string_lossy().into_owned(),
+            descending: false,
+            redact,
+            overwrite: false,
+        };
+        store.export(&request).unwrap();
+        let text = std::fs::read_to_string(out).unwrap();
+        for name in ["maria.example@", "paul.example@"] {
+            assert_eq!(text.contains(name), !redact, "{text}");
+        }
+    }
 }

@@ -13,6 +13,7 @@ use crate::{err, CmdResult};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use jiff::Timestamp;
+use paddock_env::PartNotes;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
@@ -66,6 +67,12 @@ impl fmt::Display for SnapshotError {
 }
 
 impl std::error::Error for SnapshotError {}
+
+impl From<debrief_core::overwrite::FileExists> for SnapshotError {
+    fn from(e: debrief_core::overwrite::FileExists) -> Self {
+        Self::Io(e.to_string())
+    }
+}
 
 impl From<std::io::Error> for SnapshotError {
     fn from(e: std::io::Error) -> Self {
@@ -326,11 +333,11 @@ impl SnapshotStore {
             breadcrumbs: last_breadcrumbs(&ctx.breadcrumbs),
         };
         let image_path = self.image_path(&id, format);
-        std::fs::write(&image_path, image)?;
+        paddock_env::write_atomic(&image_path, image, false).map_err(std::io::Error::from)?;
         let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| SnapshotError::Io(e.to_string()))?;
-        if let Err(e) = std::fs::write(self.sidecar_path(&id), json) {
-            let _ = std::fs::remove_file(&image_path);
-            return Err(e.into());
+        if let Err(e) = paddock_env::write_atomic(&self.sidecar_path(&id), &json, false) {
+            let _ = paddock_env::remove_file(&image_path);
+            return Err(std::io::Error::from(e).into());
         }
         self.prune();
         Ok(id)
@@ -363,27 +370,32 @@ impl SnapshotStore {
     /// Deletes one snapshot. The id must be in the listing.
     pub fn delete(&self, id: &str) -> Result<(), SnapshotError> {
         let (sidecar, format) = self.find(id)?;
-        std::fs::remove_file(self.image_path(&sidecar.id, format))?;
-        let _ = std::fs::remove_file(self.sidecar_path(&sidecar.id));
+        paddock_env::remove_file(self.image_path(&sidecar.id, format))?;
+        let _ = paddock_env::remove_file(self.sidecar_path(&sidecar.id));
         Ok(())
     }
 
     /// Zips the chosen snapshots (image and sidecar) and the recent Debrief log into `dest`.
-    /// Returns the number of files written.
-    pub fn export(&self, ids: &[String], dest: &Path) -> Result<usize, SnapshotError> {
+    /// Returns the number of files written. `notes` are for the unfinished zip.
+    pub fn export(&self, notes: &PartNotes, ids: &[String], dest: &Path, overwrite: bool) -> Result<usize, SnapshotError> {
         let chosen: Vec<(Sidecar, ImageFormat)> = ids.iter().map(|id| self.find(id)).collect::<Result<_, _>>()?;
         let dest = checked_destination(dest)?;
-        let result = self.write_zip(&chosen, &dest);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&dest);
-        }
-        result
+        self.export_to(notes, &chosen, &dest, overwrite)
     }
 
-    fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], dest: &Path) -> Result<usize, SnapshotError> {
+    fn export_to(
+        &self,
+        notes: &PartNotes,
+        chosen: &[(Sidecar, ImageFormat)],
+        dest: &Path,
+        overwrite: bool,
+    ) -> Result<usize, SnapshotError> {
+        debrief_core::overwrite::write_asking(notes, dest, overwrite, |new| self.write_zip(chosen, new))
+    }
+
+    fn write_zip(&self, chosen: &[(Sidecar, ImageFormat)], new: &mut paddock_env::NewFile) -> Result<usize, SnapshotError> {
         let zerr = |e: zip::result::ZipError| SnapshotError::Io(e.to_string());
-        let file = std::fs::File::create(dest)?;
-        let mut zip = zip::ZipWriter::new(file);
+        let mut zip = zip::ZipWriter::new(new);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut count = 0;
         for (sidecar, format) in chosen {
@@ -401,11 +413,21 @@ impl SnapshotStore {
             zip.write_all(steps.as_bytes())?;
             count += 1;
         }
-        if let Some(tail) = self.log_file.as_deref().and_then(|p| tail_of(p, EXPORT_LOG_TAIL)) {
+        let log = match self.log_file.as_deref().map(|p| tail_of(p, EXPORT_LOG_TAIL)) {
             // Named `debrief.log` in the archive whatever today's file is called.
-            zip.start_file(format!("logs/{}.log", crate::diagnostics::LOG_NAME), opts)
-                .map_err(zerr)?;
-            zip.write_all(&tail)?;
+            Some(Ok(tail)) => Some((format!("logs/{}.log", crate::diagnostics::LOG_NAME), tail)),
+            // No log was written yet.
+            None => None,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // The archive says so, or whoever reads it takes the log for empty.
+            Some(Err(e)) => Some((
+                "logs/not-readable.txt".into(),
+                format!("Debrief's log can't be read: {e}\n").into_bytes(),
+            )),
+        };
+        if let Some((name, data)) = log {
+            zip.start_file(name, opts).map_err(zerr)?;
+            zip.write_all(&data)?;
             count += 1;
         }
         zip.finish().map_err(zerr)?;
@@ -420,6 +442,7 @@ impl SnapshotStore {
     /// Deletes, oldest first, whatever exceeds the age, count or size limit. The newest snapshot is kept
     /// unless it is itself older than the age limit.
     pub fn prune_at(&self, now: Timestamp) {
+        paddock_env::test_guard::before_removing(&self.dir);
         let all = self.list();
         let too_old = |info: &SnapshotInfo| {
             self.limits.max_age.is_some_and(|max| {
@@ -451,6 +474,7 @@ impl SnapshotStore {
         let marker = self.dir.join(NOTICE_MARKER);
         let first = !marker.exists();
         if first {
+            // conformance: write-atomic — an empty file; only its name counts
             let _ = std::fs::write(marker, "");
         }
         first
@@ -541,22 +565,22 @@ pub(crate) fn checked_destination(dest: &Path) -> Result<PathBuf, SnapshotError>
     Ok(parent.join(name))
 }
 
-/// The last `max_bytes` of a file, starting at a line boundary.
-pub(crate) fn tail_of(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+/// The last `max_bytes` of a file, starting at a line boundary, or why it can't be read.
+pub(crate) fn tail_of(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     // Start one byte early so a cut that falls exactly on a line start keeps that line.
-    file.seek(SeekFrom::Start(start.saturating_sub(1))).ok()?;
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
     let mut buf = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
     if start > 0 {
         if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
             buf.drain(..=nl);
         }
     }
-    Some(buf)
+    Ok(buf)
 }
 
 /// Line numbers (and CLEF timestamps) of the last `n` lines of Debrief's log. Contents are not kept.
@@ -734,12 +758,16 @@ pub async fn export_diagnostics(
     overwrite: Option<bool>,
 ) -> CmdResult<u64> {
     let target = grants.write(&path, &["zip"])?.path().to_path_buf();
-    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
+    let overwrite = overwrite.unwrap_or(false);
+    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite)?;
     let store = store(&app)?;
     let path = target.to_string_lossy().into_owned();
+    let h = app.clone();
     let spec = crate::jobs::export_spec("Export diagnostics to", None, &target);
     crate::jobs::start_file(&app, spec, &target, move |_| {
-        let count = store.export(&ids, Path::new(&path)).map_err(|e| e.to_string())?;
+        let count = store
+            .export(h.state(), &ids, Path::new(&path), overwrite)
+            .map_err(|e| e.to_string())?;
         log::info!(Files = count as u64; "Diagnostics exported");
         Ok(format!("{count} files zipped."))
     })
@@ -748,7 +776,7 @@ pub async fn export_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Now as _;
+    use crate::test_support::{part_notes, Now as _};
 
     fn temp(tag: &str) -> PathBuf {
         crate::test_support::scratch_dir(&format!("snap-{tag}"))
@@ -913,7 +941,10 @@ mod tests {
             assert!(matches!(store.delete(bad), Err(SnapshotError::BadId(_))), "{bad}");
             assert!(matches!(store.read_image(bad), Err(SnapshotError::BadId(_))), "{bad}");
             assert!(
-                matches!(store.export(&[bad.to_string()], &d.join("o.zip")), Err(SnapshotError::BadId(_))),
+                matches!(
+                    store.export(&part_notes(), &[bad.to_string()], &d.join("o.zip"), true),
+                    Err(SnapshotError::BadId(_))
+                ),
                 "{bad}"
             );
         }
@@ -1021,7 +1052,7 @@ mod tests {
         let _unchosen = store.save(ImageFormat::Png, &png(6), &ctx("c"), &env()).unwrap();
 
         let out = d.join("out.zip");
-        let n = store.export(&[a.clone(), b.clone()], &out).unwrap();
+        let n = store.export(&part_notes(), &[a.clone(), b.clone()], &out, true).unwrap();
         assert_eq!(n, 5);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
@@ -1044,7 +1075,7 @@ mod tests {
 
         // Without a log file the zip simply has no log entry.
         let no_log = SnapshotStore::new(d.join("snapshots"), None, Limits::default());
-        assert_eq!(no_log.export(&[a], &d.join("two.zip")).unwrap(), 2);
+        assert_eq!(no_log.export(&part_notes(), &[a], &d.join("two.zip"), true).unwrap(), 2);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1060,20 +1091,28 @@ mod tests {
             PathBuf::from(""),
         ] {
             assert!(
-                matches!(store.export(std::slice::from_ref(&id), &bad), Err(SnapshotError::BadDestination(_))),
+                matches!(
+                    store.export(&part_notes(), std::slice::from_ref(&id), &bad, true),
+                    Err(SnapshotError::BadDestination(_))
+                ),
                 "{bad:?}"
             );
         }
         assert_eq!(
-            store.export(&["20200101T000000000-deadbeef".into()], &d.join("o.zip")),
+            store.export(&part_notes(), &["20200101T000000000-deadbeef".into()], &d.join("o.zip"), true),
             Err(SnapshotError::NotFound("20200101T000000000-deadbeef".into()))
         );
         assert!(!d.join("o.zip").exists());
-        // The image vanished between listing and zipping: no partial archive is left behind.
+        // The image can't be read while zipping: the older archive stays, and nothing beside it.
         let gone = store.save(ImageFormat::Png, &png(2), &ctx("y"), &env()).unwrap();
         let chosen = vec![store.find(&gone).unwrap()];
         std::fs::remove_file(store.image_path(&gone, ImageFormat::Png)).unwrap();
-        assert!(store.write_zip(&chosen, &d.join("p.zip")).is_err());
+        let out = tempfile::tempdir().unwrap();
+        let zip = out.path().join("p.zip");
+        std::fs::write(&zip, "older").unwrap();
+        assert!(store.export_to(&part_notes(), &chosen, &zip, true).is_err());
+        assert_eq!(std::fs::read(&zip).unwrap(), b"older");
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1081,7 +1120,7 @@ mod tests {
     fn log_helpers_cope_with_missing_and_large_files() {
         let d = temp("log");
         assert!(last_log_refs(&d.join("nope.log"), 5).is_empty());
-        assert!(tail_of(&d.join("nope.log"), 10).is_none());
+        assert_eq!(tail_of(&d.join("nope.log"), 10).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         std::fs::write(d.join("a.log"), "one\ntwo\nthree\nfour\n").unwrap();
         assert_eq!(tail_of(&d.join("a.log"), 1000).unwrap(), b"one\ntwo\nthree\nfour\n");
         // Starts at a line boundary when cut.
@@ -1183,7 +1222,7 @@ mod tests {
         assert!(store.list().into_iter().find(|i| i.id == plain).unwrap().steps.is_empty());
 
         let out = d.join("crumbs.zip");
-        assert_eq!(store.export(&[id.clone(), plain], &out).unwrap(), 5);
+        assert_eq!(store.export(&part_notes(), &[id.clone(), plain], &out, true).unwrap(), 5);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut steps = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("steps-to-reproduce.txt").unwrap(), &mut steps).unwrap();

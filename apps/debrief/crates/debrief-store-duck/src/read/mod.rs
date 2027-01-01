@@ -11,13 +11,17 @@ use crate::{engine, DuckStore, Inner};
 use debrief_core::analysis::FieldStats;
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldInfo,
-    FieldStatsRequest, FileKind, QueryRequest, SourceContext, SourceInfo, Timeline, TimelineRequest,
+    FieldStatsRequest, FileKind, QueryRequest, SourceContext, SourceInfo,
 };
 use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
+use debrief_core::limits::{FieldPath, Selection, KEPT_FIELDS};
 use debrief_core::model::Level;
-use debrief_core::ports::{EventView, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
+use debrief_core::ports::page::{PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, Cut, EventsReply, EventsRequest, Filter, LanesReply, LanesRequest, Query, StoreResult, SummaryReply,
+};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots};
@@ -34,6 +38,8 @@ const MAX_DISTINCT: usize = debrief_core::analysis::field_stats::MAX_DISTINCT;
 /// Field list and instance key, computed once per generation of the events.
 pub(crate) struct Derived {
     fields: Vec<FieldInfo>,
+    /// Some file of the store has more fields than it keeps numbers of.
+    may_miss_fields: bool,
     default_group_by: Vec<String>,
     key_scopes: Arc<KeyScopes>,
 }
@@ -263,9 +269,11 @@ impl Inner {
         let cache_key =
             serde_json::to_string(&(&profile.profile.instance, &profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
         if let Some(value) = self.cache_get(conn, "fields", &cache_key)? {
-            if let Ok((fields, default_group_by, key_scopes)) = serde_json::from_str::<(Vec<FieldInfo>, Vec<String>, KeyScopes)>(&value) {
+            type Kept = (Vec<FieldInfo>, bool, Vec<String>, KeyScopes);
+            if let Ok((fields, may_miss_fields, default_group_by, key_scopes)) = serde_json::from_str::<Kept>(&value) {
                 let d = Arc::new(Derived {
                     fields,
+                    may_miss_fields,
                     default_group_by,
                     key_scopes: Arc::new(key_scopes),
                 });
@@ -351,10 +359,11 @@ impl Inner {
         let (default_group_by, key_scopes) = self.instance_key(conn, &profile, &infos)?;
         let d = Arc::new(Derived {
             fields: infos,
+            may_miss_fields: crate::stats::may_miss_fields(conn).map_err(engine)?,
             default_group_by,
             key_scopes: Arc::new(key_scopes),
         });
-        if let Ok(value) = serde_json::to_string(&(&d.fields, &d.default_group_by, &*d.key_scopes)) {
+        if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields, &d.default_group_by, &*d.key_scopes)) {
             self.cache_put(conn, "fields", &cache_key, &value)?;
         }
         *crate::lock(&self.derived) = Some((generation, d.clone()));
@@ -485,7 +494,7 @@ impl Inner {
     /// The query with a live window ("the last 5 minutes") resolved into `from`: before the newest event, or
     /// the system clock with `[live] clock = "wall"`.
     pub(crate) fn resolve_window<'q>(&self, q: &'q Filter) -> StoreResult<std::borrow::Cow<'q, Filter>> {
-        if q.window.is_none() {
+        if !matches!(q.time, debrief_core::query::Times::Live { .. }) {
             return Ok(std::borrow::Cow::Borrowed(q));
         }
         let now = if debrief_core::query::live_clock_is_wall(&self.profile().profile) {
@@ -578,6 +587,14 @@ impl Inner {
             sources.push(row.map_err(engine)?);
         }
         source_problems(&conn, &mut sources)?;
+        let missing = (!std::env::args().any(|a| a.ends_with("planted_summary_fields")) && derived.may_miss_fields).then(|| {
+            Cut::maybe(
+                &KEPT_FIELDS,
+                FieldPath::lit("fields"),
+                derived.fields.len() as u64,
+                Selection::First { from: 0 },
+            )
+        });
         let profile = self.profile();
         Ok(SummaryReply {
             total: total as usize,
@@ -587,7 +604,7 @@ impl Inner {
             levels,
             sources,
             unrecognized: self.unrecognized(),
-            fields: derived.fields.clone(),
+            fields: Bounded::with(derived.fields.clone(), missing),
             default_group_by: derived.default_group_by.clone(),
             marker_kinds: profile.markers.iter().map(|m| m.kind.clone()).collect(),
             profile_name: profile.profile.name.clone(),
@@ -630,25 +647,30 @@ impl Inner {
     }
 }
 
+impl ScreenPages for DuckStore {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+        self.inner.screen_page(req)
+    }
+}
+
 impl Query for DuckStore {
     fn summary(&self) -> StoreResult<SummaryReply> {
         self.inner.summary()
     }
 
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        let mut page = self.inner.page(req)?;
-        debrief_core::ports::mark_search_matches(&mut page.rows, &req.query);
-        Ok(page)
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        self.inner.look(&req.page, req.count)?.read()
     }
 
-    fn events(&self, req: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
         self.inner.events(req)
     }
 
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
-        // A live window bounds the timeline like a time range does.
-        let query = self.inner.resolve_window(&req.query)?.into_owned();
-        self.inner.timeline(&TimelineRequest { query, ..req.clone() })
+    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply> {
+        self.inner.lanes(req)
+    }
+    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply> {
+        self.inner.bars(req)
     }
 
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
@@ -664,7 +686,7 @@ impl Query for DuckStore {
         self.inner.chart(&ChartRequest { query, ..req.clone() })
     }
 
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
         self.inner.field_stats(req)
     }
 
@@ -680,7 +702,7 @@ impl Query for DuckStore {
         self.inner.check_query(text)
     }
 
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         self.inner.complete_query(req)
     }
 

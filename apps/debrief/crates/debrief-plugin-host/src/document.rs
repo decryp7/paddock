@@ -5,6 +5,7 @@
 
 use crate::process::{Lent, PluginProcess, RangeSource};
 use debrief_core::guard::Health;
+use debrief_core::limits;
 use debrief_core::PluginRegistry;
 use debrief_dump::{Document, DumpError, DumpImporter, ImportOptions, Produces, ReadAt};
 use debrief_ipc::{IpcError, Json};
@@ -35,6 +36,12 @@ struct RemoteDocumentImporter {
 impl RemoteDocumentImporter {
     fn failed(&self, e: IpcError) -> DumpError {
         let id = self.process.id();
+        if let IpcError::OverMemory(u) = &e {
+            return DumpError::limit(format!(
+                "the dump reader stopped: {}",
+                limits::message(&self.process.over_memory(u))
+            ));
+        }
         if e.is_process_failure() || matches!(&e, IpcError::Remote(r) if r.code == debrief_ipc::peer::code::PANIC) {
             self.health.fail(id, &format!("document importer \"{}\" failed: {e}", self.cap.id));
         }

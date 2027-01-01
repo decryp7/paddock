@@ -128,6 +128,7 @@ mod tests {
             name: name.into(),
             reason: reason.into(),
             crashed: reason.contains(" crashed: "),
+            limit: None,
         }
     }
 

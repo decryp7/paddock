@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn an_existing_file_is_handed_to_the_os() {
+        paddock_testkit::only_on_ci!("looks for an installed Visual Studio Code");
         let dir_scratch = tempfile::tempdir().unwrap();
         let dir = dir_scratch.path().join(format!("debrief-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -237,6 +238,7 @@ mod tests {
 
     #[test]
     fn the_command_resolves_only_this_windows_sources() {
+        paddock_testkit::only_on_ci!("looks for an installed Visual Studio Code");
         use crate::test_support::{samples, test_app_with_commands, window, TempDir};
         use crate::tools::tests::ipc;
         use serde_json::json;

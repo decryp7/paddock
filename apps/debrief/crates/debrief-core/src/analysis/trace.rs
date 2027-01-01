@@ -2,19 +2,17 @@
 //! trace fields and a request waterfall.
 
 use super::util::truncate;
+use crate::batch::EventId;
+use crate::limits::{highest, REQUESTS};
 use crate::model::Level;
 use crate::row::RowRef;
+use paddock_limits::{Bounded, FieldPath};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const TRACE_FIELDS: [&str; 3] = ["TraceId", "trace_id", "@tr"];
 const SPAN_FIELDS: [&str; 3] = ["SpanId", "span_id", "@sp"];
 const PARENT_FIELDS: [&str; 3] = ["ParentSpanId", "ParentId", "parent_span_id"];
-/// An event's id as the DTOs carry it (saturating until 6c widens them).
-fn sid(r: &dyn RowRef) -> u32 {
-    u32::try_from(r.id()).unwrap_or(u32::MAX)
-}
-
 const DURATION_FIELDS: [&str; 4] = ["ElapsedMs", "Elapsed", "DurationMs", "Duration"];
 
 /// Every field [`spans`] reads (a store reads only these).
@@ -48,11 +46,11 @@ fn first_text(r: &dyn RowRef, names: &[&str]) -> Option<String> {
 /// Ids of the events whose `key_field` equals `value`, in time order (events without a timestamp last);
 /// events at the same time in source and line order, as every store keeps them (ids are assigned in import
 /// order, which differs between stores and between parallel imports).
-pub fn correlate<R: RowRef>(records: impl IntoIterator<Item = R>, key_field: &str, value: &str) -> Vec<u32> {
-    let mut hits: Vec<(i64, u32, u32, u32)> = records
+pub fn correlate<R: RowRef>(records: impl IntoIterator<Item = R>, key_field: &str, value: &str) -> Vec<EventId> {
+    let mut hits: Vec<(i64, u32, u32, EventId)> = records
         .into_iter()
         .filter(|r| r.text_of(key_field).is_some_and(|v| v == value))
-        .map(|r| (r.ts().unwrap_or(i64::MAX), r.source(), r.line(), sid(&r)))
+        .map(|r| (r.ts().unwrap_or(i64::MAX), r.source(), r.line(), r.id()))
         .collect();
     hits.sort_unstable();
     hits.into_iter().map(|(.., id)| id).collect()
@@ -71,7 +69,7 @@ pub struct Span {
     pub events: u32,
     pub errors: u32,
     /// First event of the span, for navigation.
-    pub first_id: u32,
+    pub first_id: EventId,
 }
 
 #[derive(Default)]
@@ -83,7 +81,7 @@ struct SpanBuilder {
     explicit: Option<f64>,
     events: u32,
     errors: u32,
-    first_id: u32,
+    first_id: EventId,
     request_path: Option<(i64, String)>,
     context: Option<(i64, String)>,
     text: String,
@@ -116,13 +114,13 @@ pub fn spans<R: RowRef>(records: impl IntoIterator<Item = R>) -> Vec<Span> {
         let b = builders.entry((trace, span)).or_insert_with(|| SpanBuilder {
             start: ts,
             end: ts,
-            first_id: sid(r),
+            first_id: r.id(),
             text: text(),
             ..SpanBuilder::default()
         });
         if ts < b.start {
             b.start = ts;
-            b.first_id = sid(r);
+            b.first_id = r.id();
             b.text = text();
         }
         b.end = b.end.max(ts);
@@ -254,13 +252,10 @@ pub fn request_durations<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<It
     out
 }
 
-/// Most requests listed.
-pub const MAX_REQUESTS: usize = 500;
-
-/// Requests longest first (ties by id), at most [`MAX_REQUESTS`].
-pub fn rank_requests(out: &mut Vec<RequestSpan>) {
+/// Requests longest first (ties by id).
+pub fn rank_requests(mut out: Vec<RequestSpan>) -> Bounded<Vec<RequestSpan>> {
     out.sort_by(|a, b| (b.last - b.first).cmp(&(a.last - a.first)).then_with(|| a.id.cmp(&b.id)));
-    out.truncate(MAX_REQUESTS);
+    Bounded::ranked(out, &REQUESTS, FieldPath::lit("requests"), highest("duration"))
 }
 
 #[cfg(test)]
@@ -286,7 +281,7 @@ mod tests {
         let built = spans([&late, &early].map(|rec| RecordRow { rec, source: "s" }));
         assert_eq!(built.len(), 1);
         let s = &built[0];
-        assert_eq!((s.start, s.first_id, s.events), (1_000, 2, 2));
+        assert_eq!((s.start, s.first_id, s.events), (1_000, EventId::from(2), 2));
         assert_eq!(s.name, "started");
         assert_eq!(s.duration_ms, 1_000.0);
     }

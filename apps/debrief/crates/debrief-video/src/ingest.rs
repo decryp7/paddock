@@ -45,6 +45,8 @@ pub struct Ingest<'a> {
     pub options: SelectOptions,
     /// Keep a copy of the video in the project.
     pub include: bool,
+    /// Where the unfinished copy is noted.
+    pub notes: &'a paddock_env::PartNotes,
     /// The profile's zone for times shown without one.
     pub tz: &'a str,
     /// A fresh folder FFmpeg may write; the caller removes it.
@@ -90,8 +92,45 @@ fn modified_ms(path: &Path) -> Option<i64> {
     i64::try_from(d.as_millis()).ok()
 }
 
+/// The largest number a picture's name can have ([`is_frame_image`]: six digits).
+const MAX_NUMBER: u32 = 999_999;
+
+/// Gives new pictures numbers that the folder hasn't got. A picture keeps its name for its whole life, and the order stands in the
+/// record: so the record on disk shows the right pictures at every moment, whenever a run ends. [`VideoFolder::save`] removes the
+/// pictures that the new record doesn't name.
+struct Numbers {
+    taken: std::collections::BTreeSet<u32>,
+}
+
+impl Numbers {
+    fn of(dir: &Path) -> Result<Numbers> {
+        let mut taken = std::collections::BTreeSet::new();
+        let entries = match std::fs::read_dir(dir.join(FRAMES_DIR)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Numbers { taken }),
+            Err(e) => return Err(VideoError::Io(format!("cannot look at the video's pictures: {e}"))),
+        };
+        for entry in entries {
+            let name = entry?.file_name();
+            if let Some(n) = Path::new(&name).file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) {
+                taken.insert(n);
+            }
+        }
+        Ok(Numbers { taken })
+    }
+
+    /// The path in the record of the next picture, with the extension `ext`.
+    fn next(&mut self, ext: &str) -> Result<String> {
+        let n = (1..=MAX_NUMBER)
+            .find(|n| !self.taken.contains(n))
+            .ok_or_else(|| VideoError::Limit("the video's folder holds too many pictures: remove the video and add it again".into()))?;
+        self.taken.insert(n);
+        Ok(format!("{FRAMES_DIR}/{n:04}.{ext}"))
+    }
+}
+
 /// Writes the clean copy of an extracted frame into the video's folder; returns the record's entry.
-fn keep_frame(dir: &Path, n: usize, e: &Extracted) -> Result<FrameRecord> {
+fn keep_frame(dir: &Path, numbers: &mut Numbers, e: &Extracted) -> Result<FrameRecord> {
     let bytes = std::fs::read(&e.path)?;
     let clean = sanitize(&bytes, FRAME_PIXELS, &ImageLimits::default())
         .map_err(|err| VideoError::Tool(format!("FFmpeg wrote a frame that cannot be used ({err})")))?
@@ -100,12 +139,10 @@ fn keep_frame(dir: &Path, n: usize, e: &Extracted) -> Result<FrameRecord> {
         ImageMime::Png => "png",
         ImageMime::Jpeg => "jpg",
     };
-    let rel = format!("{FRAMES_DIR}/{n:04}.{ext}");
+    let rel = numbers.next(ext)?;
     std::fs::create_dir_all(dir.join(FRAMES_DIR))?;
     let target = dir.join(&rel);
-    let part = target.with_extension("part");
-    std::fs::write(&part, clean.bytes())?;
-    std::fs::rename(&part, &target)?;
+    paddock_env::write_atomic(&target, clean.bytes(), false).map_err(std::io::Error::from)?;
     Ok(FrameRecord {
         video_ms: e.video_ms,
         image: rel,
@@ -166,9 +203,10 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
     on(Stage::Saving, EXTRACT_END);
     let dir = i.folder.dir(&key)?;
     let mut frames = Vec::with_capacity(extracted.len());
-    for (n, e) in extracted.iter().enumerate() {
+    let mut numbers = Numbers::of(&dir)?;
+    for e in &extracted {
         cancelled(i.cancel)?;
-        frames.push(keep_frame(&dir, n + 1, e)?);
+        frames.push(keep_frame(&dir, &mut numbers, e)?);
     }
     if let Some(r) = &earlier {
         carry_over(&mut frames, &r.frames);
@@ -177,7 +215,7 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
     for m in manual {
         if !frames.iter().any(|f| f.video_ms.abs_diff(m.video_ms) <= CARRY_MS) {
             if let Ok(e) = pass.extract_at(&info, m.video_ms) {
-                let mut f = keep_frame(&dir, frames.len() + 1, &e)?;
+                let mut f = keep_frame(&dir, &mut numbers, &e)?;
                 f.manual = true;
                 f.description = m.description;
                 f.note = m.note;
@@ -186,7 +224,6 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
         }
     }
     frames.sort_by_key(|f| f.video_ms);
-    renumber(&dir, &mut frames)?;
     let mut record = VideoRecord {
         version: RECORD_VERSION,
         key,
@@ -217,7 +254,7 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
     record.realign(i.tz);
     i.folder.save(&record)?;
     if record.included {
-        i.folder.include(&record, i.input)?;
+        i.folder.include(i.notes, &record, i.input)?;
     }
     on(Stage::Saving, 1.0);
     Ok(record)
@@ -229,38 +266,6 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
-}
-
-/// Names the frame images `0001`, `0002`... in time order (renaming through a temporary name, so none is overwritten).
-pub fn renumber(dir: &Path, frames: &mut [FrameRecord]) -> Result<()> {
-    let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (n, f) in frames.iter().enumerate() {
-        let ext = Path::new(&f.image)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("png")
-            .to_string();
-        let rel = format!("{FRAMES_DIR}/{:04}.{ext}", n + 1);
-        if rel != f.image {
-            moves.push((dir.join(&f.image), dir.join(&rel)));
-        }
-    }
-    for (from, _) in &moves {
-        let tmp = from.with_extension("moving");
-        std::fs::rename(from, &tmp)?;
-    }
-    for (from, to) in &moves {
-        std::fs::rename(from.with_extension("moving"), to)?;
-    }
-    for (n, f) in frames.iter_mut().enumerate() {
-        let ext = Path::new(&f.image)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("png")
-            .to_string();
-        f.image = format!("{FRAMES_DIR}/{:04}.{ext}", n + 1);
-    }
-    Ok(())
 }
 
 /// The video file a record's frames can still be taken from: its included copy, else the file it was opened from
@@ -302,11 +307,10 @@ pub fn add_frame(i: &Ingest, record: &mut VideoRecord, ms: u64) -> Result<usize>
         return Err(VideoError::Invalid("that moment is already one of the frames".into()));
     }
     let dir = i.folder.dir(&record.key)?;
-    let mut f = keep_frame(&dir, record.frames.len() + 1_000, &e)?;
+    let mut f = keep_frame(&dir, &mut Numbers::of(&dir)?, &e)?;
     f.manual = true;
     let at = record.frames.partition_point(|x| x.video_ms < f.video_ms);
     record.frames.insert(at, f);
-    renumber(&dir, &mut record.frames)?;
     i.folder.save(record)?;
     Ok(at)
 }
@@ -314,6 +318,7 @@ pub fn add_frame(i: &Ingest, record: &mut VideoRecord, ms: u64) -> Result<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::is_frame_image;
 
     fn fr(ms: u64, image: &str) -> FrameRecord {
         FrameRecord {
@@ -366,22 +371,29 @@ mod tests {
     }
 
     #[test]
-    fn frames_are_numbered_in_time_order_without_losing_files() {
+    fn a_new_picture_gets_a_number_that_the_folder_has_not() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("frames")).unwrap();
-        for (n, c) in [("0001.png", "a"), ("1001.png", "b"), ("0002.jpg", "c")] {
-            std::fs::write(d.path().join("frames").join(n), c).unwrap();
+        let frames = d.path().join(FRAMES_DIR);
+        std::fs::create_dir_all(&frames).unwrap();
+        for name in ["0001.png", "0003.jpg", "000004.png", "notes.txt", "0005.png.tmp"] {
+            std::fs::write(frames.join(name), "x").unwrap();
         }
-        // time order: a (0001), b (1001, inserted in the middle), c (0002.jpg)
-        let mut frames = vec![fr(0, "frames/0001.png"), fr(500, "frames/1001.png"), fr(900, "frames/0002.jpg")];
-        renumber(d.path(), &mut frames).unwrap();
-        let names: Vec<_> = frames.iter().map(|f| f.image.as_str()).collect();
-        assert_eq!(names, ["frames/0001.png", "frames/0002.png", "frames/0003.jpg"]);
-        let read = |n: &str| std::fs::read_to_string(d.path().join("frames").join(n)).unwrap();
-        assert_eq!(
-            (read("0001.png"), read("0002.png"), read("0003.jpg")),
-            ("a".into(), "b".into(), "c".into())
-        );
-        assert!(!d.path().join("frames/1001.png").exists());
+        let mut numbers = Numbers::of(d.path()).unwrap();
+        let given: Vec<String> = (0..3).map(|_| numbers.next("png").unwrap()).collect();
+        assert_eq!(given, ["frames/0002.png", "frames/0005.png", "frames/0006.png"]);
+        assert!(given.iter().all(|g| is_frame_image(g)));
+        // Past four digits the names still are a record's names, and there is an end.
+        let mut numbers = Numbers {
+            taken: (1..MAX_NUMBER).collect(),
+        };
+        let last = numbers.next("jpg").unwrap();
+        assert!(last == "frames/999999.jpg" && is_frame_image(&last));
+        assert!(matches!(numbers.next("png"), Err(VideoError::Limit(_))));
+        // No folder yet: nothing is taken. One that can't be listed is an error, not an empty one.
+        assert_eq!(Numbers::of(&d.path().join("new")).unwrap().next("png").unwrap(), "frames/0001.png");
+        let other = d.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(FRAMES_DIR), "a file").unwrap();
+        assert!(Numbers::of(&other).is_err());
     }
 }

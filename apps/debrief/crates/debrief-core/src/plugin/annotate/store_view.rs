@@ -5,8 +5,10 @@
 
 use super::{AnnotationView, ViewFilter, ViewRecord, MAX_VIEW_RECORDS};
 use crate::model::Record;
-use crate::ports::{Filter, PageQuery, Query, StoreResult, SummaryReply, MAX_PAGE_ROWS};
+use crate::ports::{Filter, Query, ReadQuery, StoreResult, SummaryReply, MAX_PAGE_ROWS};
 use crate::profile::compile_conditions;
+use crate::query::Times;
+use crate::time_span::TimeSpan;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -74,32 +76,24 @@ impl<S: Query + ?Sized> AnnotationView for PortView<'_, S> {
     fn select(&self, filter: &ViewFilter, limit: usize) -> Result<Vec<ViewRecord>> {
         let when = compile_conditions(&filter.when)?;
         let limit = limit.min(MAX_VIEW_RECORDS);
-        if limit == 0 {
+        // A plugin that names its two times the wrong way round gets no event, as ever.
+        if limit == 0 || filter.from.zip(filter.to).is_some_and(|(from, to)| to < from) {
             return Ok(Vec::new());
         }
         // Bounds leave out events without a time, as the scan's time range does.
         let range = Filter {
-            from: filter.from,
-            to: filter.to,
+            time: TimeSpan::open(filter.from, filter.to).map_or(Times::All, Times::During),
             ..Filter::default()
         };
         let matches = |r: &Record| when.iter().all(|c| c.eval(r, self.source(r.source)));
         let mut out = Vec::new();
         if filter.newest_first {
             // Pages from the newest end (events without a time first, as the grid shows them newest first).
-            let (mut offset, mut read) = (0usize, 0usize);
+            let mut next = ReadQuery::first(range, MAX_PAGE_ROWS).newest_first().rows_only();
+            let mut read = 0usize;
             loop {
-                let page = self
-                    .store
-                    .page(&PageQuery {
-                        query: range.clone(),
-                        offset,
-                        limit: MAX_PAGE_ROWS,
-                        descending: true,
-                        anchor: None,
-                    })
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                let n = page.rows.len();
+                let page = self.store.read(&next).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let last = page.rows.last().map(|e| e.key()).filter(|_| page.rows.len() == MAX_PAGE_ROWS);
                 for e in page.rows {
                     let r = e.to_record();
                     if matches(&r) {
@@ -110,9 +104,9 @@ impl<S: Query + ?Sized> AnnotationView for PortView<'_, S> {
                         return Ok(out);
                     }
                 }
-                offset += n;
-                if n == 0 || offset >= page.total {
-                    return Ok(out);
+                match last {
+                    Some(last) => next = next.after(last),
+                    None => return Ok(out),
                 }
             }
         }

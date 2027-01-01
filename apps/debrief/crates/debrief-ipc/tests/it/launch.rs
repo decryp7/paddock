@@ -472,7 +472,11 @@ fn the_memory_cap_stops_a_child_over_it_but_not_a_busy_one() {
         "{answers:?}"
     );
     // Over the cap, the host stops the child (it watches the memory used; an rlimit counted reservations).
-    assert!(ask(&c, "alloc 400000000").is_err());
+    let broke = ask(&c, "alloc 400000000").unwrap_err();
+    let IpcError::OverMemory(u) = debrief_ipc::supervisor::Connection::why(&c, broke) else {
+        panic!("the reason is the cap");
+    };
+    assert!(u.limit == 256 << 20 && u.used > u.limit, "{u:?}");
     assert!(c.exit_text().contains("memory cap of 256 MB"), "{}", c.exit_text());
 }
 

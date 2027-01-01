@@ -122,6 +122,7 @@ mod tests {
             },
             url_segments: vec![],
             text_segments: vec![],
+            not_checked: None,
         }
     }
 

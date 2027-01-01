@@ -174,6 +174,51 @@ fn read_in_full(registry: &str, name: &str) -> bool {
         && !entries(registry).0.is_empty()
 }
 
+/// Whether the value `name` is what `c` asks for, when it is one of the four that say how Windows starts the service and starts it again:
+/// the start kind, its delay, the restarts, and that they come after an ordinary failure too. `start` is the kind that was asked for; `None`:
+/// any that a person can choose. The delay counts only for a service that starts with the computer.
+fn starts_as_asked(
+    name: &str,
+    values: &BTreeMap<&str, &str>,
+    c: &ScmConfig,
+    start: Option<Start>,
+) -> Option<bool> {
+    let held = values.get(name).map_or(Some(0), |v| number(v));
+    Some(match name {
+        "Start" => start_kind(held).is_some_and(|held| start.is_none_or(|asked| asked == held)),
+        "DelayedAutostart" => {
+            start != Some(Start::On) || held == Some(u64::from(c.start == WindowsStart::Delayed))
+        }
+        "FailureActions" => {
+            let held = values.get(name).and_then(|v| failure_actions(v));
+            held.as_ref() == Some(&planned_actions(c))
+        }
+        "FailureActionsOnNonCrashFailures" => held == Some(1),
+        _ => return None,
+    })
+}
+
+/// Why a service that was just made is not started: how Windows starts it, or starts it again, is not what was written. `None`: it is.
+/// `registry` is what `reg query` prints for [`key`].
+pub(super) fn not_started_as_asked(registry: &str, c: &ScmConfig) -> Option<String> {
+    if !read_in_full(registry, &c.name) {
+        return Some("what Windows says about it could not be read in full".into());
+    }
+    let (values, _) = entries(registry);
+    KNOWN
+        .into_iter()
+        .find(|n| starts_as_asked(n, &values, c, Some(c.switch)) == Some(false))
+        .map(|n| held(n, &values))
+}
+
+/// What Windows holds under `name`, in words.
+fn held(name: &str, values: &BTreeMap<&str, &str>) -> String {
+    match values.get(name) {
+        Some(held) => format!("{name} is `{held}`"),
+        None => format!("{name} is not set"),
+    }
+}
+
 /// What is different from a new service, in words for the log; `None`: nothing in its values, its keys and its access list, which is still the
 /// one of an update. `registry` is what `reg query` prints for [`key`], `rights` what `sc sdshow` prints. A value that a new service doesn't
 /// have is a difference too, whatever it means. With [`Switch::Leave`] the start kind and its delay are the person's: the Services window changes
@@ -191,19 +236,12 @@ fn difference(registry: &str, rights: &str, c: &ScmConfig, switch: Switch) -> Op
     let mut privileges: Vec<&str> = c.privileges.iter().map(String::as_str).collect();
     privileges.sort_unstable();
     privileges.dedup();
-    let delayed = u64::from(c.start == WindowsStart::Delayed);
+    let asked = (switch == Switch::TurnOn).then_some(Start::On);
     let same = |name: &str| match name {
-        "Start" => match (start_kind(number(name)), switch) {
-            (Some(Start::On), _) => true,
-            (Some(Start::Manual | Start::Off), Switch::Leave) => true,
-            (Some(Start::Manual | Start::Off), Switch::TurnOn) | (None, _) => false,
-        },
         "Type" | "ErrorControl" => NEW
             .iter()
             .any(|(n, new)| *n == name && number(name) == Some(*new)),
-        "DelayedAutostart" => switch == Switch::Leave || number(name) == Some(delayed),
         "ServiceSidType" => number(name) == Some(0),
-        "FailureActionsOnNonCrashFailures" => number(name) == Some(1),
         "ImagePath" => text(name).eq_ignore_ascii_case(c.command_line.trim()),
         "ObjectName" => text(name).eq_ignore_ascii_case("LocalSystem"),
         "DisplayName" => text(name) == c.display_name,
@@ -212,19 +250,15 @@ fn difference(registry: &str, rights: &str, c: &ScmConfig, switch: Switch) -> Op
             text(name).is_empty()
         }
         "RequiredPrivileges" => list(name) == privileges,
-        "FailureActions" => failure_actions(text(name)).as_ref() == Some(&planned_actions(c)),
-        // A new service doesn't have it.
-        _ => false,
+        // Another value is one that a new service doesn't have.
+        _ => starts_as_asked(name, &values, c, asked).unwrap_or(false),
     };
     if let Some(name) = KNOWN
         .into_iter()
         .chain(values.keys().copied())
         .find(|n| !same(n))
     {
-        return Some(match values.get(name) {
-            Some(held) => format!("{name} is `{held}`"),
-            None => format!("{name} is not set"),
-        });
+        return Some(held(name, &values));
     }
     if let Some(name) = keys.iter().find(|k| !k.eq_ignore_ascii_case("Security")) {
         return Some(format!("it has the key {name}"));

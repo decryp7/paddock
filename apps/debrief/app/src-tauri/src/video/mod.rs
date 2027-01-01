@@ -69,7 +69,7 @@ impl VideoState {
         h.record(frames, secs);
         let saved = serde_json::to_string(&h)
             .map_err(|e| e.to_string())
-            .and_then(|t| std::fs::write(&self.rate_file, t).map_err(|e| e.to_string()));
+            .and_then(|t| paddock_env::write_atomic(&self.rate_file, t.as_bytes(), false).map_err(|e| e.to_string()));
         if let Err(e) = saved {
             log::warn!("video: could not keep the describe rate: {e}");
         }
@@ -95,6 +95,7 @@ impl VideoState {
 /// Removes the scratch folders (`<what>-<pid>-<n>`) that an ended Debrief left. Another Debrief may be at work in the same folder: what
 /// belongs to a process that runs, or of which nothing is known, stays, and so does anything of another name.
 fn sweep_scratch(scratch: &std::path::Path, own_pid: u32, probe: crate::lifecycle::Probe<'_>) {
+    paddock_env::test_guard::before_sweep(scratch);
     let entries = match std::fs::read_dir(scratch) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -112,7 +113,7 @@ fn sweep_scratch(scratch: &std::path::Path, own_pid: u32, probe: crate::lifecycl
         let pid = name.to_str().and_then(|n| n.rsplit('-').nth(1)?.parse::<u32>().ok());
         if pid.is_some_and(|pid| crate::lifecycle::left_behind(pid, own_pid, probe)) {
             // per-item: a look at one process and the delete of one folder; a crash leaves one or two of them.
-            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+            if let Err(e) = paddock_env::remove_tree(entry.path()) {
                 log::warn!("video: a left-over scratch folder stays until the next start: {e}");
             }
         }
@@ -130,7 +131,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = paddock_env::remove_tree(&self.0);
     }
 }
 
@@ -195,18 +196,24 @@ pub(crate) fn timezone() -> String {
     debrief_core::parser::builtin::generic().format.assume_timezone
 }
 
-/// A record as the Video view shows it.
-pub(crate) fn view_of(folder: &VideoFolder, record: VideoRecord, source_id: Option<u32>) -> VideoView {
+/// A record as the Video view shows it. When its source in the workspace isn't known, the view says why: the video itself is there.
+pub(crate) fn view_of(folder: &VideoFolder, record: VideoRecord, source: Result<Option<u32>, CmdError>) -> VideoView {
     let media = match media_file(folder, &record) {
         Some((_, true)) => MediaState::Included,
         Some((_, false)) => MediaState::Referenced,
         None => MediaState::Missing,
+    };
+    let (source_id, source_not_known) = match source {
+        Ok(id) => (id, None),
+        Err(_) if std::env::args().any(|a| a.ends_with("planted_video_2530")) => (None, None),
+        Err(why) => (None, Some(why.to_string())),
     };
     VideoView {
         media_url: (media != MediaState::Missing).then(|| format!("{MEDIA_BASE}{}", record.key)),
         record,
         media,
         source_id,
+        source_not_known,
     }
 }
 

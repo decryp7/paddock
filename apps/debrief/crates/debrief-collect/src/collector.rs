@@ -8,7 +8,7 @@ use crate::redact::{Counts, Redactor};
 use crate::runner::{CommandError, CommandOutput, CommandRunner};
 use crate::select::select_logs;
 use anyhow::{Context, Result};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{check_overwrite, write_asking};
 use jiff::Zoned;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -70,6 +70,8 @@ pub struct Collector<'a> {
     pub plan: CollectPlan,
     pub runner: &'a dyn CommandRunner,
     pub progress: &'a dyn Progress,
+    /// Where the unfinished bundle is noted, so that it is removed after a kill.
+    pub notes: &'a paddock_env::PartNotes,
     pub platform: Platform,
     pub now: Zoned,
     pub host: String,
@@ -81,11 +83,17 @@ pub struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    pub fn new(plan: CollectPlan, runner: &'a dyn CommandRunner, progress: &'a dyn Progress) -> Collector<'a> {
+    pub fn new(
+        plan: CollectPlan,
+        runner: &'a dyn CommandRunner,
+        progress: &'a dyn Progress,
+        notes: &'a paddock_env::PartNotes,
+    ) -> Collector<'a> {
         Collector {
             plan,
             runner,
             progress,
+            notes,
             platform: Platform::current(),
             now: Zoned::now(),
             host: env::host_name().unwrap_or_else(|| "unknown-host".into()),
@@ -123,32 +131,34 @@ impl<'a> Collector<'a> {
         self.plan.validate()?;
         let redactor = Redactor::new(&self.plan.redact)?;
         let final_path = out_dir.join(self.bundle_file_name());
-        // Refused before any work, and again before the move (the file may appear meanwhile).
+        // Refused before a folder is made; `write_asking` asks again.
         check_overwrite(&final_path, self.overwrite)?;
         std::fs::create_dir_all(out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
-        let part = final_path.with_extension("debriefz.part");
         let budget = self.plan.max_bundle_mb.saturating_mul(1 << 20);
         let scratch = tempfile::tempdir().context("cannot create a scratch folder")?;
-        let mut run = Run {
-            c: self,
-            bundle: Bundle::create(&part, budget)?,
-            redactor,
-            scratch: scratch.path().to_path_buf(),
-            manifest: self.new_manifest(budget),
-            names: HashSet::new(),
-            done: 0,
-            total: self.total_steps(),
-            started: Instant::now(),
-        };
-        let finished = run.execute().and_then(|_| self.seal(run, &part, &final_path));
-        if finished.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        finished
+        let manifest = write_asking(self.notes, &final_path, self.overwrite, |new| {
+            let mut run = Run {
+                c: self,
+                bundle: Bundle::new(new, budget),
+                redactor,
+                scratch: scratch.path().to_path_buf(),
+                manifest: self.new_manifest(budget),
+                names: HashSet::new(),
+                done: 0,
+                total: self.total_steps(),
+                started: Instant::now(),
+            };
+            run.execute()?;
+            self.seal(run)
+        })?;
+        Ok(CollectResult {
+            bundle: final_path,
+            manifest,
+        })
     }
 
-    /// Writes the project file and manifest, then moves the bundle into place.
-    fn seal(&self, run: Run, part: &Path, final_path: &Path) -> Result<CollectResult> {
+    /// Adds the project file and the manifest, the last entries of the bundle.
+    fn seal(&self, run: Run) -> Result<Manifest> {
         let Run {
             mut bundle,
             mut manifest,
@@ -160,12 +170,7 @@ impl<'a> Collector<'a> {
         bundle.add_meta("project.debriefproj", self.project_json(top_folders(&manifest))?.as_bytes())?;
         bundle.add_meta("manifest.json", serde_json::to_string_pretty(&manifest)?.as_bytes())?;
         bundle.finish()?;
-        check_overwrite(final_path, self.overwrite)?;
-        std::fs::rename(part, final_path).with_context(|| format!("cannot move the bundle to {}", final_path.display()))?;
-        Ok(CollectResult {
-            bundle: final_path.to_path_buf(),
-            manifest,
-        })
+        Ok(manifest)
     }
 
     fn new_manifest(&self, budget: u64) -> Manifest {
@@ -249,7 +254,7 @@ struct Stored<'p> {
 
 struct Run<'a, 'b> {
     c: &'b Collector<'a>,
-    bundle: Bundle,
+    bundle: Bundle<'b>,
     redactor: Redactor,
     scratch: PathBuf,
     manifest: Manifest,
@@ -393,17 +398,16 @@ impl Run<'_, '_> {
         let res = self.c.runner.run(program, args, timeout);
         let ms = t.elapsed().as_millis() as u64;
         let (status, exit_code, stderr, out) = match res {
-            Ok(o) => (
-                if o.success() { CommandStatus::Ok } else { CommandStatus::Failed },
-                o.exit_code,
-                o.stderr.clone(),
-                Some(o),
-            ),
+            Ok(o) => match o.all() {
+                Ok(_) if o.success() => (CommandStatus::Ok, o.exit_code, o.stderr.clone(), Some(o)),
+                Err(cut) if o.success() => (CommandStatus::Failed, o.exit_code, cut.to_string(), Some(o)),
+                _ => (CommandStatus::Failed, o.exit_code, o.stderr.clone(), Some(o)),
+            },
             Err(e) => {
                 let status = match e {
                     CommandError::NotFound(_) => CommandStatus::NotFound,
                     CommandError::TimedOut(..) => CommandStatus::TimedOut,
-                    CommandError::Io(..) => CommandStatus::Failed,
+                    CommandError::Io(..) | CommandError::Cut(_) => CommandStatus::Failed,
                 };
                 (status, None, e.to_string(), None)
             }
@@ -448,7 +452,7 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    /// Tool whose stdout is the result.
+    /// Tool whose stdout is the result. Output that is not whole is kept as far as it goes; it says so itself, and the errors do.
     fn tool_stdout(&mut self, kind: ItemKind, program: &str, args: Vec<String>, bundle_path: &str, timeout: Duration) -> Result<()> {
         let origin = format!("{program} {}", args.join(" "));
         match self.exec(program, &args, timeout) {

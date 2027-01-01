@@ -9,26 +9,25 @@
 //! the call, and the worker interrupts the running statement.
 
 use crate::protocol::{
-    self, ExportProject, Handle, IdsAt, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    self, Changed, ExportProject, Handle, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
     ThirdPartyPlugin, WorkerStatus,
 };
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-    WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::package::ProjectManifest;
 use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
-    Analysis, Analyzed, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession, IndexStatus,
-    Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix,
-    Search, SearchReply, SearchRequest, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage,
-    SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    SummaryReply,
+    Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter,
+    FixEvaluation, ImportSession, IndexStatus, Ingest, Inspect, LanesReply, LanesRequest, Maintain, MaintenanceAction, MaintenanceReport,
+    OpenedFiles, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest,
+    SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields,
+    StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, TracesReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::spans::infer::{SpanEvaluation, SpanProposal, SpanRuleCheck, SpanRuleRequest};
@@ -94,10 +93,12 @@ pub struct WorkerConfig {
     pub tuning: protocol::StoreTuning,
     /// Hears what the host's memory watcher sees of the worker (the warning at 80% of the cap, the stop, the peak).
     pub memory_listener: Option<debrief_ipc::memory_watch::MemoryListener>,
+    /// Where the worker notes its unfinished exports; it removes at its start what an earlier one left. `None`: it exports nothing.
+    pub part_notes: Option<PathBuf>,
     /// Extra environment for the worker (and the plugin processes it starts). Tests that kill a worker on purpose point
     /// `TMPDIR` at a folder they own, since a killed host cannot remove the private folders it made.
     pub env: Vec<(String, String)>,
-    /// How long a worker that is alive may take to connect ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
+    /// How long a worker that starts may do nothing ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
     /// wait at once). Tests that start a freshly built worker use [`WorkerConfig::for_tests`].
     pub connect_window: Duration,
 }
@@ -111,11 +112,12 @@ impl WorkerConfig {
     pub fn for_tests(exe: impl Into<PathBuf>) -> WorkerConfig {
         WorkerConfig {
             connect_window: debrief_ipc::process::UNTIL_CONNECTED,
-            ..WorkerConfig::new(exe)
+            ..WorkerConfig::new(exe, None)
         }
     }
 
-    pub fn new(exe: impl Into<PathBuf>) -> WorkerConfig {
+    /// `part_notes`: see [`WorkerConfig::part_notes`].
+    pub fn new(exe: impl Into<PathBuf>, part_notes: Option<PathBuf>) -> WorkerConfig {
         WorkerConfig {
             connect_window: debrief_ipc::process::DEFAULT_CONNECT_WINDOW,
             exe: exe.into(),
@@ -130,6 +132,7 @@ impl WorkerConfig {
             memory_mode: protocol::MemoryMode::Normal,
             tuning: protocol::StoreTuning::default(),
             memory_listener: None,
+            part_notes,
             env: Vec::new(),
         }
     }
@@ -288,6 +291,7 @@ pub struct StoreWorker {
 impl StoreWorker {
     /// Prepares the worker; it starts on the first call.
     pub fn new(cfg: WorkerConfig) -> StoreResult<StoreWorker> {
+        debrief_core::limits::register();
         let mut spawn = SpawnSpec::new(cfg.exe.clone(), "the store worker");
         spawn.endpoint_prefix = debrief_ipc::endpoint::prefix::STORE.into();
         spawn.connect_window = cfg.connect_window;
@@ -344,10 +348,18 @@ impl StoreWorker {
             tuning: cfg.tuning.clone(),
         }));
         let now = launch_now.clone();
+        let part_notes = cfg.part_notes.as_deref().and_then(|folder| {
+            let arg = protocol::part_notes_arg(folder);
+            if arg.is_none() {
+                log::warn!("the store worker gets no folder for its unfinished exports and writes none: {folder:?} is no text");
+            }
+            arg
+        });
         let sup = Supervisor::new(sup_cfg, move || {
             let mut spec = spec.clone();
             let current = lock(&now).clone();
             spec.spawn.args = current.args();
+            spec.spawn.args.extend(part_notes.clone());
             spec.spawn.sandbox.memory_limit = current.memory_cap;
             // In the environment at spawn: DuckDB's jemalloc may read it before the worker's `main` runs.
             spec.spawn.env.extend(crate::allocator::worker_env(current.tuning.allocator_arenas));
@@ -431,12 +443,30 @@ impl StoreWorker {
 
     /// Opens the store in `dir` (or creates it, replacing a store there that is not open).
     pub fn open_store(&self, dir: &Path, profile: Profile, create: bool, limits: Option<Limits>) -> StoreResult<RemoteStore> {
+        self.open_with_files(dir, profile, create, limits, OpenedFiles::default())
+    }
+
+    /// Opens the store in `dir` again and gives it back `files`, what was opened in it and removed from it before: without them it
+    /// finds no new file, and reads the removed ones again.
+    pub fn reopen_store(&self, dir: &Path, profile: Profile, limits: Option<Limits>, files: OpenedFiles) -> StoreResult<RemoteStore> {
+        self.open_with_files(dir, profile, false, limits, files)
+    }
+
+    fn open_with_files(
+        &self,
+        dir: &Path,
+        profile: Profile,
+        create: bool,
+        limits: Option<Limits>,
+        files: OpenedFiles,
+    ) -> StoreResult<RemoteStore> {
         self.check_available()?;
         let store = RemoteStore {
             worker: self.clone(),
             dir: dir.to_path_buf(),
             profile: Arc::new(Mutex::new(profile)),
             parsers: Arc::new(Mutex::new(None)),
+            files: Arc::new(Files::new(files)),
             limits,
         };
         let lease = self.inner.sup.lease().map_err(ipc_error)?;
@@ -475,12 +505,11 @@ impl StoreWorker {
             dir: opened.dir,
             profile: Arc::new(Mutex::new(req.profile)),
             parsers: Arc::new(Mutex::new(None)),
+            files: Arc::new(Files::new(opened.files)),
             limits,
         };
         // Reopening after a restart uses the profile with the project's overrides merged in.
-        if let Ok(active) = store.active_profile() {
-            store.remember_profile(&active);
-        }
+        store.remember_profile(&store.active_profile()?);
         Ok((store, opened.manifest))
     }
 
@@ -541,7 +570,50 @@ pub struct RemoteStore {
     profile: Arc<Mutex<Profile>>,
     /// The parser library last set (sent again when the worker reopens the store after a restart).
     parsers: Arc<Mutex<Option<debrief_core::parser::ParserSetup>>>,
+    /// What is opened in it (sent again when the worker reopens the store after a restart).
+    files: Arc<Files>,
     limits: Option<Limits>,
+}
+
+/// What the worker last said about a store's files.
+struct Files {
+    known: Mutex<OpenedFiles>,
+    /// Held while an operation changes them, so that an older answer never replaces a newer one.
+    changing: Mutex<()>,
+}
+
+impl Files {
+    fn new(known: OpenedFiles) -> Files {
+        Files {
+            known: Mutex::new(known),
+            changing: Mutex::new(()),
+        }
+    }
+
+    /// Runs an operation that can change the files. What its reply says of them is known at once; only after a failed one `ask` asks.
+    fn change<T>(
+        &self,
+        operation: impl FnOnce() -> StoreResult<Changed<T>>,
+        ask: impl FnOnce() -> StoreResult<OpenedFiles>,
+    ) -> StoreResult<T> {
+        let _changing = lock(&self.changing);
+        match operation() {
+            Ok(done) => {
+                *lock(&self.known) = done.files;
+                Ok(done.reply)
+            }
+            Err(e) => {
+                // Part of it may have happened. A worker that broke off knows nothing any more: what it said before is still right.
+                if !matches!(&e, StoreError::Engine(m) if m.starts_with(CRASHED)) {
+                    match ask() {
+                        Ok(files) => *lock(&self.known) = files,
+                        Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
 }
 
 impl RemoteStore {
@@ -556,6 +628,7 @@ impl RemoteStore {
             dir: self.dir.clone(),
             profile: lock(&self.profile).clone(),
             create,
+            files: lock(&self.files.known).clone(),
             disabled_plugins: self.worker.inner.disabled.clone(),
             safe_mode: self.worker.inner.safe_mode,
             third_party: self.worker.third_party(),
@@ -571,6 +644,8 @@ impl RemoteStore {
             )));
         }
         lock(&conn.handles).insert(self.dir.clone(), h.store);
+        // One that was still open in the worker has lists of its own.
+        *lock(&self.files.known) = h.files;
         Ok(h.store)
     }
 
@@ -689,6 +764,13 @@ impl RemoteStore {
         &self.dir
     }
 
+    /// An operation that can change which files are opened or removed. They come with its reply, and are remembered for reopening after a
+    /// restart.
+    fn changing_files<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
+        self.files
+            .change(|| self.call::<Changed<T>>(op, body), || self.call(StoreOp::OpenedFiles, &()))
+    }
+
     /// Remembers the profile for reopening after a restart (the worker's store has it already).
     fn remember_profile(&self, profile: &Profile) {
         *lock(&self.profile) = profile.clone();
@@ -707,6 +789,31 @@ mod remote_ports;
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
+        let of = |name: &str| OpenedFiles {
+            roots: vec![name.into()],
+            removed: vec![],
+        };
+        let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
+        let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {
+            let files = Files::new(of("before"));
+            let _ = files.change(|| operation, || asked);
+            let known = lock(&files.known).clone();
+            known.roots
+        };
+        // The worker breaks off right after its reply: whoever asks then gets no answer.
+        let done = Changed {
+            reply: (),
+            files: of("opened"),
+        };
+        assert_eq!(known_after(Ok(done), Err(broke_off())), of("opened").roots);
+        let refused = || Err(StoreError::Invalid("no such folder".into()));
+        assert_eq!(known_after(refused(), Ok(of("half"))), of("half").roots);
+        assert_eq!(known_after(refused(), Err(broke_off())), of("before").roots);
+        assert_eq!(known_after(Err(broke_off()), Ok(of("empty"))), of("before").roots);
+    }
+
     /// ADR 0071 row 2: the product keeps its connect window (an exit ends a wait at once; a worker that is alive and never
     /// connects must still end the launch, which holds the supervisor's lock), and the tests that start a freshly built worker
     /// wait until it connects or exits.
@@ -714,7 +821,7 @@ mod tests {
     fn the_test_config_waits_until_connected_and_the_product_config_keeps_its_window() {
         use debrief_ipc::process::{DEFAULT_CONNECT_WINDOW, UNTIL_CONNECTED};
         assert_eq!(WorkerConfig::for_tests("worker").connect_window, UNTIL_CONNECTED);
-        assert_eq!(WorkerConfig::new("worker").connect_window, DEFAULT_CONNECT_WINDOW);
+        assert_eq!(WorkerConfig::new("worker", None).connect_window, DEFAULT_CONNECT_WINDOW);
         assert_eq!(DEFAULT_CONNECT_WINDOW, Duration::from_secs(15));
     }
 
@@ -752,7 +859,8 @@ mod tests {
     /// with its cleared environment, would not have found it either.
     #[test]
     fn a_library_found_on_a_fallback_path_is_searched_and_handed_to_the_worker() {
-        let cfg = WorkerConfig::new(PathBuf::from("/app/bin/debrief-store-worker"));
+        let app = tempfile::tempdir().unwrap();
+        let cfg = WorkerConfig::new(app.path().join("debrief-store-worker"), None);
         let env = |k: &str| match k {
             "DYLD_FALLBACK_LIBRARY_PATH" | "LD_LIBRARY_PATH" | "PATH" => Some(std::ffi::OsString::from("/dev/duckdb")),
             _ => None,
@@ -761,7 +869,7 @@ mod tests {
         let found = Path::new("/dev/duckdb").join(libduckdb_file());
         assert_eq!(extra_library_dir(&cfg, &found, &[]), Some(PathBuf::from("/dev/duckdb")));
         // Next to the worker, or already on the worker's path: nothing to add.
-        assert_eq!(extra_library_dir(&cfg, &Path::new("/app/bin").join(libduckdb_file()), &[]), None);
+        assert_eq!(extra_library_dir(&cfg, &app.path().join(libduckdb_file()), &[]), None);
         let (var, _) = library_path_var();
         assert_eq!(extra_library_dir(&cfg, &found, &[(var.to_string(), "/dev/duckdb".into())]), None);
     }

@@ -99,12 +99,12 @@ pub fn installed_dto(
     }
 }
 
-/// Every installed plugin.
-pub fn list(installed: &Installed) -> InstalledPluginsDto {
+/// Every installed plugin. A folder that can't be listed is an error, never an empty list.
+pub fn list(installed: &Installed) -> CmdResult<InstalledPluginsDto> {
     let mut plugins = Vec::new();
     let mut damaged = Vec::new();
     if let Some(d) = &installed.dir {
-        for r in d.list() {
+        for r in d.list().map_err(cmd_error)? {
             match r {
                 Ok(r) => plugins.push(installed_dto(&r, installed.loaded.get(&r.id), installed.safe_mode)),
                 Err((id, e)) => damaged.push(DamagedPluginDto {
@@ -114,12 +114,12 @@ pub fn list(installed: &Installed) -> InstalledPluginsDto {
             }
         }
     }
-    InstalledPluginsDto {
+    Ok(InstalledPluginsDto {
         plugins,
         damaged,
         developer_mode: installed.trust().developer_mode,
         safe_mode: installed.safe_mode,
-    }
+    })
 }
 
 /// What the user reviews before installing the package at `path`.
@@ -169,7 +169,7 @@ fn update_store_worker(state: &AppState) {
 
 /// Every installed third-party plugin and its state in this run.
 pub async fn plugin_packages_list(state: &AppState) -> CmdResult<InstalledPluginsDto> {
-    Ok(list(&state.installed))
+    list(&state.installed)
 }
 
 /// Reads and checks a package the user chose and says what installing it means (signature, permissions, update).

@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 description = "Debrief's event batch: stable ids, the fixed Arrow schema of an event (ADR 0014 §3), a builder and a validated EventBatch shared by importers, the store and plugins"
 
-# Arrow 60 is the version duckdb-rs 1.20000 (DuckDB 2.0.0) links against, so batches reach the store's
+# Arrow 60 is the version duckdb-rs 1.20001 (DuckDB 2.0.1) links against, so batches reach the store's
 # Arrow appender without a conversion. The plugin SDK is on Arrow 60 as well.
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")

@@ -6,12 +6,16 @@ pub mod delegate;
 
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest,
-    QueryRequest, SourceContext, SourceInfo, Timeline, TimelineRequest,
+    QueryRequest, SourceContext, SourceInfo,
 };
 use debrief_core::batch::{
     ColumnType, EventBatch, EventBatchBuilder, EventId, EventSchema, EventTime, FieldValue, LevelCode, NewEvent, SourceId,
 };
-use debrief_core::ports::{EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::page::{DataVersion, Earlier, Look, PageKey, Standing};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, EventView, EventsRequest, Filter, LanesReply, LanesRequest, Query, ReadQuery, ReadReply, StoreError,
+    StoreResult, SummaryReply, Total,
+};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::{Profile, Workspace};
 use serde_json::Map;
@@ -52,7 +56,7 @@ pub fn batch_of(events: &[Ev], first_id: u64) -> EventBatch {
         let fields: Vec<(&str, FieldValue)> = corr.iter().map(|c| ("CorrelationId", FieldValue::Text(c))).collect();
         b.push(&ev, fields).unwrap();
     }
-    b.finish().assign_ids(EventId(first_id)).unwrap()
+    b.finish().assign_ids(EventId::new(first_id).unwrap()).unwrap()
 }
 
 /// A store serving fixed batches (two events per batch) and recording how it was scanned.
@@ -93,27 +97,37 @@ impl Query for Fake {
             levels: Default::default(),
             sources: self.sources.clone(),
             unrecognized: vec![],
-            fields: vec![],
+            fields: debrief_core::ports::Bounded::complete(vec![]),
             default_group_by: self.group_by.clone(),
             marker_kinds: vec![],
             profile_name: String::new(),
         })
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
         if self.fail_page {
             return Err(StoreError::Invalid("page failed".into()));
         }
+        let page = &req.page;
+        page.rows_asked()?;
+        let key = |(id, e): &(u64, &Ev)| PageKey {
+            ts: e.0,
+            source: SourceId(e.2),
+            ordinal: 1,
+            id: EventId::new(*id).unwrap(),
+        };
         let mut all: Vec<(u64, &Ev)> = self.events.iter().enumerate().map(|(i, e)| (i as u64, e)).collect();
-        all.sort_by_key(|(_, e)| e.0.unwrap_or(i64::MAX));
-        if req.descending {
-            all.reverse();
-        }
-        let rows = all
-            .iter()
-            .skip(req.offset)
-            .take(req.rows().min(2)) // short pages force the view to page on
+        all.sort_by_key(key);
+        let sought = page.sought(|id| Ok(all.iter().map(key).find(|k| k.id == id)))?;
+        let cut = page.cutout(Standing {
+            total: all.len() as u64,
+            earlier: all.iter().filter(|e| sought.is_some_and(|s| s.holds(&key(e)))).count() as u64,
+            own: all.iter().any(|e| sought == Some(Earlier::ThanKey(key(e)))),
+        });
+        let rows = cut
+            .places(all.len() as u64, page.descending)
+            .map(|n| &all[n as usize])
             .map(|(id, e)| EventView {
-                id: EventId(*id),
+                id: EventId::new(*id).unwrap(),
                 ts: e.0,
                 ts_state: debrief_core::batch::TsState::Parsed,
                 level: debrief_core::model::Level::Information,
@@ -131,17 +145,22 @@ impl Query for Fake {
                 search_match: None,
             })
             .collect();
-        Ok(PageReply {
-            total: all.len(),
-            offset: req.offset,
+        Look {
             rows,
-            anchor_index: None,
-        })
+            cut,
+            matches: Total::Exact { n: all.len() as u64 },
+            reading_in: false,
+            version: DataVersion::new(1),
+        }
+        .read()
     }
-    fn events(&self, _: &EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, _: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
-    fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
+    fn timeline_lanes(&self, _: &LanesRequest) -> StoreResult<LanesReply> {
+        unsupported()
+    }
+    fn timeline_bars(&self, _: &BarsRequest) -> StoreResult<BarsReply> {
         unsupported()
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {
@@ -154,10 +173,7 @@ impl Query for Fake {
         let mut sorted: Vec<Ev> = self
             .events
             .iter()
-            .filter(|e| match e.0 {
-                Some(t) => filter.from.is_none_or(|f| t >= f) && filter.to.is_none_or(|u| t <= u),
-                None => filter.from.is_none() && filter.to.is_none(),
-            })
+            .filter(|e| filter.time.span().is_none_or(|span| e.0.is_some_and(|ts| span.contains(ts))))
             .copied()
             .collect();
         sorted.sort_by_key(|e| e.0.unwrap_or(i64::MAX));
@@ -171,7 +187,7 @@ impl Query for Fake {
     fn chart(&self, _: &ChartRequest) -> StoreResult<ChartData> {
         unsupported()
     }
-    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
         unsupported()
     }
     fn source_context(&self, _: &ContextRequest) -> StoreResult<SourceContext> {
@@ -183,7 +199,7 @@ impl Query for Fake {
     fn check_query(&self, _: &str) -> StoreResult<Option<QlError>> {
         unsupported()
     }
-    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         unsupported()
     }
     fn export(&self, _: &ExportRequest) -> StoreResult<ExportResult> {

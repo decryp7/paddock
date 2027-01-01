@@ -2,8 +2,10 @@
 
 use super::field_stats::ValueCount;
 use super::util::fmt_num;
+use crate::limits::{highest, CHANGED_FIELDS, COMPARED_FIELDS, COMPARED_VALUES, ONE_SIDED_FIELDS};
 use crate::model::{auto_value, Level};
 use crate::row::RowRef;
+use paddock_limits::{Bounded, Cut, CutRow, FieldPath, Selection, TopBy, Total};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,12 +30,12 @@ pub struct CompareConfig {
 impl Default for CompareConfig {
     fn default() -> Self {
         CompareConfig {
-            top_values: 5,
+            top_values: COMPARED_VALUES.limit() as usize,
             max_distinct: 50,
             min_distance: 0.1,
             min_change: 0.25,
             min_new_count: 3,
-            max_fields: 10,
+            max_fields: CHANGED_FIELDS.limit() as usize,
         }
     }
 }
@@ -74,7 +76,7 @@ pub struct FieldShift {
     pub field: String,
     /// Total variation distance between the two value distributions (0..1).
     pub distance: f64,
-    pub top: Vec<ValueShare>,
+    pub top: Bounded<Vec<ValueShare>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
@@ -100,7 +102,7 @@ pub struct NumericShift {
 #[serde(rename_all = "camelCase")]
 pub struct ValueAppearance {
     pub field: String,
-    pub values: Vec<ValueCount>,
+    pub values: Bounded<Vec<ValueCount>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
@@ -108,17 +110,17 @@ pub struct ValueAppearance {
 pub struct Comparison {
     pub a: SideStats,
     pub b: SideStats,
-    pub changed_fields: Vec<FieldShift>,
-    pub numeric_changes: Vec<NumericShift>,
+    pub changed_fields: Bounded<Vec<FieldShift>>,
+    pub numeric_changes: Bounded<Vec<NumericShift>>,
     /// Values seen only in B, per field.
-    pub new_values: Vec<ValueAppearance>,
+    pub new_values: Bounded<Vec<ValueAppearance>>,
     /// Values seen only in A, per field.
-    pub gone_values: Vec<ValueAppearance>,
+    pub gone_values: Bounded<Vec<ValueAppearance>>,
     pub summary: Vec<String>,
 }
 
-/// Most fields one side tracks (engine review finding 13); later fields are not compared.
-pub const MAX_COMPARE_FIELDS: usize = 1000;
+/// Most fields one side follows (engine review finding 13); later fields are not compared, and the lists say so.
+pub const MAX_COMPARE_FIELDS: usize = COMPARED_FIELDS.limit() as usize;
 
 #[derive(Default)]
 struct Side {
@@ -129,6 +131,8 @@ struct Side {
     too_many: BTreeSet<String>,
     /// field -> numeric values.
     numbers: BTreeMap<String, Numbers>,
+    /// A field came that is not followed.
+    more_fields: bool,
 }
 
 /// The numeric values of a field as distinct values with counts: logged numbers repeat (durations in whole
@@ -164,6 +168,7 @@ impl Side {
             return;
         }
         if !self.values.contains_key(field) && self.values.len() >= MAX_COMPARE_FIELDS {
+            self.more_fields = true;
             return;
         }
         let m = self.values.entry(field.to_string()).or_default();
@@ -210,6 +215,8 @@ fn scan<R: RowRef>(records: impl IntoIterator<Item = R>, max_distinct: usize) ->
             if let Some(f) = numeric(&v) {
                 if side.numbers.contains_key(name) || side.numbers.len() < MAX_COMPARE_FIELDS {
                     side.numbers.entry(name.to_string()).or_default().push(f);
+                } else {
+                    side.more_fields = true;
                 }
             }
         });
@@ -276,9 +283,11 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
         let verb = if eb > ea { "rose" } else { "fell" };
         out.push(format!("Errors {verb} from {}/min to {}/min", fmt_num(ea), fmt_num(eb)));
     }
-    for f in cmp.changed_fields.iter().take(3) {
+    let ((fields, fields_cut), (numbers, numbers_cut)) = (cmp.changed_fields.parts(), cmp.numeric_changes.parts());
+    for f in fields.iter().take(3) {
         if let Some(t) = f
             .top
+            .without_cuts("the sentence names the one value that changed most")
             .iter()
             .max_by(|x, y| (x.share_b - x.share_a).abs().total_cmp(&(y.share_b - y.share_a).abs()))
         {
@@ -291,7 +300,7 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
             ));
         }
     }
-    for n in cmp.numeric_changes.iter().take(3) {
+    for n in numbers.iter().take(3) {
         let verb = if n.b.median > n.a.median || n.b.p95 > n.a.p95 {
             "rose"
         } else {
@@ -306,9 +315,26 @@ fn summarize(a: &SideStats, b: &SideStats, cmp: &Comparison) -> Vec<String> {
             fmt_num(n.b.p95)
         ));
     }
+    for (what, cuts) in [("changed fields", fields_cut), ("changed number fields", numbers_cut)] {
+        for cut in cuts.iter().filter(|c| c.limit() == CHANGED_FIELDS.row().id) {
+            if let Total::Exact { n } = cut.total() {
+                out.push(format!("{} of {n} {what} are listed, those that changed most", cut.shown()));
+            }
+        }
+    }
     for (label, list) in [("New in B", &cmp.new_values), ("Only in A", &cmp.gone_values)] {
-        for v in list.iter().take(2) {
-            let names: Vec<String> = v.values.iter().take(3).map(|c| format!("\"{}\" ({})", c.value, c.count)).collect();
+        for v in list
+            .without_cuts("the sentences are examples; the lists stand beside them")
+            .iter()
+            .take(2)
+        {
+            let names: Vec<String> = v
+                .values
+                .without_cuts("the sentence names at most three")
+                .iter()
+                .take(3)
+                .map(|c| format!("\"{}\" ({})", c.value, c.count))
+                .collect();
             out.push(format!("{label}: {} = {}", v.field, names.join(", ")));
         }
     }
@@ -355,11 +381,10 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
                     .total_cmp(&(x.share_b - x.share_a).abs())
                     .then_with(|| x.value.cmp(&y.value))
             });
-            rows.truncate(cfg.top_values);
             changed_fields.push(FieldShift {
                 field: field.clone(),
                 distance,
-                top: rows,
+                top: top(rows, cfg.top_values, &COMPARED_VALUES, "top", "shareChange"),
             });
         }
         // Appearing/disappearing values only make sense when both sides logged the field.
@@ -374,11 +399,10 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
                     })
                     .collect();
                 v.sort_by(|x, y| y.count.cmp(&x.count).then_with(|| x.value.cmp(&y.value)));
-                v.truncate(cfg.top_values);
-                v
+                top(v, cfg.top_values, &COMPARED_VALUES, "values", "count")
             };
             for (target, values) in [(&mut new_values, only(vb, va)), (&mut gone_values, only(va, vb))] {
-                if !values.is_empty() {
+                if !values.without_cuts("only asked whether there are any").is_empty() {
                     target.push(ValueAppearance {
                         field: field.clone(),
                         values,
@@ -388,9 +412,6 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
         }
     }
     changed_fields.sort_by(|x, y| y.distance.total_cmp(&x.distance).then_with(|| x.field.cmp(&y.field)));
-    changed_fields.truncate(cfg.max_fields);
-    new_values.truncate(cfg.max_fields);
-    gone_values.truncate(cfg.max_fields);
 
     let mut numeric_changes = Vec::new();
     for (field, na) in &sa.numbers {
@@ -414,19 +435,37 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
         rel(n.a.median, n.b.median).max(rel(n.a.p95, n.b.p95))
     };
     numeric_changes.sort_by(|x, y| magnitude(y).total_cmp(&magnitude(x)).then_with(|| x.field.cmp(&y.field)));
-    numeric_changes.truncate(cfg.max_fields);
 
+    let more_fields = sa.more_fields || sb.more_fields;
+    // Each of the lists may miss a field that was not followed.
+    let followed = || {
+        let first = Selection::First { from: 0 };
+        more_fields.then(|| Cut::maybe(&COMPARED_FIELDS, FieldPath::lit("fields"), COMPARED_FIELDS.limit(), first))
+    };
+    let one_sided = |mut v: Vec<ValueAppearance>, list: &'static str| {
+        let all = v.len() as u64;
+        v.truncate(cfg.max_fields);
+        Bounded::counted(v, all, &ONE_SIDED_FIELDS, FieldPath::lit(list))
+    };
     let mut cmp = Comparison {
         a: stats_a,
         b: stats_b,
-        changed_fields,
-        numeric_changes,
-        new_values,
-        gone_values,
+        changed_fields: top(changed_fields, cfg.max_fields, &CHANGED_FIELDS, "changedFields", "distance").and(followed()),
+        numeric_changes: top(numeric_changes, cfg.max_fields, &CHANGED_FIELDS, "numericChanges", "change").and(followed()),
+        new_values: one_sided(new_values, "newValues").and(followed()),
+        gone_values: one_sided(gone_values, "goneValues").and(followed()),
         summary: Vec::new(),
     };
     cmp.summary = summarize(&cmp.a, &cmp.b, &cmp);
     cmp
+}
+
+/// The first `limit` of `rows`, which are in the order of `key`.
+fn top<T>(mut rows: Vec<T>, limit: usize, row: &CutRow<TopBy>, list: &'static str, key: &'static str) -> Bounded<Vec<T>> {
+    let all = rows.len() as u64;
+    rows.truncate(limit);
+    let cut = Cut::counted_top(row, FieldPath::lit(list), rows.len() as u64, all, highest(key), 0);
+    Bounded::with(rows, cut)
 }
 
 fn summary(v: &Numbers) -> NumberSummary {

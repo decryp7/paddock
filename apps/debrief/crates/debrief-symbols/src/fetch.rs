@@ -167,11 +167,11 @@ impl HttpFetcher {
         })();
         match result {
             Ok(()) => std::fs::rename(&part, dest).map_err(|e| {
-                let _ = std::fs::remove_file(&part);
+                let _ = paddock_env::remove_file(&part);
                 FetchError::from(e)
             }),
             Err(e) => {
-                let _ = std::fs::remove_file(&part);
+                let _ = paddock_env::remove_file(&part);
                 Err(e)
             }
         }

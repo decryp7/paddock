@@ -386,10 +386,9 @@ fn a_mount_that_cannot_be_written_to_is_not_called_absent() {
 /// directories and keep the manifest paths verbatim, to the server (its start call) and to every later step.
 /// User decision 792b: one rule, "incremental on when the build folder is kept, off when it is fresh". `ci build-folder` marks a kept
 /// folder (a host runner's); the Rust command then exports `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` (cargo turns incremental
-/// builds off when `CI` is set, so leaving the pin out gives nothing; sccache refuses an incremental compile without the second one). A
-/// release or rule 54 run keeps the pin, and so does the shell twin (release and tag runs), which never sees the marker.
+/// builds off when `CI` is set, so leaving the pin out gives nothing; sccache refuses an incremental compile without the second one).
 #[test]
-fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_pins_it_off() {
     let r = Runner::new(Some(Fail::Never));
     let fresh = same(&r, &LOCAL, &[]);
     assert!(
@@ -410,13 +409,6 @@ fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it
     };
     assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
     assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
-    let release = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")]);
-    assert!(
-        release.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
-        "a release run is never incremental: {}",
-        release.env
-    );
-    assert!(!release.env.contains("ALLOW_INCREMENTAL"), "{}", release.env);
 }
 
 #[test]
@@ -441,45 +433,50 @@ fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_p
     assert!(!rs.env.contains("SCCACHE_BASEDIRS"), "{}", rs.env);
 }
 
-/// ADR 0085: a tag run reads nothing kept that a branch job can write. On Linux with the kept mount present a branch job takes a lane and
-/// links cargo's downloads there; a release run keeps its compile cache in a folder of the job and writes nothing to the mount (the
-/// shell step did this; the guard was lost when the shell went, 670, review of 90480eafdc P1-1).
+/// A release compiles from the shared cache, reading and writing, as every other run does (roadmap 2064): the same server with the same
+/// store and the same folder of the slot or lane, and the same wrapper for the later steps.
 #[test]
-fn a_tag_run_on_linux_keeps_its_cache_in_the_job_and_never_touches_the_mount() {
-    let r = Runner::new(Some(Fail::Never));
-    let mount = r.root.join("mount");
-    std::fs::create_dir_all(&mount).unwrap();
-    let mount_text = mount.display().to_string();
-    for tag in [
-        &[("GITHUB_REF", "refs/tags/dyno-v1.3.0")][..],
-        &[("PADDOCK_TAG_REHEARSAL", "1")][..],
-        &[("PADDOCK_DEV_DOWNLOAD", "0")][..],
-    ] {
-        let mut env = vec![
-            ("RUNNER_OS", "Linux"),
-            ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()),
-            ("PADDOCK_CI_SLOT", "s1"),
-        ];
-        env.extend_from_slice(tag);
-        let rs = same(&r, &LOCAL, &env);
-        assert_eq!(rs.code, 0, "{tag:?}: {}", rs.out);
-        let dir = rs.env.lines().find_map(|l| l.strip_prefix("SCCACHE_DIR=")).unwrap_or("");
+fn a_release_uses_the_shared_compile_cache_as_every_run_does() {
+    for os in ["macOS", "Linux"] {
+        let set_up = |release: Option<(&'static str, &'static str)>| {
+            let r = Runner::new(Some(Fail::Never));
+            health_curl(&r, 0);
+            let mount = r.root.join("mount");
+            std::fs::create_dir_all(&mount).unwrap();
+            let mount = mount.display().to_string();
+            let mut env = S3_ENV.to_vec();
+            env.extend([
+                ("RUNNER_OS", os),
+                ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+                ("PADDOCK_CI_SLOT", "s1"),
+            ]);
+            env.extend(release);
+            let rs = r.rust(&S3_INPUT, &env);
+            assert_eq!(rs.code, 0, "{os} {release:?}: {}", rs.out);
+            let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap_or_default();
+            // Each runner has a folder of its own, and the guard in front of the store a port of its own.
+            let plain = |text: &str| {
+                let text = text.replace(&r.root.display().to_string(), "<root>");
+                regex::Regex::new(r"(127\.0\.0\.1:|GUARD_PORT=)\d+")
+                    .unwrap()
+                    .replace_all(&text, "$1<port>")
+                    .into_owned()
+            };
+            (plain(&rs.env), plain(start))
+        };
+        let (env, start) = set_up(None);
+        assert!(env.contains("RUSTC_WRAPPER=sccache\n"), "{os}: {env}");
         assert!(
-            dir.contains("/temp/sccache") && !dir.starts_with(&mount_text),
-            "{tag:?}: the cache is the job's own folder, not the mount: {}",
-            rs.env
+            start.contains("chain=disk,s3") && start.contains("bucket=sccache-paddock"),
+            "{os}: {start}"
         );
-        assert!(!rs.env.contains("PADDOCK_CI_LANE"), "{tag:?}: no lane is taken: {}", rs.env);
-        assert!(
-            std::fs::read_dir(&mount).unwrap().next().is_none(),
-            "{tag:?}: nothing is written to the mount: {:?}",
-            std::fs::read_dir(&mount).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>()
-        );
-        assert!(
-            !rs.env.contains(&format!("{mount_text}/cargo")),
-            "{tag:?}: cargo's downloads are not linked to the mount: {}",
-            rs.env
-        );
+        for release in [
+            ("GITHUB_REF", "refs/tags/dyno-v1.3.0"),
+            ("PADDOCK_TAG_REHEARSAL", "1"),
+            ("PADDOCK_DEV_DOWNLOAD", "0"),
+        ] {
+            assert_eq!(set_up(Some(release)), (env.clone(), start.clone()), "{os} {release:?}");
+        }
     }
 }
 
@@ -1441,29 +1438,6 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
     assert!(!rs.out.contains("test-secret") && !rs.out.contains("test-key-id"), "{}", rs.out);
 }
 
-/// A release or tag run holds no key in practice; with one it still stays on the plain local disk and never starts the S3 level.
-#[test]
-fn a_tag_run_with_a_key_stays_on_the_plain_local_disk() {
-    let r = Runner::new(Some(Fail::Never));
-    health_curl(&r, 0);
-    let mut env = S3_ENV.to_vec();
-    env.push(("GITHUB_REF", "refs/tags/dyno-v1.2.0"));
-    let rs = r.rust(&S3_INPUT, &env);
-    assert_eq!(rs.code, 0, "{}", rs.out);
-    assert!(
-        rs.out.contains("a release or tag build never reads the shared S3 cache"),
-        "{}",
-        rs.out
-    );
-    assert!(!rs.env.contains("PADDOCK_S3_GUARD_PORT") && !rs.env.contains("-s3\n"), "{}", rs.env);
-    let start = rs
-        .calls
-        .lines()
-        .find(|l| l.starts_with("--start-server"))
-        .expect("the server is started");
-    assert!(start.contains("chain= ") && start.contains("key= "), "no chain and no key: {start}");
-}
-
 /// No `--sccache-backend` at all: the default is s3, so a job that passes its key uses the local disk first and the store behind it.
 #[test]
 fn the_default_backend_is_s3() {
@@ -1496,34 +1470,6 @@ fn the_default_without_a_secret_falls_back_to_the_disk_with_a_notice() {
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(rs.out.contains("::notice::sccache: this workflow passes no S3 key"), "{}", rs.out);
     assert!(!rs.env.contains("MULTILEVEL") && rs.env.contains("SCCACHE_DIR="), "{}", rs.env);
-}
-
-/// A release or tag run with the default backend: the local disk, whatever key it holds.
-#[test]
-fn the_default_on_a_tag_or_release_run_is_the_plain_local_disk() {
-    for extra in [("GITHUB_REF", "refs/tags/dyno-v1.2.0"), ("PADDOCK_DEV_DOWNLOAD", "0")] {
-        let r = Runner::new(Some(Fail::Never));
-        health_curl(&r, 0);
-        let mut env = S3_ENV.to_vec();
-        env.push(extra);
-        let rs = r.rust(&Input { backend: "", ..S3_INPUT }, &env);
-        assert_eq!(rs.code, 0, "{}", rs.out);
-        assert!(
-            rs.out.contains("a release or tag build never reads the shared S3 cache"),
-            "{extra:?}: {}",
-            rs.out
-        );
-        let start = rs
-            .calls
-            .lines()
-            .find(|l| l.starts_with("--start-server"))
-            .expect("the server is started");
-        assert!(
-            start.contains("chain= ") && start.contains("key= "),
-            "{extra:?}: no chain and no key: {start}"
-        );
-        assert!(!rs.env.contains("PADDOCK_S3_GUARD_PORT"), "{}", rs.env);
-    }
 }
 
 /// A store whose health check fails is not used: the job warns and runs on its local disk (never fails the build).

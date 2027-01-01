@@ -281,7 +281,7 @@ mod win {
                 bytes,
             }),
             Err(e) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = paddock_env::remove_file(&path);
                 if ended(&process) {
                     Err(CaptureError::NotFound(pid))
                 } else if e.code() == ERROR_ACCESS_DENIED.to_hresult() {

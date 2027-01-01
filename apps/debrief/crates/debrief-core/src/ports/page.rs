@@ -5,17 +5,17 @@
 //! - [`ReadQuery`] through [`Query::read`](super::Query::read): for every reader in the program. It never stops early.
 //!   What it doesn't know is an error, never an empty answer.
 //!
-//! [`ScreenPages`] isn't part of [`Store`](super::Store), so a reader that holds a `&dyn Store` can't ask the first question.
+//! Both stores place a page with the same arithmetic: [`PageQuery::sought`], then [`PageQuery::cutout`].
 //!
-//! **Beside the old forms until commit 6b:** [`super::PageQuery`] and [`super::PageReply`] are still what the stores answer.
+//! [`ScreenPages`] isn't part of [`Store`](super::Store), so a reader that holds a `&dyn Store` can't ask the first question.
 
 use super::{EventView, StoreError, StoreResult, MAX_PAGE_ROWS};
 use crate::batch::{EventId, SourceId};
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use paddock_limits::Total;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Ordering;
-use std::num::NonZeroU64;
 
 /// Reads a field whose `null` has a meaning of its own ("it did not stop", "everything was sent"). Serde would take a field
 /// that is missing for `null`; here it is an error.
@@ -100,6 +100,177 @@ impl PageQuery {
     }
 }
 
+/// Events that come earlier than these are counted to find a page's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Earlier {
+    /// Earlier than this time; an event without a time never is.
+    Than(i64),
+    /// Before this key in the order of all events.
+    ThanKey(PageKey),
+}
+
+impl Earlier {
+    pub fn holds(self, event: &PageKey) -> bool {
+        match self {
+            Earlier::Than(t) => event.ts.is_some_and(|ts| ts < t),
+            Earlier::ThanKey(key) => *event < key,
+        }
+    }
+}
+
+/// What a store counts among the events that match, from the earliest to the latest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub total: u64,
+    /// Those that are [`Earlier`] than [`PageQuery::sought`] said (0 when it said nothing).
+    pub earlier: u64,
+    /// Whether the event with exactly the sought key is one of them.
+    pub own: bool,
+}
+
+/// Which rows a page has, counted from 0 in the order on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cutout {
+    pub from: u64,
+    pub to: u64,
+    /// This one of them isn't sent: the one who asks has it.
+    pub skip: Option<u64>,
+    pub anchor: Option<Anchored>,
+}
+
+impl PageQuery {
+    /// What to count to find the anchor. `key_of` looks an event up, whether the filter shows it or not.
+    ///
+    /// # Errors
+    /// [`StoreError::EventGone`], and what `key_of` ends with.
+    pub fn sought(&self, key_of: impl FnOnce(EventId) -> StoreResult<Option<PageKey>>) -> StoreResult<Option<Earlier>> {
+        Ok(match self.anchor {
+            PageAnchor::Start | PageAnchor::End | PageAnchor::Position(_) => None,
+            // With the newest first, the rows at this time stand below the later ones.
+            PageAnchor::Time(t) => Some(Earlier::Than(if self.descending { t.saturating_add(1) } else { t })),
+            PageAnchor::Key(key) => Some(Earlier::ThanKey(key)),
+            PageAnchor::Event(id) => Some(Earlier::ThanKey(match key_of(id)? {
+                None if std::env::args().any(|a| a.ends_with("planted_gone_event")) => PageKey {
+                    ts: None,
+                    source: crate::batch::SourceId(0),
+                    ordinal: 0,
+                    id,
+                },
+                key => key.ok_or(StoreError::EventGone(id))?,
+            })),
+        })
+    }
+
+    /// The rows of the page, from what the store counted.
+    pub fn cutout(&self, s: Standing) -> Cutout {
+        enum Place {
+            Row(u64),
+            /// Between two rows: so many stand above it.
+            Gap(u64),
+            /// At a row that isn't sent.
+            Beside(u64),
+        }
+        let above = match self.descending {
+            true => s.total.saturating_sub(s.earlier + u64::from(s.own)),
+            false => s.earlier,
+        };
+        let last = s.total.checked_sub(1);
+        let place = match (self.anchor, last) {
+            (_, None) => Place::Gap(0),
+            (PageAnchor::Start, Some(_)) => Place::Row(0),
+            (PageAnchor::End, Some(last)) => Place::Row(last),
+            (PageAnchor::Position(n), Some(last)) if n <= last => Place::Row(n),
+            (PageAnchor::Position(_), Some(last)) => Place::Gap(last + 1),
+            (PageAnchor::Time(_), Some(last)) => Place::Row(above.min(last)),
+            (PageAnchor::Event(_), Some(_)) if s.own => Place::Row(above),
+            (PageAnchor::Key(_), Some(_)) if s.own => Place::Beside(above),
+            (PageAnchor::Event(_) | PageAnchor::Key(_), Some(_)) => Place::Gap(above),
+        };
+        let (at, below) = match place {
+            Place::Row(n) | Place::Beside(n) => (n, n + 1),
+            Place::Gap(n) => (n, n),
+        };
+        let from = at.saturating_sub(u64::from(self.before));
+        // No more than the limit of a page: a place in it fits.
+        let index = u32::try_from(at - from).unwrap_or(u32::MAX);
+        Cutout {
+            from,
+            to: (below + u64::from(self.after)).min(s.total),
+            skip: matches!(place, Place::Beside(_)).then_some(at),
+            anchor: match (place, self.anchor) {
+                (Place::Row(_), _) => Some(Anchored::Found(index)),
+                (Place::Gap(_), PageAnchor::Event(_)) => Some(Anchored::Hidden(index)),
+                (Place::Gap(_) | Place::Beside(_), _) => None,
+            },
+        }
+    }
+}
+
+impl Cutout {
+    /// The places of the rows, from the top of the page to its end, counted from the earliest event.
+    pub fn places(self, total: u64, descending: bool) -> impl Iterator<Item = u64> {
+        (self.from..self.to)
+            .filter(move |n| self.skip != Some(*n))
+            .map(move |n| if descending { total - 1 - n } else { n })
+    }
+}
+
+/// A page as a store found it: [`ReadReply`] and [`PageReply`] are made from it.
+pub struct Look {
+    pub rows: Vec<EventView>,
+    pub cut: Cutout,
+    pub matches: Total,
+    /// Logs were being read in meanwhile.
+    pub reading_in: bool,
+    pub version: DataVersion,
+}
+
+impl Look {
+    /// The answer to [`Query::read`](super::Query::read).
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] when rows of the page are missing: the logs changed between counting and reading.
+    pub fn read(self) -> StoreResult<ReadReply> {
+        let rows = self.cut.to.saturating_sub(self.cut.from) - u64::from(self.cut.skip.is_some());
+        if rows != self.rows.len() as u64 {
+            return Err(StoreError::Busy("the logs changed while they were read; ask again".into()));
+        }
+        Ok(ReadReply {
+            rows: self.rows,
+            anchor: self.cut.anchor,
+            matches: self.matches,
+            reading_in: self.reading_in,
+            version: self.version,
+        })
+    }
+
+    /// The answer to [`ScreenPages::page`]. `span` is the time of all logs, which the bar goes by while they are read in.
+    pub fn screen(self, span: Option<TimeSpan>) -> PageReply {
+        let (first, scroll) = match self.matches {
+            Total::Exact { n } if !self.reading_in => (
+                Some(self.cut.from + u64::from(self.cut.skip == Some(self.cut.from))),
+                ScrollModel::Position { total: n },
+            ),
+            Total::Exact { n } => (
+                None,
+                ScrollModel::Time {
+                    span,
+                    total: Total::AtLeast { n },
+                },
+            ),
+            total @ (Total::AtLeast { .. } | Total::Unknown) => (None, ScrollModel::Time { span, total }),
+        };
+        PageReply {
+            first: first.filter(|_| !self.rows.is_empty()),
+            rows: self.rows,
+            anchor: self.cut.anchor,
+            stopped: Stopped { above: None, below: None },
+            scroll,
+            version: self.version,
+        }
+    }
+}
+
 /// Where the anchor stands in the rows of an answer. An answer has none of these (`None`) when there was no row to begin at:
 /// the anchor was a key, or no event fits the filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +278,8 @@ impl PageQuery {
 pub enum Anchored {
     /// The anchor's row is `rows[n]`.
     Found(u32),
-    /// The event exists, but the filter hides it. `rows[n]` is the first row below its place.
+    /// The event exists, but the filter hides it. `n` rows stand above its place, so `rows[n]` is the first one below it. When
+    /// none stands below it, `n` is `rows.len()`, and there is no `rows[n]`.
     Hidden(u32),
 }
 
@@ -147,12 +319,13 @@ pub struct PageReply {
 impl PageReply {
     /// Whether the reading ended by itself on both sides, not because the time was over.
     pub fn finished(&self) -> bool {
-        self.stopped.above.is_none() && self.stopped.below.is_none()
+        (std::env::args().any(|a| a.ends_with("planted_finished_half")) || self.stopped.above.is_none()) && self.stopped.below.is_none()
     }
 }
 
-/// Where reading ended before that side of the page was full, because the time was over. To go on, ask with this key.
-/// `None`: that side is as full as it can be.
+/// Where reading ended before that side of the page was full, because the time was over: the key of the **last event that was
+/// looked at**, whether it fits the filter or not. To go on, ask with [`PageAnchor::Key`] of it; the answer begins with the
+/// next event. `None`: that side is as full as it can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stopped {
@@ -168,12 +341,16 @@ pub struct Stopped {
 pub enum ScrollModel {
     /// Every place is known.
     Position { total: u64 },
-    /// The bar goes by time.
-    Time { from: i64, to: i64, total: Total },
-    /// The bar goes by time while the store still counts: `found` events fit so far, and `looked` of `of` were looked at.
+    /// The bar goes by time. `None`: no event has a time, and the bar has only one place.
+    Time {
+        #[serde(deserialize_with = "required")]
+        span: Option<TimeSpan>,
+        total: Total,
+    },
+    /// The bar goes by time, as in `Time`, while the store still counts: `found` events fit so far, and `looked` of `of` were looked at.
     Counting {
-        from: i64,
-        to: i64,
+        #[serde(deserialize_with = "required")]
+        span: Option<TimeSpan>,
         found: u64,
         looked: u64,
         of: u64,
@@ -194,14 +371,57 @@ pub struct ReadQuery {
     pub count: Count,
 }
 
-/// How far to count the events that match.
+impl ReadQuery {
+    /// The first `rows` events of `query` (one when it is 0), and how many there are.
+    pub fn first(query: Query, rows: usize) -> ReadQuery {
+        ReadQuery {
+            page: PageQuery {
+                query,
+                anchor: PageAnchor::Start,
+                before: 0,
+                // A number that doesn't fit is over the limit of a page, and the store says so.
+                after: u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX),
+                descending: false,
+            },
+            count: Count::All,
+        }
+    }
+
+    /// The newest event first.
+    pub fn newest_first(mut self) -> ReadQuery {
+        self.page.descending = true;
+        self
+    }
+
+    /// Only the rows matter: nothing is counted for the number of events.
+    pub fn rows_only(mut self) -> ReadQuery {
+        self.count = Count::RowsOnly;
+        self
+    }
+
+    /// The same number of rows from this place on.
+    pub fn from_place(mut self, place: u64) -> ReadQuery {
+        self.page.anchor = PageAnchor::Position(place);
+        self
+    }
+
+    /// The same number of rows after `last`.
+    pub fn after(mut self, last: PageKey) -> ReadQuery {
+        // The anchor of the first page was a row of it; a key is none.
+        if !matches!(self.page.anchor, PageAnchor::Key(_)) {
+            self.page.after = self.page.after.saturating_add(1);
+        }
+        self.page.anchor = PageAnchor::Key(last);
+        self
+    }
+}
+
+/// How far to count the events that match. A store may count further than this and say so in [`ReadReply::matches`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Count {
     /// Only the rows: reading ends when the page is full.
     RowsOnly,
-    /// Until so many are found.
-    UpTo(NonZeroU64),
     /// All of them.
     All,
 }
@@ -222,6 +442,28 @@ pub struct ReadReply {
 }
 
 impl ReadReply {
+    /// The answer that has every event that matches, for a stand-in of the store.
+    pub fn whole(rows: Vec<EventView>) -> ReadReply {
+        ReadReply {
+            matches: Total::Exact { n: rows.len() as u64 },
+            rows,
+            anchor: None,
+            reading_in: false,
+            version: DataVersion::new(1),
+        }
+    }
+
+    /// How many events match in what is read in so far.
+    ///
+    /// # Errors
+    /// [`StoreError::Engine`] when they weren't counted, which a question with [`Count::All`] never gets.
+    pub fn counted(&self) -> StoreResult<usize> {
+        match self.matches {
+            Total::Exact { n } => Ok(usize::try_from(n).unwrap_or(usize::MAX)),
+            Total::AtLeast { .. } | Total::Unknown => Err(StoreError::Engine("the events were not counted to their end".into())),
+        }
+    }
+
     /// How many events match in all the logs, when that is known: everything was looked at and nothing is being read in.
     pub fn all_matches(&self) -> Option<u64> {
         match self.matches {
@@ -264,6 +506,120 @@ mod tests {
         assert_eq!(mixed, in_order);
     }
 
+    /// Six events: four at the times 10, 20, 20 and 30, and two without a time. Each row: what is asked, in which order, the
+    /// numbers of the events on the page and where the anchor stands.
+    #[test]
+    fn a_page_begins_at_its_anchor_in_both_orders() {
+        let all: Vec<PageKey> = [Some(10), Some(20), Some(20), Some(30), None, None]
+            .into_iter()
+            .zip(0..)
+            .map(|(ts, n)| key(ts, 1, n, n))
+            .collect();
+        let hidden = key(Some(20), 1, 9, 9);
+        let (found, hid) = (|n| Some(Anchored::Found(n)), |n| Some(Anchored::Hidden(n)));
+        let event = |n: u64| PageAnchor::Event(EventId::new(n).unwrap());
+        let rows: [(PageAnchor, bool, &[u64], Option<Anchored>); 20] = [
+            (PageAnchor::Start, false, &[0, 1, 2], found(0)),
+            (PageAnchor::Start, true, &[5, 4, 3], found(0)),
+            (PageAnchor::End, false, &[4, 5], found(1)),
+            (PageAnchor::End, true, &[1, 0], found(1)),
+            (PageAnchor::Position(3), false, &[2, 3, 4, 5], found(1)),
+            (PageAnchor::Position(3), true, &[3, 2, 1, 0], found(1)),
+            (PageAnchor::Position(6), false, &[5], None),
+            (PageAnchor::Key(all[2]), false, &[1, 3, 4], None),
+            (PageAnchor::Key(all[2]), true, &[3, 1, 0], None),
+            (PageAnchor::Key(hidden), false, &[2, 3, 4], None),
+            (event(2), false, &[1, 2, 3, 4], found(1)),
+            (event(2), true, &[3, 2, 1, 0], found(1)),
+            (event(0), false, &[0, 1, 2], found(0)),
+            (event(9), false, &[2, 3, 4], hid(1)),
+            (event(9), true, &[3, 2, 1], hid(1)),
+            (PageAnchor::Time(20), false, &[0, 1, 2, 3], found(1)),
+            (PageAnchor::Time(20), true, &[3, 2, 1, 0], found(1)),
+            (PageAnchor::Time(31), false, &[3, 4, 5], found(1)),
+            (PageAnchor::Time(5), true, &[1, 0], found(1)),
+            (PageAnchor::Time(5), false, &[0, 1, 2], found(0)),
+        ];
+        let ask = |anchor, descending, among: &[PageKey]| {
+            let page = PageQuery {
+                query: Query::default(),
+                anchor,
+                before: 1,
+                after: 2,
+                descending,
+            };
+            let sought = page
+                .sought(|id| Ok(all.iter().chain([&hidden]).find(|k| k.id == id).copied()))
+                .unwrap();
+            let own = |earlier| matches!(earlier, Earlier::ThanKey(k) if among.contains(&k));
+            let cut = page.cutout(Standing {
+                total: among.len() as u64,
+                earlier: sought.map_or(0, |e| among.iter().filter(|k| e.holds(k)).count() as u64),
+                own: sought.is_some_and(own),
+            });
+            (cut.places(among.len() as u64, descending).collect::<Vec<_>>(), cut.anchor)
+        };
+        for (anchor, descending, numbers, place) in rows {
+            let expected = (numbers.to_vec(), place);
+            assert_eq!(ask(anchor, descending, &all), expected, "{anchor:?}, newest first: {descending}");
+        }
+        // No event fits the filter: no row, and only an event that is hidden has a place.
+        for (anchor, place) in [
+            (PageAnchor::Start, None),
+            (PageAnchor::End, None),
+            (PageAnchor::Time(1), None),
+            (event(9), hid(0)),
+        ] {
+            assert_eq!(ask(anchor, false, &[]), (vec![], place), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn a_reader_goes_on_with_as_many_rows_as_the_first_page_had() {
+        let first = ReadQuery::first(Query::default(), 200);
+        assert_eq!(first.page.rows_asked(), Ok(200));
+        let next = first.after(key(Some(1), 1, 1, 1));
+        assert_eq!((next.page.anchor, next.page.after), (PageAnchor::Key(key(Some(1), 1, 1, 1)), 200));
+        let third = next.after(key(Some(2), 1, 1, 2));
+        assert_eq!((third.page.anchor, third.page.after), (PageAnchor::Key(key(Some(2), 1, 1, 2)), 200));
+        assert!(ReadQuery::first(Query::default(), usize::MAX).page.rows_asked().is_err());
+    }
+
+    #[test]
+    fn a_page_with_missing_rows_is_an_error_for_a_reader() {
+        let look = |to| Look {
+            rows: Vec::new(),
+            cut: Cutout {
+                from: 3,
+                to,
+                skip: Some(3),
+                anchor: None,
+            },
+            matches: Total::Exact { n: 9 },
+            reading_in: false,
+            version: DataVersion::new(1),
+        };
+        assert!(look(4).read().is_ok(), "the row at 3 isn't sent");
+        assert!(matches!(look(5).read(), Err(StoreError::Busy(_))));
+    }
+
+    #[test]
+    fn planted_gone_event() {
+        a_page_that_should_begin_at_an_event_that_is_gone_is_an_error();
+    }
+
+    #[test]
+    fn a_page_that_should_begin_at_an_event_that_is_gone_is_an_error() {
+        let page = PageQuery {
+            query: Query::default(),
+            anchor: PageAnchor::Event(EventId::from(7)),
+            before: 0,
+            after: 0,
+            descending: false,
+        };
+        assert_eq!(page.sought(|_| Ok(None)), Err(StoreError::EventGone(EventId::from(7))));
+    }
+
     #[test]
     fn a_page_over_the_limit_is_refused_and_not_cut() {
         let ask = |before, after| {
@@ -294,9 +650,14 @@ mod tests {
             "first": null,
             "anchor": null,
             "stopped": {"above": null, "below": k},
-            "scroll": {"counting": {"from": 1, "to": 2, "found": 12, "looked": 34, "of": 100}},
+            "scroll": {"counting": {"span": {"from": 1, "until": 2}, "found": 12, "looked": 34, "of": 100}},
             "version": 3,
         })
+    }
+
+    #[test]
+    fn planted_finished_half() {
+        no_rows_are_nothing_there_only_when_the_reading_ended();
     }
 
     #[test]

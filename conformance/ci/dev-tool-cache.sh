@@ -29,7 +29,7 @@ dev=(bash "$repo/dev")
 out() { echo "$1=$2" >> "${GITHUB_OUTPUT:-/dev/null}"; echo "dev-tool-cache: $1=$2"; }
 
 # The one definition of "this job builds ./dev from source and never downloads it" (ADR 0022 section 3.3): PADDOCK_DEV_DOWNLOAD=0 (a
-# release or tag job), or no read token (the job could not download anyway). setup-rust's compile-cache step asks this same command, so
+# job that makes a tag or publishes), or no read token (the job could not download anyway). setup-rust's compile-cache step asks this same command, so
 # the two never disagree. Such a job keeps its tool in bin-source, which a downloaded binary must never reach: the cache is skipped
 # for it, because a binary saved by a download job under the same key would be restored there and run as if built from source.
 #
@@ -151,7 +151,19 @@ cmd_store_restore() {
 }
 
 cmd_key() {
-  local lines hash state
+  local lines hash state release
+  # A release takes no tool of another job, and its own stays with it.
+  release="$("${dev[@]}" --release-run)" || release="nothing (exit $?)"
+  if [ "$release" != yes ] && [ "$release" != no ]; then
+    echo "::error::dev-tool-cache: whether this job is a release is not known: ./dev --release-run answered '$release', not yes or no (its own message is above). Next step: run ./dev --release-run in this checkout."
+    exit 1
+  fi
+  if [ "$release" = yes ] && ! cmd_no_download; then
+    echo "::notice::dev-tool-cache: a release restores no cached ./dev and saves none: it asks main's store itself, and builds the tool when that has none. Not measured."
+    out usable false
+    echo "- dev-tool cache: not used (a release takes its ./dev from main's store alone)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    return 0
+  fi
   if cmd_no_download || [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
     echo "::notice::dev-tool-cache: this job builds ./dev from source (PADDOCK_DEV_DOWNLOAD=0, no read token or PADDOCK_DEV_FRESH=1), so no cached binary is restored or saved: a binary downloaded by another job must never run as source-built (ADR 0022 section 3.3). Not measured."
     out usable false

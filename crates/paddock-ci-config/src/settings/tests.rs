@@ -173,31 +173,23 @@ fn the_ci_level_is_built_from_the_variables_and_its_key_never_prints() {
     assert!(!format!("{s3:?}").contains("test-secret") && !format!("{s3:?}").contains("test-id"));
 }
 
+/// A release compiles through the same store as every other run (roadmap 2064).
 #[test]
-fn a_release_a_tag_or_a_rehearsal_never_reads_the_shared_store() {
+fn a_release_reads_the_store_that_every_run_reads() {
+    let other = S3Ci::from_vars(&ci_vars(&[]), "Linux", "x86_64").unwrap();
     for (k, v) in [
         ("GITHUB_REF", "refs/tags/v1"),
         ("PADDOCK_TAG_REHEARSAL", "1"),
         ("PADDOCK_DEV_DOWNLOAD", "0"),
-        ("PADDOCK_DEV_DOWNLOAD", "unknown"),
     ] {
-        let off = S3Ci::from_vars(&ci_vars(&[(k, v)]), "Linux", "x86_64").unwrap_err();
-        assert!(
-            !off.warn && off.why.contains("never reads the shared S3 cache"),
-            "{k}: {off:?}"
+        let vars = ci_vars(&[(k, v)]);
+        assert!(sccache::release_run(&vars).is_some(), "{k} is a release");
+        assert_eq!(
+            S3Ci::from_vars(&vars, "Linux", "x86_64").unwrap(),
+            other,
+            "{k}"
         );
     }
-    assert!(
-        S3Ci::from_vars(
-            &ci_vars(&[
-                ("PADDOCK_DEV_DOWNLOAD", "local"),
-                ("PADDOCK_TAG_REHEARSAL", "yes")
-            ]),
-            "Linux",
-            "x86_64"
-        )
-        .is_ok()
-    );
 }
 
 #[test]

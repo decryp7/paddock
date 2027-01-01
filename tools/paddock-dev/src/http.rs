@@ -24,6 +24,12 @@ pub trait Http {
     fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
         urls.iter().map(|u| self.get_text(u, token)).collect()
     }
+    /// Fetches the text at `url` from byte `from` on, as bytes, because the cut can lie inside a letter. A server or a reader that knows no such
+    /// question gives the whole text, so the caller looks at what it got ([`crate::ci_runs::so_far`]).
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        let _ = from;
+        self.get_text(url, token).map(String::into_bytes)
+    }
     /// Fetches `url` as bytes, at most `max_bytes` (an artifact's zip); errors are texts without the token.
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         let _ = (url, token, max_bytes);

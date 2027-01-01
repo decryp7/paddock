@@ -103,10 +103,13 @@ use tempfile::TempDir;
 /// Writes `bootstrap` into a fresh private folder; returns the folder and the file.
 fn write_bootstrap(bootstrap: &Bootstrap) -> Result<(TempDir, std::path::PathBuf), IpcError> {
     let fail = |e: std::io::Error| IpcError::Spawn(format!("cannot prepare the elevated start: {e}"));
-    // A fresh private folder (random name, owner only), removed on drop: nothing another local user can plant.
+    // A fresh private folder (random name), removed on drop: no other local user without administrator rights can plant or change
+    // anything in it; programs of this user can. It isn't `paddock_env::private::PrivateDir`, which lets in only this user and the
+    // system: the elevated child may run as another administrator account and has to read the file.
     let dir = crate::scratch::private_tempdir("debrief-elevate-").map_err(fail)?;
     let file = dir.path().join("bootstrap.json");
     let json = serde_json::to_vec(bootstrap).map_err(|e| IpcError::Spawn(e.to_string()))?;
+    // conformance: write-atomic — a fresh private folder
     std::fs::write(&file, json).map_err(fail)?;
     Ok((dir, file))
 }
@@ -114,7 +117,7 @@ fn write_bootstrap(bootstrap: &Bootstrap) -> Result<(TempDir, std::path::PathBuf
 /// Reads and deletes an elevated child's bootstrap file (the child side).
 pub fn take_bootstrap(file: &std::path::Path) -> std::io::Result<Bootstrap> {
     let text = std::fs::read(file)?;
-    let _ = std::fs::remove_file(file);
+    let _ = paddock_env::remove_file(file);
     if text.len() > 64 * 1024 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

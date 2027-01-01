@@ -18,7 +18,7 @@ use crate::door::{Door, DoorLimits};
 use crate::endpoint::Access;
 use crate::error::IpcError;
 use crate::frame::{FrameLimit, ProtocolVersion};
-use crate::handshake::{HANDSHAKE_TIMEOUT, Host};
+use crate::handshake::{Host, handshake_limit};
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::token::Token;
 use paddock_jobs::time::{Clock, SystemClock};
@@ -78,7 +78,7 @@ impl std::fmt::Debug for ServerConfig {
 
 impl ServerConfig {
     /// A server writing `discovery` for `build`: unversioned protocol, default limit, 64 connections, 16 handshakes of
-    /// at most [`HANDSHAKE_TIMEOUT`], the system clock.
+    /// at most [`HANDSHAKE_TIMEOUT`](crate::handshake::HANDSHAKE_TIMEOUT), the system clock.
     pub fn new(discovery: impl Into<PathBuf>, build: impl Into<String>) -> ServerConfig {
         ServerConfig {
             discovery: discovery.into(),
@@ -89,7 +89,7 @@ impl ServerConfig {
             limit: FrameLimit::default(),
             max_connections: 64,
             max_handshakes: 16,
-            handshake_timeout: HANDSHAKE_TIMEOUT,
+            handshake_timeout: handshake_limit(),
             clock: Arc::new(SystemClock),
             peer: PeerOptions::new("the app"),
             #[cfg(any(test, feature = "test-support"))]

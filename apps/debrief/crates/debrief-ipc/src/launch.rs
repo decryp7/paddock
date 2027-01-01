@@ -114,6 +114,14 @@ impl Child {
         }
     }
 
+    /// What the child used when Debrief stopped it over its memory cap (an elevated child caps itself: always `None`).
+    pub fn over_memory(&self) -> Option<crate::memory_watch::MemoryUse> {
+        match &self.process {
+            Process::Spawned(p) => p.over_memory(),
+            Process::Elevated(_) => None,
+        }
+    }
+
     /// How the child ended (for messages after a broken call).
     pub fn exit_text(&self) -> String {
         match &self.process {
@@ -170,6 +178,13 @@ impl Connection for Child {
             p.note_published_exit();
         }
         self.stop();
+    }
+
+    fn why(&self, e: IpcError) -> IpcError {
+        match (e, self.over_memory()) {
+            (IpcError::Died(_), Some(u)) => IpcError::OverMemory(u),
+            (e, _) => e,
+        }
     }
 }
 
@@ -229,18 +244,9 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
             (Process::Elevated(p), pid)
         }
     };
-    let exited: Box<dyn FnMut() -> Option<String> + Send> = match &process {
-        Process::Spawned(p) => {
-            let (p, label) = (p.clone(), spec.spawn.label.clone());
-            Box::new(move || p.try_exit().map(|s| format!("{label} exited while starting ({s})")))
-        }
-        Process::Elevated(p) => {
-            let (probe, label) = (p.probe(), spec.spawn.label.clone());
-            Box::new(move || probe().map(|s| format!("{label} exited while starting ({s})")))
-        }
-    };
-    let (window, opts) = (spec.spawn.connect_window, spec.peer.clone());
-    let accepted = crate::runtime::run(async move { listener.accept(Some(pid), window, exited, handler, opts).await })
+    let look = crate::start_look::look_at(&process, &spec.spawn.label, spec.spawn.connect_window);
+    let opts = spec.peer.clone();
+    let accepted = crate::runtime::run(async move { listener.accept(Some(pid), look, handler, opts).await })
         .map_err(IpcError::Spawn)
         .and_then(|r| r);
     match accepted {

@@ -8,7 +8,7 @@
 
 use crate::{engine, DuckStore};
 use debrief_core::api::FileKind;
-use debrief_core::ports::{Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
 use debrief_core::ql::{QueryProgress, QueryStage};
 use debrief_core::redact::copy::{
     copy_path, excluded_reason_of, without_redact_section, ExcludedSource, RedactedExport, RedactedExportRequest, UI_FILE,
@@ -37,7 +37,7 @@ fn kind_of(text: &str) -> FileKind {
 }
 
 impl Redaction for DuckStore {
-    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<RedactionSummary> {
+    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<Bounded<RedactionSummary>> {
         let cfg = self.inner.profile().profile.redact.clone();
         debrief_core::redact::view::summary(self, &cfg, req)
     }
@@ -53,11 +53,11 @@ impl Redaction for DuckStore {
             std::process::id(),
             NEXT_WORK.fetch_add(1, Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         std::fs::create_dir_all(work.join("files")).map_err(io)?;
         let result = self.write_copy(req, &redactor, &work);
         // Whatever happened, the redacted text must not outlive the export.
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = paddock_env::remove_tree(&work);
         result
     }
 }
@@ -125,6 +125,7 @@ impl DuckStore {
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent).map_err(io)?;
                 }
+                // conformance: write-atomic — the working folder of the copy is new
                 let mut out = std::io::BufWriter::new(std::fs::File::create(&file).map_err(io)?);
                 let mut stmt = conn
                     .prepare("SELECT raw FROM events WHERE source = ? ORDER BY line, id")
@@ -188,6 +189,7 @@ impl DuckStore {
                 return Err(StoreError::Cancelled);
             }
             if let Some(ui) = &req.ui_json {
+                // conformance: write-atomic — the working folder of the copy is new
                 std::fs::write(copy.store_dir().join(UI_FILE), ui).map_err(io)?;
             }
             // Sources remember where they were read: the work folder lies inside the user's data folder, whose path

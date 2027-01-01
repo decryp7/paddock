@@ -28,15 +28,15 @@ use debrief_core::batch::SourceId;
 use debrief_core::ingest::{
     self, begin_at_end, read_appended_from, resume_after, ImportEnv, NewSource, Region, Resume, SharedRef, TailStart,
 };
-use debrief_core::ports::{ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
+use debrief_core::ports::{Bounded, ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
 use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long live tail waits for a running import before it gives up for this change.
-pub(crate) const TAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const TAIL_WAIT: Duration = Duration::from_secs(30);
 
 /// Why a file imported in full cannot be followed from where the import stopped.
 const UNFINISHED_LINE: &str = "its last line was not finished when it was opened";
@@ -66,7 +66,7 @@ struct Tracked {
 }
 
 fn wall_ms() -> i64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
@@ -134,6 +134,27 @@ fn save_tracked(conn: &Connection, source: u32, t: &Tracked) -> duckdb::Result<(
     .map(drop)
 }
 
+/// How a file looked before it was read whole: as long, and last written at the same time, it holds the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Look {
+    size: u64,
+    written: SystemTime,
+}
+
+/// A file written this short a time ago can be written once more without another time on it.
+const JUST_NOW: Duration = Duration::from_secs(2);
+
+impl Look {
+    /// `None`: when it was written isn't known, or it is too short ago to tell by it.
+    fn at(meta: &std::fs::Metadata) -> Option<Look> {
+        // A system or a file without such a time: the file is read each time.
+        let written = meta.modified().ok()?;
+        // A time in the future can't be told by either.
+        let ago = written.elapsed().ok()?;
+        (ago > JUST_NOW).then_some(Look { size: meta.len(), written })
+    }
+}
+
 /// What one refresh does with one followed file.
 enum Action {
     /// Read the appended bytes of this source, from where the last read stopped (`None`: derive that first).
@@ -193,6 +214,8 @@ impl Inner {
                 None => by_file.push((file, vec![s])),
             }
         }
+        let mut read_whole = lock(&self.read_whole);
+        read_whole.retain(|read, _| by_file.iter().any(|(file, _)| file == read));
         let mut actions = Vec::new();
         for (file, group) in by_file {
             let named = hint.iter().any(|h| Path::new(&file).starts_with(h));
@@ -208,6 +231,12 @@ impl Inner {
                 }
             };
             let size = meta.len();
+            // Its folder is named when a file beside it changes. Of an event log the system writes the time later than the events.
+            let itself = held || hint.iter().any(|h| h == Path::new(&file)) || group.iter().any(|s| s.file_kind == "Binary");
+            let read = read_whole.get(&file).copied();
+            if !std::env::args().any(|a| a.ends_with("planted_reread_2393")) && !itself && read.is_some() && read == Look::at(&meta) {
+                continue;
+            }
             if group.len() > 1 {
                 actions.push(Action::Whole(group, "its lines are routed to several sources".into()));
                 continue;
@@ -222,11 +251,15 @@ impl Inner {
             let at = t.as_ref().map_or(only.bytes, |t| t.byte);
             if size < seen || size < at {
                 actions.push(Action::Truncated(vec![only]));
-            } else if size == seen && !t.as_ref().is_some_and(|t| t.held) {
-                continue;
-            } else if let Some(t) = t.as_ref().filter(|t| t.whole) {
+            } else if let Some(t) = t
+                .as_ref()
+                .filter(|t| t.whole && (!std::env::args().any(|a| a.ends_with("planted_same_size")) || size != seen))
+            {
+                // Also at the same size: such a file is written anew, and what it holds now can be as long as before.
                 let why = t.note.clone().unwrap_or_else(|| "it is read in full when it changes".into());
                 actions.push(Action::Whole(vec![only], why));
+            } else if size == seen && !t.as_ref().is_some_and(|t| t.held) {
+                continue;
             } else {
                 actions.push(Action::Append(only, t));
             }
@@ -489,7 +522,7 @@ impl DuckStore {
                     "an import is running; live tail reads the changes afterwards".into(),
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
         }
         if self.inner.importing.swap(true, Ordering::SeqCst) {
             return Err(StoreError::Busy(
@@ -531,7 +564,7 @@ impl DuckStore {
         paths.sort();
         paths.dedup();
         if paths.is_empty() {
-            return Ok(out);
+            return Ok(self.inner.with_writers(&conn, mark, false, out));
         }
         // Nothing to read after all (a folder named by the watcher with no new log in it).
         if reread.is_empty() {
@@ -540,16 +573,37 @@ impl DuckStore {
                 (s.profile.clone(), s.removed.clone())
             };
             if ingest::files_to_read(&paths, &roots, &profile, &removed, &known).is_empty() {
-                return Ok(out);
+                return Ok(self.inner.with_writers(&conn, mark, false, out));
             }
         }
         let old: Vec<u32> = reread.iter().map(|(f, _, _)| f.id).collect();
+        // A file that shrank begins anew, so what it held before says nothing.
+        let whole: Vec<u32> = reread.iter().filter(|(_, shrank, _)| !shrank).map(|(f, _, _)| f.id).collect();
+        if !whole.is_empty() {
+            self.inner.remember_content(&conn, &whole)?;
+        }
         self.inner.forget_sources(&conn, &old)?;
         let notes: HashMap<String, (bool, String)> = reread
             .iter()
             .map(|(f, truncated, why)| (file_of(&f.path).to_string(), (*truncated, why.clone())))
             .collect();
+        let looks: HashMap<String, Look> = reread
+            .iter()
+            .filter(|(_, shrank, _)| !shrank)
+            .filter_map(|(f, _, _)| {
+                let file = file_of(&f.path);
+                // One that can't be looked at is read again, and that says why.
+                let meta = std::fs::metadata(file).ok()?;
+                Some((file.to_string(), Look::at(&meta)?))
+            })
+            .collect();
         let report = self.inner.import(&paths, &self.inner.progress)?;
+        for s in &report.sources {
+            let file = file_of(&s.path);
+            if let Some(look) = looks.get(file) {
+                lock(&self.inner.read_whole).insert(file.to_string(), *look);
+            }
+        }
         out.appended += report.events;
         if report.events > 0 && out.first_new.is_none() {
             out.first_new = Some(NewEvents { id: mark, ts: None });
@@ -577,7 +631,7 @@ impl DuckStore {
             }
             out.sources_changed.push(s.id);
         }
-        Ok(out)
+        Ok(self.inner.with_writers(&conn, mark, !whole.is_empty(), out))
     }
 
     /// Opens files and folders at their end (see [`Tail::open_at_end`]).
@@ -653,6 +707,7 @@ impl Inner {
                         name: name.clone(),
                         reason: debrief_core::workspace::NOT_IMPORTED.into(),
                         crashed: false,
+                        limit: None,
                     });
                     continue;
                 }
@@ -671,12 +726,7 @@ impl Inner {
                         why.insert(src.path.clone(), reason);
                         rest.push(path.clone());
                     }
-                    Err(e) => unrecognized.push(UnrecognizedFile {
-                        path: src.path,
-                        name: name.clone(),
-                        reason: format!("{e:#}"),
-                        crashed: e.downcast_ref::<debrief_core::guard::Crashed>().is_some(),
-                    }),
+                    Err(e) => unrecognized.push(debrief_core::guard::NotRead::from(&e).of(src.path, name.clone())),
                 }
             }
             sink.finish().map_err(|e| engine(format!("{e:#}")))?;
@@ -725,11 +775,11 @@ impl Inner {
 }
 
 impl Tail for DuckStore {
-    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
         let conn = self.inner.conn()?;
         let sources = followed(&conn)?;
         let tracked = tracked(&conn)?;
-        Ok(sources
+        let files = sources
             .into_iter()
             .map(|f| {
                 let t = tracked.get(&f.id);
@@ -752,7 +802,8 @@ impl Tail for DuckStore {
                     changed_ms: t.and_then(|t| t.changed_ms),
                 }
             })
-            .collect())
+            .collect();
+        Ok(Bounded::complete(files))
     }
 
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {

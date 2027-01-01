@@ -10,13 +10,27 @@ static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::rss::{current, Sampler};
 use common::TempDir;
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::FacetRequest;
 use debrief_core::model::Level;
-use debrief_core::ports::{Ingest, PageQuery, Positions, Query, Search, SearchRequest};
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
+use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
+fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
+    let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
+    let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
+    let mut bars = 0;
+    for of in [BarsOf::Each(first), BarsOf::Together] {
+        if let Some(asked) = lanes.bars(query.clone(), of, most) {
+            bars += store.timeline_bars(&asked)?.rows.iter().map(|r| r.bars.len() as u64).sum::<u64>();
+        }
+    }
+    Ok(bars)
+}
 
 /// Interactive budget (ADR 0014): every operation under half a second, cold.
 const INTERACTIVE_MS: f64 = 500.0;
@@ -185,40 +199,17 @@ fn interactive_operations_at_scale() {
         });
     }
     time("page first, ORDER BY (R2a)", &mut || {
-        store
-            .page(&PageQuery {
-                limit: 500,
-                ..Default::default()
-            })
-            .unwrap()
-            .rows
-            .len() as u64
+        store.read(&ReadQuery::first(Default::default(), 500)).unwrap().rows.len() as u64
     });
     let errors = debrief_core::query::Query {
         levels: vec![Level::Error, Level::Fatal],
         ..Default::default()
     };
     time("errors page with total", &mut || {
-        store
-            .page(&PageQuery {
-                query: errors.clone(),
-                limit: 500,
-                ..Default::default()
-            })
-            .unwrap()
-            .total as u64
+        store.read(&ReadQuery::first(errors.clone(), 500)).unwrap().counted().unwrap() as u64
     });
     time("timeline 1000 buckets", &mut || {
-        store
-            .timeline(&TimelineRequest {
-                query: Default::default(),
-                buckets: 1000,
-                always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
-            })
-            .unwrap()
-            .histogram
-            .len() as u64
+        timeline(&store, &Default::default(), 1000).unwrap()
     });
     time("facet MachineName", &mut || {
         store
@@ -226,9 +217,12 @@ fn interactive_operations_at_scale() {
                 query: Default::default(),
                 field: "MachineName".into(),
                 limit: 50,
+                search: String::new(),
             })
             .unwrap()
             .values
+            .parts()
+            .0
             .len() as u64
     });
     time("field stats Elapsed (SQL)", &mut || {
@@ -271,14 +265,7 @@ fn interactive_operations_at_scale() {
             text: "timeout".into(),
             ..Default::default()
         };
-        store
-            .page(&PageQuery {
-                query: q,
-                limit: 100,
-                ..Default::default()
-            })
-            .unwrap()
-            .total as u64
+        store.read(&ReadQuery::first(q, 100)).unwrap().counted().unwrap() as u64
     });
     time("phrase total + 100 ids, Tantivy + check", &mut || {
         store
@@ -287,7 +274,9 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .total
+            .parts()
+            .0
+            .len() as u64
     });
     time("text total + 100 ids, Tantivy", &mut || {
         store
@@ -296,7 +285,9 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .total
+            .parts()
+            .0
+            .len() as u64
     });
     time("search hits fetched (100 rows)", &mut || {
         let ids = store
@@ -305,7 +296,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .ids;
+            .into_parts()
+            .0;
         store.rows(&ids).unwrap().iter().map(|b| b.num_rows() as u64).sum()
     });
     eprintln!("RSS peak while querying {query_peak} MB, idle after {} MB", current() >> 20);

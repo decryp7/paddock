@@ -28,8 +28,7 @@ impl ElevationTool {
     fn is_elevated(&self) -> bool {
         self.runner
             .run("id", &["-u".to_string()], Duration::from_secs(5))
-            .map(|o| o.exit_code == Some(0) && String::from_utf8_lossy(&o.stdout).trim() == "0")
-            .unwrap_or(false)
+            .is_ok_and(|o| o.success() && o.all().is_ok_and(|id| id.trim_ascii() == b"0"))
     }
 
     /// The process token is elevated (UAC).

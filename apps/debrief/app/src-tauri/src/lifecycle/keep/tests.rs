@@ -79,7 +79,7 @@ fn a_store_goes_only_when_nothing_needs_it() {
     let named = |sessions: Vec<SessionIs>| Facts {
         open: Ok(false),
         maker_may_run: false,
-        beside: Ok(false),
+        beside: Ok(None),
         named_by: Ok(sessions),
     };
     let lost = || "cannot be read".to_string();
@@ -222,10 +222,10 @@ fn a_store_goes_only_when_nothing_needs_it() {
             &clean_up,
             Main,
             Facts {
-                beside: Ok(true),
+                beside: Ok(Some(Beside::Runs)),
                 ..nothing()
             },
-            Err(Kept::Beside),
+            Err(Kept::Beside(Beside::Runs)),
         ),
         (
             "whether another Debrief runs is not known",
@@ -378,9 +378,35 @@ fn while_another_debrief_may_run_beside_this_one_a_clean_up_keeps_the_stores() {
     let (d, root, store) = with_store("keep-beside");
     let life = run(&d.0, 1);
     std::fs::create_dir_all(d.0.join(INSTANCES_DIR).join("77")).unwrap();
-    for (may_run, kept) in [(true, Some(Kept::Beside)), (false, None)] {
+    for (may_run, kept) in [(true, Some(Kept::Beside(Beside::MayRun("77".into())))), (false, None)] {
         let look = |pid: u32| pid == 77 && may_run;
         assert_eq!(life.why_kept(&root, &store, &Asks::CleanUp(&look)), kept, "may run: {may_run}");
+    }
+}
+
+/// A number alone names no process: the marker says when its process started.
+#[test]
+fn another_debrief_is_known_by_its_number_and_its_start() {
+    let found = |started_at| MarkerFile::Found(Marker { pid: 77, started_at });
+    let may_run = Some(Beside::MayRun("77".into()));
+    let other = Some("sleep");
+    for (marker, look, holder, beside) in [
+        (found(Some(1_000)), Look::Started(1_000), Some("debrief"), Some(Beside::Runs)),
+        (found(Some(1_000)), Look::Gone, None, None),
+        (found(Some(1_000)), Look::Started(5_000), other, None),
+        (found(Some(1_000)), Look::Started(5_000), Some("debrief"), may_run.clone()),
+        (found(Some(1_000)), Look::Started(5_000), None, may_run.clone()),
+        (found(Some(1_000)), Look::Unknown, other, may_run.clone()),
+        (found(None), Look::Started(5_000), other, may_run.clone()),
+        (MarkerFile::Missing, Look::Started(5_000), other, may_run.clone()),
+        (MarkerFile::Unreadable, Look::Started(5_000), other, may_run),
+    ] {
+        let program = || holder.map(str::to_string);
+        assert_eq!(
+            runs_beside("77", marker, &|_| look, &program, Some("debrief")),
+            beside,
+            "{marker:?} {look:?} {holder:?}"
+        );
     }
 }
 

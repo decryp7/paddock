@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::{assert_blocks_consistent, assert_blocks_consistent_with, pair_of, store_with, TempDir};
-use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, PageQuery, Positions, Query, Search, SearchRequest, Skew};
+use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, Query, ReadQuery, Search, SearchRequest, Skew};
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SuggestRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -19,10 +19,7 @@ fn manual(source: u32, offset_ms: i64) -> SetOffsetRequest {
 
 fn times(store: &DuckStore) -> Vec<(String, Option<i64>)> {
     store
-        .page(&PageQuery {
-            limit: 100,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 100))
         .unwrap()
         .rows
         .iter()
@@ -85,10 +82,7 @@ fn search_hits_follow_an_offset_in_time_order() {
     };
     let in_time_order = |store: &DuckStore| {
         store
-            .page(&PageQuery {
-                limit: 10,
-                ..PageQuery::default()
-            })
+            .read(&ReadQuery::first(Default::default(), 10))
             .unwrap()
             .rows
             .iter()
@@ -97,7 +91,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     };
     wait(&store);
     let before = hits(&store);
-    assert_eq!((before.total, &before.ids), (4, &in_time_order(&store)));
+    assert_eq!((before.is_complete(), before.parts().0), (true, &in_time_order(&store)));
+    assert_eq!(before.parts().0.len(), 4);
     store.set_source_offset(&manual(source_of(&store, "b.log"), 20_000)).unwrap();
     let order: Vec<String> = times(&store).into_iter().map(|(m, _)| m).collect();
     assert_eq!(
@@ -107,8 +102,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     );
     wait(&store);
     let after = hits(&store);
-    assert_eq!(after.total, 4, "each event once");
-    assert_eq!(after.ids, in_time_order(&store), "hits in the new time order");
+    assert_eq!(after.parts().0.len(), 4, "each event once");
+    assert_eq!(after.parts().0, &in_time_order(&store), "hits in the new time order");
 }
 
 /// Segments from before `segment_blocks` whose ranges overlap get no blocks when the store opens (left for ADR 0062's
@@ -207,8 +202,8 @@ fn overlapping_legacy_segments_are_not_compacted_and_an_offset_keeps_one_hit_eac
             limit: 0,
         })
         .unwrap();
-    assert_eq!(hits.total, 8, "every event once");
-    let mut ids = hits.ids.clone();
+    assert_eq!((hits.is_complete(), hits.parts().0.len()), (true, 8), "every event once");
+    let mut ids = hits.into_parts().0;
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 8);
@@ -225,10 +220,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     let order: Vec<&str> = before.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(order, ["a1", "b1", "a2", "b2"]);
     let ids_before: Vec<_> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -243,10 +235,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     );
     // Events keep their ids when they move in time.
     let ids_after: std::collections::HashMap<_, _> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -261,10 +250,7 @@ fn an_offset_moves_a_files_events_and_is_kept_with_the_store() {
     let shift = |m: &str| after.iter().find(|r| r.0 == m).unwrap().1.unwrap() - before.iter().find(|r| r.0 == m).unwrap().1.unwrap();
     assert_eq!((shift("a1"), shift("b1"), shift("b2")), (0, 20_000, 20_000));
     let ids_after: Vec<_> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -389,19 +375,25 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
     let p = pair_of(Profile::default_profile(), std::slice::from_ref(&logs.0));
     let req = SuggestRequest::default();
     let (w, d) = (p.ws.suggest_offsets(&req), Skew::suggest_offsets(&p.duck, &req).unwrap());
+    assert!(w.is_complete() && d.is_complete());
+    let (w, d) = (w.into_parts().0, d.into_parts().0);
     assert_eq!(d.fields, w.fields);
-    assert_eq!(d.suggestions.len(), 1);
+    assert_eq!(d.suggestions.parts().0.len(), 1);
     assert_eq!(
         d.suggestions
+            .parts()
+            .0
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>(),
         w.suggestions
+            .parts()
+            .0
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>()
     );
-    assert_eq!(d.suggestions[0].suggested_ms.abs(), 2_500);
+    assert_eq!(d.suggestions.parts().0[0].suggested_ms.abs(), 2_500);
 
     // Aligning the first event of web02 on the first event of web01 gives the same offset in both.
     let by_path = |paths: &std::collections::HashMap<u32, String>, host: &str| *paths.iter().find(|(_, p)| p.contains(host)).unwrap().0;
@@ -413,16 +405,15 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
         let s = by_path(&p.duck_paths, host);
         let page = p
             .duck
-            .page(&PageQuery {
-                query: Filter {
+            .read(&ReadQuery::first(
+                Filter {
                     sources: vec![s],
                     ..Filter::default()
                 },
-                limit: 1,
-                ..PageQuery::default()
-            })
+                1,
+            ))
             .unwrap();
-        page.rows[0].id.0 as u32
+        page.rows[0].id.get() as u32
     };
     let mut ws = p.ws;
     let wc = ws

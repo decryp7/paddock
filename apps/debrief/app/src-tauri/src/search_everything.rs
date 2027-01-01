@@ -82,7 +82,7 @@ fn corpus(app: &App, win: &WindowState) -> Corpus {
             id: n.id.clone(),
             scope: DocScope::Project,
             title: note_title(&n.text),
-            event: n.anchor.event_id().map(EventId),
+            event: n.anchor.event_id().and_then(|id| EventId::new(id).ok()),
             text: n.text.clone(),
         })
         .collect();

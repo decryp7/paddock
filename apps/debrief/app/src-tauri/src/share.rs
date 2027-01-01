@@ -13,7 +13,8 @@ use crate::{err, CmdError, CmdResult, ErrorCode};
 use base64::Engine;
 use debrief_core::bundle::{BundleEstimate, BundleOptions};
 use debrief_core::dashboard::{TileData, TileRequest};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{check_overwrite, write_asking};
+use debrief_core::ports::Bounded;
 use debrief_core::redact::RedactionPreview;
 use debrief_core::redact::{RedactionPreviewRequest, RedactionSummary, RedactionSummaryRequest};
 use debrief_core::report::html::HtmlRenderer;
@@ -132,8 +133,12 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
 
 /// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
 /// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(root: &Path, life: &crate::lifecycle::Lifecycle, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
-    match life.session_sources() {
+pub(crate) fn prepare_bundles(
+    root: &Path,
+    life: &crate::lifecycle::Lifecycle,
+    main_instance: bool,
+) -> Option<std::thread::JoinHandle<usize>> {
+    match life.session_sources(&crate::storage::process_alive) {
         Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {
             unread.log_kept_at_start("old bundle folder");
@@ -233,7 +238,7 @@ pub async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRe
 
 /// What redaction would change in the events of a query (shown before exporting): hits per rule over at most
 /// 200,000 of them, with a few before/after samples (in the store, with the profile's rules).
-pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
+pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<Bounded<RedactionSummary>> {
     crate::engine::with_store(&state, move |s| s.redaction_summary(&request)).await
 }
 
@@ -299,7 +304,8 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
     }
     check_overwrite(&target, request.overwrite)?;
     let report = parse_report(request.report)?;
-    let (redact, theme) = (request.redact, request.theme);
+    let (redact, theme, overwrite) = (request.redact, request.theme, request.overwrite);
+    let notes = app.state::<paddock_env::PartNotes>().clone();
     let shown = target.clone();
     let redact_cfg = state.host.compiled().profile.redact.clone();
     crate::jobs::export(&app, &state, spec, &shown, move |store| {
@@ -309,9 +315,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
             None
         };
         let resolved = debrief_core::report::resolve::resolve_in(store, &report, redactor.as_ref()).map_err(err)?;
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&target).map_err(err)?);
-        renderer.render(&resolved, theme, &mut out).map_err(err)?;
-        drop(out);
+        write_asking(&notes, &target, overwrite, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
         let bytes = std::fs::metadata(&target).map_err(err)?.len();
         log::info!(Format = renderer.id(), Bytes = bytes, Redacted = redact; "Report exported");
         written(
@@ -393,7 +397,7 @@ pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest)
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
         let bytes = visual_bytes(&request.kind, &request.data).map_err(err)?;
-        std::fs::write(&target, &bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        paddock_env::write_atomic(&target, &bytes, false).map_err(err)?;
         log::info!(Kind = request.kind.as_str(), Bytes = bytes.len() as u64; "Image exported");
         written(
             op.as_deref(),
@@ -502,6 +506,7 @@ mod tests {
     /// An opened or restored bundle counts as used now: the sweep goes by the last use, not by the extraction.
     #[test]
     fn touching_a_bundle_folder_protects_it_from_the_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let old = now - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -531,6 +536,7 @@ mod tests {
     /// A saved session that names a source in an old extraction keeps that folder from the start-up sweep.
     #[test]
     fn a_folder_a_saved_session_names_survives_the_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let old = now - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -586,6 +592,7 @@ mod tests {
     /// removes the old one nobody names.
     #[test]
     fn start_up_keeps_the_extraction_a_saved_session_names_and_sweeps_the_rest() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -641,6 +648,7 @@ mod tests {
 
     #[test]
     fn a_second_instance_starts_no_bundle_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let needed = Vec::new().into();
         assert!(start_bundle_sweep(root.path(), &needed, false).is_none());
@@ -718,7 +726,9 @@ mod tests {
             again(false).unwrap_err(),
             crate::error::file_exists(format!("{png} already exists; confirm to replace it"))
         );
+        let older = crate::test_support::Older::of(Path::new(&png));
         assert_eq!(again(true).unwrap().bytes, 21);
+        older.assert_whole();
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         let svg = d.0.join("a.svg").to_string_lossy().into_owned();
@@ -824,7 +834,7 @@ mod tests {
         assert_eq!(p.after, "<email>");
         let s: RedactionSummaryRequest = serde_json::from_value(json!({})).unwrap();
         let sum = block(redaction_summary(st(), s)).unwrap();
-        assert!(sum.scanned > 0, "the summary reads the store's events");
+        assert!(sum.parts().0.scanned > 0, "the summary reads the store's events");
         let t: TileRequest = serde_json::from_value(json!({"tile": {"id": "t", "type": "stat", "query": "| stats count()"}})).unwrap();
         let data = serde_json::to_value(block(dashboard_tile(st(), t)).unwrap()).unwrap();
         assert_eq!(data["kind"], "stat");
@@ -901,10 +911,12 @@ mod tests {
         ))
         .unwrap_err();
         assert!(again.message.ends_with("r.pdf already exists; confirm to replace it"), "{again}");
+        let older = crate::test_support::Older::of(&d.0.join("r.pdf"));
         let mut confirmed = req("pdf", "r.pdf", false);
         confirmed.overwrite = true;
         let replaced = block(export_report(app.handle().clone(), st(), OpId::default(), confirmed)).unwrap();
         job_done(&app, replaced);
+        older.assert_whole();
         assert!(block(export_report(
             app.handle().clone(),
             st(),

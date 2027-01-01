@@ -407,7 +407,7 @@ mod tests {
             std::fs::File::open("/dev/null").unwrap(),
         ));
         let e = raw_peer(&not_a_socket).unwrap_err();
-        assert!(e.to_string().contains("refused"), "{e}");
+        assert!(e.to_string().contains("could not be read"), "{e}");
         assert!(matches!(
             unreadable("x"),
             PeerError::Unreadable { what: "x", .. }

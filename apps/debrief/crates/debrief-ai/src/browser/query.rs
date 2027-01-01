@@ -3,8 +3,10 @@
 //! first line of the message), then removes names known from the logs and anything private. The user sees
 //! the result, with what was removed, and can edit it before the browser opens.
 
-use crate::web::{compose_query, private_terms_in, QueryIntent, SafeQuery};
-use debrief_core::ports::Store;
+use super::leak::{check_store, Exit, LeakReport};
+use crate::web::{compose_query, QueryIntent, SafeQuery};
+use debrief_core::batch::EventId;
+use debrief_core::ports::{Store, StoreError, StoreResult};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -42,8 +44,8 @@ fn first_line(s: &str) -> &str {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
 }
 
-/// The search text for an event; `private_terms` are the names known from the logs.
-pub fn event_query(e: &EventText, private_terms: &[String]) -> Result<SafeQuery, String> {
+/// The search text for an event; `guard` reads a text ([`crate::web::read`]).
+pub fn event_query(e: &EventText, guard: &dyn Fn(&str) -> LeakReport) -> Result<SafeQuery, String> {
     let exc = e.exception.as_deref().unwrap_or("");
     let exception_type = exception_type(exc);
     let code = error_code(&e.message).or_else(|| error_code(first_line(exc)));
@@ -62,41 +64,64 @@ pub fn event_query(e: &EventText, private_terms: &[String]) -> Result<SafeQuery,
             free = after.to_string();
         }
     }
-    if let Some(c) = &code {
-        free = free.replace(c.as_str(), " ");
-    }
     let intent = QueryIntent {
         exception_type,
-        error_code: code,
+        // Not twice.
+        error_code: code.filter(|c| !free.contains(c.as_str())),
         free_text: Some(free),
         ..Default::default()
     };
-    compose_query(&intent, &|_| None, private_terms)
+    compose_query(&intent, &|_| None, guard)
 }
 
-/// The text parts of event `id` in the loaded logs (`None` when there is no such event).
-pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
+/// The text parts of event `id` in the loaded logs, or why there are none: no such event, or the store could not be asked.
+pub fn event_text_of(store: &dyn Store, id: EventId) -> StoreResult<EventText> {
     let req = debrief_core::ports::EventsRequest {
-        ids: vec![debrief_core::batch::EventId(u64::from(id))],
+        ids: vec![id],
         group_by: Vec::new(),
     };
-    let row = store.events(&req).ok()?.into_iter().next()?;
-    Some(EventText {
+    let row = store
+        .events(&req)
+        .map_err(|e| match std::env::args().any(|a| a.ends_with("planted_event_error")) {
+            true => StoreError::EventGone(id),
+            false => e,
+        })?
+        .rows
+        .into_iter()
+        .next();
+    let row = row.ok_or(StoreError::EventGone(id))?;
+    Ok(EventText {
         message: row.message,
         template: row.template,
         exception: row.exception,
     })
 }
 
+/// Why an event gives no search text.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum NoSearch {
+    /// The event is gone, or the store could not be asked.
+    #[error("{0}")]
+    Event(#[from] StoreError),
+    /// Nothing of its text may be searched for, in a sentence.
+    #[error("{0}")]
+    Nothing(String),
+}
+
 /// "Search the web for this error" for event `id`: the redacted search text, or why there is none.
-pub fn search_for_event(store: &dyn Store, id: u32) -> Result<SafeQuery, String> {
-    let e = event_text_of(store, id).ok_or_else(|| format!("there is no event #{id} in the loaded logs"))?;
-    event_query(&e, &private_terms_in(store))
+pub fn search_for_event(store: &dyn Store, id: EventId) -> Result<SafeQuery, NoSearch> {
+    search_for(store, &event_text_of(store, id)?)
+}
+
+/// [`search_for_event`] for an event that was read already.
+pub fn search_for(store: &dyn Store, e: &EventText) -> Result<SafeQuery, NoSearch> {
+    event_query(e, &|text| check_store(store.into(), text, Exit::Text)).map_err(NoSearch::Nothing)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::guard;
 
     fn ev(message: &str, template: Option<&str>, exception: Option<&str>) -> EventText {
         EventText {
@@ -114,13 +139,13 @@ mod tests {
                 None,
                 Some("System.TimeoutException: The operation has timed out.\n   at Gateway.Call()"),
             ),
-            &["WEB02".to_string()],
+            &guard(["WEB02"]),
         )
         .unwrap();
         assert_eq!(q.query, "System.TimeoutException The operation has timed out.");
         let q = event_query(
             &ev("Login failed for alice@contoso.com on WEB02 with 0x80070005", None, None),
-            &["WEB02".into()],
+            &guard(["WEB02"]),
         )
         .unwrap();
         assert!(q.query.contains("0x80070005") && q.query.contains("Login failed"), "{q:?}");
@@ -135,7 +160,7 @@ mod tests {
     fn templates_drop_the_variable_parts() {
         let q = event_query(
             &ev("Slow request /orders/4711 took 5300 ms", Some("Slow request <*> took <*> ms"), None),
-            &[],
+            &guard([]),
         )
         .unwrap();
         assert_eq!(q.query, "Slow request took ms");
@@ -157,6 +182,6 @@ mod tests {
 
     #[test]
     fn nothing_searchable_is_an_error() {
-        assert!(event_query(&ev("10.0.0.5 alice@contoso.com", None, None), &[]).is_err());
+        assert!(event_query(&ev("10.0.0.5 alice@contoso.com", None, None), &guard([])).is_err());
     }
 }

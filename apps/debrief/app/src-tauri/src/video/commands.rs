@@ -67,7 +67,7 @@ fn edit_record(
 /// The record after a change, as the view, with its source replaced in the workspace.
 fn publish(win: &WindowState, folder: &VideoFolder, record: VideoRecord) -> CmdResult<VideoView> {
     let id = replace_now(win, &record)?;
-    Ok(view_of(folder, record, id))
+    Ok(view_of(folder, record, Ok(id)))
 }
 
 fn is_video_name(name: &str) -> bool {
@@ -113,7 +113,7 @@ pub async fn video_list(win: CurrentWindow) -> CmdResult<VideoList> {
             .videos
             .into_iter()
             .map(|r| {
-                let id = super::source::frames_file(&w, &r).ok().and_then(|f| source_id(store.as_ref(), &f));
+                let id = super::source::frames_file(&w, &r).and_then(|file| source_id(store.as_ref(), &file));
                 view_of(&folder, r, id)
             })
             .collect();
@@ -177,6 +177,7 @@ pub async fn video_open(app: App, win: CurrentWindow, grants: WindowGrants, requ
                     input: &input,
                     options: request.options,
                     include: request.include,
+                    notes: h.state(),
                     tz: &tz,
                     work: scratch.path(),
                     memory_bytes: FFMPEG_MEMORY,
@@ -195,7 +196,7 @@ pub async fn video_open(app: App, win: CurrentWindow, grants: WindowGrants, requ
             };
             let id = replace(&w, ctx, &cancel, &record)?;
             log::info!(Frames = record.frames.len(), Aligned = record.alignment.by.as_str(); "Video analysed");
-            Ok(Done::new(view_of(&folder, record, id)).with_result(JobResult::workspace()))
+            Ok(Done::new(view_of(&folder, record, Ok(id))).with_result(JobResult::workspace()))
         },
     )
 }
@@ -303,7 +304,6 @@ pub async fn video_remove_frame(app: App, win: CurrentWindow, frame: FrameRef) -
                 return Err(CmdError::invalid("a video keeps at least one frame: remove the video instead"));
             }
             r.frames.remove(i);
-            debrief_video::ingest::renumber(&folder.dir(&r.key).map_err(cmd)?, &mut r.frames).map_err(cmd)?;
             Ok(())
         })?;
         publish(&w, &folder, r)
@@ -341,6 +341,7 @@ pub async fn video_add_frame(app: App, win: CurrentWindow, request: AddFrameRequ
                 input: &input,
                 options: r.options,
                 include: false,
+                notes: h.state(),
                 tz: &tz,
                 work: scratch.path(),
                 memory_bytes: FFMPEG_MEMORY,
@@ -350,7 +351,7 @@ pub async fn video_add_frame(app: App, win: CurrentWindow, request: AddFrameRequ
             Ok(r)
         })?;
         let id = replace(&w, ctx, &flag, &record)?;
-        Ok(Done::new(view_of(&folder, record, id)))
+        Ok(Done::new(view_of(&folder, record, Ok(id))))
     })
 }
 
@@ -379,7 +380,7 @@ pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest
                 let mut r = folder.load(&key).map_err(cmd)?;
                 if request.include {
                     let from = media_or_explain(&folder, &r)?;
-                    folder.include(&r, &from).map_err(cmd)?;
+                    folder.include(h.state(), &r, &from).map_err(cmd)?;
                 } else {
                     folder.exclude(&r).map_err(cmd)?;
                 }
@@ -387,9 +388,8 @@ pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest
                 folder.save(&r).map_err(cmd)?;
                 Ok(r)
             })?;
-            let id = super::source::frames_file(&w, &r)
-                .ok()
-                .and_then(|f| w.engine.store().ok().and_then(|s| source_id(s.as_ref(), &f)));
+            // The copy is made and saved: what can't be asked now is said in the view.
+            let id = super::source::frames_file(&w, &r).and_then(|file| source_id(w.engine.store()?.as_ref(), &file));
             Ok(Done::new(view_of(&folder, r, id)))
         },
     )
@@ -508,7 +508,7 @@ pub async fn video_describe(app: App, win: CurrentWindow, request: FramesRequest
         }
         let record = folder.load(&key).map_err(cmd)?;
         let id = replace(&w, ctx, &ctx.cancel_flag(), &record)?;
-        Ok(Done::new(view_of(&folder, record, id)).cancelled_if(ctx.is_cancelled()))
+        Ok(Done::new(view_of(&folder, record, Ok(id))).cancelled_if(ctx.is_cancelled()))
     })
 }
 
@@ -537,7 +537,7 @@ pub async fn video_read_clock(app: App, win: CurrentWindow, frame: FrameRef) -> 
             Ok(())
         })?;
         let id = replace(&w, ctx, &ctx.cancel_flag(), &record)?;
-        Ok(Done::new(view_of(&folder, record, id)))
+        Ok(Done::new(view_of(&folder, record, Ok(id))))
     })
 }
 

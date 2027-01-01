@@ -30,7 +30,9 @@ pub use pairing::{Edge, Pairer, Run, RunEvent, RunStatus, MAX_GROUPS, MAX_RUNS_P
 use crate::api::Severity;
 use crate::plugin::annotate::{AnnotationDto, FieldMatch};
 use crate::plugin::markers::OWNER_PROFILE;
+use crate::query::Times;
 use crate::query::{FieldFilter, Query};
+use crate::time_span::TimeSpan;
 
 /// Annotator id of runs.
 pub const ANNOTATOR: &str = "profile.spans";
@@ -79,9 +81,9 @@ pub fn to_annotation(style: &RunStyle, run: &Run, group_by: &[String]) -> Annota
         field: field.to_string(),
         value: value.clone(),
     });
+    let span = TimeSpan::holding(run.from, run.to.max(run.from));
     let evidence_query = Query {
-        from: Some(run.from),
-        to: Some(run.to.max(run.from)),
+        time: Times::During(span),
         group_by: group_by.to_vec(),
         groups: vec![run.lane.clone()],
         filters: group
@@ -98,8 +100,7 @@ pub fn to_annotation(style: &RunStyle, run: &Run, group_by: &[String]) -> Annota
         annotator: ANNOTATOR.into(),
         owner: OWNER_PROFILE.into(),
         kind: style.kind.to_string(),
-        from: run.from,
-        to: run.to.max(run.from),
+        span,
         instance: Some(run.lane.clone()),
         on: None,
         label,

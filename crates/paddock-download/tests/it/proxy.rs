@@ -11,6 +11,7 @@ use paddock_download::{
 use std::time::Duration;
 use support::{ConnectProxy, Server, blob, job, partial, sha256_hex};
 
+// clock: data — how long it pauses between two tries; no wait is ended by it
 fn fast() -> Config {
     Config {
         attempts: 2,

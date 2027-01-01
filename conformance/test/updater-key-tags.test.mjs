@@ -1,7 +1,6 @@
 // ADR 0085 D7 (WP-4), rule 78: the updater's private key and its password reach a workflow step only on the app's release tag.
 // A step that names the secret gates it with `startsWith(github.ref, <the app's release tag prefix>) && secrets.<name> || ''`:
-// `format('refs/tags/{0}v', inputs.tag-prefix)` in a shared release workflow, `'refs/tags/<app>-v'` in an app's own. No step names it
-// while no app builds installers (roadmap 1706).
+// `format('refs/tags/{0}-v', inputs.app)` in the shared release workflow, `'refs/tags/<app>-v'` in an app's own.
 // A reusable workflow call's `secrets:` block is not a step (the called workflow gates it where a step uses it).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,7 +12,7 @@ import { workflowFiles } from './lib/workflow.mjs';
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.gitea', 'workflows');
 const SECRET = /secrets\.(?:PADDOCK_)?TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?\b/;
-const GATED = /\$\{\{ startsWith\(github\.ref, (?:format\('refs\/tags\/\{0\}v', inputs\.tag-prefix\)|'refs\/tags\/[a-z][a-z0-9-]*-v') *\) && secrets\.(?:PADDOCK_)?TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)? \|\| '' \}\}/;
+const GATED = /\$\{\{ startsWith\(github\.ref, (?:format\('refs\/tags\/\{0\}-v', inputs\.app\)|'refs\/tags\/[a-z][a-z0-9-]*-v') *\) && secrets\.(?:PADDOCK_)?TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)? \|\| '' \}\}/;
 
 /** The step lines that name the signing secret without the tag gate: [`file:line: text`]. */
 export function ungated(file, text) {
@@ -48,10 +47,13 @@ test('the gate check sees an ungated step and leaves a reusable call\'s secrets 
     '          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}',
     "          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/demo-v') && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}",
     "          OTHER: ${{ startsWith(github.ref, 'refs/tags/') && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}",
+    "          SHARED: ${{ startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}",
+    "          WIDE: ${{ startsWith(github.ref, format('refs/tags/{0}', inputs.app)) && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}",
     '        run: npx tauri build',
   ].join('\n');
   assert.deepEqual(ungated('x.yml', wf), [
     'x.yml:11: TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}',
     "x.yml:13: OTHER: ${{ startsWith(github.ref, 'refs/tags/') && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}",
+    "x.yml:15: WIDE: ${{ startsWith(github.ref, format('refs/tags/{0}', inputs.app)) && secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY || '' }}",
   ], 'any tag is too wide: the gate names the app\'s release tags');
 });

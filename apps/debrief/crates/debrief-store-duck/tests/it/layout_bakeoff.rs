@@ -23,7 +23,7 @@ impl BatchSink for Collect {
     }
     fn write(&mut self, b: PendingBatch) -> anyhow::Result<()> {
         let n = b.len() as u64;
-        self.0.push(b.assign_ids(EventId(self.1))?);
+        self.0.push(b.assign_ids(EventId::new(self.1)?)?);
         self.1 += n;
         Ok(())
     }

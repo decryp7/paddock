@@ -1,5 +1,6 @@
 use super::*;
 use crate::api::{Facet, FacetValue};
+use crate::limits::{FieldPath, Selection, KEPT_FIELDS};
 use crate::workspace::{Workspace, WorkspaceStore};
 use crate::Profile;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -116,7 +117,7 @@ fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
     let corpus = Corpus {
         notes: vec![
             SearchDoc {
-                event: Some(crate::batch::EventId(5)),
+                event: Some(crate::batch::EventId::from(5)),
                 ..doc(
                     "n1",
                     DocScope::Project,
@@ -142,7 +143,7 @@ fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
 
     assert_eq!(reply.notes.total, 1);
     assert_eq!(reply.notes.items[0].id, "n1");
-    assert_eq!(reply.notes.items[0].event, Some(crate::batch::EventId(5)));
+    assert_eq!(reply.notes.items[0].event, Some(crate::batch::EventId::from(5)));
     assert_eq!(reply.knowledge.total, 2, "the prefix finds `Timeouts`, and a title match counts");
     assert_eq!(reply.knowledge.items[0].scope, DocScope::Global);
     assert_eq!(marked(&reply.knowledge.items[0].snippet), vec!["Timeout"]);
@@ -182,6 +183,10 @@ struct Fake {
     marker_kinds: Vec<String>,
     exceptions: Vec<crate::exceptions::ExceptionGroup>,
     fail_exceptions: Option<StoreError>,
+    /// What the lists lack.
+    fields_cut: Option<Cut>,
+    exceptions_cut: Option<Cut>,
+    reading_in: bool,
 }
 
 fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> crate::exceptions::ExceptionGroup {
@@ -191,10 +196,10 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         message: message.into(),
         top_frame: top.map(Into::into),
         count,
-        instances: vec![],
+        instances: crate::ports::Bounded::complete(vec![]),
         first_ts: None,
         last_ts: None,
-        sample_ids: vec![7, 9],
+        sample_ids: vec![crate::batch::EventId::from(7), crate::batch::EventId::from(9)],
     }
 }
 
@@ -236,32 +241,34 @@ impl SearchSource for Fake {
             levels: Default::default(),
             sources: vec![],
             unrecognized: vec![],
-            fields: self.fields.clone(),
+            fields: Bounded::with(self.fields.clone(), self.fields_cut.clone()),
             default_group_by: vec![],
             marker_kinds: self.marker_kinds.clone(),
             profile_name: "test".into(),
         })
     }
 
-    fn exception_groups(&self) -> StoreResult<Vec<crate::exceptions::ExceptionGroup>> {
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<crate::exceptions::ExceptionGroup>>> {
         match &self.fail_exceptions {
             Some(e) => Err(e.clone()),
-            None => Ok(self.exceptions.clone()),
+            None => Ok(Bounded::with(self.exceptions.clone(), self.exceptions_cut.clone())),
         }
     }
 
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        assert_eq!(req.query.text_mode, TextMode::Words, "events are found by words, from the index");
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        assert_eq!(
+            req.page.query.text_mode,
+            TextMode::Words,
+            "events are found by words, from the index"
+        );
         if let Some(flag) = self.on_page {
             flag.store(true, Ordering::SeqCst);
         }
         match &self.fail_page {
             Some(e) => Err(e.clone()),
-            None => Ok(PageReply {
-                total: 0,
-                offset: 0,
-                rows: vec![],
-                anchor_index: None,
+            None => Ok(ReadReply {
+                reading_in: self.reading_in,
+                ..ReadReply::whole(vec![])
             }),
         }
     }
@@ -277,18 +284,11 @@ impl SearchSource for Fake {
             "Region" => &["eu-west", "card-us", "ap-south"],
             other => panic!("{other} has too many values (or is numeric) to be searched by value"),
         };
-        Ok(Facet {
-            field: req.field.clone(),
-            values: values
-                .iter()
-                .map(|v| FacetValue {
-                    value: (*v).into(),
-                    count: 4,
-                })
-                .collect(),
-            distinct: values.len(),
-            total: 10,
-        })
+        let counted = values.iter().map(|v| FacetValue {
+            value: (*v).into(),
+            count: 4,
+        });
+        Ok(Facet::new(&req.field, counted.collect(), values.len() as u64, 10))
     }
 }
 
@@ -337,6 +337,69 @@ fn field_values_are_searched_in_at_most_a_bounded_number_of_fields() {
     assert_eq!(fake.facets.load(Ordering::SeqCst), MAX_VALUE_FIELDS);
     assert_eq!(reply.fields.total, MAX_VALUE_FIELDS as u64);
     assert_eq!(reply.fields.items.len(), 2, "the limit applies to every kind");
+    let why = partly(&reply.fields.outcome);
+    assert_eq!(why, Some("The values of 24 fields were searched, of 34."));
+}
+
+fn partly(of: &KindOutcome) -> Option<&str> {
+    match of {
+        KindOutcome::Partly { why } => Some(why),
+        _ => None,
+    }
+}
+
+/// 2395: an answer that nobody looked at everything for never reads like "there is none".
+#[test]
+fn planted_search_2395() {
+    no_hit_while_logs_are_read_in_is_not_called_complete();
+}
+
+#[test]
+fn no_hit_while_logs_are_read_in_is_not_called_complete() {
+    let fake = Fake {
+        reading_in: true,
+        ..Fake::with_fields()
+    };
+    let reply = run(&fake, &Corpus::default(), &req("zebrafish"), &Control::unbounded(NEVER))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.events.total, 0);
+    for of in [
+        &reply.events.outcome,
+        &reply.sources.outcome,
+        &reply.fields.outcome,
+        &reply.markers.outcome,
+        &reply.exceptions.outcome,
+    ] {
+        assert_eq!(partly(of), Some("Logs are still being read in."), "{reply:?}");
+    }
+    assert_eq!(reply.notes.outcome, KindOutcome::Complete, "notes are not in the logs");
+}
+
+/// 2394: what the store left out of its lists was not searched.
+#[test]
+fn planted_search_2394() {
+    a_search_says_which_fields_and_exceptions_it_never_saw();
+}
+
+#[test]
+fn a_search_says_which_fields_and_exceptions_it_never_saw() {
+    let first = Selection::First { from: 0 };
+    let fake = Fake {
+        fields_cut: Some(Cut::maybe(&KEPT_FIELDS, FieldPath::lit("fields"), 4, first.clone())),
+        exceptions_cut: Some(Cut::maybe(&KEPT_FIELDS, FieldPath::root(), 0, first)),
+        ..Fake::with_fields()
+    };
+    let reply = run(&fake, &Corpus::default(), &req("zebrafish"), &Control::unbounded(NEVER))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        partly(&reply.fields.outcome),
+        Some("Your logs have more fields than the 4 that were searched.")
+    );
+    let exceptions = partly(&reply.exceptions.outcome).unwrap();
+    assert!(exceptions.starts_with("Not every exception was searched: "), "{exceptions}");
+    assert_eq!(reply.events.outcome, KindOutcome::Complete);
 }
 
 #[test]
@@ -414,7 +477,7 @@ fn finds_exception_groups_by_type_message_or_top_frame() {
     let hit = &by_type.items[0];
     assert_eq!(
         (hit.count, hit.sample, hit.type_name.as_str()),
-        (12, Some(crate::batch::EventId(7)), "System.TimeoutException")
+        (12, Some(crate::batch::EventId::from(7)), "System.TimeoutException")
     );
     assert_eq!(joined(&hit.snippet), "System.TimeoutException: The operation has timed out");
     assert_eq!(marked(&hit.snippet), vec!["TimeoutExc"]);
@@ -517,10 +580,11 @@ fn every_query_store_is_a_search_source() {
             query: Default::default(),
             field: "@level".into(),
             limit: 5,
+            search: String::new(),
         },
     )
     .unwrap();
-    assert!(!facet.values.is_empty());
+    assert!(!facet.values.parts().0.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -598,20 +662,20 @@ impl SearchSource for Bare {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Err(StoreError::Invalid("bare".into()))
     }
-    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, _: &ReadQuery) -> StoreResult<ReadReply> {
         Err(StoreError::Invalid("bare".into()))
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {
         Err(StoreError::Invalid("bare".into()))
     }
-    fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
-        Ok(Vec::new())
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<ExceptionGroup>>> {
+        Ok(Bounded::complete(Vec::new()))
     }
 }
 
 #[test]
 fn a_store_without_a_catalogue_says_nothing_is_built() {
     let reply = Bare.catalogue(&crate::catalogue::CatalogueRequest::default()).unwrap();
-    assert!(!reply.built && reply.candidates.is_empty());
-    assert!(Bare.exception_groups().unwrap().is_empty());
+    assert!(!reply.built && reply.candidates.parts().0.is_empty());
+    assert!(Bare.exception_groups().unwrap().parts().0.is_empty());
 }

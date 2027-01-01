@@ -148,8 +148,8 @@ impl Client {
             key: None,
             sleeper: Arc::new(ThreadSleeper),
             retry: None,
-            quick: Timeouts::QUICK,
-            chat: Timeouts::CHAT,
+            quick: Timeouts::QUICK.in_this_build(),
+            chat: Timeouts::CHAT.in_this_build(),
             connector: Arc::new(Tcp),
         }
     }

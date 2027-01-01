@@ -12,13 +12,25 @@
 //! compaction, which recomputes them.
 
 use debrief_core::batch::{EventBatch, FieldValue};
+use debrief_core::limits::KEPT_FIELDS;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// Distinct values counted exactly per field.
 pub const MAX_TRACKED: usize = 256;
 /// Fields tracked per segment.
-pub const MAX_FIELDS: usize = 512;
+pub const MAX_FIELDS: usize = KEPT_FIELDS.limit() as usize;
+
+/// Whether an event can have a field that `segment_fields` doesn't know: a segment has as many as are tracked.
+pub fn may_miss_fields(conn: &duckdb::Connection) -> duckdb::Result<bool> {
+    let widest: i64 = conn.query_row(
+        "SELECT coalesce(max(c), 0) FROM (SELECT count(*) AS c FROM segment_fields GROUP BY file)",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(widest >= MAX_FIELDS as i64)
+}
+
 /// Longest value tracked for top values (longer ones only count towards the estimate).
 const MAX_VALUE_LEN: usize = 200;
 /// Most frequent values kept per field.
@@ -267,7 +279,7 @@ mod tests {
             )
             .unwrap();
         }
-        let batch = b.finish().assign_ids(EventId(0)).unwrap();
+        let batch = b.finish().assign_ids(EventId::from(0)).unwrap();
         let mut s = SegmentStats::default();
         s.add(&batch);
         let f = s.fields();

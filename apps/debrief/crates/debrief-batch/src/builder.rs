@@ -238,10 +238,8 @@ impl PendingBatch {
 
     /// The batch with ids `first`, `first + 1`, ... in row order.
     pub fn assign_ids(self, first: EventId) -> Result<EventBatch, BatchError> {
-        let end = first.0.checked_add(self.rows as u64).ok_or_else(|| BatchError::Row {
-            row: 0,
-            problem: "event ids are exhausted".into(),
-        })?;
+        // Each of them is checked by `try_new`; the first is below 2^53 and a batch is small, so this ends before the end of `u64`.
+        let end = first.0 + self.rows as u64;
         let ids: ArrayRef = Arc::new(UInt64Array::from_iter_values(first.0..end));
         let mut columns = Vec::with_capacity(self.columns.len() + 1);
         columns.push(ids);
@@ -343,7 +341,12 @@ mod tests {
         assert_eq!(pending.len(), BATCH_ROWS);
         assert!(!pending.is_empty());
         assert!(pending.schema().declared().is_empty());
-        assert!(pending.clone().assign_ids(EventId(u64::MAX - 3)).is_err(), "ids would overflow");
+        // The last number is given, and the next one refused.
+        let last = EventId::new(EventId::LIMIT - BATCH_ROWS as u64).unwrap();
+        let full = pending.clone().assign_ids(last).unwrap();
+        assert_eq!(full.row(BATCH_ROWS - 1).id().get(), 9_007_199_254_740_991);
+        let refused = pending.clone().assign_ids(EventId(last.0 + 1)).unwrap_err();
+        assert_eq!(refused, BatchError::Id(crate::IdOutOfRange(9_007_199_254_740_992)));
         let batch = pending.assign_ids(EventId(0)).unwrap();
         assert_eq!(batch.row(BATCH_ROWS - 1).id(), EventId(BATCH_ROWS as u64 - 1));
     }

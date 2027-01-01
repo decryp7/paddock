@@ -18,7 +18,7 @@ use crate::writer::{self, delete_segment, insert_segment, meta_u64, move_blocks,
 use crate::{engine, lock, DuckStore};
 use anyhow::Result;
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
-use debrief_core::ports::{EventsRequest, Query, Skew, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, EventsRequest, Query, Skew, StoreError, StoreResult};
 use debrief_core::skew::{
     align_offset, checked_offset, suggest_over, ClockOffsets, OffsetChange, OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest,
     SuggestResult,
@@ -178,7 +178,7 @@ impl DuckStore {
                 Ok(seg) => written.push(seg),
                 Err(e) => {
                     for seg in &written {
-                        let _ = std::fs::remove_file(seg_dir.join(&seg.file));
+                        let _ = paddock_env::remove_file(seg_dir.join(&seg.file));
                     }
                     return Err(engine(format!("{e:#}")));
                 }
@@ -222,7 +222,7 @@ impl DuckStore {
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 for seg in &written {
-                    let _ = std::fs::remove_file(seg_dir.join(&seg.file));
+                    let _ = paddock_env::remove_file(seg_dir.join(&seg.file));
                 }
                 return Err(engine(format!("{e:#}")));
             }
@@ -289,10 +289,10 @@ impl DuckStore {
     /// Timed events by id: (source, time as shown).
     fn timed(&self, id: u32) -> StoreResult<(u32, i64)> {
         let found = self.events(&EventsRequest {
-            ids: vec![EventId(u64::from(id))],
+            ids: vec![EventId::from(id)],
             group_by: Vec::new(),
         })?;
-        let e = found.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
+        let e = found.rows.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
         Ok((e.source.0, e.ts.ok_or_else(|| invalid(SkewError::Untimed(id)))?))
     }
 }
@@ -348,7 +348,7 @@ impl Skew for DuckStore {
         })
     }
 
-    fn suggest_offsets(&self, req: &SuggestRequest) -> StoreResult<SuggestResult> {
+    fn suggest_offsets(&self, req: &SuggestRequest) -> StoreResult<Bounded<SuggestResult>> {
         suggest_over(self, req)
     }
 }

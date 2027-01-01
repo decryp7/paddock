@@ -14,7 +14,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 [dependencies]
 # The shared atomic file replace (a temporary name of its own per write).
 paddock-env = { path = "../../../../crates/paddock-env" }
-# Answers that say what they left out (ADR 0065): Bounded, Cut, Total, Page.
+# Answers that say what they left out (ADR 0065), and a limit that stopped work, as a type with its value and its setting.
 paddock-limits = { path = "../../../../crates/paddock-limits" }
 anyhow.workspace = true
 base64.workspace = true
@@ -45,6 +45,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 sysinfo = { workspace = true, features = ["system"] }
+# The folder a bundle is unpacked into beside its target.
+tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 # YAML for the config diff: maintained, MIT/Apache-2.0, YAML 1.2, with a public event
@@ -68,7 +70,6 @@ criterion = { version = "0.8", features = ["html_reports"] }
 # Snapshot tests of importer output (tests/it/importer_snapshots.rs, snapshots in tests/it/snapshots/).
 insta.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 
 [[bench]]
 name = "engine"
@@ -86,4 +87,7 @@ test-support = []
 # None is a repository file outside the globs.
 test-reads = [
     "apps/debrief/samples/**",
+    # `tests/it/one_way_to_remove.rs` reads the sources of the app and of every crate.
+    "apps/debrief/app/src-tauri/src/**",
+    "apps/debrief/crates/*/src/**",
 ]

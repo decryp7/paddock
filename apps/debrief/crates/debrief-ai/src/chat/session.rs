@@ -67,8 +67,14 @@ pub enum ChatEvent {
         title: String,
         /// The (redacted) search text, for a search.
         query: Option<String>,
+        /// The same with the sentences that stand in the logs: the user can search with it instead.
+        #[serde(rename = "withSentences", skip_serializing_if = "Option::is_none")]
+        with_sentences: Option<String>,
         /// The address, split where the leak guard found workspace data.
         segments: Vec<Segment>,
+        /// Why it couldn't be checked against the logs.
+        #[serde(rename = "notChecked", skip_serializing_if = "Option::is_none")]
+        not_checked: Option<String>,
     },
     /// The model offers web research (or asks to confirm a search text with workspace data in it): the chat
     /// shows "Research this" and "Let the AI drive the browser".
@@ -77,6 +83,9 @@ pub enum ChatEvent {
         query: String,
         /// The search text, with what the leak guard flagged.
         segments: Vec<Segment>,
+        /// Why it couldn't be checked against the logs.
+        #[serde(rename = "notChecked", skip_serializing_if = "Option::is_none")]
+        not_checked: Option<String>,
         #[serde(rename = "needsConfirm")]
         needs_confirm: bool,
     },
@@ -569,9 +578,7 @@ impl ChatSession {
         })?;
         let mut known = r.evidence.record_ids.clone();
         known.extend(&resolved.selected);
-        let mut citations = parse_citations(&r.text, &known, &|q| {
-            env.store.with(|s| s.check_query(q)).is_ok_and(|e| e.is_none())
-        });
+        let mut citations = parse_citations(&r.text, &known, &|q| crate::assistant::citations::accepts_query(env.store, q));
         // The workspace may have changed while the model wrote (live tail): check the evidence again, by content.
         if host.engine.recheck_citations(&mut citations) > 0 {
             notes.push(

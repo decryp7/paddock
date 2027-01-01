@@ -264,7 +264,7 @@ mod tests {
         }
         fn write(&mut self, batch: PendingBatch) -> Result<()> {
             let n = batch.len() as u64;
-            self.batches.push(batch.assign_ids(EventId(self.next))?);
+            self.batches.push(batch.assign_ids(EventId::new(self.next)?)?);
             self.next += n;
             Ok(())
         }

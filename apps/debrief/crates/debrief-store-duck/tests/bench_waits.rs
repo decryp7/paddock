@@ -10,7 +10,7 @@ mod common;
 static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::{log_samples, TempDir};
-use debrief_core::ports::{Filter, PageQuery, Query};
+use debrief_core::ports::{Query, ReadQuery};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::time::Instant;
@@ -39,12 +39,7 @@ fn what_the_wait_logs_cost_a_store_call() {
         s.summary().unwrap();
     };
     let page = |s: &DuckStore| {
-        s.page(&PageQuery {
-            query: Filter::default(),
-            limit: 500,
-            ..PageQuery::default()
-        })
-        .unwrap();
+        drop(s.read(&ReadQuery::first(Default::default(), 500)).unwrap());
     };
     summary(&store);
     for (name, op) in [("summary()", &summary as &(dyn Fn(&DuckStore) + Sync)), ("page(500)", &page)] {

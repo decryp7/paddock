@@ -66,18 +66,57 @@ pub fn extract(archive: &Path, dest: &Path, opts: &Options, ctl: &dyn Control) -
     let staging = sibling(dest, "staging");
     std::fs::create_dir(&staging).map_err(io("create folder", &staging))?;
     let mut cleanup = Cleanup(Some(staging.clone()));
-    let report = read_into(
-        archive,
-        format,
-        &staging,
-        &sibling(dest, "expand"),
-        opts,
-        ctl,
-    )?;
+    let report = read_into(archive, format, &staging, opts, ctl)?;
     ctl.check()?;
     swap(&staging, dest)?;
     cleanup.disarm();
     Ok(report)
+}
+
+/// Unpacks the one file that the `.xz` file `archive` holds to `dest`, whole or not at all: it is written beside `dest`, brought to the disk
+/// and then moved there, so an old `dest` stays as it is until the new one is complete. Returns how many bytes it has.
+///
+/// The smallest of `limits`' file size, total size and ratio stops it while it is written, and so does a cancel. What the file says about its
+/// size isn't trusted. Whoever calls checks the checksum before, and sets the right to run the file afterwards.
+///
+/// # Errors
+/// `archive` is no `.xz` file, is damaged, holds more than `limits` allow or needs more than 128 MiB of memory.
+#[cfg(feature = "xz")]
+pub fn expand_xz(
+    archive: &Path,
+    dest: &Path,
+    limits: &crate::options::Limits,
+    ctl: &dyn Control,
+) -> Result<u64> {
+    match Format::sniff(archive) {
+        Ok(Format::TarXz) => {}
+        Ok(_) | Err(ArchiveError::Unsupported(_)) => {
+            return Err(ArchiveError::Unsupported(format!(
+                "{} is not an .xz file. Download it again.",
+                archive.display()
+            )));
+        }
+        Err(why) => return Err(why),
+    }
+    let parent = parent_of(dest);
+    std::fs::create_dir_all(&parent).map_err(io("create folder", &parent))?;
+    sweep_stale(dest, LEFT_BEHIND);
+    let new = sibling(dest, "expand");
+    let mut out = std::fs::File::create_new(&new).map_err(io("write", &new))?;
+    let done = crate::readers::xz_into(archive, limits, &mut out, &new, ctl)
+        .and_then(|n| out.sync_all().map(|()| n).map_err(io("write", &new)))
+        .and_then(|n| ctl.check().map(|()| n).map_err(ArchiveError::from));
+    // Windows moves no file that is open.
+    drop(out);
+    let done = done.and_then(|n| {
+        std::fs::rename(&new, dest)
+            .map(|()| n)
+            .map_err(io("move into place", dest))
+    });
+    if done.is_err() {
+        paddock_proc::cleanup::remove_file_warn(&new);
+    }
+    done
 }
 
 /// Replaces `dest` by `staging` (a rename); an existing `dest` is moved aside first and removed afterwards, and put back if the

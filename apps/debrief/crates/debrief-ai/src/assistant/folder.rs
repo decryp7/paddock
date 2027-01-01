@@ -125,19 +125,22 @@ impl<P: LlmProvider> Assistant<P> {
         }
         let control = SurveyControl::new();
         let (survey, sampled) = store.with(|s| survey::survey_only(s, req, &control)).map_err(survey_error)?;
-        let heuristic_kinds: HashSet<String> = store.with(|s| {
-            let p = s.active_profile().unwrap_or_else(|_| debrief_core::Profile::default_profile());
-            survey::propose(&survey, &p)
-                .iter()
-                .flat_map(|c| c.fragments.iter())
-                .filter_map(|f| match f {
-                    Fragment::Marker { marker } => Some(marker.kind.clone()),
-                    _ => None,
-                })
-                .chain(p.marker.iter().map(|m| m.kind.clone()))
-                .chain(survey.markers.iter().map(|m| m.kind.clone()))
-                .collect()
-        });
+        let heuristic_kinds: HashSet<String> = store
+            .with(|s| {
+                let p = s.active_profile()?;
+                let kinds = survey::propose(&survey, &p)
+                    .iter()
+                    .flat_map(|c| c.fragments.iter())
+                    .filter_map(|f| match f {
+                        Fragment::Marker { marker } => Some(marker.kind.clone()),
+                        _ => None,
+                    })
+                    .chain(p.marker.iter().map(|m| m.kind.clone()))
+                    .chain(survey.markers.iter().map(|m| m.kind.clone()))
+                    .collect();
+                debrief_core::ports::StoreResult::Ok(kinds)
+            })
+            .map_err(|e| AiError::Engine(format!("the active profile can't be read: {e}")))?;
         let mut c = Collector {
             candidates: Vec::new(),
             notes: Vec::new(),
@@ -212,7 +215,7 @@ impl<P: LlmProvider> Assistant<P> {
     ) -> Result<()> {
         let open: Vec<_> = survey.lifecycle.iter().filter(|l| l.covered_by.is_none()).collect();
         let Some(first) = open.first() else { return Ok(()) };
-        let Some(sample) = sample_around(store, sampled, &first.example) else {
+        let Some(sample) = c.step("Markers", sample_around(store, sampled, &first.example))?.flatten() else {
             return Ok(());
         };
         let goal = format!(
@@ -281,7 +284,7 @@ impl<P: LlmProvider> Assistant<P> {
 
     fn extractors(&self, store: StoreRef<'_>, base_toml: &str, survey: &FolderSurvey, sampled: &Sampled, c: &mut Collector) -> Result<()> {
         let Some(first) = survey.numbers.first() else { return Ok(()) };
-        let Some(sample) = sample_around(store, sampled, &first.example) else {
+        let Some(sample) = c.step("Extractors", sample_around(store, sampled, &first.example))?.flatten() else {
             return Ok(());
         };
         let goal = format!(
@@ -305,7 +308,7 @@ impl<P: LlmProvider> Assistant<P> {
 
     fn noise(&self, store: StoreRef<'_>, base_toml: &str, survey: &FolderSurvey, sampled: &Sampled, c: &mut Collector) -> Result<()> {
         let Some(first) = survey.noise.first() else { return Ok(()) };
-        let Some(sample) = sample_around(store, sampled, &first.example) else {
+        let Some(sample) = c.step("Noise reduction", sample_around(store, sampled, &first.example))?.flatten() else {
             return Ok(());
         };
         let goal = format!(
@@ -400,19 +403,29 @@ fn new_formats(p: &ParserProposal) -> Vec<String> {
 }
 
 /// The original lines around the sampled event with this message (the use cases parse raw text).
-fn sample_around(store: StoreRef<'_>, sampled: &Sampled, message: &str) -> Option<String> {
-    let e = sampled
+fn sample_around(store: StoreRef<'_>, sampled: &Sampled, message: &str) -> Result<Option<String>> {
+    let Some(e) = sampled
         .events
         .iter()
-        .find(|e| e.rec.message.starts_with(message.trim_end_matches('…')))?;
+        .find(|e| e.rec.message.starts_with(message.trim_end_matches('…')))
+    else {
+        return Ok(None);
+    };
     let req = ContextRequest {
-        record_id: e.rec.id,
+        record_id: e.id,
         before: SAMPLE_RADIUS,
         after: SAMPLE_RADIUS,
     };
-    let ctx = store.with(|s| s.source_context(&req)).ok()?;
-    let text: Vec<&str> = ctx.lines.iter().map(|l| l.text.as_str()).collect();
-    (!text.is_empty()).then(|| text.join("\n"))
+    let ctx = store
+        .with(|s| s.source_context(&req))
+        .map_err(|e| AiError::Engine(format!("the lines around an event can't be read: {e}")))?;
+    let text: Vec<&str> = ctx
+        .lines
+        .without_cuts("the sample is the lines around the event, as many as were asked for")
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    Ok((!text.is_empty()).then(|| text.join("\n")))
 }
 
 #[cfg(test)]

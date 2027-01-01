@@ -52,6 +52,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        server: Fact::HasNone,
         helpers: Fact::Is(1),
     }
 }
@@ -546,6 +547,7 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
         work: Fact::NotKnown(WHY),
         landing: Fact::NotKnown(WHY),
         nightly: Fact::NotKnown(WHY),
+        server: Fact::HasNone,
         helpers: Fact::NotKnown(WHY),
     };
     assert_eq!(judge(&nothing).read, 0);
@@ -583,4 +585,14 @@ fn the_same_gap_of_several_entries_is_one_line() {
     let judged = judge(&facts(vec![blind(7), blind(8)]));
     assert_eq!(judged.not_known.len(), 1);
     assert_eq!(judged.not_known[0].entries, [7, 8]);
+}
+
+#[test]
+fn a_server_that_cant_be_asked_is_not_known_and_no_finding() {
+    let mut f = facts(vec![]);
+    f.server = Fact::NotKnown(WHY);
+    let judged = judge(&f);
+    assert!(judged.findings.is_empty(), "{:?}", judged.findings);
+    let missing: Vec<&What> = judged.not_known.iter().map(|n| &n.what).collect();
+    assert_eq!(missing, [&What::Server]);
 }

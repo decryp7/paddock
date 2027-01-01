@@ -1,0 +1,68 @@
+2027-01-01T06:29:15.9980220Z ::group::Runner Information
+2027-01-01T06:29:15.9980282Z Job: run-test
+2027-01-01T06:29:15.9980329Z ::group::Inputs
+2027-01-01T06:29:15.9980423Z ::group::Operating System
+2027-01-01T06:29:16.0182722Z ::group::Starting job container
+2027-01-01T06:29:18.9098177Z ::group::Run case "$OS" in linux|macos|windows) ;; *) echo "::error::os '$OS' is none of linux, macos and windows, written exactly so. Next: start it again with one of them"; exit 1;; esac
+2027-01-01T06:29:19.2555680Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T06:29:19.5949174Z ::group::Getting Git version info
+2027-01-01T06:29:19.6256668Z ::group::Initializing the repository
+2027-01-01T06:29:19.6411640Z ::group::Disabling automatic garbage collection
+2027-01-01T06:29:19.6506883Z ::group::Setting up auth
+2027-01-01T06:29:19.9056911Z ::group::Fetching the repository
+2027-01-01T06:29:20.1680317Z ::group::Determining the checkout info
+2027-01-01T06:29:20.1784721Z ::group::Checking out the ref
+2027-01-01T06:29:51.3749718Z ::group::Removing auth
+2027-01-01T06:29:51.7689507Z ::group::Run ./.gitea/actions/git-private
+2027-01-01T06:29:51.9038581Z ::group::Run ./.gitea/actions/build-jobs
+2027-01-01T06:29:51.9308346Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T06:29:51.9558401Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T06:29:52.0943661Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T06:29:52.3533277Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2027-01-01T06:29:53.9533480Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T06:29:53.9677675Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T06:29:54.1378967Z ::group::Run case "$OS" in linux|macos|windows) ;; *) echo "::error::os '$OS' is none of linux, macos and windows, written exactly so. Next: start it again with one of them"; exit 1;; esac
+2027-01-01T06:29:54.3061945Z ::group::Run ./.gitea/actions/build-folder
+2027-01-01T06:29:54.3458220Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2027-01-01T06:29:54.8361037Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2027-01-01T06:29:55.2899478Z ::group::Run ./.gitea/actions/setup-rust
+2027-01-01T06:29:55.3007629Z ::group::Run set -euo pipefail
+2027-01-01T06:29:55.4638638Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T06:29:55.4754740Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T06:29:55.5874399Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2027-01-01T06:29:55.9612363Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2027-01-01T06:29:56.3696177Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2027-01-01T06:29:56.7822042Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2027-01-01T06:29:58.8778883Z ::group::Run ./.gitea/actions/host-tools
+2027-01-01T06:29:58.8894996Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../dev" ci host-tools
+2027-01-01T06:29:59.1578229Z ::group::Run [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
+2027-01-01T06:29:59.3357783Z nextest-args: crates: --all-features
+2027-01-01T06:30:02.3308634Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2027-01-01T06:31:28.9996443Z [32;1m    Starting[0m [1m1[0m test across [1m3[0m binaries ([1m754[0m tests and [1m125[0m binaries [33;1mskipped[0m)
+2027-01-01T06:31:29.0390607Z [31;1m        FAIL[0m [   0.036s] [[1m1[0m/[1m1[0m] (1/1) [35;1mpaddock-service[0m [36mresume_tests[0m[36m::[0m[34;1ma_launchctl_that_gives_no_answer_is_not_known_and_never_no[0m
+2027-01-01T06:31:29.0391469Z     [0m[31;1mthread 'resume_tests::a_launchctl_that_gives_no_answer_is_not_known_and_never_no' (13615) panicked at paddock-service/src/resume_tests.rs:2121:5:[0m
+2027-01-01T06:31:29.0391522Z     [31;1mnor does the service answer[0m
+2027-01-01T06:31:29.0398495Z [31;1m Stress test[0m [   0.044s] iteration [1m1[0m/[1m1[0m: [1m1[0m test run: [1m0[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m754[0m [33;1mskipped[0m
+2027-01-01T06:31:29.0408573Z [31;1m     Summary[0m [   0.044s] [1m1[0m/[1m1[0m stress run iteration: [1m0[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m
+2027-01-01T06:31:29.0408636Z [31;1m        FAIL[0m [   0.036s] [[1m1[0m/[1m1[0m] (1/1) [35;1mpaddock-service[0m [36mresume_tests[0m[36m::[0m[34;1ma_launchctl_that_gives_no_answer_is_not_known_and_never_no[0m
+2027-01-01T06:31:29.0409096Z     [0m[31;1mthread 'resume_tests::a_launchctl_that_gives_no_answer_is_not_known_and_never_no' (13615) panicked at paddock-service/src/resume_tests.rs:2121:5:[0m
+2027-01-01T06:31:29.0409163Z     [31;1mnor does the service answer[0m
+2027-01-01T06:31:29.0499732Z [31;1merror[0m: test run failed
+2027-01-01T06:31:29.2673155Z ##[error]Process completed with exit code 100.
+2027-01-01T06:31:29.3023042Z ::group::Run mkdir -p "$RUNNER_TEMP/run-test-results"
+2027-01-01T06:31:29.6633905Z test-results: collected /workspace/***/paddock/crates/target/nextest/ci/junit.xml as /tmp/run-test-results/junit.xml
+2027-01-01T06:31:29.6634312Z test-results: no test said that it could not look
+2027-01-01T06:31:29.7590592Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T06:31:30.5498363Z ::group::Run ./.gitea/actions/sccache-stats
+2027-01-01T06:31:30.5650904Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2027-01-01T06:31:31.0056419Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2027-01-01T06:31:31.6606538Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T06:31:31.7246888Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T06:31:32.1496262Z ::group::Run ./.gitea/actions/job-record
+2027-01-01T06:31:32.1899544Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2027-01-01T06:31:34.3338943Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T06:31:34.9968457Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2027-01-01T06:31:35.5179491Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T06:31:36.9004344Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T06:31:36.9008276Z Cleaning up container for job run-test (ubuntu-latest)
+2027-01-01T06:31:46.3991349Z Job failed

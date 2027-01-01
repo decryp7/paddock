@@ -2,11 +2,14 @@
 //! reports and `.debriefz` bundles, end to end through the store.
 
 use debrief_core::api::{ContextRequest, ExportRequest, FacetRequest, PageRequest, QueryRequest};
+use debrief_core::batch::EventId;
 use debrief_core::bundle::{self, BundleContent, BundleOptions};
 use debrief_core::dashboard::{TileCfg, TileData, TileRequest};
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::report::Report;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest};
 use debrief_core::{LogStore, Profile, Workspace};
 use serde_json::{json, Value};
@@ -92,28 +95,35 @@ fn the_redacted_view_masks_pages_facets_and_context() {
             query: Query::default(),
             field: "User".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
     assert_eq!(
-        (facet.values.len(), facet.values[0].value.as_str(), facet.values[0].count),
+        (
+            facet.values.parts().0.len(),
+            facet.values.parts().0[0].value.as_str(),
+            facet.values.parts().0[0].count
+        ),
         (1, "<email>", 3)
     );
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: 1,
+            record_id: EventId::from(1),
             before: 1,
             after: 1,
         })
         .unwrap();
     assert!(
         ctx.lines
+            .parts()
+            .0
             .iter()
             .all(|l| !l.text.contains("contoso.com") && !l.text.contains("hunter2")),
         "{:?}",
         ctx.lines
     );
-    assert!(ctx.lines.iter().any(|l| l.text.contains("<email>")));
+    assert!(ctx.lines.parts().0.iter().any(|l| l.text.contains("<email>")));
 
     // A profile change keeps the view redacted with the new rules...
     store
@@ -181,6 +191,38 @@ fn exports_are_redacted_with_a_fresh_salt_each_time() {
     assert!(raw.contains("alice@contoso.com") && res.redactions.is_empty());
 }
 
+/// A source and an instance often have the name of a person or a computer.
+#[test]
+fn a_redacted_export_and_report_hold_no_name_of_a_source_or_an_instance() {
+    let d = Dir::new("names");
+    let logs = d.0.join("logs/alice@contoso.com");
+    std::fs::create_dir_all(&logs).unwrap();
+    let event = json!({"@t": "2026-10-14T10:00:00Z", "@m": "started", "MachineName": "bob@contoso.com"});
+    std::fs::write(logs.join("app.clef"), clef(&[event])).unwrap();
+    let profile = PROFILE.replace("[\"@message\", \"@exception\", \"User\"]", "[\"*\"]");
+    let mut ws = Workspace::new(Profile::from_toml(&profile).unwrap()).unwrap();
+    ws.open(&[d.0.join("logs")]).unwrap();
+    for redact in [false, true] {
+        for format in ["csv", "clef"] {
+            let path = d.0.join(format!("{redact}.{format}"));
+            let request = ExportRequest {
+                query: Query::default(),
+                format: format.into(),
+                path: path.to_string_lossy().into_owned(),
+                descending: false,
+                redact,
+                overwrite: false,
+            };
+            ws.export(&request).unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            assert_eq!(text.contains("bob@contoso.com"), !redact, "{text}");
+            assert_eq!(text.contains("alice@contoso.com"), !redact && format == "csv", "{text}");
+        }
+        let report = serde_json::to_string(&ws.resolve_report(&report(&[0]), redact).unwrap()).unwrap();
+        assert_eq!(report.contains("alice@contoso.com/app.clef"), !redact, "{report}");
+    }
+}
+
 #[test]
 fn previews_and_summaries() {
     let d = Dir::new("preview");
@@ -207,11 +249,13 @@ fn previews_and_summaries() {
             samples: 2,
         })
         .unwrap();
-    assert_eq!((s.scanned, s.changed, s.truncated), (4, 3, false));
-    assert_eq!(s.samples.len(), 2);
-    assert_eq!(s.samples[0].after, "Login by <email> from <ipv4>");
+    assert!(s.is_complete());
+    let s = s.into_parts().0;
+    assert_eq!((s.scanned, s.changed), (4, 3));
+    assert_eq!(s.samples.parts().0.len(), 2);
+    assert_eq!(s.samples.parts().0[0].after, "Login by <email> from <ipv4>");
     assert_eq!(
-        s.hits.iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
+        s.hits.parts().0.iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
         ["password", "email", "ipv4"]
     );
 }
@@ -251,8 +295,8 @@ fn every_tile_of_the_sample_dashboard_evaluates() {
                 assert_eq!(sum, value.unwrap(), "the sparkline adds up to the total");
             }
             ("p95-latency", TileData::Stat { value, unit, .. }) => assert!(value.unwrap() > 0.0 && unit.as_deref() == Some("ms")),
-            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.is_empty(), "{}", tile.id),
-            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.is_empty()),
+            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.parts().0.is_empty(), "{}", tile.id),
+            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.parts().0.is_empty()),
             ("slow-endpoints", TileData::Table { columns, rows, .. }) => {
                 assert_eq!(columns, ["RequestPath", "requests", "p95"]);
                 assert!(!rows.is_empty() && rows.len() <= 10);
@@ -283,6 +327,8 @@ fn tiles_of_every_kind_and_their_errors() {
     assert_eq!(titled.def.title, "Problems");
     assert!(data
         .series
+        .parts()
+        .0
         .iter()
         .all(|s| s.key == "Warning" || s.key == "Error" || s.key == "Fatal"));
 
@@ -357,7 +403,7 @@ fn report(ids: &[u32]) -> Report {
                 {"id": "b3", "type": "timeline", "svg": "<svg><text>10.0.0.1</text></svg>"},
                 {"id": "b4", "type": "table", "columns": ["User"], "rows": [["bob@contoso.com"], [3], [null]]},
                 {"id": "b5", "type": "finding", "severity": "warning", "title": "t", "detail": "carol@contoso.com"},
-                {"id": "b6", "type": "annotations", "items": [{"from": 1, "label": "reboot of 10.0.0.2"}]},
+                {"id": "b6", "type": "annotations", "items": [{"span": {"from": 1, "until": 2}, "label": "reboot of 10.0.0.2"}]},
                 {"id": "b7", "type": "text", "markdown": "mail **alice@contoso.com**"},
                 {"id": "b8", "type": "future", "x": 1}
             ]
@@ -576,7 +622,7 @@ fn everything_works_through_the_store_trait() {
             samples: 1,
         })
         .unwrap();
-    assert_eq!(s.changed, 3);
+    assert_eq!(s.parts().0.changed, 3);
     let r = store.resolve_report(&report(&[0]), false).unwrap();
     assert_eq!(r.title, "Outage for alice@contoso.com");
     let opts = BundleOptions {
@@ -601,8 +647,7 @@ fn everything_works_through_the_store_trait() {
     assert!(!d.0.join("taken.debriefz.part").exists());
     let tile: TileCfg = toml::from_str("id='s'\ntype='stat'\nquery='| stats count()'").unwrap();
     let ranged = Query {
-        from: Some(1_791_972_000_000),
-        to: Some(1_791_972_001_500),
+        time: Times::During(TimeSpan::holding(1_791_972_000_000, 1_791_972_001_500)),
         ..Default::default()
     };
     let TileData::Stat { value, sparkline, .. } = store.dashboard_tile(&TileRequest { tile, query: ranged }).unwrap() else {

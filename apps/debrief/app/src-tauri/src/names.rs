@@ -88,6 +88,7 @@ pub struct WindowNames(Arc<Inner>);
 fn version_of(id: StoreId, store: &(impl SearchSource + ?Sized)) -> Option<Version> {
     store
         .catalogue_status(&CatalogueStatusRequest::default())
+        .inspect_err(|e| log::warn!("whether the book of names is up to date isn't known: {e}"))
         .ok()
         .map(|s| (id, s.generation))
 }
@@ -902,13 +903,15 @@ mod tests {
         fn summary(&self) -> debrief_core::ports::StoreResult<debrief_core::ports::SummaryReply> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn page(&self, _: &debrief_core::ports::PageQuery) -> debrief_core::ports::StoreResult<debrief_core::ports::PageReply> {
+        fn read(&self, _: &debrief_core::ports::ReadQuery) -> debrief_core::ports::StoreResult<debrief_core::ports::ReadReply> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn facet(&self, _: &debrief_core::api::FacetRequest) -> debrief_core::ports::StoreResult<debrief_core::api::Facet> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn exception_groups(&self) -> debrief_core::ports::StoreResult<Vec<debrief_core::exceptions::ExceptionGroup>> {
+        fn exception_groups(
+            &self,
+        ) -> debrief_core::ports::StoreResult<debrief_core::ports::Bounded<Vec<debrief_core::exceptions::ExceptionGroup>>> {
             Err(debrief_core::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn catalogue(
@@ -939,7 +942,7 @@ mod tests {
             Ok(debrief_core::catalogue::CatalogueReply {
                 built,
                 pending: u64::from(!built),
-                candidates,
+                candidates: debrief_core::ports::Bounded::complete(candidates),
             })
         }
         fn catalogue_status(

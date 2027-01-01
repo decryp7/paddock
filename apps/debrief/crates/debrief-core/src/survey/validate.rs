@@ -12,7 +12,7 @@ use crate::api::ParsePreviewRequest;
 use crate::condition::Condition;
 use crate::model::Record;
 use crate::pipeline::Pipeline;
-use crate::ports::PageQuery;
+use crate::ports::ReadQuery;
 use crate::profile::{compile_conditions, CompiledProfile};
 use crate::query::Query;
 use crate::spans::{Edge, Pairer, Per, RunStatus, SpanCfg};
@@ -351,7 +351,7 @@ fn runs(eval: &Eval, events: &[Sample], span: &SpanCfg) -> Previewed {
             Per::Instance => None,
             Per::Field(f) => r.field_text(f, &e.source_name).map(|v| v.into_owned()),
         };
-        pairer.feed(&e.lane, value.as_deref(), edge, r.id, r.ts.unwrap_or_default(), || {
+        pairer.feed(&e.lane, value.as_deref(), edge, e.id, r.ts.unwrap_or_default(), || {
             message_example(&r)
         });
     }
@@ -488,17 +488,12 @@ fn query<S: SurveyStore + ?Sized>(store: &S, ql: &str) -> Previewed {
         Ok(None) => {}
         Err(e) => return Err(format!("the query cannot be checked: {e}")),
     }
-    let req = PageQuery {
-        query: Query {
-            ql: ql.to_string(),
-            ..Query::default()
-        },
-        offset: 0,
-        limit: 1,
-        descending: false,
-        anchor: None,
+    let query = Query {
+        ql: ql.to_string(),
+        ..Query::default()
     };
-    let matches = store.page(&req).map_err(|e| format!("the query cannot run: {e:#}"))?.total;
+    let found = store.read(&ReadQuery::first(query, 1)).and_then(|found| found.counted());
+    let matches = found.map_err(|e| format!("the query cannot run: {e:#}"))?;
     if matches == 0 {
         return Err("the query finds no events".into());
     }
@@ -532,7 +527,8 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         return Err(format!("the files still cannot be read: {e}"));
     }
     let lines = group.sample_lines.len();
-    let with_timestamp = p.records.iter().filter(|r| r.ts.is_some()).count();
+    let records = p.records.without_cuts("the sample has fewer lines than were asked for");
+    let with_timestamp = records.iter().filter(|r| r.ts.is_some()).count();
     if (with_timestamp as f64) < lines as f64 * MIN_PARSED {
         return Err(format!(
             "it reads {with_timestamp} of {lines} sample lines with a timestamp ({}%)",
@@ -540,11 +536,10 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         ));
     }
     Ok(ProposalPreview::Parse {
-        parsed: p.records.len(),
+        parsed: records.len(),
         lines,
         with_timestamp,
-        examples: p
-            .records
+        examples: records
             .iter()
             .take(EXAMPLES)
             .map(|r| r.message.chars().take(200).collect())

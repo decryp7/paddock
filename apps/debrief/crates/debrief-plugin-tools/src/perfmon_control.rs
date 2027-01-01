@@ -10,6 +10,7 @@
 
 use crate::perfmon_template::MADE_BY_DEBRIEF;
 use crate::Runner;
+use debrief_collect::CommandOutput;
 use quick_xml::events::Event;
 use std::fmt;
 use std::io::Read;
@@ -18,13 +19,6 @@ use std::time::{Duration, SystemTime};
 
 /// Time allowed for one `logman` call unless configured otherwise.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// What `logman` printed and how it ended.
-struct LogmanOutput {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PerfmonError {
@@ -120,7 +114,7 @@ impl PerfmonController {
         self
     }
 
-    fn logman(&self, args: &[&str]) -> Result<LogmanOutput, PerfmonError> {
+    fn logman(&self, args: &[&str]) -> Result<CommandOutput, PerfmonError> {
         if !self.windows {
             return Err(PerfmonError::Unsupported);
         }
@@ -129,20 +123,19 @@ impl PerfmonController {
             .runner
             .run("logman", &args, self.timeout)
             .map_err(|e| PerfmonError::Io(e.to_string()))?;
-        let out = LogmanOutput {
-            code: out.exit_code,
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: out.stderr,
-        };
-        if out.code == Some(0) {
+        if out.success() {
             return Ok(out);
         }
-        let message = format!("{}\n{}", out.stderr.trim(), out.stdout.trim()).trim().to_string();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let message = format!("{}\n{}", out.stderr.trim(), printed.trim()).trim().to_string();
         let lower = message.to_ascii_lowercase();
-        if lower.contains("access is denied") || lower.contains("0x80070005") || out.code == Some(ACCESS_DENIED_HRESULT) {
+        if lower.contains("access is denied") || lower.contains("0x80070005") || out.exit_code == Some(ACCESS_DENIED_HRESULT) {
             return Err(PerfmonError::AccessDenied);
         }
-        Err(PerfmonError::Failed { code: out.code, message })
+        Err(PerfmonError::Failed {
+            code: out.exit_code,
+            message,
+        })
     }
 
     /// Imports a template XML as `name`. With `replace`, an existing set of that name is stopped and deleted first.
@@ -180,7 +173,8 @@ impl PerfmonController {
     pub fn query(&self, name: &str) -> Result<CollectorStatus, PerfmonError> {
         check_name(name)?;
         let out = self.logman(&["query", name])?;
-        Ok(parse_query(name, &out.stdout))
+        let all = out.all().map_err(|e| PerfmonError::Io(e.to_string()))?;
+        Ok(parse_query(name, &String::from_utf8_lossy(all)))
     }
 
     /// Fails unless the set says in its description that Debrief made it. It is asked as XML, whose names are the same in every
@@ -365,7 +359,7 @@ pub fn output_files(status: &CollectorStatus) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::fake::{fail, ok, FakeRunner};
-    use debrief_collect::{CommandError, CommandOutput};
+    use debrief_collect::CommandError;
     use std::sync::{Arc, Mutex};
 
     const QUERY: &str = "\
@@ -411,6 +405,18 @@ Counters:             \\Process(*)\\Private Bytes
 
     fn controller(fake: &Arc<FakeRunner>) -> PerfmonController {
         PerfmonController::with_platform(fake.clone(), true)
+    }
+
+    /// Half a listing could lack the line that says "Running".
+    #[test]
+    fn a_listing_that_is_not_whole_is_no_answer() {
+        let fake = Arc::new(FakeRunner::new(|_, _| {
+            let mut half = ok("Name: Debrief\n")?;
+            half.cut = Some("only half of it came".into());
+            Ok(half)
+        }));
+        let e = controller(&fake).query("Debrief").unwrap_err();
+        assert!(matches!(&e, PerfmonError::Io(why) if why.contains("only half")), "{e:?}");
     }
 
     #[test]

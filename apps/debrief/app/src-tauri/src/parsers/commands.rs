@@ -41,7 +41,11 @@ pub(crate) fn library_dto(lib: &Library, uses: &[ParserUse], names: &HashMap<u32
             let mut sources: Vec<ParserSourceDto> = uses
                 .iter()
                 .filter(|u| u.parser.id == reference.id)
-                .flat_map(|u| u.sources.iter().map(move |s| (s, u.chosen.contains(s))))
+                .flat_map(|u| {
+                    let why = "a store names every source of a parser";
+                    let chosen = u.chosen.without_cuts(why);
+                    u.sources.without_cuts(why).iter().map(move |s| (s, chosen.contains(s)))
+                })
                 .map(|(s, chosen)| ParserSourceDto {
                     id: s.0,
                     name: names.get(&s.0).cloned().unwrap_or_else(|| format!("source {}", s.0)),
@@ -83,7 +87,10 @@ async fn list(app_state: &AppState, state: &CurrentWindow) -> CmdResult<ParserLi
     let (uses, names) = match state.engine.opened() {
         Some(store) => {
             crate::sync::blocking("the parsers of the sources", move || {
-                let uses = store.parsers().map_err(CmdError::from)?;
+                let uses = store
+                    .parsers()
+                    .map_err(CmdError::from)?
+                    .into_without_cuts("a store names every parser it read with");
                 let names = store
                     .summary()
                     .map_err(CmdError::from)?
@@ -259,7 +266,7 @@ pub async fn parser_export(
         .ok_or_else(|| CmdError::not_found(format!("no parser \"{id}\" in the library")))?;
     let target = grants.write(&path, &["toml"])?;
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
-    std::fs::write(target.path(), &toml).map_err(|e| CmdError::new(ErrorCode::Io, e.to_string()))?;
+    paddock_env::write_atomic(target.path(), toml.as_bytes(), false).map_err(|e| CmdError::new(ErrorCode::Io, e.to_string()))?;
     let (safe, bytes) = (privacy::safe_path(Path::new(&path)), toml.len().to_string());
     domain_event(
         "export.written",

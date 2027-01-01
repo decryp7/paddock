@@ -278,6 +278,74 @@ pub fn read(file: &str, text: &str) -> Workflow {
     }
 }
 
+/// Whether the job `job` of the workflow `text`, or its step named `step`, gets the variable `name`, and with which text: the step's own
+/// `env:` first, then the job's, then the workflow's. `None`: nobody passes it. An expression stays as it is written; what the runner sets by
+/// itself and what a step writes to `GITHUB_ENV` is not seen.
+///
+/// # Errors
+/// There is no such job, not exactly one such step, or an `env:` is written in a form that this reader doesn't know.
+pub fn passed(text: &str, job: &str, step: Option<&str>, name: &str) -> Result<Option<String>, String> {
+    let jobs = parse_jobs(text);
+    let found = jobs
+        .iter()
+        .find(|j| j.id == job)
+        .ok_or_else(|| format!("there is no job {job:?}"))?;
+    let steps = parse_steps(&found.text);
+    let mut blocks = Vec::new();
+    if let Some(step) = step {
+        let named: Vec<&Step> = steps.iter().filter(|s| s.name.as_deref() == Some(step)).collect();
+        let [one] = named.as_slice() else {
+            return Err(format!("the job {job:?} has {} steps named {step:?}", named.len()));
+        };
+        blocks.push((one.text.as_str(), indent(&one.text)));
+    }
+    blocks.push((found.text.as_str(), indent(&found.text) + 2));
+    blocks.push((text, 0));
+    for (block, column) in blocks {
+        if let Some(value) = env_at(block, column, name)? {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+/// The value of `name` in the `env:` that stands at `column` of `text`.
+fn env_at(text: &str, column: usize, name: &str) -> Result<Option<String>, String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut value = None;
+    for (at, line) in lines.iter().enumerate() {
+        let Some(rest) = line.trim_start_matches(is_js_space).strip_prefix("env:") else {
+            continue;
+        };
+        if indent(line) != column {
+            continue;
+        }
+        if !is_blank(rest) {
+            return Err(format!("this env can't be read: {}", trim(line)));
+        }
+        let inside = block_after(&lines, at, column);
+        let Some(&first) = inside.iter().find(|&&j| !is_blank(lines[j])) else {
+            continue;
+        };
+        for &j in inside
+            .iter()
+            .filter(|&&j| !is_blank(lines[j]) && indent(lines[j]) == indent(lines[first]))
+        {
+            let pair = ENV_PAIR
+                .captures(lines[j])
+                .ok_or_else(|| format!("this line of an env can't be read: {}", trim(lines[j])))?;
+            if &pair[1] == name {
+                let text = trim(&pair[2]);
+                if text.starts_with(['|', '>']) {
+                    return Err(format!("{name} is written over several lines"));
+                }
+                value = Some(text.to_string());
+            }
+        }
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +372,31 @@ mod tests {
         assert_eq!(steps[1].uses.as_deref(), Some("./.gitea/actions/x"));
         assert_eq!(steps[1].line, 13);
         assert_eq!(steps[1].name, None);
+    }
+
+    /// The nearest `env:` counts, and what can't be read is never "nobody passes it".
+    #[test]
+    fn a_variable_is_passed_by_the_step_the_job_or_the_workflow_or_by_nobody() {
+        let wf = "env:\n  A: all\n  B: all\njobs:\n  one:\n    env:\n      # a remark\n      B: ${{ inputs.b == true && 'true' || '' }}\n      C: job\n    steps:\n      - name: first\n        env:\n          C: step\n          D: step\n        run: |\n          env: no\n      - run: x\n        name: second\n  two:\n    steps:\n      - name: twice\n      - name: twice\n  three:\n    env: ${{ fromJSON(x) }}\n  four:\n    env:\n      E: |\n        long\n";
+        let of = |job: &str, step: Option<&str>, name: &str| passed(wf, job, step, name);
+        let yes = |text: &str| Ok(Some(text.to_string()));
+        assert_eq!(of("one", Some("first"), "A"), yes("all"));
+        assert_eq!(of("one", Some("first"), "B"), yes("${{ inputs.b == true && 'true' || '' }}"));
+        assert_eq!(of("one", Some("first"), "C"), yes("step"));
+        assert_eq!(of("one", None, "C"), yes("job"));
+        assert_eq!(of("one", Some("second"), "D"), Ok(None), "only its neighbour has it");
+        assert_eq!(of("one", None, "D"), Ok(None));
+        assert_eq!(of("two", None, "B"), yes("all"));
+        for (job, step, name, why) in [
+            ("gone", None, "A", "no job"),
+            ("one", Some("gone"), "A", "0 steps"),
+            ("two", Some("twice"), "A", "2 steps"),
+            ("three", None, "A", "can't be read"),
+            ("four", None, "E", "several lines"),
+        ] {
+            let e = of(job, step, name).unwrap_err();
+            assert!(e.contains(why), "{job} {step:?} {name}: {e}");
+        }
     }
 
     #[test]

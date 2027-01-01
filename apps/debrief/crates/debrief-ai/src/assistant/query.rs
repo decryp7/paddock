@@ -31,6 +31,18 @@ Add stages after | ONLY when the question asks for a count, a ranking, a top N o
 Use the exact field names listed. Special fields: @level, @message, @exception, @source (the file the event came from). \
 Levels: verbose, debug, information, warning, error, fatal. Do not write SQL. Do not write the word filter.";
 
+/// The fields that a prompt names, each written by `write`. The names in a prompt help the model, and every query of its is checked.
+pub(super) fn fields_to_name(
+    store: &dyn debrief_core::ports::Store,
+    write: impl Fn(&debrief_core::api::FieldInfo) -> String,
+) -> Result<Vec<String>> {
+    let summary = store
+        .summary()
+        .map_err(|e| AiError::Engine(format!("the fields of your logs can't be read: {e}")))?;
+    let fields = summary.fields.without_cuts("a prompt has room for the first forty");
+    Ok(fields.iter().take(40).map(write).collect())
+}
+
 #[derive(Deserialize)]
 struct Answer {
     ql: String,
@@ -44,15 +56,7 @@ impl<P: LlmProvider> Assistant<P> {
         if question.trim().is_empty() {
             return Err(AiError::Invalid("ask a question".into()));
         }
-        let fields: Vec<String> = store.with(|s| {
-            s.summary()
-                .map(|s| s.fields)
-                .unwrap_or_default()
-                .iter()
-                .take(40)
-                .map(|f| format!("{}{}", f.name, if f.numeric { " (number)" } else { "" }))
-                .collect()
-        });
+        let fields = store.with(|s| fields_to_name(s, |f| format!("{}{}", f.name, if f.numeric { " (number)" } else { "" })))?;
         let user = format!(
             "{SYNTAX}\n\nUse only these fields: {}\n\nQuestion: {}\nReturn JSON {{\"ql\": \"the query\", \"explanation\": \"one sentence\"}}.",
             truncate_chars(&fields.join(", "), self.prompt_chars() / 4),
@@ -83,7 +87,10 @@ impl<P: LlmProvider> Assistant<P> {
         let estimated_matches = match store.with(|s| s.run_query(&req)) {
             Ok(QlResult::Events { ids, .. }) => Some(ids.len()),
             Ok(QlResult::Table { rows, .. }) => Some(rows.len()),
-            Err(_) => None,
+            Err(why) => {
+                log::warn!("how many events a proposed query finds isn't known: {why}");
+                None
+            }
         };
         Ok(QueryProposal {
             ql: q.0,

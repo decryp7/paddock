@@ -8,6 +8,7 @@ use debrief_ai::models::{DiskSpace, DownloadOptions, Downloader, ModelSource, Pr
 use debrief_ai::runtimes::{GithubReleases, ReleaseConfig, RuntimeCatalog};
 use debrief_ai::AiError;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -189,4 +190,79 @@ fn a_host_that_ignores_range_is_no_range_host_and_the_download_says_so() {
         "{e:?}"
     );
     assert!(!dir.path().join("big.zip").exists(), "nothing appears under the real name");
+}
+
+/// GitHub refuses the first request for the file and the first one for its bytes, and says when to come back.
+#[test]
+fn a_download_that_github_slows_down_waits_and_goes_on() {
+    for status in [403, 429, 503] {
+        let data = blob(5000);
+        let c = catalog("a.zip", &data);
+        let served = data.clone();
+        let (found, sent) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mock = Mock::start(move |req, port| {
+            let release = req.path.starts_with("/ggml-org/");
+            let before = if release { &found } else { &sent }.swap(true, Ordering::SeqCst);
+            if !before {
+                return Resp::new(status, "").header("Retry-After", "0");
+            }
+            if release {
+                return Resp::redirect(&format!("http://127.0.0.1:{port}/cdn/a.zip?sig=secret"));
+            }
+            partial(req, &served)
+        });
+        let dir = tempfile::tempdir().unwrap();
+        // One attempt: a refusal with a time isn't a failed one.
+        let o = DownloadOptions { attempts: 1, ..opts(1) };
+        let path = download(&source(&mock, &c), "a.zip", dir.path(), o, &Progress::new()).unwrap_or_else(|e| panic!("{status}: {e}"));
+        assert_eq!(std::fs::read(path).unwrap(), data, "{status}");
+    }
+}
+
+/// A 403 without a time is no request to wait. The part file stays for the next try, and nothing speaks of a login.
+#[test]
+fn a_download_that_github_refuses_says_so_and_keeps_its_part() {
+    let data = blob(5000);
+    let c = catalog("a.zip", &data);
+    let mock = Mock::start(|_, _| Resp::new(403, ""));
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.zip.part");
+    std::fs::write(&part, &data[..1000]).unwrap();
+    let e = download(&source(&mock, &c), "a.zip", dir.path(), opts(1), &Progress::new()).unwrap_err();
+    assert!(
+        e.throttle().is_none() && e.to_string().contains("refused the download (status 403)"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&part).unwrap(), &data[..1000]);
+}
+
+/// A part file, or the list of its finished ranges, that can't be looked at isn't "nothing was loaded": what is there stays.
+#[cfg(unix)]
+#[test]
+fn a_part_that_cannot_be_looked_at_stops_the_download_and_stays() {
+    let data = blob(5000);
+    let c = catalog("a.zip", &data);
+    let ranges = "a.zip.part.ranges";
+    for blind in ["a.zip", "a.zip.part", ranges] {
+        let mock = github("a.zip", data.clone(), true, 0);
+        let dir = tempfile::tempdir().unwrap();
+        // As long as the whole file, as a download in several ranges makes it.
+        for name in ["a.zip.part", ranges] {
+            std::fs::write(dir.path().join(name), vec![0; data.len()]).unwrap();
+        }
+        let at = dir.path().join(blind);
+        match std::fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
+            _ => std::os::unix::fs::symlink(&at, &at).unwrap(),
+        }
+        let e = download(&source(&mock, &c), "a.zip", dir.path(), opts(1), &Progress::new()).unwrap_err();
+        assert!(
+            matches!(&e, AiError::Io(m) if m.contains(blind) && m.contains("can't be read")),
+            "{blind}: {e:?}"
+        );
+        for name in ["a.zip.part", ranges, blind] {
+            assert!(dir.path().join(name).symlink_metadata().is_ok(), "{blind}: {name} is gone");
+        }
+        assert!(mock.log().is_empty(), "{blind}: nothing was asked for");
+    }
 }

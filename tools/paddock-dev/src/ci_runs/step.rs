@@ -3,15 +3,16 @@
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
+mod beside;
 pub(crate) mod looks;
 
 use crate::child_env::Tell;
 use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
+pub use beside::Beside;
 use clap::Args;
 use looks::Looks;
-use paddock_env::{There, there};
 use paddock_run::boot;
 use paddock_run::clock::SystemClock;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
@@ -20,7 +21,7 @@ use paddock_run::program::Around;
 use paddock_run::programs::{
     About, Asked, FileName, Id, Key, Made, MissReason, Missing, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work,
 };
-use paddock_run::room::{self, Admission, Asks};
+use paddock_run::room::{Admission, Asks};
 use paddock_run::session::Session;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -55,6 +56,10 @@ pub struct StepArgs {
     /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
     #[arg(long)]
     pub obey_file_rights: bool,
+    /// A second command that runs at the same time as the first, as `<name>=<command>`: its words are parted at spaces, and no shell reads them.
+    /// Both results count, each has a record of its own, a stop ends both, and what the second one prints comes after the first one's.
+    #[arg(long, value_name = "NAME=COMMAND", value_parser = Beside::read, conflicts_with_all = ["made", "must_look", "may_not_look", "obey_file_rights"])]
+    pub beside: Option<Beside>,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -82,10 +87,8 @@ struct Recorder {
     parent: Option<Span>,
     job: Option<Title>,
     about: About,
-    /// `run` of this machine, for the wait before the job's first compile or test step; `None`: a job that does not wait.
+    /// `run` of this machine, for the wait before each step that compiles or tests; `None`: a job that does not wait.
     run: Option<Session>,
-    /// Whether the runner's settings name the folder in which its jobs wait in one line.
-    shared: bool,
 }
 
 impl Recorder {
@@ -131,50 +134,24 @@ impl Recorder {
                 let id = boot::run_id(get, &SystemClock, std::process::id());
                 boot::session(cfg, &wrong, &id, "run")
             }),
-            shared: var(get, "DEVKIT_RUN_DIR").is_ok(),
         }))
     }
 
-    /// How the step `name` starts: the job's first compile or test step waits for room. Each step is a process of its own, so a file beside the
-    /// records says that one has waited. `words` is its command; empty for a line of a shell, whose number of threads nobody changes.
+    /// How the step `name` starts: one that compiles or tests waits for room. `words` is its command; empty for a line of a shell, whose number
+    /// of threads nobody changes.
     fn admit(&self, name: &str, work: Work, words: &[String], stopped: &dyn Fn() -> bool) -> Admission {
-        let done = self.folder.with_extension(format!("{}.room", self.trace.as_str()));
         let asks = Asks {
             name,
-            key: Some(&self.key(name)),
             work: Some(work),
             words,
             threads: None,
-            // One that cannot be looked at costs one more look for room, never a step.
-            settled: matches!(there(done.metadata()), There::Yes(_)),
-            alone: (!self.shared).then_some("this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR"),
+            settled: false,
         };
         let admission = Admission::of(self.run.as_ref(), &asks, stopped);
-        if admission.has_looked()
-            && let Err(e) = std::fs::write(&done, "")
-        {
-            launch::say(&format!("the next step of this job looks for room again: {}: {e}", done.display()));
-        }
         if let Some(said) = admission.text() {
             launch::say(&said);
         }
         admission
-    }
-
-    /// The name under which a step's memory is known on this runner.
-    fn key(&self, step: &str) -> String {
-        format!("{} / {step}", self.job.as_ref().map_or("", Title::as_str))
-    }
-
-    /// Keeps what a good compile or test step needed of the memory for its next run on this machine.
-    fn learn(&self, step: &str, work: Work, ended: &Ended) {
-        let good =
-            matches!(work, Work::Compile | Work::Test | Work::Check) && ended.by == By::Itself && ended.status.is_some_and(|s| s.success());
-        if let (Some(run), true) = (&self.run, good)
-            && let Err(e) = room::learn(run, &self.key(step), ended.peak)
-        {
-            launch::say(&format!("the memory this step needed is not kept: {e}"));
-        }
     }
 
     /// The record of one step: `argv` runs in `dir`.
@@ -201,10 +178,10 @@ impl Recorder {
 impl Recorder {
     /// Runs `step`, which may start now.
     fn admitted(&self, room: &Admission, mut step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
-        let (title, work) = (step.title.as_str().to_string(), step.work);
+        let title = step.title.as_str().to_string();
         room.hand_on(&mut step.command);
         step.facts = room.facts();
-        let ended = recorded(step, record, stop).map_err(|e| match e {
+        launched(step, Some(record), stop).map_err(|e| match e {
             // The step runs without a record: its reader is told so beside the records of the others. Where that fails too, the one
             // line in the step's log says both.
             NotRun::Unrecorded(step, why) => {
@@ -215,9 +192,7 @@ impl Recorder {
                 NotRun::Unrecorded(step, said)
             }
             no_start => no_start,
-        })?;
-        self.learn(&title, work, &ended);
-        Ok(ended)
+        })
     }
 }
 
@@ -235,12 +210,13 @@ impl Records for Recorder {
     }
 }
 
-fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
+/// Runs a step of a CI job through the launcher, without a record when it has none.
+fn launched(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
     #[expect(
         clippy::disallowed_methods,
         reason = "a step of a CI job: its record is sent, and the job log is its log"
     )]
-    launch::run(step, Some(record), stop)
+    launch::run(step, record, stop)
 }
 
 /// The files below `root` that `patterns` name, each with its size and checksum, or without them when they were not measured by `until`; and
@@ -267,7 +243,7 @@ fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
         files.extend(found.into_iter().map(|file| (asked.clone(), file)));
     }
     let sum = |file: &Path| -> Sum {
-        let sha = crate::release_isolation::crates::sha256_file(file).map_err(|e| e.to_string())?;
+        let sha = crate::ci_setup_rust::sha256_file(file).map_err(|e| e.to_string())?;
         Ok((file.metadata().map_err(|e| e.to_string())?.len(), sha))
     };
     out.extend(measured(files, sum, until));
@@ -358,6 +334,7 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
         must_look: false,
         may_not_look: Vec::new(),
         obey_file_rights: false,
+        beside: None,
         command: Vec::new(),
     };
     let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
@@ -429,7 +406,25 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 
 /// `dev ci step`: the exit code of the command, whatever became of its record. Without a record this process becomes the command.
 pub fn run(args: &StepArgs) -> i32 {
-    step(args, args.must())
+    match &args.beside {
+        Some(beside) => beside::run(args, beside),
+        None => step(args, args.must()),
+    }
+}
+
+/// The recorder of the step `name`, which runs in `dir`.
+fn find_recorder(get: &dyn Fn(&str) -> Option<String>, dir: &Path, name: &str) -> Option<Recorder> {
+    Recorder::here(get, crate::ci_run::find_root(dir).as_deref(), name)
+}
+
+/// Waits until the step `title`, whose command is `words`, may start; the signal that came meanwhile is the error.
+fn room_or_stop(recorder: &Recorder, title: &Title, work: Work, words: &[String], told: &Told) -> Result<Admission, i32> {
+    let stopped = Cell::new(None);
+    let room = recorder.admit(title.as_str(), work, words, &|| {
+        stopped.set(stopped.get().or_else(|| told.next()));
+        stopped.get().is_some()
+    });
+    stopped.get().map_or(Ok(room), Err)
 }
 
 /// The same for a caller that goes on after the command: it gets the exit code in every case.
@@ -466,19 +461,17 @@ fn step(args: &StepArgs, wait: bool) -> i32 {
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
     let unrecorded = |command, told| unrecorded(command, &program, told, wait, &after);
-    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
+    let Some(recorder) = find_recorder(&get, &dir, title.as_str()) else {
         return unrecorded(command(&args.command), None);
     };
     let told = Told::listen();
-    let stopped = Cell::new(None);
-    let room = recorder.admit(title.as_str(), args.kind, &args.command, &|| {
-        stopped.set(stopped.get().or_else(|| told.next()));
-        stopped.get().is_some()
-    });
-    if let Some(signal) = stopped.get() {
-        Told::end_by(signal);
-        return paddock_run::exit::SIGNAL + signal;
-    }
+    let room = match room_or_stop(&recorder, &title, args.kind, &args.command, &told) {
+        Ok(room) => room,
+        Err(signal) => {
+            Told::end_by(signal);
+            return paddock_run::exit::SIGNAL + signal;
+        }
+    };
     let argv = room.words().unwrap_or(&args.command);
     let step = Step::new(command(argv), program.clone(), title, args.kind);
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
@@ -663,7 +656,6 @@ mod tests {
                 status,
                 by,
                 quiet: None,
-                peak: None,
                 silent: false,
                 took: Duration::ZERO,
             })

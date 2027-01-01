@@ -247,25 +247,24 @@ fn a_still_step_is_ended_without_a_limit_of_the_callers() {
     assert_eq!((over.end.exit, over.by), (81, Some(By::Still)));
 }
 
-/// The rows of one push wait for room once, however many they are: what a program makes once and hands to each step holds the wait. Another
-/// program has a wait of its own, also in the same process.
+/// Each heavy row of a push waits for room by itself, and a light one never does.
 #[test]
-fn the_steps_of_one_program_wait_for_room_once() {
+fn each_heavy_step_of_a_program_waits_for_room() {
     let dir = tempfile::tempdir().unwrap();
-    // No machine has as much memory. clock: expires — the longest wait for it
+    // Every machine is full by this limit. clock: expires — the longest wait for it
     let env = [
-        ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
+        ("DEVKIT_RUN_WAIT_IDLE", "101"),
         ("DEVKIT_RUN_WAIT_MAX", "0.2"),
     ];
     let env = environment(dir.path(), &env);
-    let program = || Around {
+    let push = Around {
         state: Some(dir.path().join("state")),
         ..Around::default()
     };
-    let waits = |around: &Around, name: &str| {
+    let waits = |name: &str, words: [&str; 2]| {
         let kept = dir.path().join(name);
         let given = Given {
-            argv: Argv::new(["vitest", "run"]),
+            argv: Argv::new(words),
             command: Box::new(|_| paddock_proc::command("true")),
             target: Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap())),
             started: None,
@@ -276,15 +275,18 @@ fn the_steps_of_one_program_wait_for_room_once() {
             opts: RunOpts::default(),
             row: None,
         };
-        let over = job(step, around, &env, &|| None);
+        let over = job(step, &push, &env, &|| None);
         let said = std::fs::read_to_string(kept).unwrap();
         assert_eq!(over.end.exit, 0, "{said}");
         said.contains("no room after")
     };
-    let push = program();
-    // Each row may get a copy of it.
-    let rows = [waits(&push, "one"), waits(&push.clone(), "two")];
-    assert_eq!((rows, waits(&program(), "other")), ([true, false], true));
+    let heavy = ["vitest", "run"];
+    let rows = [
+        waits("one", heavy),
+        waits("light", ["cargo", "fmt"]),
+        waits("two", heavy),
+    ];
+    assert_eq!(rows, [true, false, true]);
 }
 
 /// The limits and the mode that the program around `run` hands over reach the judge, and an end by the judge is an end as hung.
@@ -381,10 +383,12 @@ const INNER: &str = "JOB_TEST_INNER";
 #[test]
 fn a_step_of_a_program_does_not_read_the_programs_input() {
     use std::io::Write;
-    if let Ok(dir) = std::env::var(INNER) {
+    if std::env::var_os(INNER).is_some() {
+        // Its own folder: a test removes only what it made itself, and a step removes its marks.
+        let dir = tempfile::tempdir().unwrap();
         let env = [("DEVKIT_RUN_STDIN", "inherit")];
         plain(
-            Path::new(&dir),
+            dir.path(),
             "echo \"read=[$(cat)]\"",
             Arc::new(Own),
             &env,
@@ -392,11 +396,10 @@ fn a_step_of_a_program_does_not_read_the_programs_input() {
         );
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
     let mut child = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
         .args(["--exact", "--nocapture"])
         .arg("job::a_step_of_a_program_does_not_read_the_programs_input")
-        .env(INNER, dir.path())
+        .env(INNER, "1")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

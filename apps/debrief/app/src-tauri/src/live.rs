@@ -145,15 +145,29 @@ impl<W: notify::Watcher + Send> FileWatcher for Notified<W> {
     }
 }
 
+/// What a result of `notify` means for the live tail; `None` for what changes nothing.
+fn signal_of(res: notify::Result<notify::Event>) -> Option<WatchSignal> {
+    match res {
+        // No path: the system lost changes, and this can come on an event of any kind.
+        Ok(ev) if ev.need_rescan() => {
+            log_watcher("Changes lost", std::time::Instant::now());
+            Some(WatchSignal::Everything)
+        }
+        // Opening or reading a file changes nothing.
+        Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => None,
+        Ok(ev) => Some(WatchSignal::Paths(ev.paths)),
+        Err(e) => {
+            log_watcher_error(&e, std::time::Instant::now());
+            Some(WatchSignal::Error(e.to_string()))
+        }
+    }
+}
+
 impl WatcherFactory for NotifyFactory {
     fn create(&self, mode: WatchMode, poll: Duration, sink: WatchSink) -> anyhow::Result<Box<dyn FileWatcher>> {
-        let handler = move |res: notify::Result<notify::Event>| match res {
-            // Opening or reading a file changes nothing.
-            Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => {}
-            Ok(ev) => sink(WatchSignal::Paths(ev.paths)),
-            Err(e) => {
-                log_watcher_error(&e, std::time::Instant::now());
-                sink(WatchSignal::Error(e.to_string()))
+        let handler = move |res| {
+            if let Some(signal) = signal_of(res) {
+                sink(signal);
             }
         };
         Ok(match mode {
@@ -169,9 +183,17 @@ impl WatcherFactory for NotifyFactory {
 /// File watcher errors are logged at most once per this interval (a broken watcher reports continuously).
 const WATCHER_ERROR_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Logs a file watcher error: its kind only (the message may name paths), throttled, with how many were
-/// left out since the last entry. Returns whether it logged.
+/// Logs a file watcher error: its kind only (the message may name paths). Returns whether it logged.
 fn log_watcher_error(e: &notify::Error, now: std::time::Instant) -> bool {
+    let kind = match &e.kind {
+        notify::ErrorKind::Io(io) => format!("Io({:?})", io.kind()),
+        other => format!("{other:?}").chars().take(80).collect(),
+    };
+    log_watcher(&kind, now)
+}
+
+/// Logs a problem of the file watcher, throttled, with how many were left out since the last entry. Returns whether it logged.
+fn log_watcher(kind: &str, now: std::time::Instant) -> bool {
     static LAST: std::sync::Mutex<(Option<std::time::Instant>, u64)> = std::sync::Mutex::new((None, 0));
     let mut last = crate::sync::lock(&LAST);
     if last.0.is_some_and(|t| now.duration_since(t) < WATCHER_ERROR_INTERVAL) {
@@ -181,11 +203,7 @@ fn log_watcher_error(e: &notify::Error, now: std::time::Instant) -> bool {
     let suppressed = std::mem::take(&mut last.1);
     last.0 = Some(now);
     drop(last);
-    let kind = match &e.kind {
-        notify::ErrorKind::Io(io) => format!("Io({:?})", io.kind()),
-        other => format!("{other:?}").chars().take(80).collect(),
-    };
-    log::warn!(ErrorKind = kind.as_str(), Suppressed = suppressed; "File watcher error; live tail may fall back to polling");
+    log::warn!(ErrorKind = kind, Suppressed = suppressed; "File watcher error; live tail looks at every watched folder");
     true
 }
 
@@ -215,12 +233,16 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     if report.alerts.is_empty() {
         return;
     }
+    let mut news = 0;
     for alert in &report.alerts {
-        log::info!(Kind = alert.kind.as_str(); "Live alert");
+        log::info!(Kind = alert.kind.as_str(), Count = alert.count; "Live alert");
         emit_to_window(app, label, ALERT_EVENT, alert);
-        crate::notification_centre::post(app, Some(label), alert_notice(alert), None);
+        let posted = crate::notification_centre::post(app, Some(label), alert_notice(alert), None);
+        news += usize::from(!posted.silent && !alert.quiet);
     }
-    let body = match report.alerts.len() {
+    let body = match news {
+        // Each of them only counts in a message that nobody has read yet.
+        0 => return,
         1 => "A live tail alert was raised. Open Debrief to see it.".to_string(),
         n => format!("{n} live tail alerts were raised. Open Debrief to see them."),
     };
@@ -237,7 +259,9 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
     let what = match alert.kind.as_str() {
         "errorSpike" => "Error spike".to_string(),
         "silence" => "Silence".into(),
+        debrief_core::workspace::UNWATCHED => "Not all instances are watched".into(),
         "crash" => "Crash".into(),
+        "possibleCrash" => "Possible crash".into(),
         "slowOutlier" => "Slow outlier".into(),
         "rateChange" => "Rate change".into(),
         "memoryGrowth" => "Memory growth".into(),
@@ -254,17 +278,17 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
         debrief_core::api::Severity::Warning => NoticeSeverity::Warning,
         debrief_core::api::Severity::Info => NoticeSeverity::Info,
     };
-    NewNotice::new(
-        format!("live:{}:{who}", alert.kind),
-        NoticeSource::LiveAlert,
-        severity,
-        title,
-        NoticeScope::Project,
-    )
-    .body(alert.message.clone())
-    .primary(NoticeAction::ShowAlert {
-        alert_id: alert.id.clone(),
-    })
+    let cause = format!("live:{}:{who}", alert.kind);
+    let notice = NewNotice::new(cause, NoticeSource::LiveAlert, severity, title, NoticeScope::Project)
+        .body(alert.message.clone())
+        .primary(NoticeAction::ShowAlert {
+            alert_id: alert.id.clone(),
+        });
+    match alert.kind.as_str() {
+        // No pause holds these back, and a program can be in a restart loop.
+        "crash" | "possibleCrash" => notice.counted(alert.count, alert.span.from()),
+        _ => notice,
+    }
 }
 
 /// Turns a window's live tail on (replacing a running session) or off;
@@ -445,23 +469,31 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
         return TailReport::default();
     }
     let done = store.map_err(|e| e.message).and_then(|store| {
-        let appended = store.append_tail(paths).map_err(|e| e.to_string())?;
+        let appended = store.append_tail(paths).map_err(|e| {
+            let why = e.to_string();
+            state.live.session().could_not_read(&why);
+            why
+        })?;
         // E.g. the new events could not be put in time order: the store marked it and the ordering job repairs it.
         crate::sync::lock(&state.live.notices).extend(appended.notices.iter().cloned());
         if appended.order_incomplete {
             state.live.order_wanted.store(true, Ordering::SeqCst);
         }
-        let report = state.live.session().after_refresh(&*store, &appended, &options);
+        let (report, waits) = {
+            let mut session = state.live.session();
+            (session.after_refresh(&*store, &appended, &options), session.waits())
+        };
+        log_not_judged(&report.not_judged);
         let annotating_later = {
             let mut a = crate::sync::lock(&state.live.annotating);
             let (pending, last) = &mut *a;
             crate::engine::annotate::after_tail(state, &*store, pending, last, appended.first_new, now)
         };
-        // Held events and throttled annotators are both picked up by asking again after the wait.
+        // Held events, throttled annotators and programs that may fall silent are all picked up by asking again after the wait.
         state
             .live
             .flush_wanted
-            .store(!appended.held.is_empty() || annotating_later, Ordering::SeqCst);
+            .store(!appended.held.is_empty() || annotating_later || waits, Ordering::SeqCst);
         Ok(report)
     });
     match done {
@@ -470,6 +502,13 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
             log::warn!(Files = paths.len() as u64; "Live tail refresh failed: {}", crate::activity::privacy::redact(&e));
             TailReport::default()
         }
+    }
+}
+
+/// Logs each alarm that could not look. The reason comes from the store and can name files and quote log lines.
+fn log_not_judged(alarms: &[debrief_core::workspace::NotJudged]) {
+    for alarm in alarms {
+        log::warn!("Live alerts: {}", crate::activity::privacy::redact(&alarm.to_string()));
     }
 }
 
@@ -581,6 +620,42 @@ mod tests {
     use super::*;
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
+    use debrief_core::time_span::TimeSpan;
+
+    #[test]
+    fn the_log_names_an_alarm_that_cannot_look_without_what_the_error_quotes() {
+        let why = "could not read: login of jane.doe@example.com failed, password=Sommer2026".to_string();
+        let what = "the live detectors".to_string();
+        let _log = crate::activity::test_capture();
+        log_not_judged(&[debrief_core::workspace::NotJudged::Began { what, why }]);
+        let logged = crate::activity::captured();
+        let text = &logged
+            .iter()
+            .find(|c| c.message.starts_with("Live alerts"))
+            .expect("it is logged")
+            .message;
+        assert!(
+            text.starts_with("Live alerts: the live detectors can't look at the events: could not read"),
+            "{text}"
+        );
+        assert!(!text.contains("jane.doe") && !text.contains("Sommer2026"), "{text}");
+    }
+
+    #[test]
+    fn lost_changes_ask_for_a_look_at_everything() {
+        use notify::event::{AccessKind, Event, EventKind, Flag};
+        for kind in [EventKind::Other, EventKind::Access(AccessKind::Any)] {
+            let lost = Event::new(kind).set_flag(Flag::Rescan);
+            assert_eq!(signal_of(Ok(lost)), Some(WatchSignal::Everything), "{kind:?}");
+        }
+        let named = |kind| Event::new(kind).add_path("a.log".into());
+        assert_eq!(signal_of(Ok(named(EventKind::Any))), Some(WatchSignal::Paths(vec!["a.log".into()])));
+        assert_eq!(signal_of(Ok(named(EventKind::Access(AccessKind::Any)))), None);
+        assert!(matches!(
+            signal_of(Err(notify::Error::generic("gone"))),
+            Some(WatchSignal::Error(_))
+        ));
+    }
 
     #[test]
     fn options_and_settings() {
@@ -823,10 +898,12 @@ mod tests {
     fn throttled_annotators_ask_for_a_follow_up_refresh_that_runs_them() {
         use crate::engine::annotate::{tests::recording_registry, TAIL_EVERY};
         let (registry, recorder) = recording_registry();
-        let win = crate::windows::tests::window_state("live-annotate", registry);
+        // No silence alarm: it asks for follow-ups of its own while it watches a program.
+        let quiet = debrief_core::Profile::from_toml("[live]\nalerts = [\"error_spike\"]\n").unwrap();
+        let win = crate::windows::tests::window_state_with("live-annotate", registry, quiet);
         let dir = TempDir::new("live-annotate");
         let log = dir.0.join("a.log");
-        let line = |s: u32| format!("2026-10-14 10:00:{s:02} INFO event {s}\n");
+        let line = |s: u32| format!("2026-10-14 10:{s}0:00 INFO event {s}\n");
         std::fs::write(&log, line(0)).unwrap();
         crate::test_support::import(&win, std::slice::from_ref(&log));
         let runs = || recorder.0.lock().unwrap().len();
@@ -1068,12 +1145,13 @@ mod tests {
     fn live_alerts_become_messages_that_merge_per_kind_and_instance() {
         let alert = |kind: &str, instance: Option<&str>, rule: Option<&str>| debrief_core::workspace::LiveAlert {
             id: format!("{kind}:x:1"),
+            count: 1,
+            quiet: false,
             kind: kind.into(),
             rule: rule.map(String::from),
             instance: instance.map(String::from),
             severity: debrief_core::api::Severity::Critical,
-            from: 0,
-            to: 1,
+            span: TimeSpan::holding(0, 1),
             message: "12 errors in a minute".into(),
             evidence_query: Default::default(),
         };
@@ -1083,6 +1161,7 @@ mod tests {
         assert_eq!(n.severity, crate::notification_centre::centre::NoticeSeverity::Error);
         let r = alert_notice(&alert("rule", None, Some("payment errors")));
         assert_eq!((r.title.as_str(), r.cause.as_str()), ("payment errors", "live:rule:payment errors"));
+        assert_eq!(alert_notice(&alert("unwatched", None, None)).title, "Not all instances are watched");
         for k in ["silence", "crash", "slowOutlier", "rateChange", "memoryGrowth", "other"] {
             assert!(!alert_notice(&alert(k, None, None)).title.is_empty());
         }
@@ -1098,6 +1177,44 @@ mod tests {
             (list.notices.len(), list.notices[0].count),
             (1, 2),
             "merged: ERROR spike on WEB02 (×2)"
+        );
+    }
+
+    #[test]
+    fn a_program_in_a_restart_loop_is_one_message_that_counts() {
+        let app = crate::test_support::test_app(None);
+        let crash = |instance: &str, count: u32, first: i64, last: i64| debrief_core::workspace::LiveAlert {
+            id: format!("crash:{instance}:{first}"),
+            count,
+            quiet: false,
+            kind: "crash".into(),
+            rule: None,
+            instance: Some(instance.into()),
+            severity: debrief_core::api::Severity::Critical,
+            span: TimeSpan::holding(first, last),
+            message: format!("{instance} crashed at {last}"),
+            evidence_query: Default::default(),
+        };
+        let centre = app.state::<crate::notification_centre::NotificationCentre>();
+        for alerts in [
+            vec![crash("WEB02", 1, 10, 10), crash("WEB01", 1, 12, 12)],
+            vec![crash("WEB02", 3, 20, 40)],
+        ] {
+            let report = TailReport {
+                alerts,
+                ..TailReport::default()
+            };
+            emit_report(app.handle(), "main", &report);
+        }
+        let notices = centre.snapshot("main").notices;
+        let mut said: Vec<_> = notices.iter().map(|n| (n.body.as_str(), n.count, n.first_at)).collect();
+        said.sort_unstable();
+        assert_eq!(said, [("WEB01 crashed at 12", 1, 12), ("WEB02 crashed at 40", 4, 10)]);
+        let web02 = notices.iter().find(|n| n.count == 4).unwrap();
+        let alert_id = "crash:WEB02:20".to_string();
+        assert_eq!(
+            web02.primary,
+            Some(crate::notification_centre::centre::NoticeAction::ShowAlert { alert_id })
         );
     }
 }

@@ -4,11 +4,17 @@
 //! the new import, skipped lines in the old one).
 
 use crate::common;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 
 use common::{pair, ranged, sample_profile, store_with, Pair, TempDir};
-use debrief_core::api::{FacetRequest, PageRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::{FacetRequest, PageRequest};
 use debrief_core::model::Level;
-use debrief_core::ports::{Diagnostics, Filter, Ingest, PageQuery, Profiles, Query, StoreError};
+use debrief_core::ports::page::{Anchored, PageAnchor, PageQuery, ScreenPages, ScrollModel};
+use debrief_core::ports::timeline::{
+    Bar, BarsOf, BarsReply, BarsState, LaneKey, LaneOrder, LanesReply, LanesRequest, MAX_BAR_LANES, MAX_LANES_PAGE,
+};
+use debrief_core::ports::{Diagnostics, Filter, Ingest, Profiles, Query, ReadQuery, StoreError};
 use debrief_core::query::FieldFilter;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
@@ -40,7 +46,7 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
         (
             "live window: the last hour before the newest event",
             Filter {
-                window: Some(debrief_core::query::TimeWindow::Live { last_ms: 3_600_000 }),
+                time: Times::Live { last_ms: 3_600_000 },
                 ..Filter::default()
             },
         ),
@@ -80,8 +86,7 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
         (
             "time window",
             Filter {
-                from: Some(mid - 600_000),
-                to: Some(mid + 600_000),
+                time: Times::During(TimeSpan::holding(mid - 600_000, mid + 600_000)),
                 ..Filter::default()
             },
         ),
@@ -152,10 +157,10 @@ fn duck_rows(p: &Pair, q: &Filter, offset: usize, limit: usize, descending: bool
         .duck
         .page(&PageQuery {
             query: q.clone(),
-            offset,
-            limit,
+            anchor: PageAnchor::Position(offset as u64),
+            before: 0,
+            after: limit as u32 - 1,
             descending,
-            anchor: None,
         })
         .unwrap();
     let rows = page
@@ -163,7 +168,11 @@ fn duck_rows(p: &Pair, q: &Filter, offset: usize, limit: usize, descending: bool
         .iter()
         .map(|r| (p.duck_paths[&r.source.0].clone(), r.line, r.ts, r.level, r.message.clone()))
         .collect();
-    (page.total, rows)
+    assert_eq!(page.first, page.rows.first().map(|_| offset as u64));
+    match page.scroll {
+        ScrollModel::Position { total } => (total as usize, rows),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn check_pages(p: &Pair) {
@@ -255,19 +264,18 @@ fn check_anchor(p: &Pair) {
             .duck
             .page(&PageQuery {
                 query: q.clone(),
-                offset: 0,
-                limit: 100,
+                anchor: PageAnchor::Event(duck_id.unwrap()),
+                before: 7,
+                after: 9,
                 descending: desc,
-                anchor: duck_id,
             })
             .unwrap();
-        assert_eq!(
-            (duck.anchor_index, duck.offset),
-            (ws.anchor_index, ws.offset),
-            "anchor (descending: {desc})"
-        );
-        assert!(duck.anchor_index.is_some());
-        let row = &duck.rows[duck.anchor_index.unwrap() - duck.offset];
+        let Some(Anchored::Found(at)) = duck.anchor else {
+            panic!("{:?}", duck.anchor);
+        };
+        let place = duck.first.unwrap() as usize + at as usize;
+        assert_eq!(Some(place), ws.anchor_index, "anchor (descending: {desc})");
+        let row = &duck.rows[at as usize];
         assert_eq!((p.duck_paths[&row.source.0].clone(), row.line), key);
     }
 }
@@ -276,9 +284,9 @@ fn check_anchor(p: &Pair) {
 /// [`COARSE_TIMELINE_QUERIES`], the ones whose answer interacts with the bucket edges (all events, levels, a scan, and the
 /// two time-bounded windows). Not the full cross product: that cost the most of the test's time, which passed 120 s on a
 /// loaded Mac runner in CI 7825.
-const TIMELINE_BUCKETS: usize = 400;
+const TIMELINE_BUCKETS: u64 = 400;
 /// The coarse bucket count, and the queries it runs with.
-const COARSE_TIMELINE_BUCKETS: usize = 10;
+const COARSE_TIMELINE_BUCKETS: u64 = 10;
 const COARSE_TIMELINE_QUERIES: [&str; 5] = [
     "all",
     "levels",
@@ -297,147 +305,167 @@ fn assert_named_queries(p: &Pair, names: &[&str]) {
 
 fn check_timelines(p: &Pair) {
     assert_named_queries(p, &COARSE_TIMELINE_QUERIES);
-    check_lane_limit(p, "in SQL", Filter::default());
+    check_lane_pages(p, "in SQL", Filter::default());
     let every_text = Filter {
         text: ".".into(),
         regex: true,
         ..Filter::default()
     };
-    check_lane_limit(p, "by a scan", every_text);
+    check_lane_pages(p, "by a scan", every_text);
+    let mut with_lanes = 0;
     for (name, q) in queries(p) {
         let coarse = COARSE_TIMELINE_QUERIES.contains(&name).then_some(COARSE_TIMELINE_BUCKETS);
-        for buckets in std::iter::once(TIMELINE_BUCKETS).chain(coarse) {
-            let req = TimelineRequest {
-                query: q.clone(),
-                buckets,
-                always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
+        let most: Vec<u64> = std::iter::once(TIMELINE_BUCKETS).chain(coarse).collect();
+        let (lanes, _) = same_timeline(p, name, &q, &most);
+        with_lanes += usize::from(lanes.all > 0);
+    }
+    assert!(with_lanes > queries(p).len() / 2, "{with_lanes} queries have lanes");
+    check_bars_count_what_a_page_lists(p);
+}
+
+/// One lane as both stores can say it: its logs by their paths, its marks without the numbers of their events.
+#[derive(Debug, PartialEq)]
+struct DrawnRow {
+    lane: Option<LaneKey>,
+    state: BarsState,
+    bars: Vec<Bar>,
+    marks: Vec<(Box<str>, i64, u32, Box<str>)>,
+    /// `None`: some were left out, and which ones depends on the numbers of the logs.
+    sources: Option<Vec<String>>,
+}
+
+fn drawn(reply: &BarsReply, paths: &HashMap<u32, String>) -> Vec<DrawnRow> {
+    let row = |row: &debrief_core::ports::timeline::LaneBars| {
+        let mut sources: Vec<String> = row.sources.parts().0.iter().map(|id| paths[&id.0].clone()).collect();
+        sources.sort();
+        let marks = row.marks.parts().0.iter();
+        DrawnRow {
+            lane: row.lane.clone(),
+            state: row.state.clone(),
+            bars: row.bars.clone(),
+            marks: marks.map(|m| (m.kind.clone(), m.ts, m.count, m.message.clone())).collect(),
+            sources: row.sources.is_complete().then_some(sources),
+        }
+    };
+    reply.rows.iter().map(row).collect()
+}
+
+/// Both stores have the same lanes, and the same bars of each and of all together, with at most so many bars as `most` says.
+/// Returns the lanes, and the bars of each in the in-memory store.
+fn same_timeline(p: &Pair, name: &str, q: &Filter, most: &[u64]) -> (LanesReply, Vec<DrawnRow>) {
+    let asked = LanesRequest::first(q.clone(), LaneOrder::Name, MAX_LANES_PAGE).unwrap();
+    let (w, d) = (p.ws.lanes(&asked).unwrap(), p.duck.timeline_lanes(&asked).unwrap());
+    let told = |r: &LanesReply| (r.lanes.clone(), r.all, r.span, r.rule.clone(), r.counted.clone());
+    assert_eq!(told(&d), told(&w), "{name}: lanes");
+    assert!(w.lanes.is_complete(), "{name}");
+    assert_eq!(w.span.is_none(), w.lanes.parts().0.is_empty(), "{name}");
+    if w.span.is_none() {
+        return (w, vec![]);
+    }
+    let keys: Vec<LaneKey> = w.lanes.parts().0.iter().map(|l| l.key.clone()).collect();
+    let mut rows = Vec::new();
+    for &most in most {
+        for of in keys
+            .chunks(MAX_BAR_LANES)
+            .map(|k| BarsOf::Each(k.to_vec()))
+            .chain([BarsOf::Together])
+        {
+            let asked = w.bars(q.clone(), of, most).unwrap();
+            let (wb, db) = (p.ws.bars(&asked).unwrap(), p.duck.timeline_bars(&asked).unwrap());
+            assert_eq!((db.step, db.from), (wb.step, wb.from), "{name}");
+            let ws_rows = drawn(&wb, &p.ws_paths);
+            assert_eq!(drawn(&db, &p.duck_paths), ws_rows, "{name}: at most {most} bars");
+            rows.extend(ws_rows.into_iter().filter(|r| r.lane.is_some()));
+        }
+    }
+    (w, rows)
+}
+
+/// A bar stands for the time that the answer says: a page of that time has as many events.
+fn check_bars_count_what_a_page_lists(p: &Pair) {
+    let asked = LanesRequest::first(Filter::default(), LaneOrder::Name, 1).unwrap();
+    let lanes = p.duck.timeline_lanes(&asked).unwrap();
+    let asked = lanes.bars(Filter::default(), BarsOf::Together, COARSE_TIMELINE_BUCKETS).unwrap();
+    let (ws, duck) = (p.ws.bars(&asked).unwrap(), p.duck.timeline_bars(&asked).unwrap());
+    assert!(duck.rows[0].bars.len() > 1);
+    type Rows = fn(&Pair, &Filter, usize, usize, bool) -> (usize, Vec<Row>);
+    for (store, reply, rows) in [("in memory", ws, ws_rows as Rows), ("DuckDB", duck, duck_rows)] {
+        for bar in &reply.rows[0].bars {
+            let time = reply.span(&reply.rows[0], bar);
+            let q = Filter {
+                time: Times::During(time),
+                ..Filter::default()
             };
-            let w = p.ws.timeline(&req).unwrap();
-            let d = p.duck.timeline(&req).unwrap();
-            assert_eq!((d.from, d.to), (w.from, w.to), "{name}: bounds");
-            assert_eq!(d.bucket_ms, w.bucket_ms, "{name}");
-            assert_eq!(d.histogram, w.histogram, "{name}: histogram");
-            assert_eq!(d.truncated_lanes, w.truncated_lanes, "{name}");
-            assert_eq!(d.lanes.len(), w.lanes.len(), "{name}: lanes");
-            for (dl, wl) in d.lanes.iter().zip(&w.lanes) {
-                assert_eq!(
-                    (&dl.key, dl.first, dl.last, dl.total, dl.matched),
-                    (&wl.key, wl.first, wl.last, wl.total, wl.matched),
-                    "{name}: lane"
-                );
-                assert_eq!(dl.density, wl.density, "{name}: density of {}", wl.key);
-                let paths = |ids: &[u32], m: &HashMap<u32, String>| ids.iter().map(|i| m[i].clone()).collect::<Vec<_>>();
-                let mut ds = paths(&dl.sources, &p.duck_paths);
-                let mut ws = paths(&wl.sources, &p.ws_paths);
-                ds.sort();
-                ws.sort();
-                assert_eq!(ds, ws, "{name}: sources of {}", wl.key);
-                let clusters = |l: &debrief_core::api::Lane| {
-                    l.markers
-                        .iter()
-                        .map(|m| (m.kind.clone(), m.bucket, m.ts, m.count, m.message.clone()))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(clusters(dl), clusters(wl), "{name}: markers of {}", wl.key);
-            }
+            let counted: usize = bar.levels.iter().map(|n| *n as usize).sum();
+            assert_eq!(rows(p, &q, 0, 1, false).0, counted, "{store}: {time:?}");
         }
     }
 }
 
-/// The caller's limit on the lanes holds, and the rest is counted.
-fn check_lane_limit(p: &Pair, name: &str, query: Filter) {
-    let ask = |lanes| TimelineRequest {
-        query: query.clone(),
-        buckets: 10,
-        always_show_lifecycle: true,
-        lanes,
+/// The caller gets the page it asks for, and hears how many lanes there are.
+fn check_lane_pages(p: &Pair, name: &str, query: Filter) {
+    let ask = |offset, most| {
+        let mut asked = LanesRequest::first(query.clone(), LaneOrder::FirstSeen, most).unwrap();
+        asked.page.offset = offset;
+        asked
     };
-    let all = p.duck.timeline(&ask(DEFAULT_LANES)).unwrap();
-    assert!(all.lanes.len() > 2 && all.truncated_lanes == 0, "{name}: {} lanes", all.lanes.len());
-    let keys = |t: &debrief_core::api::Timeline| t.lanes.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
-    for store in [p.duck.timeline(&ask(2)).unwrap(), p.ws.timeline(&ask(2)).unwrap()] {
-        assert_eq!(keys(&store), keys(&all)[..2], "{name}");
-        assert_eq!(store.truncated_lanes, all.lanes.len() - 2, "{name}");
+    let all = p.duck.timeline_lanes(&ask(0, MAX_LANES_PAGE)).unwrap();
+    let lanes = all.lanes.parts().0;
+    assert!(lanes.len() > 3 && all.lanes.is_complete(), "{name}: {} lanes", lanes.len());
+    for offset in [0, 2] {
+        let asked = ask(offset as u64, 2);
+        for page in [p.duck.timeline_lanes(&asked).unwrap(), p.ws.lanes(&asked).unwrap()] {
+            assert_eq!(page.lanes.parts().0[..], lanes[offset..lanes.len().min(offset + 2)], "{name}");
+            assert_eq!((page.all, page.lanes.is_complete()), (lanes.len() as u64, false), "{name}");
+        }
     }
 }
 
-/// Large stores answer timelines from the minute histogram: the same lanes, totals and markers; counts
-/// per bucket may move to a neighbouring bucket (a minute is counted whole) and lane bounds are minutes.
+/// Large stores answer timelines from counts that they keep: the same lanes, bars and marks as from the events.
 fn check_histogram_timelines(p: &Pair) {
     p.duck.set_preaggregate_above(0);
-    check_lane_limit(p, "from the minute histogram", Filter::default());
+    check_lane_pages(p, "from the kept counts", Filter::default());
     // One lane per source (the minute histogram), and instance lanes (several in some sources: the per-lane
     // minute counts, materialised on first use).
     let by_source = Filter {
         group_by: vec!["@source".into()],
         ..Filter::default()
     };
-    let levels = Filter {
-        levels: vec![Level::Error, Level::Warning],
-        ..by_source.clone()
-    };
-    let instance_levels = Filter {
-        levels: vec![Level::Error, Level::Warning],
-        ..Filter::default()
-    };
-    let instances = p.ws.timeline(&TimelineRequest {
-        query: Filter::default(),
-        buckets: 10,
-        always_show_lifecycle: true,
-        lanes: DEFAULT_LANES,
-    });
-    let shared = {
-        let mut seen = std::collections::HashMap::new();
-        instances
-            .unwrap()
-            .lanes
-            .iter()
-            .flat_map(|l| l.sources.clone())
-            .any(|s| seen.insert(s, ()).is_some())
-    };
-    assert!(shared, "some source of the samples holds several instances");
+    let levels = vec![Level::Error, Level::Warning];
     for (name, q) in [
-        ("everything", by_source),
-        ("levels", levels),
+        ("everything", by_source.clone()),
+        (
+            "levels",
+            Filter {
+                levels: levels.clone(),
+                ..by_source
+            },
+        ),
         ("instances", Filter::default()),
-        ("instance levels", instance_levels),
+        (
+            "instance levels",
+            Filter {
+                levels,
+                ..Filter::default()
+            },
+        ),
     ] {
-        let req = TimelineRequest {
-            query: q,
-            buckets: 10,
-            always_show_lifecycle: true,
-            lanes: DEFAULT_LANES,
-        };
-        let w = p.ws.timeline(&req).unwrap();
-        let d = p.duck.timeline(&req).unwrap();
-        assert!(w.bucket_ms >= 60_000.0, "{name}: the samples span more than ten minutes");
-        assert_eq!((d.from, d.to, d.bucket_ms), (w.from, w.to, w.bucket_ms), "{name}: bounds");
-        let sum = |h: &[[u32; 6]]| {
-            h.iter().fold([0u32; 6], |mut a, b| {
-                for (x, y) in a.iter_mut().zip(b) {
-                    *x += y;
-                }
-                a
-            })
-        };
-        assert_eq!(sum(&d.histogram), sum(&w.histogram), "{name}: histogram totals");
-        // From the histogram: whole minutes per bucket, so some counts move to a neighbouring bucket.
-        assert_ne!(d.histogram, w.histogram, "{name}: the histogram path answers");
-        assert_eq!(d.lanes.len(), w.lanes.len(), "{name}: lanes");
-        for (dl, wl) in d.lanes.iter().zip(&w.lanes) {
-            assert_eq!((&dl.key, dl.total, dl.matched), (&wl.key, wl.total, wl.matched), "{name}: lane");
-            // Without a time range, lane bounds are the sources' (exact).
-            assert_eq!((dl.first, dl.last), (wl.first, wl.last), "{name}: lane bounds");
-            assert_eq!(
-                dl.density.iter().sum::<u32>(),
-                wl.density.iter().sum::<u32>(),
-                "{name}: density of {}",
-                wl.key
-            );
-            let counts = |l: &debrief_core::api::Lane| l.markers.iter().map(|m| (m.kind.clone(), m.bucket, m.count)).collect::<Vec<_>>();
-            assert_eq!(counts(dl), counts(wl), "{name}: markers of {}", wl.key);
+        let before = p.duck.answered_from_counts();
+        let (_, rows) = same_timeline(p, name, &q, &[COARSE_TIMELINE_BUCKETS]);
+        assert!(
+            p.duck.answered_from_counts() >= before + 3,
+            "{name}: the lanes, each and all together"
+        );
+        if name == "instances" {
+            let mut seen = std::collections::HashSet::new();
+            let shared = rows
+                .iter()
+                .flat_map(|r| r.sources.iter().flatten())
+                .any(|s| !seen.insert(s.clone()));
+            assert!(shared, "some source of the samples holds several instances");
         }
+        // Steps that the counts are too coarse for.
+        drop(same_timeline(p, name, &q, &[TIMELINE_BUCKETS * 10]));
     }
     p.duck.set_preaggregate_above(debrief_store_duck::PREAGGREGATE_ABOVE);
 }
@@ -464,11 +492,12 @@ fn check_facets(p: &Pair) {
                 query: q.clone(),
                 field: field.into(),
                 limit: 50,
+                search: String::new(),
             };
             let w = p.ws.facet(&req).unwrap();
             let d = p.duck.facet(&req).unwrap();
-            assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{name}: facet {field}");
-            let values = |f: &debrief_core::api::Facet| f.values.iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
+            assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{name}: facet {field}");
+            let values = |f: &debrief_core::api::Facet| f.values.parts().0.iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
             assert_eq!(values(&d), values(&w), "{name}: facet {field}");
         }
     }
@@ -509,8 +538,8 @@ fn check_summary(p: &Pair) {
         d.default_group_by,
         d.marker_kinds.len()
     );
-    let names: Vec<(String, usize, usize)> = w.fields.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
-    let duck_names: Vec<(String, usize, usize)> = d.fields.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let names: Vec<(String, usize, usize)> = w.fields.parts().0.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
+    let duck_names: Vec<(String, usize, usize)> = d.fields.parts().0.iter().map(|f| (f.name.clone(), f.count, f.distinct)).collect();
     assert_eq!(duck_names, names, "fields");
     assert_eq!(
         d.unrecognized.iter().map(|u| (&u.path, &u.reason)).collect::<Vec<_>>(),
@@ -594,12 +623,13 @@ fn check_operators(p: &Pair) {
             query: Filter::default(),
             field: "@group".into(),
             limit: 3,
+            search: String::new(),
         })
         .unwrap();
     cases.push((
         "instance selection".into(),
         Filter {
-            groups: group.values.iter().take(2).map(|v| v.value.clone()).collect(),
+            groups: group.values.parts().0.iter().take(2).map(|v| v.value.clone()).collect(),
             ..Filter::default()
         },
     ));
@@ -634,17 +664,11 @@ fn check_id_lists(p: &Pair) {
         .collect();
     let duck_ids: Vec<u64> = p
         .duck
-        .page(&PageQuery {
-            query: ranged(p, Filter::default()),
-            offset: 0,
-            limit: 6,
-            descending: false,
-            anchor: None,
-        })
+        .read(&ReadQuery::first(ranged(p, Filter::default()), 6))
         .unwrap()
         .rows
         .iter()
-        .map(|r| r.id.0)
+        .map(|r| r.id.get())
         .collect();
     assert_eq!((ws_ids.len(), duck_ids.len()), (6, 6));
     for (ws_ql, duck_ql, n) in [
@@ -713,9 +737,10 @@ fn answers_like_the_workspace_with_the_sample_profile() {
             query: Filter::default(),
             field: field.into(),
             limit: 20,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "declared field {field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "declared field {field}");
         assert!(d.total > 0 || field == "Backlog", "{field} has values");
     }
 }
@@ -740,9 +765,10 @@ fn answers_like_the_workspace_on_a_file_of_several_products() {
             query: Filter::default(),
             field: field.into(),
             limit: 50,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{field}");
     }
     // Lanes per product's process: the per-source instance key (`check_summary` compared the keys).
     let (w, d) = (p.ws.summary(), p.duck.summary().unwrap());
@@ -785,8 +811,18 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
         },
         field: "@group".into(),
         limit: 50,
+        search: String::new(),
     };
-    let lanes: Vec<String> = p.duck.facet(&req).unwrap().values.into_iter().map(|v| v.value).collect();
+    let lanes: Vec<String> = p
+        .duck
+        .facet(&req)
+        .unwrap()
+        .values
+        .into_parts()
+        .0
+        .into_iter()
+        .map(|v| v.value)
+        .collect();
     assert_eq!(lanes, std::slice::from_ref(&source.name), "one lane for the log4net file");
 }
 
@@ -799,7 +835,7 @@ fn reports_problems_refuses_what_is_not_built_yet_and_reopens() {
     // A second open of the same folders reads nothing new.
     let again = store.open(&paths).unwrap().wait().unwrap();
     assert_eq!(again.events, 0);
-    let problems = store.problems().unwrap();
+    let problems = store.problems().unwrap().into_parts().0;
     assert!(problems.iter().all(|p| p.count > 0 && p.sample_lines.len() <= 20));
     assert_eq!(store.active_profile().unwrap().name, Profile::default_profile().name);
     assert!(store.validate_profile(&Profile::default_profile()).is_ok());
@@ -847,13 +883,24 @@ fn the_redaction_summary_matches_the_workspace() {
         let req = RedactionSummaryRequest { query, samples: 3 };
         let w = p.ws.redaction_summary(&req).unwrap();
         let d = Redaction::redaction_summary(&p.duck, &req).unwrap();
-        assert_eq!(sorted(d.hits.clone()), sorted(w.hits.clone()), "{name}: hits per rule");
+        assert!(d.is_complete() && w.is_complete());
+        let (w, d) = (w.into_parts().0, d.into_parts().0);
+        assert_eq!(
+            sorted(d.hits.parts().0.clone()),
+            sorted(w.hits.parts().0.clone()),
+            "{name}: hits per rule"
+        );
         assert_eq!(d.changed, w.changed, "{name}: events changed");
-        assert!(d.samples.len() <= 3 && w.samples.len() <= 3);
-        assert!(d.samples.iter().all(|s| s.before != s.after), "{name}: a sample shows a change");
-        assert!(!d.truncated && !w.truncated);
+        assert!(d.samples.parts().0.len() <= 3 && w.samples.parts().0.len() <= 3);
+        assert!(
+            d.samples.parts().0.iter().all(|s| s.before != s.after),
+            "{name}: a sample shows a change"
+        );
         if name == "all" {
-            assert!(d.changed > 0 && !d.hits.is_empty(), "the samples hold emails or addresses");
+            assert!(
+                d.changed > 0 && !d.hits.parts().0.is_empty(),
+                "the samples hold emails or addresses"
+            );
         }
     }
     // Nothing to redact without rules: both refuse alike.
@@ -870,4 +917,39 @@ fn the_redaction_summary_matches_the_workspace() {
 
 fn pair_of_samples(profile: Profile) -> Pair {
     common::pair_of(profile, &common::log_samples())
+}
+
+/// The limit of a page, the next page, each order and a search: the same in both stores.
+#[test]
+fn lane_10_001_is_on_the_second_page_of_both_stores() {
+    let logs = TempDir::new("many-lanes");
+    let event = |i: u32| {
+        let level = if i.is_multiple_of(7) { "Error" } else { "Information" };
+        let (h, m, s) = (1 + i / 3_600, i / 60 % 60, i % 60);
+        format!("{{\"@t\":\"2026-10-14T{h:02}:{m:02}:{s:02}Z\",\"@l\":\"{level}\",\"@m\":\"m\",\"App\":\"App {i:05}\"}}\n")
+    };
+    std::fs::write(logs.0.join("a.clef"), (0..10_001).map(event).collect::<String>()).unwrap();
+    let p = common::pair_of(Profile::default_profile(), std::slice::from_ref(&logs.0));
+    let query = Filter {
+        group_by: vec!["App".into()],
+        ..Filter::default()
+    };
+    let orders = [
+        LaneOrder::Events,
+        LaneOrder::Errors,
+        LaneOrder::LastSeen,
+        LaneOrder::FirstSeen,
+        LaneOrder::Name,
+    ];
+    for order in orders {
+        for (search, offset, shown) in [(None, 0, 10_000), (None, 10_000, 1), (Some("app 0999"), 0, 10)] {
+            let mut asked = LanesRequest::first(query.clone(), order, MAX_LANES_PAGE).unwrap();
+            asked.search = search.map(Into::into);
+            asked.page.offset = offset;
+            let (w, d) = (p.ws.lanes(&asked).unwrap(), p.duck.timeline_lanes(&asked).unwrap());
+            assert_eq!(d.lanes, w.lanes, "{order:?} {search:?} {offset}");
+            assert_eq!((d.lanes.parts().0.len(), d.all, w.all), (shown, 10_001, 10_001));
+            assert_eq!(d.lanes.is_complete(), search.is_some());
+        }
+    }
 }

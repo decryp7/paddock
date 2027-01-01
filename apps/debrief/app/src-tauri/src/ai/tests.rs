@@ -9,6 +9,7 @@ use crate::test_support::{samples, window, TempDir};
 use crate::tools::tests::ipc;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
 use debrief_ai::AiError;
+use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -158,10 +159,10 @@ fn proposal_samples_come_from_the_ui_or_the_selected_event() {
     assert_eq!((s.as_str(), f.as_str()), ("a\nb", "x.log"));
     assert_eq!(sample_of(store, None, Some("a".into()), None).unwrap().1, "sample.log");
     assert!(sample_of(store, None, Some("a".repeat(70_000)), None).is_err());
-    let (s, f) = sample_of(store, Some(0), None, None).unwrap();
+    let (s, f) = sample_of(store, Some(EventId::from(0)), None, None).unwrap();
     assert!(!s.is_empty() && !f.is_empty(), "{f}");
     assert_eq!(
-        sample_of(store, Some(u32::MAX), None, None).unwrap_err().code,
+        sample_of(store, Some(EventId::from(u32::MAX)), None, None).unwrap_err().code,
         super::error::AiErrorCode::NotFound
     );
     assert_eq!(
@@ -823,11 +824,21 @@ fn research_with_workspace_data_in_the_search_asks_to_confirm_first() {
     .unwrap();
     assert_eq!(r["status"], "confirm", "{r}");
     let segments = r["checked"]["segments"].as_array().unwrap();
-    assert!(segments.iter().any(|s| s["text"] == "WEB01" && !s["leak"].is_null()), "{r}");
+    assert!(
+        segments.iter().any(|s| s["text"] == "WEB01" && s["verdict"]["is"] == "logName"),
+        "{r}"
+    );
     assert!(
         jobs_of(&app).find_active(|j| j.kind == crate::jobs::JobKind::Research).is_empty(),
         "nothing searched yet"
     );
+    // Retry of a research whose text nobody confirmed asks again.
+    let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Research, "Research: x")
+        .window("main")
+        .retry_with(json!({"op": "research", "question": "why?", "query": "WEB01 timeout"}));
+    let job = crate::jobs::model::Job::finished_for_test(spec, crate::jobs::JobState::Failed);
+    let again = crate::browser::research::retry(app.handle(), &job).unwrap_err();
+    assert!(again.contains("needs confirming"), "{again}");
     // Bad arguments are refused before anything runs.
     assert_eq!(code(ipc(&main, "ai_research", json!({"args": {}})).unwrap_err()), "invalid");
     assert_eq!(
@@ -864,7 +875,7 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     let page = ipc(
         &main,
         "query_page",
-        json!({"request": {"query": {"text": "timed out"}, "offset": 0, "limit": 1, "descending": false}}),
+        json!({"request": {"query": {"text": "timed out"}, "anchor": "start", "before": 0, "after": 0, "descending": false}}),
     )
     .unwrap();
     let id = page["rows"][0]["id"].as_u64().unwrap();
@@ -883,9 +894,11 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
         (Some("model"), Some("TimeoutException operation timed out")),
         "{q}"
     );
-    assert_eq!(q["removed"], json!(["1 value from your logs"]));
+    assert_eq!(q["removed"], json!(["1 names from your logs"]));
+    assert!(q["notChecked"].is_null(), "{q}");
     let q = ipc(&main, "browser_event_query", json!({"recordId": id})).unwrap();
     assert_eq!(q["source"], "engine", "{q}");
+    assert!(q["notChecked"].is_null(), "the names of the logs were all read: {q}");
     assert!(!q["query"].as_str().unwrap().contains("WEB0"), "{q}");
     let d = ipc(
         &main,

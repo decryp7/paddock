@@ -17,6 +17,7 @@ fn ev(i: usize, ts: i64, level: Level, msg: &str, fields: serde_json::Value) -> 
         rec.fields = m;
     }
     Sample {
+        id: crate::batch::EventId::new(i as u64).unwrap(),
         rec,
         source_name: "app.log".into(),
         markers: vec![],
@@ -633,12 +634,14 @@ fn unrecognised_files_are_grouped_with_their_first_lines() {
             name: "dump.reg".into(),
             reason: "no importer recognises this format".into(),
             crashed: false,
+            limit: None,
         },
         crate::api::UnrecognizedFile {
             path: "x.zip!/inner.bin".into(),
             name: "x.zip/inner.bin".into(),
             reason: "binary file".into(),
             crashed: false,
+            limit: None,
         },
     ];
     let g = unrecognised::groups(&files);

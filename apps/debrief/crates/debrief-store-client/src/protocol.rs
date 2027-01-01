@@ -111,6 +111,15 @@ pub struct OpenProject {
     pub parsers: Option<debrief_core::parser::ParserSetup>,
 }
 
+/// The reply of an operation that can change which files are opened or removed, with the files as they are after it. In one reply, so
+/// that they are known although the worker breaks off right after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed<T> {
+    pub reply: T,
+    pub files: debrief_core::ports::OpenedFiles,
+}
+
 /// An opened project: its store's handle and folder, and its manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +127,7 @@ pub struct OpenedProject {
     pub store: u64,
     pub dir: PathBuf,
     pub manifest: debrief_core::package::ProjectManifest,
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 /// Error code of every store error (the kind is in [`WireError`]).
@@ -131,6 +141,9 @@ pub struct OpenStore {
     pub profile: Profile,
     /// A new, empty store (one there that is not open is replaced).
     pub create: bool,
+    /// What was opened in it before. A store that is still open keeps its own.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
     /// Plugins the user turned off (their importers are not installed in the worker's registry).
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
@@ -180,6 +193,19 @@ impl MemoryMode {
             MemoryMode::Normal
         }
     }
+}
+
+/// The worker's command-line argument that names the folder for the notes about its unfinished exports (`--part-notes=<folder>`).
+const PART_NOTES_ARG: &str = "--part-notes=";
+
+/// The argument for `folder`; `None` for a folder whose name is no text, which a command line can't carry.
+pub fn part_notes_arg(folder: &std::path::Path) -> Option<String> {
+    Some(format!("{PART_NOTES_ARG}{}", folder.to_str()?))
+}
+
+/// The folder that [`part_notes_arg`] named.
+pub fn part_notes_from_args(args: impl IntoIterator<Item = String>) -> Option<std::path::PathBuf> {
+    args.into_iter().find_map(|a| a.strip_prefix(PART_NOTES_ARG).map(Into::into))
 }
 
 /// The worker's command-line argument that carries its [`StoreTuning`] (`--tuning=<json>`).
@@ -299,11 +325,14 @@ pub struct Limits {
     pub memory_limit: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Handle {
     pub store: u64,
     /// The worker's [`WIRE_VERSION`]; the client refuses a worker that speaks another.
     pub wire: u32,
+    /// What is opened in it and removed from it. Absent from a worker of another version, which `wire` refuses.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -327,12 +356,6 @@ pub struct Source {
 pub struct ExportProject {
     pub manifest: debrief_core::package::ProjectManifest,
     pub out: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct IdsAt {
-    pub from: u64,
-    pub len: usize,
 }
 
 /// What the worker process is doing (tests and the supervisor's view).
@@ -482,8 +505,8 @@ mod tests {
     #[test]
     fn the_wire_format_is_append_only() {
         const V1: &[&str] = &[
-            "Clear",
             "SetImportWindow",
+            "Clear",
             "Open",
             "Reload",
             "Refresh",
@@ -492,12 +515,15 @@ mod tests {
             "AppendTail",
             "SetSourceEncoding",
         ];
-        assert_eq!(WIRE_VERSION, 5, "5: the number in the source in each event, and the new errors");
+        assert_eq!(
+            WIRE_VERSION, 5,
+            "5: the number in the source in each event, the new errors, and the opened files"
+        );
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "an operation is listed twice");
-        let ping = debrief_ipc::wire::encode(&StoreOp::Clear).unwrap();
+        let ping = debrief_ipc::wire::encode(&StoreOp::SetImportWindow).unwrap();
         assert_eq!(ping, [0], "the first operation encodes as index 0");
     }
 

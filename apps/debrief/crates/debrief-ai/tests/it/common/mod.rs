@@ -2,6 +2,7 @@
 //! and downloader without any real network.
 #![allow(dead_code)]
 
+use debrief_core::batch::EventId;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -207,7 +208,8 @@ pub fn blob(len: usize) -> Vec<u8> {
 
 // ---- the sample workspace ----
 
-use debrief_core::ports::Store;
+use crate::delegate::Delegating;
+use debrief_core::ports::{Store, StoreActivity};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
 use std::path::PathBuf;
@@ -225,7 +227,9 @@ pub fn store() -> &'static (dyn Store + 'static) {
             let text = std::fs::read_to_string(samples().join("profiles/orderservice.debriefprofile.toml")).unwrap();
             let mut ws = Workspace::new(Profile::from_toml(&text).unwrap()).unwrap();
             ws.open(&[samples()]).unwrap();
-            Box::new(WorkspaceStore::new(ws))
+            // The store in memory can't say whether logs are being read in; the real one can.
+            let ws: &'static WorkspaceStore = Box::leak(Box::new(WorkspaceStore::new(ws)));
+            Box::new(Delegating::doing(ws, StoreActivity::Ready))
         })
         .as_ref()
 }
@@ -251,7 +255,7 @@ pub fn billing_sample(n: usize) -> String {
     text.lines().take(n).collect::<Vec<_>>().join("\n")
 }
 
-pub fn first_id(ql: &str) -> u32 {
+pub fn first_id(ql: &str) -> EventId {
     use debrief_core::api::QueryRequest;
     use debrief_core::ql::QlResult;
     use debrief_core::query::Query;

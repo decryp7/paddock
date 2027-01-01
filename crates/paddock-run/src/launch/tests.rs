@@ -239,7 +239,7 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
 }
 
 /// A look in which a program that still runs could not be read whole counts as not measured. The memory that was read was used, so it still
-/// counts for the peak: without it the next run would ask for too little. One that has ended has nothing left to read.
+/// counts for the peak. One that has ended has nothing left to read.
 #[test]
 fn a_look_with_an_unread_program_is_no_whole_measurement() {
     let listed = |_: &str| true;
@@ -283,9 +283,8 @@ fn a_look_with_an_unread_program_is_no_whole_measurement() {
             outcome: Outcome::Released,
             still: &[],
         };
-        let peak = tree.peak();
         let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
-        let got = (peak, step.looks.not_measured);
+        let got = (step.used.peak_bytes.ok(), step.looks.not_measured);
         if got != want {
             wrong.push(format!("{what}: {got:?}, not {want:?}"));
         }
@@ -306,7 +305,13 @@ fn what_the_programs_below_hold_counts_also_when_the_first_one_has_nothing_to_re
     let below = row(child, Some(root), 10, Some(0), 7);
     let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
     look(&mut tree, 1, &[first, below], 0);
-    assert_eq!(tree.peak(), below.memory);
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+        still: &[],
+    };
+    let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
+    assert_eq!(step.used.peak_bytes.ok(), below.memory);
 }
 
 /// The look that finds the step's command ended reads no memory of it. Nothing was missed by that, and what earlier looks saw stays; without
@@ -327,17 +332,16 @@ fn the_memory_of_a_step_that_ended_before_the_first_look_was_not_read() {
             look(&mut tree, 1, &[runs], 0);
         }
         look(&mut tree, 2, &[ended], 0);
-        let peak = tree.peak();
         let rest = Rest {
             left: &[],
             outcome: Outcome::Released,
             still: &[],
         };
         let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
-        let got = (peak, step.used.peak_bytes, step.looks.not_measured);
+        let got = (step.used.peak_bytes, step.looks.not_measured);
         assert_eq!(
             got,
-            (want, want.ok_or(Unread::Failed), 0),
+            (want.ok_or(Unread::Failed), 0),
             "a look before: {before}"
         );
     }
@@ -2213,8 +2217,7 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
     assert!(rooms.contains(&Err(Unread::Failed)), "{rooms:?}");
 }
 
-/// What the wait for room could not do is in the record, not only on the screen (ER-33): who else waits was not seen, and a late step
-/// was not given its one thread.
+/// What the wait for room could not do is in the record, not only on the screen (ER-33): a late step was not given its one thread.
 #[test]
 fn what_the_wait_for_room_could_not_do_is_in_the_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -2229,7 +2232,7 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
     // clock: data — how long the record says the wait was
     let held = Duration::from_secs(3);
     step.facts = [
-        ("room-others", AnswerWord::Unreachable),
+        ("room-processor", AnswerWord::Silent),
         ("room-threads", AnswerWord::Unchanged),
     ]
     .into_iter()
@@ -2250,7 +2253,7 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
         .filter(|(service, _)| service.starts_with("room-"))
         .collect();
     let want = [
-        ("room-others", AnswerWord::Unreachable),
+        ("room-processor", AnswerWord::Silent),
         ("room-threads", AnswerWord::Unchanged),
     ];
     assert_eq!(

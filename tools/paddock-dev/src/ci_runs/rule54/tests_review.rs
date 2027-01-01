@@ -123,7 +123,7 @@ fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_s
             assert_eq!(code, 0, "{active:?}: {err}");
         }
     }
-    // A member runs the trial with its apps on (decision 306), never this command: `--member` is gone.
+    // A branch that is not landing runs a trial, never this command: `--member` is gone.
     let (code, _, err) = cli_in(repo_with(&[], &[]).path(), &["--member", "HEAD", "--dry-run"]);
     assert_ne!(code, 0, "{err}");
 }

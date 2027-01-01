@@ -7,7 +7,7 @@
 //! [`AuditHint`], which has no way into [`Caller::account`] or [`Caller::is_admin`]: [`identify`] never reads it.
 //!
 //! The decision is pure ([`identify`] over a [`RawPeer`]); the OS reads sit behind [`PeerSource`]. A fact that cannot be
-//! read is a [`PeerError`] and the connection is refused (fail closed).
+//! read is a [`PeerError`], and whoever asked then says no (fail closed).
 
 use std::fmt;
 
@@ -149,7 +149,7 @@ impl Caller {
     }
 }
 
-/// Why a caller could not be identified. Every variant refuses the connection.
+/// Why a caller could not be identified: nobody knows who it is, so it may do nothing that needs a right.
 #[derive(Debug)]
 pub enum PeerError {
     /// The OS call that reports a fact failed or is not available here.
@@ -169,11 +169,11 @@ impl fmt::Display for PeerError {
         match self {
             PeerError::Unreadable { what, cause } => write!(
                 f,
-                "the caller's identity could not be read ({what}: {cause}); the connection is refused"
+                "the caller's identity could not be read ({what}: {cause})"
             ),
-            PeerError::NotReady => f.write_str(
-                "the caller's identity can be read only after the first bytes arrived; the connection is refused",
-            ),
+            PeerError::NotReady => {
+                f.write_str("the caller's identity can be read only after the first bytes arrived")
+            }
         }
     }
 }
@@ -373,7 +373,9 @@ mod tests {
             }
         }
         let e = caller_of(&Broken, &AdminRule::default()).unwrap_err();
-        assert!(e.to_string().contains("SO_PEERCRED") && e.to_string().contains("refused"));
+        assert!(
+            e.to_string().contains("SO_PEERCRED") && e.to_string().contains("could not be read")
+        );
         assert!(PeerError::NotReady.to_string().contains("first bytes"));
     }
 

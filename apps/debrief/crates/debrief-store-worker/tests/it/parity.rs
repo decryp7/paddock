@@ -4,8 +4,12 @@
 //! (this checks the protocol table, the dispatch and that every DTO survives its JSON round trip).
 //! Also: a scan streams every event, a cancelled query stops, and an operation on a closed store fails typed.
 
-use debrief_core::ports::{Analysis, Diagnostics, Filter, Ingest, Positions, Profiles, Projects, Query, Search, StoreError};
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
+use debrief_core::ports::{
+    Analysis, Diagnostics, Filter, Ingest, PageQuery, Positions, Profiles, Projects, Query, ReadQuery, ScreenPages, Search, StoreError,
+};
 use debrief_core::ql::QueryControl;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use debrief_store_worker::{StoreWorker, WorkerConfig};
@@ -55,43 +59,53 @@ fn j<T: Serialize>(v: T) -> Value {
 }
 
 /// The same questions to any store: (name, reply as JSON or the error's text).
-fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions>(s: &S, export_to: &std::path::Path) -> Vec<(String, Value)> {
+fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions + ScreenPages>(
+    s: &S,
+    export_to: &std::path::Path,
+) -> Vec<(String, Value)> {
     let all = Filter::default();
     let errors: Filter = req(json!({"levels": ["Error", "Fatal"]}));
     let summary = s.summary().unwrap();
     let mid = (summary.from.unwrap() + summary.to.unwrap()) / 2;
-    let first = s.page(&req(json!({"limit": 5}))).unwrap().rows[0].id;
+    let first = s.read(&ReadQuery::first(Filter::default(), 5)).unwrap().rows[0].id;
+    let screen = |query: &Value, anchor: Value, after: u32, descending: bool| -> PageQuery {
+        req(json!({"query": query, "anchor": anchor, "before": 0, "after": after, "descending": descending}))
+    };
+    let lanes_asked = LanesRequest::first(all.clone(), LaneOrder::Events, 100).unwrap();
+    let lanes = s.timeline_lanes(&lanes_asked).unwrap();
+    let keys = lanes.lanes.parts().0.iter().map(|l| l.key.clone()).collect();
+    let bars = |of| j(s.timeline_bars(&lanes.bars(Filter::default(), of, 100).unwrap()).unwrap());
     let text = |r: Result<Value, StoreError>| r.unwrap_or_else(|e| Value::String(format!("error: {e}")));
     let mut out: Vec<(String, Value)> = vec![
         ("summary".into(), j(&summary)),
-        ("page".into(), text(s.page(&req(json!({"query": errors, "limit": 50, "descending": true}))).map(j))),
-        ("anchor".into(), text(s.page(&req(json!({"anchor": first, "limit": 20}))).map(j))),
-        ("timeline".into(), text(s.timeline(&req(json!({"query": all, "buckets": 100, "alwaysShowLifecycle": true}))).map(j))),
+        ("page".into(), text(s.page(&screen(&j(&errors), json!("start"), 49, true)).map(j))),
+        ("anchor".into(), text(s.page(&screen(&json!({}), json!({"event": first}), 19, false)).map(j))),
+        ("lanes".into(), j(&lanes)),
+        ("bars".into(), bars(BarsOf::Each(keys))),
+        ("bars of all lanes".into(), bars(BarsOf::Together)),
         ("facet".into(), text(s.facet(&req(json!({"query": all, "field": "@level", "limit": 10}))).map(j))),
         (
             "chart".into(),
             text(s.chart(&req(json!({"query": all, "def": {"id": "c", "title": "c", "y": "count()", "bucket": "auto", "kind": "line"}, "buckets": 30}))).map(j)),
         ),
         ("fieldStats".into(), text(s.field_stats(&req(json!({"query": all, "field": "@level", "buckets": 10}))).map(j))),
-        ("context".into(), text(s.source_context(&req(json!({"recordId": first.0, "before": 2, "after": 2}))).map(j))),
+        ("context".into(), text(s.source_context(&req(json!({"recordId": first.get(), "before": 2, "after": 2}))).map(j))),
         ("ql".into(), text(s.run_query(&req(json!({"query": {"ql": "stats count() by @level"}}))).map(j))),
         ("check".into(), text(s.check_query("where nope ===").map(j))),
         ("complete".into(), text(s.complete_query(&req(json!({"text": "where Mach", "cursor": 10}))).map(j))),
-        ("idsAt".into(), text(s.ids_at(0, 10).map(j))),
         ("events".into(), text(s.events(&req(json!({"ids": [first, 999_999_999]}))).map(j))),
-        ("positionOf".into(), text(s.position_of(first).map(j))),
-        ("positioned".into(), text(s.positioned().map(j))),
+        ("orderComplete".into(), text(s.order_complete().map(j))),
         ("patterns".into(), text(s.patterns(&req(json!({"query": all}))).map(j))),
         ("exceptions".into(), text(s.exception_groups(&req(json!({"query": all}))).map(j))),
         ("anomalies".into(), text(s.anomalies(&req(json!({"query": all}))).map(j))),
         (
             "compare".into(),
-            text(s.compare(&req(json!({"a": {"to": mid}, "b": {"from": mid}}))).map(j)),
+            text(s.compare(&req(json!({"a": {"time": {"during": TimeSpan::up_to(mid)}}, "b": {"time": {"during": TimeSpan::since(mid)}}}))).map(j)),
         ),
         ("correlate".into(), text(s.correlate(&req(json!({"field": "@level", "value": "Error"}))).map(j))),
         ("traces".into(), text(s.traces(&req(json!({"query": all}))).map(j))),
         ("requests".into(), text(s.requests(&req(json!({"query": all, "idField": "RequestId|CorrelationId"}))).map(j))),
-        ("moment".into(), text(s.moment(&req(json!({"query": all, "from": mid - 1_800_000, "to": mid + 1_800_000}))).map(j))),
+        ("moment".into(), text(s.moment(&req(json!({"query": all, "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}))).map(j))),
         ("overview".into(), text(s.overview(&req(json!({"query": all}))).map(j))),
         ("runs".into(), text(s.runs(&req(json!({}))).map(j))),
         ("profile".into(), text(s.active_profile().map(|p| j(p.name)))),
@@ -115,7 +129,7 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions>(s: &S,
         ("evaluateFix".into(), text(s.evaluate_fix(&req(json!({"parserOverride": "[format]\n"}))).map(j))),
         ("setParsers".into(), text(s.set_parsers(&debrief_core::parser::ParserSetup::builtins()).map(j))),
         ("search".into(), text(s.search(&req(json!({"text": "timeout", "limit": 20}))).map(j))),
-        ("wordPage".into(), text(s.page(&req(json!({"query": {"text": "time", "textMode": "wordsOrSubstring"}, "limit": 20}))).map(j))),
+        ("wordPage".into(), text(s.read(&ReadQuery::first(req(json!({"text": "time", "textMode": "wordsOrSubstring"})), 20).rows_only()).map(j))),
         ("partialMatches".into(), text(s.partial_matches(&req(json!({"text": "imeout", "textMode": "words"}))).map(j))),
     ];
     let exported = s.export(&req(
@@ -143,7 +157,11 @@ fn every_operation_over_the_worker_answers_like_the_store() {
         let plugins = crate::builtins().plugins();
         phase.at("plugins loaded");
         let registry = debrief_store_worker::server::install_plugins(plugins, &[]);
-        let store = DuckStore::create(&dir.0, Profile::default_profile(), registry).unwrap();
+        let options = debrief_store_duck::StoreOptions {
+            part_notes: Some(paddock_env::PartNotes::watch(exports.0.join("unfinished-here"), |_| {})),
+            ..Default::default()
+        };
+        let store = DuckStore::create_with(&dir.0, Profile::default_profile(), registry, options).unwrap();
         store.open(&roots).unwrap().wait().unwrap();
         phase.at("imported in process");
         store.wait_for_index(Duration::from_secs(120)).unwrap();
@@ -160,7 +178,9 @@ fn every_operation_over_the_worker_answers_like_the_store() {
         assert_eq!(events, store.summary().unwrap().total);
         answers
     };
-    let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
+    let mut cfg = WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.part_notes = Some(exports.0.join("unfinished-there"));
+    let w = StoreWorker::new(cfg).unwrap();
     let remote_store = w.open_store(&dir.0, Profile::default_profile(), false, None).unwrap();
     phase.at("opened in the worker");
     let remote = ask(&remote_store, &exports.0.join("remote.csv"));
@@ -242,28 +262,34 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
         ("instance key".into(), j(&summary.default_group_by)),
         (
             "fields".into(),
-            j(summary.fields.iter().map(|f| (&f.name, f.count, f.distinct)).collect::<Vec<_>>()),
+            j(summary
+                .fields
+                .parts()
+                .0
+                .iter()
+                .map(|f| (&f.name, f.count, f.distinct))
+                .collect::<Vec<_>>()),
         ),
         ("sources".into(), Value::Array(sources)),
     ];
-    let timeline = s
-        .timeline(&req(json!({"query": {}, "buckets": 200, "alwaysShowLifecycle": true})))
-        .unwrap();
-    let lanes: Vec<Value> = timeline.lanes.iter().map(|l| json!([l.key, l.total, l.first, l.last])).collect();
-    out.push(("lanes".into(), json!([timeline.histogram, lanes])));
+    let asked = LanesRequest::first(Filter::default(), LaneOrder::FirstSeen, 10_000).unwrap();
+    let lanes = s.timeline_lanes(&asked).unwrap();
+    let asked = lanes.bars(Filter::default(), BarsOf::Together, 200).unwrap();
+    let bars = s.timeline_bars(&asked).unwrap();
+    out.push(("lanes".into(), json!([lanes.lanes, asked.step, bars.rows[0].bars])));
     for field in ["@level", "Application", "Logger", "Host", "App", "ProcId", "ProcessId"] {
         let f = s.facet(&req(json!({"query": {}, "field": field, "limit": 50}))).unwrap();
-        let values: Vec<Value> = f.values.iter().map(|v| json!([v.value, v.count])).collect();
-        out.push((format!("facet {field}"), json!([f.total, f.distinct, values])));
+        let values: Vec<Value> = f.values.parts().0.iter().map(|v| json!([v.value, v.count])).collect();
+        out.push((format!("facet {field}"), json!([f.total, f.distinct(), values])));
     }
-    let page = s.page(&req(json!({"query": {}, "offset": 0, "limit": 5000}))).unwrap();
+    let page = s.read(&ReadQuery::first(Filter::default(), 5000)).unwrap();
     let mut rows: Vec<Value> = page
         .rows
         .iter()
         .map(|r| json!([path_of[&r.source.0], r.line, r.ts, j(r.level), r.message, r.group, j(&r.fields)]))
         .collect();
     rows.sort_by_key(|v| v.to_string());
-    out.push(("rows".into(), json!([page.total, rows])));
+    out.push(("rows".into(), json!([page.counted().unwrap(), rows])));
     out
 }
 
@@ -338,7 +364,7 @@ fn the_redaction_summary_over_the_worker_answers_like_the_store() {
     local.open(&[samples().join("serilog-clef")]).unwrap().wait().unwrap();
     let request: debrief_core::redact::RedactionSummaryRequest = req(json!({"query": {}, "samples": 4}));
     let expected = local.redaction_summary(&request).unwrap();
-    assert!(expected.changed > 0, "the samples hold something to redact");
+    assert!(expected.parts().0.changed > 0, "the samples hold something to redact");
     drop(local);
 
     let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
@@ -372,7 +398,11 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
     out.push((
         "suggest".into(),
         j(suggest
+            .parts()
+            .0
             .suggestions
+            .parts()
+            .0
             .iter()
             .map(|x| (x.suggested_ms, x.pairs, x.agreeing))
             .collect::<Vec<_>>()),
@@ -398,7 +428,7 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
             r.deleted.len(),
         )),
     ));
-    let page = s.page(&req(json!({"query": {}, "limit": 100}))).unwrap();
+    let page = s.read(&ReadQuery::first(Filter::default(), 100)).unwrap();
     out.push((
         "times".into(),
         j(page.rows.iter().map(|r| (r.message.clone(), r.ts)).collect::<Vec<_>>()),
@@ -408,6 +438,8 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
         name(j(s
             .tail_files()
             .unwrap()
+            .parts()
+            .0
             .iter()
             .map(|f| (f.name.clone(), f.offset, f.lines, f.read))
             .collect::<Vec<_>>())),

@@ -3,29 +3,35 @@
 //! Moment summary ("what was happening between from and to").
 
 use super::Workspace;
-use crate::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan};
 use crate::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, QueryRequest, RequestsRequest,
-    TraceRequest, TraceSummary,
+    TraceRequest,
 };
+use crate::batch::EventId;
 use crate::exceptions::{self, ExceptionGroup};
+use crate::limits::{CORRELATED, PARSED_EVENTS};
 use crate::model::Record;
 use crate::patterns::Pattern;
+use crate::ports::{Bounded, TracesReply};
 use crate::ql::{self, Cancelled, Completion, QlError, QlResult, QueryControl, RunError};
 use crate::query::{group_key, Query};
 use crate::row::RecordRow;
 use anyhow::Result;
+use paddock_limits::FieldPath;
 
 /// Most records any single analysis looks at, to keep the UI responsive; [`Workspace::analysis_coverage`]
 /// tells the UI when a selection is larger (the results then cover its first records only).
-pub const MAX_ANALYSED: usize = 2_000_000;
-/// Most events a correlation lists.
-pub const MAX_CORRELATED: usize = 10_000;
+pub const MAX_ANALYSED: usize = crate::limits::EVENTS.limit() as usize;
 
 impl Workspace {
     fn matched(&self, q: &Query) -> Result<Vec<&Record>> {
         let ids = self.matching(q)?;
-        Ok(ids.iter().take(MAX_ANALYSED).map(|&id| &self.records[id as usize]).collect())
+        Ok(ids
+            .iter()
+            .take(self.analysed_at_most)
+            .map(|&id| &self.records[id as usize])
+            .collect())
     }
 
     fn keyed<'a>(&'a self, records: &[&'a Record], q: &Query) -> Vec<(&'a Record, String)> {
@@ -59,9 +65,12 @@ impl Workspace {
                 Some(_) => RunError::Cancelled,
                 None => RunError::Invalid(QlError::new(format!("{e:#}"), 0, 0)),
             })?;
+        if ids.len() > self.analysed_at_most {
+            let (matching, limit) = (ids.len() as u64, self.analysed_at_most as u64);
+            return Err(RunError::TooMany { matching, limit });
+        }
         let mut it = ids
             .iter()
-            .take(MAX_ANALYSED)
             .map(|&id| &self.records[id as usize])
             .map(|r| (r, self.source_name(r.source)));
         ql::run_with(&program, &mut it, control)
@@ -74,7 +83,7 @@ impl Workspace {
             Err(e) => Some(e),
             Ok(program) => {
                 let fields: Vec<String> = self.fields.iter().map(|f| f.name.clone()).collect();
-                ql::unknown_field(&program, &fields)
+                ql::unknown_field(&program, &Bounded::complete(fields))
             }
         }
     }
@@ -91,15 +100,12 @@ impl Workspace {
 
     /// How many of the records matching the query the analyses look at, of how many.
     pub fn analysis_coverage(&self, req: &QueryRequest) -> Result<crate::api::AnalysisCoverage> {
-        self.analysis_coverage_under(req, MAX_ANALYSED)
-    }
-
-    fn analysis_coverage_under(&self, req: &QueryRequest, max: usize) -> Result<crate::api::AnalysisCoverage> {
         let base = Query {
             ql: String::new(),
             ..req.query.clone()
         };
-        Ok(crate::api::AnalysisCoverage::of(self.matching(&base)?.len(), max))
+        let matching = self.matching(&base)?.len();
+        Ok(crate::api::AnalysisCoverage::of(matching as u64, self.analysed_at_most as u64))
     }
 
     pub fn exception_groups(&self, req: &QueryRequest) -> Result<Vec<ExceptionGroup>> {
@@ -124,6 +130,16 @@ impl Workspace {
         Ok(found)
     }
 
+    /// The last words of the instances among the records matching the query (see [`analysis::LastWords`]).
+    pub fn last_words(&self, req: &QueryRequest) -> Result<Bounded<Vec<analysis::LastWords>>> {
+        let records = self.matched(&req.query)?;
+        let keyed = self.keyed(&records, &req.query);
+        Ok(analysis::last_words_of(
+            keyed.iter().map(|(r, k)| (*r, k.as_str())),
+            &AnomalyConfig::default(),
+        ))
+    }
+
     pub fn compare(&self, req: &CompareRequest) -> Result<Comparison> {
         let a = self.matched(&req.a)?;
         let b = self.matched(&req.b)?;
@@ -143,59 +159,52 @@ impl Workspace {
         ))
     }
 
-    /// Ids (time order) of every event carrying `field = value`, across all sources.
-    pub fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    /// Ids (time order) of the events carrying `field = value`, across all sources.
+    pub fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<EventId>> {
         let mut ids = analysis::correlate(self.records.iter().map(|r| self.row(r)), &req.field, &req.value);
-        ids.truncate(MAX_CORRELATED);
-        ids
+        let all = ids.len() as u64;
+        ids.truncate(CORRELATED.limit() as usize);
+        Bounded::counted(ids, all, &CORRELATED, FieldPath::lit("ids"))
     }
 
     /// Without a trace id: the traces in the matching records, longest first.
     /// With one: that trace's waterfall.
-    pub fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    pub fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         let records = self.matched(&req.query)?;
         let spans = analysis::spans(records.iter().copied());
         if !req.trace_id.is_empty() {
-            return Ok((Vec::new(), analysis::waterfall(&spans, &req.trace_id)));
+            return Ok(TracesReply::waterfall_of(analysis::waterfall(&spans, &req.trace_id)));
         }
-        Ok((analysis::moment::trace_summaries(&spans), Vec::new()))
+        Ok(TracesReply::list_of(analysis::moment::trace_summaries(&spans)))
     }
 
     /// Requests (by id field) in the matching records, longest first.
-    pub fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    pub fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         let records = self.matched(&req.query)?;
         let keyed = self.keyed(&records, &req.query);
-        let mut out = analysis::request_durations(keyed.iter().map(|(r, k)| (*r, k.as_str())), &req.id_field);
-        analysis::trace::rank_requests(&mut out);
-        Ok(out)
+        let out = analysis::request_durations(keyed.iter().map(|(r, k)| (*r, k.as_str())), &req.id_field);
+        Ok(analysis::trace::rank_requests(out))
     }
 
-    /// What was happening between `from` and `to`, across every source.
+    /// What was happening in a range of time, across every source.
     pub fn moment(&self, req: &MomentRequest) -> Result<MomentSummary> {
-        let (from, to) = match req.query.window {
-            // A live window: the last N ms up to now.
-            Some(_) => (self.resolve_window(&req.query).from.unwrap_or(req.from), self.live_now()),
-            None => (req.from.min(req.to), req.from.max(req.to)),
-        };
-        let base = Query {
-            window: None,
-            ..req.query.clone()
-        };
-        let [window, previous, all] = analysis::moment::moment_queries(&base, from, to);
+        let (window, previous, all) = analysis::moment::moment_queries(&req.query, req.span);
         let activity_cfg = &self.profile.profile.activity;
         let records = self.matched(&window)?;
-        let mut builder = analysis::moment::MomentBuilder::new(activity_cfg, from);
+        let mut builder = analysis::moment::MomentBuilder::new(activity_cfg, req.span);
         for (r, key) in self.keyed(&records, &window) {
             builder.add(&self.row(r), &key);
         }
         let mut before = analysis::moment::MetricCollector::new(&activity_cfg.metrics);
-        let prev_records = self.matched(&previous)?;
-        for (r, key) in self.keyed(&prev_records, &previous) {
-            before.add(&self.row(r), &key);
+        if let Some(previous) = previous {
+            let records = self.matched(&previous)?;
+            for (r, key) in self.keyed(&records, &previous) {
+                before.add(&self.row(r), &key);
+            }
         }
         let all = self.anomalies(&QueryRequest { query: all })?;
-        let anomalies = all.into_iter().filter(|a| a.from <= to && a.to >= from).collect();
-        Ok(builder.finish(to, before, anomalies))
+        let anomalies = all.into_iter().filter(|a| a.span.overlaps(req.span)).collect();
+        Ok(builder.finish(before, anomalies))
     }
 
     /// A record with its source name.
@@ -272,35 +281,34 @@ pub fn preview_parse(
         let (records, stats) = compiled.ingest(imported.records, name);
         let dropped = stats.first().map_or(0, |s| s.input) - stats.last().map_or(0, |s| s.output);
         let kinds: Vec<&str> = compiled.markers.iter().map(|m| m.kind.as_str()).collect();
+        let total = records.len();
+        let shown = records
+            .into_iter()
+            .take(req.limit.clamp(1, PARSED_EVENTS.limit() as usize))
+            .map(|r| ParsedPreview {
+                markers: (0..kinds.len())
+                    .filter(|i| r.markers & (1 << i) != 0)
+                    .map(|i| kinds[i].to_string())
+                    .collect(),
+                line: r.line,
+                ts: r.ts,
+                level: r.level,
+                message: r.message,
+                exception: r.exception,
+                fields: r.fields,
+            })
+            .collect();
         Ok(ParsePreview {
             importer: Some(importer.id().to_string()),
             parser: Some(compiled.parser.id.clone()),
-            total: records.len(),
+            total,
             skipped: imported.skipped,
             dropped,
-            records: records
-                .into_iter()
-                .take(req.limit.clamp(1, crate::parser::verify::MAX_PREVIEW_RECORDS))
-                .map(|r| ParsedPreview {
-                    markers: (0..kinds.len())
-                        .filter(|i| r.markers & (1 << i) != 0)
-                        .map(|i| kinds[i].to_string())
-                        .collect(),
-                    line: r.line,
-                    ts: r.ts,
-                    level: r.level,
-                    message: r.message,
-                    exception: r.exception,
-                    fields: r.fields,
-                })
-                .collect(),
+            records: Bounded::counted(shown, total as u64, &PARSED_EVENTS, FieldPath::lit("records")),
             error: None,
         })
     };
-    run().unwrap_or_else(|e| ParsePreview {
-        error: Some(format!("{e:#}")),
-        ..Default::default()
-    })
+    run().unwrap_or_else(|e| ParsePreview::failed(format!("{e:#}")))
 }
 
 impl Workspace {
@@ -346,13 +354,73 @@ mod tests {
 
     #[test]
     fn coverage_reports_what_the_analyses_look_at() {
-        let (ws, dir) = workspace("coverage", 5);
+        let (mut ws, dir) = workspace("coverage", 5);
         let req = QueryRequest { query: Query::default() };
         let full = ws.analysis_coverage(&req).unwrap();
         assert_eq!((full.analysed, full.total, full.is_complete()), (5, 5, true));
-        let capped = ws.analysis_coverage_under(&req, 3).unwrap();
+        ws.analysed_at_most = 3;
+        let capped = ws.analysis_coverage(&req).unwrap();
         assert_eq!((capped.analysed, capped.total, capped.is_complete()), (3, 5, false));
+        assert_eq!(
+            ws.run_query_with(&req, &QueryControl::new()),
+            Err(RunError::TooMany { matching: 5, limit: 3 })
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 2366: ten events, one in each second, and an analysis looks at three. Each says so, in its own list.
+    #[test]
+    fn every_analysis_says_how_many_events_it_did_not_look_at() {
+        paddock_testkit::only_on_ci!("removes the folder with its logs");
+        use crate::ports::Analysis;
+        use crate::query::Times;
+        use crate::time_span::TimeSpan;
+        fn said<T>(list: &Bounded<T>) -> Vec<String> {
+            let of_events = list.cuts().iter().filter(|c| c.limit() == crate::limits::EVENTS.row().id);
+            of_events
+                .map(|c| format!("{}: {} of {:?}", c.of().as_str(), c.shown(), c.total()))
+                .collect()
+        }
+        let (mut ws, dir) = workspace("unread", 10);
+        ws.analysed_at_most = 3;
+        let first = ws.records()[0].ts.unwrap();
+        let store = crate::workspace::WorkspaceStore::new(ws);
+        let half = |from: i64| TimeSpan::holding(first + from, first + from + 4_999);
+        let of = |from: i64| Query {
+            time: Times::During(half(from)),
+            ..Query::default()
+        };
+        let all = QueryRequest { query: Query::default() };
+        let ten = ["events: 3 of Exact { n: 10 }"];
+        assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
+        assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
+        assert_eq!(said(&store.anomalies(&all).unwrap().result), ten, "anomalies");
+        assert_eq!(said(&store.last_words(&all).unwrap().result), ten, "last words");
+        assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
+        let traces = TraceRequest {
+            query: Query::default(),
+            trace_id: String::new(),
+        };
+        assert_eq!(said(&store.traces(&traces).unwrap().result.traces), ten, "traces");
+        let requests = RequestsRequest {
+            query: Query::default(),
+            id_field: "RequestId".into(),
+        };
+        assert_eq!(said(&store.requests(&requests).unwrap().result), ten, "requests");
+        let sides = CompareRequest { a: of(0), b: of(5_000) };
+        let compared = said(&store.compare(&sides).unwrap());
+        assert_eq!(compared, ["a.events: 3 of Exact { n: 5 }", "b.events: 3 of Exact { n: 5 }"]);
+        let moment = MomentRequest {
+            query: Query::default(),
+            span: half(5_000),
+        };
+        let expected = [
+            "anomalies.events: 3 of Exact { n: 10 }",
+            "before.events: 3 of Exact { n: 5 }",
+            "events: 3 of Exact { n: 5 }",
+        ];
+        assert_eq!(said(&store.moment(&moment).unwrap()), expected);
+        let _ = paddock_env::remove_tree(dir);
     }
 
     #[test]

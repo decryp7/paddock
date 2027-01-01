@@ -197,6 +197,7 @@ pub fn write_theme(data_dir: &Path, accent: u32) -> std::io::Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
     merge(&mut root, theme_preferences(accent));
+    // conformance: write-atomic — the profile of our own browser; it goes back to its own settings when this can't be read
     std::fs::write(file, root.to_string())
 }
 
@@ -291,7 +292,7 @@ pub const MAC_TEMP_ENV: &str = "MAC_CHROMIUM_TMPDIR";
 fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
     let t = profile.join(BROWSER_TEMP);
     if t.exists() {
-        std::fs::remove_dir_all(&t)?;
+        paddock_env::remove_tree(&t)?;
     }
     std::fs::create_dir_all(&t)?;
     Ok(t)
@@ -301,7 +302,7 @@ fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
 /// judges no process: `dir` is a throwaway folder this launch just made, or the kept profile, which the caller holds for the
 /// whole launch and for as long as a browser on it may still run (`KeptHold`: one browser per profile, so no live browser owns the file).
 fn clear_port_file(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+    let _ = paddock_env::remove_file(dir.join("DevToolsActivePort"));
 }
 
 impl Chromium {
@@ -546,7 +547,7 @@ fn cleanup(dir: &Path, throwaway: bool, left: &Leftover) {
     } else if throwaway {
         // Chrome may still be flushing for a moment after it was killed.
         for _ in 0..5 {
-            if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+            if paddock_env::remove_tree(dir).is_ok() || !dir.exists() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));

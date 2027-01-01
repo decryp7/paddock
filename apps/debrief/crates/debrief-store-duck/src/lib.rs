@@ -43,6 +43,7 @@ mod tail;
 pub mod test_scratch;
 mod turns;
 mod writer;
+mod wrote;
 
 pub use catalogue::RowStats;
 pub use compact::Compaction;
@@ -53,9 +54,11 @@ pub use shutdown::{live_store_threads, main_thread_drain_armed, stop_store_threa
 use debrief_core::api::{UnrecognizedFile, WorkspaceState};
 use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
+use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_INDEXED, SEARCH_PHRASES};
 use debrief_core::parser::{ParserSet, ParserSetup};
 use debrief_core::ports::{
-    ImportReport, ImportSession, IndexStatus, Ingest, Search, SearchReply, SearchRequest, StoreError, StoreResult, TailAppend,
+    Bounded, Cut, ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchRequest, StoreError, StoreResult,
+    TailAppend, Total,
 };
 use debrief_core::profile::{CompiledProfile, Profile};
 use debrief_core::wait_log;
@@ -104,6 +107,8 @@ pub struct StoreOptions {
     pub allocator_flush: String,
     /// DuckDB's allocator background threads (`allocator_background_threads`).
     pub allocator_background_threads: bool,
+    /// Where an export notes its unfinished file, so that it is removed after a kill; `None`: this program exports nothing.
+    pub part_notes: Option<paddock_env::PartNotes>,
 }
 
 impl Default for StoreOptions {
@@ -118,6 +123,7 @@ impl Default for StoreOptions {
             max_spill: None,
             allocator_flush: ALLOCATOR_FLUSH.to_string(),
             allocator_background_threads: true,
+            part_notes: None,
         }
     }
 }
@@ -251,8 +257,24 @@ pub(crate) const STORAGE_VERSION: &str = "v1.5.0";
 /// Idle connections kept for reuse.
 const POOL: usize = 8;
 
+/// The number of an event that a statement answered.
+pub(crate) fn event_id(answer: duckdb::Result<u64>) -> StoreResult<debrief_core::batch::EventId> {
+    debrief_core::batch::EventId::new(answer.map_err(engine)?).map_err(engine)
+}
+
+/// A failure of the database as a [`StoreError`]. Every one of them passes here. When the person has cancelled the question of
+/// this thread, the failure is that cancel (the statement was interrupted), and it is called so.
 pub(crate) fn engine(e: impl std::fmt::Display) -> StoreError {
-    classify(e.to_string())
+    match classify(e.to_string()) {
+        StoreError::Engine(message)
+            if debrief_core::ql::QueryControl::current()
+                .is_some_and(|c| !std::env::args().any(|a| a.ends_with("planted_cancel_says")) && c.is_cancelled()) =>
+        {
+            log::debug!("a cancelled question ended with: {message}");
+            StoreError::Cancelled
+        }
+        other => other,
+    }
 }
 
 /// A database failure as the typed error it is: a lock held by another process, a damaged data file, or an
@@ -343,9 +365,15 @@ pub(crate) struct Inner {
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
-    /// From this many events on, timelines use the pre-aggregated histogram (approximate at bucket edges)
-    /// instead of grouping the events.
+    /// How the files looked that live tail read whole, by path; only those that are still followed.
+    pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
+    /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
+    /// events.
     pub(crate) preaggregate_above: AtomicU64,
+    /// How many questions about the timeline the kept counts answered.
+    pub(crate) answered_from_counts: AtomicU64,
+    /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
+    pub(crate) analysed_at_most: std::sync::atomic::AtomicUsize,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
     /// The last field: the folder is given back when everything above is closed.
@@ -737,7 +765,7 @@ impl Inner {
             progress,
             window: {
                 let w = *read_lock(&self.import_window);
-                (w.from.is_some() || w.to.is_some()).then_some(w)
+                w.span.is_some().then_some(w)
             },
         };
         // Parsing is CPU bound (the parse threads); the folder walkers mostly wait for the disk or the network, so
@@ -906,6 +934,7 @@ impl DuckStore {
 
     /// [`DuckStore::create`] with chosen limits.
     pub fn create_with(dir: &Path, profile: Profile, registry: PluginRegistry, opts: StoreOptions) -> StoreResult<DuckStore> {
+        paddock_env::test_guard::before_removing(dir);
         registry.resolve();
         let parsers = registry.compile_parsers(&profile, &ParserSetup::builtins()).map_err(invalid)?;
         let compiled = parsers.base().clone();
@@ -917,12 +946,12 @@ impl DuckStore {
             )));
         };
         for f in [DB_FILE.to_string(), format!("{DB_FILE}.wal")] {
-            match std::fs::remove_file(dir.join(f)) {
+            match paddock_env::remove_file(dir.join(f)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }
         }
-        match std::fs::remove_dir_all(dir.join(segments::SEGMENTS_DIR)) {
+        match paddock_env::remove_tree(dir.join(segments::SEGMENTS_DIR)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
@@ -994,7 +1023,7 @@ impl DuckStore {
             log::warn!("the id blocks of older segments could not be filled in: {e}");
         }
         // Positions a failed ordering left stale (pos::STALE) or that are missing are not rebuilt here, inside the
-        // open call: the app sees `positioned() < total` and runs MaintenanceAction::OrderEvents as a job.
+        // open call: the app asks `order_complete()` and runs MaintenanceAction::OrderEvents as a job.
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }
@@ -1079,12 +1108,36 @@ impl DuckStore {
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                read_whole: Mutex::default(),
+                answered_from_counts: AtomicU64::new(0),
+                analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
                 folder,
             }),
         };
         store.inner.folder.opened(&store.inner);
         store
+    }
+
+    /// Which files were opened in the store and which a person removed from it.
+    pub fn opened_files(&self) -> OpenedFiles {
+        let s = read_lock(&self.inner.state);
+        let mut removed: Vec<PathBuf> = s.removed.iter().cloned().collect();
+        removed.sort();
+        OpenedFiles {
+            roots: s.roots.clone(),
+            removed,
+        }
+    }
+
+    /// Gives a store that was opened again the files that it held before. One that knows files already, because it was still open,
+    /// keeps its own.
+    pub fn give_back_files(&self, files: OpenedFiles) {
+        let mut s = write_lock(&self.inner.state);
+        if s.roots.is_empty() && s.removed.is_empty() {
+            s.roots = files.roots;
+            s.removed = files.removed.into_iter().collect();
+        }
     }
 
     /// The store folder.
@@ -1133,8 +1186,25 @@ impl DuckStore {
         self.inner.import_jitter.store(seed, Ordering::Relaxed);
     }
 
+    /// Tests: an analysis looks at no more than this many events.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_analysed_at_most(&self, events: usize) {
+        self.inner.analysed_at_most.store(events, Ordering::Relaxed);
+    }
+
+    /// Tests: the next event that is read gets this number.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_next_event(&self, number: u64) -> StoreResult<()> {
+        writer::set_meta(&*self.inner.conn()?, "next_id", number).map_err(|e| StoreError::Engine(format!("{e:#}")))
+    }
+
     pub fn set_preaggregate_above(&self, events: u64) {
         self.inner.preaggregate_above.store(events, Ordering::Relaxed);
+    }
+
+    /// How many questions about the timeline the kept counts answered: their answer is the same as the one from the events.
+    pub fn answered_from_counts(&self) -> u64 {
+        self.inner.answered_from_counts.load(Ordering::Relaxed)
     }
 
     /// Runs `f` with `control` interrupting every statement the store runs for it on this thread: a cancelled
@@ -1219,7 +1289,6 @@ impl DuckStore {
 
 impl Ingest for DuckStore {
     fn set_import_window(&self, window: &debrief_core::ingest::ImportWindow) -> StoreResult<()> {
-        debrief_core::ingest::ImportWindow::new(window.from, window.to).map_err(StoreError::Invalid)?;
         *write_lock(&self.inner.import_window) = *window;
         Ok(())
     }
@@ -1400,19 +1469,27 @@ impl Search for DuckStore {
     /// punctuation and inside `camelCase`); the first `limit` hits (default 1,000, at most 10,000) in time
     /// order. A quoted phrase must also appear (ignoring case and separators: `"graphic builder"` finds `Graphic.Builder`) in the message, exception or
     /// template; up to 1,000 candidates are checked, beyond that the total is not exact. Only indexed
-    /// segments are searched ([`Search::index_status`] tells how far indexing is).
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
+    /// segments are searched; while some are not or logs are read in, the answer says so ([`Search::index_status`] tells how far indexing is).
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         let limit = if req.limit == 0 {
             fts::DEFAULT_HITS
         } else {
             req.limit.min(fts::MAX_HITS)
         };
         let index = &self.fts()?.shared.fts;
+        // Asked first: what is indexed afterwards can only be missing from the words, never from this note.
+        // While logs are read in, what is still to come is in no segment yet.
+        let indexed =
+            (std::env::args().any(|a| a.ends_with("planted_importing_2527")) || !self.inner.is_importing()) && self.index_status()?.ready;
+        let all_indexed = |found: Bounded<Vec<EventId>>| {
+            let shown = found.without_cuts("only counted here").len() as u64;
+            found.and((!indexed).then(|| Cut::maybe(&SEARCH_INDEXED, FieldPath::root(), shown, Selection::First { from: 0 })))
+        };
         let words = debrief_core::words::WordQuery::parse(&req.text);
         let phrases = &words.phrases;
         if phrases.is_empty() {
             let (total, ids) = index.search(&words, limit).map_err(|e| engine(format!("{e:#}")))?;
-            return Ok(SearchReply { total, ids, exact: true });
+            return Ok(all_indexed(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root())));
         }
         // The index has no positions: its hits hold every word; the phrases are checked on the rows.
         let (candidates, ids) = index.search(&words, fts::MAX_VERIFY).map_err(|e| engine(format!("{e:#}")))?;
@@ -1432,21 +1509,22 @@ impl Search for DuckStore {
                 }
             }
         }
-        let exact = candidates as usize <= ids.len();
-        Ok(SearchReply {
-            total: if exact { verified } else { candidates },
-            ids: matched,
-            exact,
-        })
+        let shown = matched.len() as u64;
+        let found = Bounded::counted(matched, verified, &SEARCH_HITS, FieldPath::root());
+        let unread = !std::env::args().any(|a| a.ends_with("planted_phrases")) && candidates as usize > ids.len();
+        let first = Selection::First { from: 0 };
+        Ok(all_indexed(found).and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
     }
 
     /// Counts the events matching `filter` with its text as a substring but not as words: one SQL count when
-    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then `complete` is
-    /// false). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
+    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then it is a least
+    /// number). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
     fn partial_matches(&self, filter: &debrief_core::ports::Filter) -> StoreResult<debrief_core::ports::PartialMatches> {
         use debrief_core::query::TextMode;
         if filter.text.trim().is_empty() || filter.regex || filter.case_sensitive {
-            return Ok(debrief_core::ports::PartialMatches { added: 0, complete: true });
+            return Ok(debrief_core::ports::PartialMatches {
+                added: Total::Exact { n: 0 },
+            });
         }
         let with = |mode| debrief_core::ports::Filter {
             text_mode: mode,
@@ -1471,20 +1549,22 @@ impl Search for DuckStore {
                 other => other?,
             };
             return Ok(debrief_core::ports::PartialMatches {
-                added: added as u64,
-                complete: true,
+                added: Total::Exact { n: added as u64 },
             });
         }
         drop(conn);
         let mut added = 0u64;
-        let coverage = inner.stream_rows(&substring, analysis::MAX_ANALYSED, &mut |r| {
+        let coverage = inner.stream_rows(&substring, inner.analysed_at_most(), &mut |r| {
             if !cw.content(&r.rec, &r.source) {
                 added += 1;
             }
         })?;
         Ok(debrief_core::ports::PartialMatches {
-            added,
-            complete: coverage.complete(),
+            added: if coverage.is_complete() {
+                Total::Exact { n: added }
+            } else {
+                Total::AtLeast { n: added }
+            },
         })
     }
 

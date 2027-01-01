@@ -607,7 +607,7 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
 #[test]
 fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
     let text = "2026-12-24T13:39:39.62Z echo \"::notice::release path taken on $RUNNER_OS: ./dev is $tool\"\n";
-    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-source/ab/paddock-dev\n";
+    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-release/ab/paddock-dev\n";
     let printed_by_a_test = format!("    {}", &notice[25..]);
     let rehearsed = |log: &str| {
         let mut f = served(log, "success", false);
@@ -616,7 +616,7 @@ fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
     let proven = rehearsed(&format!("{text}{notice}{GREEN}"));
     assert_eq!(proven.verdict, Verdict::Green);
     assert!(
-        proven.text().contains("release path taken on macOS: ./dev is /t/bin-source"),
+        proven.text().contains("release path taken on macOS: ./dev is /t/bin-release"),
         "{}",
         proven.text()
     );
@@ -786,7 +786,7 @@ fn a_run_gives_the_list_it_built_and_says_when_only_blind_tests_keep_it_from_gre
     for (conclusion, red_steps, blind, only) in [
         ("failure", &[COLLECT_STEP][..], record, true),
         ("success", &[], record, true),
-        ("failure", &["Tests (stress)", COLLECT_STEP], record, false),
+        ("failure", &[TESTS_STEP, COLLECT_STEP], record, false),
         ("failure", &[], record, false),
         ("cancelled", &[COLLECT_STEP], record, false),
         // A line that can't be read may be of any test.
@@ -841,6 +841,216 @@ fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
         "{:?}",
         r.verdict
     );
+}
+
+/// Run 7 while its page isn't made: the page job stands first in the list, and the run goes on. `test_job` is how the test job stands there:
+/// its name, its status and its conclusion; `None`: the server lists no such job.
+fn page_waits(mut f: Fake, test_job: Option<(&str, &str, &str)>) -> Fake {
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let page = json!({"id": 71, "name": "run page", "status": "queued", "conclusion": null, "runner_id": 0});
+    let mut jobs = vec![page];
+    jobs.extend(test_job.map(|(name, status, conclusion)| {
+        json!({"id": 70, "name": name, "status": status, "conclusion": conclusion, "runner_id": 3,
+            "html_url": "https://gitea.invalid/example/paddock/actions/runs/1/jobs/0",
+            "steps": [{"name": TESTS_STEP, "number": 9, "conclusion": conclusion,
+                "started_at": "2026-12-18T08:00:00Z", "completed_at": "2026-12-18T08:01:00Z"}]})
+    }));
+    f.json(
+        &format!("{api}/runs/7/jobs?limit=50&page=1"),
+        json!({"total_count": jobs.len(), "jobs": jobs}),
+    );
+    f.json(
+        &format!("{api}/runs/7"),
+        json!({"id": 7, "status": "in_progress", "conclusion": null, "path": format!("{WORKFLOW}@refs/heads/fix/x"), "head_branch": "fix/x",
+            "head_sha": "c1"}),
+    );
+    f
+}
+
+/// The results file of [`GREEN`], or of a run in which the second iteration failed.
+fn with_results(mut f: Fake, second_fails: bool) -> Fake {
+    let case = |inner: &str| format!(r#"<testcase classname="stressdemo" name="tests::flips" time="0.008">{inner}</testcase>"#);
+    let second = if second_fails {
+        r#"<failure type="test failure">x</failure>"#
+    } else {
+        ""
+    };
+    let xml = format!(
+        r#"<testsuites><testsuite name="stressdemo">{}{}</testsuite></testsuites>"#,
+        case(""),
+        case(second)
+    );
+    f.zip(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+        zip_of("junit.xml", xml.as_bytes(), true),
+    );
+    f
+}
+
+const ON_LINUX: &str = "run-test (ubuntu-latest)";
+
+/// Roadmap 2002: the verdict is the test job's. The page job, which comes after it, is never taken for it and is never waited for.
+#[test]
+fn the_tests_are_judged_while_the_page_of_the_run_is_still_made() {
+    let of = |log: &str, fails: bool, job: Option<(&str, &str, &str)>| {
+        let conclusion = job.map_or("success", |(_, _, c)| c);
+        let mut f = page_waits(with_results(served(log, conclusion, true), fails), job);
+        read(&mut client(&mut f), 7, 2)
+    };
+    let green = of(GREEN, false, Some((ON_LINUX, "completed", "success"))).unwrap();
+    assert_eq!((green.verdict.clone(), green.job.as_deref()), (Verdict::Green, Some(ON_LINUX)));
+    let page = "https://gitea.invalid/example/paddock/actions/runs/1";
+    assert!(
+        green.text().contains(&format!("page: still being made; it will stand at {page}\n")),
+        "{}",
+        green.text()
+    );
+    assert_eq!(
+        (&green.data()["page_to_come"], &green.data()["page_at"]),
+        (&json!(true), &json!(page))
+    );
+    let red_log = GREEN.replace("PASS [   0.008s] [2/2]", "FAIL [   0.008s] [2/2]");
+    let red = of(&red_log, true, Some((ON_LINUX, "completed", "failure"))).unwrap();
+    assert_eq!(red.verdict, Verdict::Red, "{}", red.text());
+    for (job, why) in [
+        (Some((ON_LINUX, "completed", "cancelled")), "was cancelled"),
+        (Some((ON_LINUX, "queued", "")), "has not finished"),
+        (Some((ON_LINUX, "in_progress", "")), "has not finished"),
+        (Some((ON_LINUX, "completed", "neutral")), "has not finished"),
+        (None, "has not finished"),
+    ] {
+        let r = of(GREEN, false, job).unwrap();
+        assert!(
+            matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains(why)),
+            "{job:?}: {:?}",
+            r.verdict
+        );
+        assert_eq!(r.verdict.exit(), Exit::NotMeasured);
+    }
+    // A run that is over needs no such line.
+    let whole = read(&mut client(&mut with_results(served(GREEN, "success", true), false)), 7, 2).unwrap();
+    assert_eq!(
+        (whole.verdict.clone(), &whole.data()["page_to_come"]),
+        (Verdict::Green, &json!(false))
+    );
+    assert!(!whole.text().contains("page: "), "{}", whole.text());
+}
+
+/// The job has only just ended: until the server has its log and its results, nothing is said about the tests, also when the log is there alone.
+#[test]
+fn a_test_job_whose_results_are_not_there_yet_is_no_answer() {
+    let ended = Some((ON_LINUX, "completed", "success"));
+    let whole = || page_waits(with_results(served(GREEN, "success", true), false), ended);
+    let mut no_log = whole();
+    no_log.forget_log(70);
+    let mut no_results = page_waits(served(GREEN, "success", false), ended);
+    for (f, why) in [(&mut no_log, "its log is not there"), (&mut no_results, ARTIFACT)] {
+        let e = read(&mut client(f), 7, 2).unwrap_err();
+        assert!(e.contains("can't be read yet") && e.contains(why), "{e}");
+    }
+    assert_eq!(
+        read(&mut client(&mut whole()), 7, 2).unwrap().verdict,
+        Verdict::Green,
+        "the control"
+    );
+}
+
+/// A clock whose time goes on only while somebody waits on it.
+struct Looks(Duration);
+impl crate::wait::Clock for Looks {
+    fn elapsed(&self) -> Duration {
+        self.0
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.0 += d;
+    }
+}
+
+/// Waits for run 7 on `f`, at most an hour: the answer, how long it took and what was said.
+fn waited(f: &mut Fake, rehearsal: bool) -> (Result<RunReport, paddock_cli::CliError>, Duration, String) {
+    let mut clock = Looks(Duration::ZERO);
+    let mut said = Vec::new();
+    let mut req = parse(&ok_args()).unwrap();
+    (req.stress, req.rehearsal) = (2, rehearsal);
+    let at = crate::ci_runs::dispatch::Target {
+        server: "https://gitea.invalid",
+        repo: "example/paddock",
+        token: "t",
+    };
+    let hour = Duration::from_secs(3600);
+    let got = super::watch::tests_of(f, &mut clock, hour, &at, 7, &req, &mut said);
+    (got, clock.0, String::from_utf8(said).unwrap())
+}
+
+/// Roadmap 2002: the answer comes with the end of the tests and not with the page, in one of ten runs almost two minutes later.
+#[test]
+fn run_test_answers_when_its_tests_are_over_and_not_when_the_page_is_made() {
+    let going = |job| page_waits(with_results(served(GREEN, "success", true), false), Some(job));
+    let (got, took, said) = waited(&mut going((ON_LINUX, "completed", "success")), false);
+    assert_eq!(got.unwrap().verdict, Verdict::Green);
+    assert_eq!(took, Duration::ZERO, "{said}");
+    assert!(said.contains("the tests of run 7 are over"), "{said}");
+    // The tests go on, or nothing can be read of them yet: the wait goes on, and says the second once.
+    let hour = Duration::from_secs(3600);
+    let (got, took, _) = waited(&mut going((ON_LINUX, "in_progress", "")), false);
+    assert!(got.is_err() && took >= hour, "{took:?}");
+    let mut unread = going((ON_LINUX, "completed", "success"));
+    unread.forget_log(70);
+    let (got, took, said) = waited(&mut unread, false);
+    let error = got.unwrap_err().to_string();
+    assert!(took >= hour && error.contains("its log is not there"), "{took:?}: {error}");
+    assert_eq!(said.matches("can't be read yet").count(), 1, "{said}");
+    // A rehearsal is for the whole run.
+    let (got, took, _) = waited(&mut going((ON_LINUX, "completed", "success")), true);
+    assert!(got.is_err() && took >= hour, "{took:?}");
+    // The run has ended: read as ever, whatever became of the tests.
+    let (got, took, _) = waited(&mut served(GREEN, "cancelled", false), false);
+    assert!(matches!(got.unwrap().verdict, Verdict::NotMeasured(_)));
+    assert_eq!(took, Duration::ZERO);
+}
+
+/// Roadmap 2002, second part: a test that has failed both tries is named while its job still runs, once, and the wait goes on.
+#[test]
+fn a_test_that_failed_both_tries_is_named_while_its_job_still_runs() {
+    let tries = |n: usize| -> String {
+        (1..=n)
+            .map(|t| format!("2026-12-18T08:00:00.0000000Z   TRY {t} FAIL [   0.010s] (1/2) stressdemo tests::flips\n"))
+            .collect()
+    };
+    let hour = Duration::from_secs(3600);
+    for (n, times) in [(1, 0), (2, 1)] {
+        let log = format!("2026-12-18T08:00:00.0000000Z     Starting 2 tests across 1 binary\n{}", tries(n));
+        let mut f = page_waits(served(&log, "success", false), Some((ON_LINUX, "in_progress", "")));
+        let (got, took, said) = waited(&mut f, false);
+        assert!(got.is_err() && took >= hour, "the ended job decides: {took:?}");
+        assert_eq!(
+            said.matches("have failed for good: stressdemo tests::flips").count(),
+            times,
+            "{said}"
+        );
+    }
+}
+
+/// Each reason is said once, and the last one stands: a failed question to the server hides no later answer.
+#[test]
+fn another_reason_why_the_tests_cannot_be_read_is_said_too() {
+    use crate::wait::{OnServer, RunLook};
+    let mut f = page_waits(served(GREEN, "success", false), Some((ON_LINUX, "completed", "success")));
+    let run = json!({"id": 7, "status": "in_progress"});
+    let mut over = super::watch::TestsOver::new(2);
+    let mut look = |f: &mut Fake| {
+        let on = OnServer {
+            http: f,
+            server: "https://gitea.invalid",
+            repo: "example/paddock",
+            token: "t",
+        };
+        over.look(on, &run).notes
+    };
+    assert!(look(&mut f)[0].contains(ARTIFACT));
+    assert!(look(&mut f).is_empty(), "the same reason");
+    f.forget_log(70);
+    assert!(look(&mut f)[0].contains("its log is not there"));
 }
 
 /// A passing test prints an `::error::` line of its own control (the run prints passing output too): the job's first error is the
@@ -974,6 +1184,8 @@ fn what_a_run_did_on_a_system_is_read_or_not_known_and_never_guessed() {
     for (job, step, conclusion, entries) in [
         ("run-test (windows-latest)", (TESTS_STEP, "success"), "success", None),
         (mac, (TESTS_STEP, "skipped"), "failure", None),
+        // A run from before January 2027.
+        (mac, ("Tests (stress)", "skipped"), "failure", None),
         (mac, failed, "failure", Some(&[(LISTED, "")][..])),
     ] {
         assert_eq!(of(job, step, conclusion, entries), Ok(None), "{job} {step:?}");
@@ -992,11 +1204,12 @@ fn what_a_run_did_on_a_system_is_read_or_not_known_and_never_guessed() {
     }
 }
 
-/// The branch's runs of this workflow, newest first. A list that has no end, and a run that is still on the Mac, are not known.
+/// The branch's runs of this workflow, newest first, as far as their tests are over: a page that is still made keeps nobody waiting. A list that
+/// has no end, and tests that still go on the Mac, are not known.
 #[test]
 fn the_runs_of_a_branch_are_read_to_the_end_and_one_still_on_the_mac_stops_the_question() {
     let run = |id: u64, workflow: &str, branch: &str, status: &str| json!({"id": id, "path": format!("{workflow}@refs/heads/{branch}"), "head_branch": branch, "status": status, "head_sha": "c"});
-    let of = |pages: Vec<Vec<serde_json::Value>>, going_on: &str| {
+    let of = |pages: Vec<Vec<serde_json::Value>>, jobs: &[(&str, &str)]| {
         let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
         let mut f = Fake::default();
         let branch = crate::ci_runs::client::encode_path("feat/x");
@@ -1008,7 +1221,7 @@ fn the_runs_of_a_branch_are_read_to_the_end_and_one_still_on_the_mac_stops_the_q
         }
         f.json(
             &format!("{api}/runs/3/jobs?limit=50&page=1"),
-            json!({"total_count": 1, "jobs": [{"id": 30, "name": format!("run-test ({going_on})")}]}),
+            json!({"total_count": jobs.len(), "jobs": (30..).zip(jobs).map(|(id, (n, c))| json!({"id": id, "name": n, "conclusion": c})).collect::<Vec<_>>()}),
         );
         let runs = super::work::runs_of(&mut client(&mut f), "feat/x");
         runs.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>())
@@ -1021,14 +1234,20 @@ fn the_runs_of_a_branch_are_read_to_the_end_and_one_still_on_the_mac_stops_the_q
         run(13, WORKFLOW, "feat/other", "completed"),
         run(3, WORKFLOW, "feat/x", "in_progress"),
     ];
-    assert_eq!(of(vec![first.clone(), second.clone()], "ubuntu-latest"), Ok(vec![12, 9, 3]));
-    assert!(
-        of(vec![first, second], "macos-latest")
-            .unwrap_err()
-            .contains("run 3 is still going")
+    let third = |jobs: &[(&str, &str)]| of(vec![first.clone(), second.clone()], jobs);
+    let (mac, page) = ("run-test (macos-latest)", ("run page", ""));
+    assert_eq!(
+        third(&[page, (ON_LINUX, "")]),
+        Ok(vec![12, 9]),
+        "its tests go on, and not on the Mac"
     );
+    assert_eq!(third(&[page, (ON_LINUX, "success")]), Ok(vec![12, 9, 3]));
+    assert_eq!(third(&[page, (mac, "failure")]), Ok(vec![12, 9, 3]), "only its page is still made");
+    for unknown in [&[page, (mac, "")][..], &[page], &[]] {
+        assert!(third(unknown).unwrap_err().contains("run 3 is still going"), "{unknown:?}");
+    }
     let endless = (0..21).map(|_| full()).collect();
-    assert!(of(endless, "").unwrap_err().contains("more than 1000 runs"));
+    assert!(of(endless, &[]).unwrap_err().contains("more than 1000 runs"));
 }
 
 /// The branch's runs, its commits and the user's rule together: what is done, what starts, and nothing known without the commit that ran.

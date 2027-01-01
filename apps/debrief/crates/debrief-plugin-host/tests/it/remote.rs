@@ -123,6 +123,110 @@ fn crashes_and_panics_count_against_the_plugin_and_restart_its_process() {
     assert_eq!(info.status, PluginStatus::Quarantined, "{info:?}");
 }
 
+fn plugin(ws: &Workspace) -> debrief_core::plugin::PluginInfo {
+    ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap()
+}
+
+/// The plugins with a memory cap of 64 MB, the smallest there is.
+fn small_cap() -> Builtins {
+    let b = builtins();
+    b.set_limits(&debrief_plugin_host::PluginLimits {
+        default_memory: Some(64 << 20),
+        ..Default::default()
+    });
+    b
+}
+
+/// A stop at the memory cap is what the setting asks for: the files say so, and the plugin stays switched on however often.
+#[test]
+fn files_over_the_memory_cap_do_not_switch_the_plugin_off() {
+    use debrief_core::limits::{PLUGIN_MEMORY, REGISTRY};
+    let b = small_cap();
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..2 {
+        let mut ws = workspace(&b);
+        let files = ["a", "b"].map(|n| file(dir.path(), &format!("{n}{round}.log"), "big 200"));
+        // The open itself may say that nothing could be read; what counts is what each file says.
+        let _ = ws.open(&files);
+        let refused = ws.summary().unrecognized;
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        for u in &refused {
+            let stop = u.limit.unwrap_or_else(|| panic!("the limit: {u:?}"));
+            assert_eq!((stop.id, stop.limit), (PLUGIN_MEMORY.id, paddock_limits::Quantity::Bytes(64 << 20)));
+            assert!(stop.reached.is_some_and(|r| r.amount() > stop.limit.amount()), "{stop:?}");
+            assert_eq!(stop.setting_path(&REGISTRY).map(|p| p.as_str()), Some("performance.pluginMemoryMb"));
+            assert!(!u.crashed && !u.reason.contains("crash"), "{}", u.reason);
+        }
+        let info = plugin(&ws);
+        assert_eq!((info.status, info.failures), (PluginStatus::Active, 0), "{info:?}");
+    }
+    let mut ws = workspace(&b);
+    ws.open(&[file(dir.path(), "small.log", "many 3")]).unwrap();
+    assert_eq!(ws.summary().total, 3, "the plugin reads the next file");
+}
+
+/// Nobody else knows the file, so what stopped the plugin is the answer, and not that the file is of no known kind.
+#[test]
+fn a_file_that_a_plugin_could_not_judge_within_its_cap_names_the_cap() {
+    let b = small_cap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.odd");
+    std::fs::write(&path, "#big\njust words\n").unwrap();
+    let mut ws = workspace(&b);
+    let _ = ws.open(&[path]);
+    let refused = ws.summary().unrecognized;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(
+        refused[0].limit.map(|l| l.id),
+        Some(debrief_core::limits::PLUGIN_MEMORY.id),
+        "{refused:?}"
+    );
+    assert!(refused[0].reason.contains("import this file again"), "{}", refused[0].reason);
+    assert_eq!(plugin(&ws).failures, 0);
+}
+
+/// A document or profile reader that ends by itself counts against its plugin; one that is stopped at the cap doesn't.
+#[test]
+fn readers_of_documents_and_profiles_count_for_a_crash_and_not_for_the_cap() {
+    use debrief_dump::{DumpImporter, ErrorCode, ImportOptions};
+    use debrief_profile::CaptureImporter;
+    let b = small_cap();
+    let r = registry(&b);
+    let doc = r
+        .contributions::<dyn DumpImporter>(debrief_dump::IMPORTERS_POINT)
+        .into_iter()
+        .find(|i| i.call(|i| i.id() == "fake.doc").unwrap_or(false))
+        .expect("the fake document reader");
+    let prof = r
+        .contributions::<dyn CaptureImporter>(debrief_profile::IMPORTERS_POINT)
+        .into_iter()
+        .find(|i| i.call(|i| i.id() == "fake.prof").unwrap_or(false))
+        .expect("the fake profile reader");
+    let ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
+    let read_doc = |file: &[u8]| {
+        let file = Arc::new(file.to_vec());
+        doc.call(|i| i.import("a.dmp", file, &ImportOptions::default()).map(drop))
+            .unwrap()
+            .unwrap_err()
+    };
+    let read_prof = |file: &[u8]| {
+        prof.call(|i| i.import("a.prof", file, &debrief_profile::Limits::default()).map(drop))
+            .unwrap()
+            .unwrap_err()
+    };
+    let (e, p) = (read_doc(b"big"), read_prof(b"big"));
+    assert_eq!(
+        (e.code, p.code()),
+        (ErrorCode::Limit, debrief_profile::error::ErrorCode::Limit),
+        "{e}; {p}"
+    );
+    assert_eq!(plugin(&ws).failures, 0, "a stop at the cap");
+    read_doc(b"crash");
+    assert_eq!(plugin(&ws).failures, 1, "a document reader that ended");
+    read_prof(b"crash");
+    assert_eq!(plugin(&ws).failures, 2, "a profile reader that ended");
+}
+
 #[test]
 fn revoking_a_permission_restarts_the_plugin_with_fewer() {
     use debrief_plugin_api::manifest::Permission;

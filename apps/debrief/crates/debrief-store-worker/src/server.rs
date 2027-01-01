@@ -15,8 +15,8 @@ use debrief_core::ql::QueryControl;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_ipc::CancelProbe;
 use debrief_store_client::protocol::{
-    self, ExportProject, Handle, IdsAt, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp,
-    StoreRequest, StoreTuning, ThirdPartyPlugin, WorkerStatus,
+    self, ExportProject, Handle, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    StoreTuning, ThirdPartyPlugin, WorkerStatus,
 };
 use debrief_store_duck::{DuckStore, StoreOptions};
 use serde::de::DeserializeOwned;
@@ -39,6 +39,14 @@ fn body<T: DeserializeOwned>(v: serde_json::Value) -> StoreResult<T> {
 
 fn reply<T: Serialize>(v: &T) -> StoreResult<serde_json::Value> {
     serde_json::to_value(v).map_err(|e| StoreError::Engine(format!("cannot encode the reply: {e}")))
+}
+
+/// The reply of an operation that can change which files the store holds.
+fn changed<T: Serialize>(s: &DuckStore, v: T) -> StoreResult<serde_json::Value> {
+    reply(&protocol::Changed {
+        reply: v,
+        files: s.opened_files(),
+    })
 }
 
 pub use crate::plugins::install_plugins;
@@ -73,6 +81,8 @@ pub struct Worker {
     mode: MemoryMode,
     /// The knobs of Settings ▸ Performance (its command line, see [`StoreTuning::from_args`]).
     tuning: StoreTuning,
+    /// Where its exports note their unfinished files (its command line).
+    part_notes: Option<paddock_env::PartNotes>,
 }
 
 impl Default for Worker {
@@ -88,6 +98,7 @@ impl Worker {
 
     /// A worker whose stores use the options of `mode` unless a request names limits.
     pub fn with_mode(plugins: Arc<dyn PluginSource>, mode: MemoryMode) -> Worker {
+        debrief_core::limits::register();
         Worker {
             stores: Mutex::default(),
             sessions: Mutex::default(),
@@ -95,6 +106,7 @@ impl Worker {
             plugins,
             mode,
             tuning: StoreTuning::default(),
+            part_notes: None,
         }
     }
 
@@ -143,13 +155,22 @@ impl Worker {
         self
     }
 
+    /// The worker whose stores can export, with `notes` about their unfinished files.
+    pub fn with_part_notes(mut self, notes: Option<paddock_env::PartNotes>) -> Worker {
+        self.part_notes = notes;
+        self
+    }
+
     /// The options of a store opened in this worker: the mode's, with the worker's tuning, with the request's limits.
     pub fn options(&self, limits: Option<Limits>) -> StoreOptions {
         let mode = match self.mode {
             MemoryMode::Normal => StoreOptions::default(),
             MemoryMode::Low => StoreOptions::low_memory(),
         };
-        let defaults = tuned(mode, &self.tuning);
+        let defaults = StoreOptions {
+            part_notes: self.part_notes.clone(),
+            ..tuned(mode, &self.tuning)
+        };
         match limits {
             Some(l) => StoreOptions {
                 parse_threads: l.parse_threads,
@@ -183,10 +204,11 @@ impl Worker {
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
         // A folder is open once per worker: a second open gets the same store, a create is refused (`DuckStore::create_with`).
         if !req.create {
-            if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
+            if let Some((h, (_, open))) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
                 return Ok(Handle {
                     store: *h,
                     wire: protocol::WIRE_VERSION,
+                    files: open.opened_files(),
                 });
             }
         }
@@ -200,11 +222,14 @@ impl Worker {
         if let Some(setup) = &req.parsers {
             debrief_core::ports::Profiles::set_parsers(&store, setup)?;
         }
+        store.give_back_files(req.files);
+        let files = store.opened_files();
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.stores).insert(h, (dir, store));
         Ok(Handle {
             store: h,
             wire: protocol::WIRE_VERSION,
+            files,
         })
     }
 
@@ -223,8 +248,14 @@ impl Worker {
         // One that was open there is `store` itself: this closes nothing.
         stores.retain(|_, (d, _)| *d != dir);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let files = store.opened_files();
         stores.insert(h, (dir.clone(), store));
-        Ok(OpenedProject { store: h, dir, manifest })
+        Ok(OpenedProject {
+            store: h,
+            dir,
+            manifest,
+            files,
+        })
     }
 
     fn session(&self, s: ImportSession) -> Session {
@@ -470,6 +501,7 @@ fn tuned(base: StoreOptions, tuning: &StoreTuning) -> StoreOptions {
         max_spill: tuning.max_spill_mb.map(mb).or(base.max_spill),
         allocator_flush: tuning.allocator_flush_mb.map(|m| format!("{m}MiB")).unwrap_or(base.allocator_flush),
         allocator_background_threads: tuning.allocator_background_threads.unwrap_or(base.allocator_background_threads),
+        part_notes: base.part_notes,
     }
 }
 
@@ -477,14 +509,19 @@ fn tuned(base: StoreOptions, tuning: &StoreTuning) -> StoreOptions {
 /// stdin closes: Debrief is gone).
 ///
 /// `mode` is how the worker uses memory (its command line, see [`MemoryMode::from_args`]) and `tuning` the knobs of
-/// Settings ▸ Performance ([`StoreTuning::from_args`]).
+/// Settings ▸ Performance ([`StoreTuning::from_args`]); `notes` are for the unfinished files of its exports.
 ///
 /// `main` is the worker's only exit (the lifeline closes the connection instead of exiting, see
 /// [`debrief_ipc::child::lifeline_closing`]): once the connection is closed this stops the stores' threads within
 /// [`debrief_ipc::child::STOP_BUDGET`] before it returns into the C runtime's `exit`. A stop that overruns is logged and
 /// ends the process with `_exit` (no static destructors under a thread still inside DuckDB).
-pub fn run(plugins: Arc<dyn PluginSource>, mode: MemoryMode, tuning: StoreTuning) -> std::io::Result<()> {
-    let worker = Arc::new(Worker::with_mode(plugins, mode).with_tuning(tuning));
+pub fn run(
+    plugins: Arc<dyn PluginSource>,
+    mode: MemoryMode,
+    tuning: StoreTuning,
+    notes: Option<paddock_env::PartNotes>,
+) -> std::io::Result<()> {
+    let worker = Arc::new(Worker::with_mode(plugins, mode).with_tuning(tuning).with_part_notes(notes));
     let served = worker.clone();
     let result = debrief_ipc::child::child_main("Debrief", move |_| Arc::new(StoreHandler::new(served)));
     let started = std::time::Instant::now();

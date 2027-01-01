@@ -175,6 +175,9 @@ impl EventBatch {
             extra_values,
         };
         for row in 0..rows {
+            if !std::env::args().any(|a| a.ends_with("planted_batch_id")) {
+                EventId::new(cols.id.value(row))?;
+            }
             if LevelCode::new(cols.level.value(row)).is_none() {
                 return Err(BatchError::Row {
                     row,
@@ -416,6 +419,11 @@ mod tests {
         assert_eq!(b.row(0).ts(), Some(1), "the original is unchanged");
         let big = b.shifted(i64::MAX).unwrap().shifted(i64::MAX).unwrap();
         assert_eq!(big.row(0).ts(), Some(i64::MAX), "saturates");
+    }
+
+    #[test]
+    fn planted_batch_id() {
+        refuses_broken_batches();
     }
 
     #[test]

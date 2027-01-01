@@ -23,6 +23,7 @@ use crate::turns::{wait_after, Gate, Turn};
 use crate::writer::{meta_u64, set_meta};
 use anyhow::{Context, Result};
 use debrief_core::batch::EventId;
+use debrief_core::limits::{SEARCH_HITS, SEARCH_PHRASES};
 use debrief_core::stages::Stages;
 use debrief_core::threads::{lower_priority, threads, WorkKind};
 use debrief_core::words::WordQuery;
@@ -90,12 +91,12 @@ impl Default for WriterBudget {
     }
 }
 
-/// Candidates checked for phrases at most; beyond, the total is the candidate count (not exact).
-pub const MAX_VERIFY: usize = 1_000;
+/// Candidates checked for phrases at most; beyond, nobody knows how many match.
+pub const MAX_VERIFY: usize = SEARCH_PHRASES.limit() as usize;
 
 /// Hits returned by default and at most.
 pub const DEFAULT_HITS: usize = 1000;
-pub const MAX_HITS: usize = 10_000;
+pub const MAX_HITS: usize = SEARCH_HITS.limit() as usize;
 
 /// Most ids a word search hands to SQL as the search box's filter; beyond, the filter falls back to substrings
 /// of the words (16 MB of ids).
@@ -258,7 +259,7 @@ impl Fts {
             }
         }
         if dir.exists() {
-            std::fs::remove_dir_all(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
+            paddock_env::remove_tree(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
         }
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();
@@ -340,7 +341,7 @@ impl Fts {
         for (_ts, addr) in hits {
             let col = searcher.segment_reader(addr.segment_ord).fast_fields().u64("id")?;
             if let Some(id) = col.first(addr.doc_id) {
-                ids.push(EventId(id));
+                ids.push(EventId::new(id)?);
             }
         }
         Ok((count as u64, ids))
@@ -929,6 +930,7 @@ fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use debrief_core::ports::{Search, SearchRequest};
     use std::time::Duration;
 
     #[test]
@@ -1266,16 +1268,17 @@ mod tests {
         }
 
         fn hits(&self) -> Vec<EventId> {
-            use debrief_core::ports::{Search, SearchRequest};
-            let r = self
-                .store
-                .search(&SearchRequest {
-                    text: "alpha".into(),
-                    limit: 0,
-                })
-                .unwrap();
-            assert_eq!(r.total as usize, r.ids.len());
-            r.ids
+            let (ids, cuts) = self.search().into_parts();
+            assert!(cuts.is_empty(), "{cuts:?}");
+            ids
+        }
+
+        fn search(&self) -> debrief_core::ports::Bounded<Vec<EventId>> {
+            let words = SearchRequest {
+                text: "alpha".into(),
+                limit: 0,
+            };
+            self.store.search(&words).unwrap()
         }
 
         fn ids_of(&self, source: u32) -> Vec<EventId> {
@@ -1283,9 +1286,30 @@ mod tests {
             let mut stmt = conn.prepare("SELECT id FROM events WHERE source = ? ORDER BY id").unwrap();
             stmt.query_map(params![source], |r| r.get::<_, u64>(0))
                 .unwrap()
-                .map(|r| EventId(r.unwrap()))
+                .map(|r| EventId::new(r.unwrap()).unwrap())
                 .collect()
         }
+    }
+
+    /// The index holds all that was written, and yet a search is not complete: the logs that are read in now are in no segment.
+    #[test]
+    fn planted_importing_2527() {
+        a_search_while_logs_are_read_in_says_what_it_did_not_look_at();
+    }
+
+    #[test]
+    fn a_search_while_logs_are_read_in_says_what_it_did_not_look_at() {
+        let t = Indexed::new("reading-in");
+        assert!(t.search().is_complete());
+        t.store.inner.importing.store(true, Ordering::SeqCst);
+        let found = t.search();
+        t.store.inner.importing.store(false, Ordering::SeqCst);
+        let (ids, cuts) = found.parts();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            cuts.iter().map(|c| c.limit()).collect::<Vec<_>>(),
+            [debrief_core::limits::SEARCH_INDEXED.row().id]
+        );
     }
 
     /// A write that fails after its operations were queued is rolled back: the next commit does not carry them.
@@ -1377,8 +1401,11 @@ mod exit_tests {
     /// Runs in the child process only.
     #[test]
     fn an_indexer_turn_after_exit_began_child() {
-        let Some(dir) = std::env::var_os(EXIT_CHILD) else { return };
-        let store = crate::DuckStore::create(std::path::Path::new(&dir), Profile::default_profile(), PluginRegistry::new()).unwrap();
+        if std::env::var_os(EXIT_CHILD).is_none() {
+            return;
+        }
+        let dir = crate::test_scratch::child_folder("fts-exit-turn");
+        let store = crate::DuckStore::create(&dir, Profile::default_profile(), PluginRegistry::new()).unwrap();
         let samples = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/serilog-text");
         store.open(&[samples]).unwrap().wait().unwrap();
         assert!(
@@ -1406,7 +1433,6 @@ mod exit_tests {
 
     #[test]
     fn an_indexer_turn_after_exit_began_keeps_its_connection() {
-        let dir = debrief_ipc::testing::scratch_dir("fts-exit-turn");
         let out = debrief_core::process::quiet_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1414,10 +1440,10 @@ mod exit_tests {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(EXIT_CHILD, &dir)
+            .env(EXIT_CHILD, "1")
             .output()
             .unwrap();
-        crate::test_scratch::remove_or_defer(&dir);
+        crate::test_scratch::remove_child_folder(&out.stdout);
         assert!(
             out.status.success(),
             "{:?}\n{}{}",

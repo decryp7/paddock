@@ -117,7 +117,7 @@ impl DuckStore {
             debrief_core::package::EXPORT_TMP_PREFIX,
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = paddock_env::remove_tree(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let copy = tmp.join(crate::DB_FILE);
         let result = (|| {
@@ -142,7 +142,7 @@ impl DuckStore {
                     }
                 })
         })();
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = paddock_env::remove_tree(&tmp);
         // A copy interrupted by Cancel is reported as one, not as the database's interruption error.
         match result {
             Err(_) if cancelled() => Err(StoreError::Cancelled),

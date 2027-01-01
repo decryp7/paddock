@@ -196,14 +196,14 @@ fn prune(reports_dir: &Path, keep: &Path) {
         .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     for (_, d) in dirs.into_iter().skip(KEEP_EXTRACTED.saturating_sub(1)) {
-        let _ = std::fs::remove_dir_all(d);
+        let _ = paddock_env::remove_tree(d);
     }
 }
 
 /// Copies the report's logs out of the zip into `reports_dir/<key>/logs` and returns that folder.
 pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result<PathBuf, String> {
     let root = reports_dir.join(folder_key(zip_path));
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = paddock_env::remove_tree(&root);
     let logs = root.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot prepare {} ({e})", logs.display()))?;
     let mut zip = open_zip(zip_path)?;
@@ -226,14 +226,16 @@ pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot prepare {} ({e})", parent.display()))?;
         }
+        // conformance: write-atomic — the folder was made anew above
         std::fs::write(&target, &data).map_err(|e| format!("cannot write {} ({e})", target.display()))?;
         copied += 1;
     }
     if copied == 0 {
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = paddock_env::remove_tree(&root);
         return Err("it contains no logs".into());
     }
     let source = serde_json::json!({ "zip": zip_path.canonicalize().unwrap_or_else(|_| zip_path.to_path_buf()) });
+    // conformance: write-atomic — the folder was made anew above
     let _ = std::fs::write(root.join(SOURCE_FILE), source.to_string());
     prune(reports_dir, &root);
     Ok(logs)
@@ -570,7 +572,7 @@ mod tests {
         // The tests open the snapshot's image, which a report holds only when asked for.
         inputs.include_screenshots = true;
         let out = d.join("debrief-diagnostics-test.zip");
-        crate::activity::report::write(&inputs, "It froze", &out).unwrap();
+        crate::activity::report::write(&crate::test_support::part_notes(), &inputs, "It froze", &out, true).unwrap();
         out
     }
 
@@ -635,7 +637,7 @@ mod tests {
         let inputs = inputs_in(&d);
         assert!(!inputs.include_screenshots, "off by default");
         let zip = d.join("debrief-diagnostics-no-image.zip");
-        crate::activity::report::write(&inputs, "", &zip).unwrap();
+        crate::activity::report::write(&crate::test_support::part_notes(), &inputs, "", &zip, true).unwrap();
         let Detected::Report(m) = detect(&zip) else {
             panic!("not detected")
         };

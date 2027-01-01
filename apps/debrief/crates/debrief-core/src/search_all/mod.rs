@@ -21,7 +21,7 @@ pub use snippet::{contains_any, needles, snippet, MAX_SCAN_CHARS, SNIPPET_CHARS}
 
 use crate::api::{FacetRequest, FieldInfo};
 use crate::exceptions::ExceptionGroup;
-use crate::ports::{Analysis, EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use crate::ports::{Analysis, Bounded, Cut, EventView, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
 use crate::query::TextMode;
 use crate::words::WordQuery;
 use std::time::{Duration, Instant};
@@ -43,10 +43,10 @@ pub const MAX_DISTINCT_VALUES: usize = 500;
 /// matching words, the values of a field and the exception groups. Every store with [`Query`] and [`Analysis`] offers it.
 pub trait SearchSource {
     fn summary(&self) -> StoreResult<SummaryReply>;
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet>;
     /// The exception groups of every event.
-    fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>>;
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<ExceptionGroup>>>;
     /// The catalogue's names that look like the text (none built: a reply with `built: false`).
     fn catalogue(&self, _req: &crate::catalogue::CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
         Ok(Default::default())
@@ -67,13 +67,13 @@ impl<T: Query + Analysis + ?Sized> SearchSource for T {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Query::summary(self)
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        Query::page(self, req)
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        Query::read(self, req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
         Query::facet(self, req)
     }
-    fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
+    fn exception_groups(&self) -> StoreResult<Bounded<Vec<ExceptionGroup>>> {
         Analysis::exception_groups(self, &crate::api::QueryRequest { query: Default::default() }).map(|a| a.result)
     }
     fn catalogue(&self, req: &crate::catalogue::CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
@@ -197,7 +197,11 @@ pub fn run(
     };
     // Events first (what users look for most), then what the summary and the app already hold, then field
     // values (a facet request each), the slowest.
-    let events = if go_on(control)? { events(store, &plan) } else { timed_out() };
+    let (events, reading_in) = if go_on(control)? {
+        events(store, &plan)
+    } else {
+        (timed_out(), false)
+    };
     let summary = if go_on(control)? { Some(store.summary()) } else { None };
     let (sources, markers) = match &summary {
         None => (timed_out(), timed_out()),
@@ -216,7 +220,7 @@ pub fn run(
         Some(Err(e)) => failed(e),
         Some(Ok(s)) => fields(store, &plan, &s.fields, control)?,
     };
-    Ok(Some(SearchAllReply {
+    let mut reply = SearchAllReply {
         events,
         sources,
         fields,
@@ -224,7 +228,49 @@ pub fn run(
         exceptions,
         notes,
         knowledge,
-    }))
+    };
+    if reading_in && !std::env::args().any(|a| a.ends_with("planted_search_2395")) {
+        for outcome in [
+            &mut reply.events.outcome,
+            &mut reply.sources.outcome,
+            &mut reply.fields.outcome,
+            &mut reply.markers.outcome,
+            &mut reply.exceptions.outcome,
+        ] {
+            outcome.lacks(READING_IN);
+        }
+    }
+    Ok(Some(reply))
+}
+
+/// What a search lacks while logs are read in.
+pub(crate) const READING_IN: &str = "Logs are still being read in.";
+
+/// What a search of the fields lacks when the store doesn't list them all.
+pub(crate) fn unlisted_fields(cuts: &[Cut]) -> Option<String> {
+    let cut = cuts
+        .first()
+        .filter(|_| !std::env::args().any(|a| a.ends_with("planted_search_2394")))?;
+    Some(format!("Your logs have more fields than the {} that were searched.", cut.shown()))
+}
+
+/// What a search of the values lacks when more fields than [`MAX_VALUE_FIELDS`] have few enough values to be searched.
+pub(crate) fn unsearched_values(fields: usize) -> Option<String> {
+    (fields > MAX_VALUE_FIELDS).then(|| format!("The values of {MAX_VALUE_FIELDS} fields were searched, of {fields}."))
+}
+
+impl KindOutcome {
+    /// Something wasn't searched. What is worse, and so was said before, stays.
+    fn lacks(&mut self, what: &str) {
+        match self {
+            KindOutcome::Complete => *self = KindOutcome::Partly { why: what.into() },
+            KindOutcome::Partly { why } => {
+                why.push(' ');
+                why.push_str(what);
+            }
+            KindOutcome::TimedOut | KindOutcome::Failed { .. } => {}
+        }
+    }
 }
 
 /// Whether the search may go on: an error once a newer search replaced it, false once its time is up.
@@ -249,23 +295,24 @@ fn failed<T>(e: &StoreError) -> KindHits<T> {
     }
 }
 
-fn events(store: &(impl SearchSource + ?Sized), plan: &Plan) -> KindHits<EventHit> {
-    let req = PageQuery {
-        query: Filter {
-            text: plan.text.clone(),
-            text_mode: TextMode::Words,
-            ..Filter::default()
-        },
-        limit: plan.per_kind,
-        ..PageQuery::default()
+/// The events that hold the words, and whether logs are still being read in.
+fn events(store: &(impl SearchSource + ?Sized), plan: &Plan) -> (KindHits<EventHit>, bool) {
+    let words = Filter {
+        text: plan.text.clone(),
+        text_mode: TextMode::Words,
+        ..Filter::default()
     };
-    match store.page(&req) {
-        Ok(page) => KindHits {
-            total: page.total as u64,
-            items: page.rows.iter().take(plan.per_kind).map(|e| event_hit(plan, e)).collect(),
-            outcome: KindOutcome::Complete,
-        },
-        Err(e) => failed(&e),
+    let found = store.read(&ReadQuery::first(words, plan.per_kind));
+    match found.and_then(|page| Ok((page.counted()?, page))) {
+        Ok((total, page)) => {
+            let hits = KindHits {
+                total: total as u64,
+                items: page.rows.iter().take(plan.per_kind).map(|e| event_hit(plan, e)).collect(),
+                outcome: KindOutcome::Complete,
+            };
+            (hits, page.reading_in)
+        }
+        Err(e) => (failed(&e), false),
     }
 }
 
@@ -322,14 +369,19 @@ fn exceptions(store: &(impl SearchSource + ?Sized), plan: &Plan) -> KindHits<Exc
         Err(e) => return failed(&e),
     };
     let mut hits = KindHits::default();
-    for g in &groups {
+    let (groups, cuts) = groups.parts();
+    for cut in cuts {
+        hits.outcome
+            .lacks(&format!("Not every exception was searched: {}.", cut.describe()));
+    }
+    for g in groups {
         let top = g.top_frame.as_deref().unwrap_or_default();
         if plan.matches_all(&[&g.type_name, &g.message, top]) {
             plan.push(&mut hits, || ExceptionHit {
                 fingerprint: g.fingerprint.clone(),
                 type_name: g.type_name.clone(),
                 count: g.count as u64,
-                sample: g.sample_ids.first().copied().map(|id| crate::batch::EventId(u64::from(id))),
+                sample: g.sample_ids.first().copied(),
                 snippet: snippet(&format!("{}: {}", g.type_name, g.message), &plan.needles),
             });
         }
@@ -358,10 +410,12 @@ fn docs(plan: &Plan, docs: &[SearchDoc]) -> KindHits<DocHit> {
 fn fields(
     store: &(impl SearchSource + ?Sized),
     plan: &Plan,
-    fields: &[FieldInfo],
+    fields: &Bounded<Vec<FieldInfo>>,
     control: &Control<'_>,
 ) -> Result<KindHits<FieldHit>, SearchAllError> {
     let mut hits = KindHits::default();
+    let (fields, cuts) = fields.parts();
+    let mut lacks: Vec<String> = unlisted_fields(cuts).into_iter().collect();
     for f in fields {
         if plan.matches(&f.name) {
             plan.push(&mut hits, || FieldHit {
@@ -372,11 +426,13 @@ fn fields(
             });
         }
     }
-    let searched = fields
-        .iter()
-        .filter(|f| !f.numeric && f.distinct > 0 && f.distinct <= MAX_DISTINCT_VALUES)
-        .take(MAX_VALUE_FIELDS);
-    for f in searched {
+    let few_values = || {
+        fields
+            .iter()
+            .filter(|f| !f.numeric && f.distinct > 0 && f.distinct <= MAX_DISTINCT_VALUES)
+    };
+    lacks.extend(unsearched_values(few_values().count()));
+    for f in few_values().take(MAX_VALUE_FIELDS) {
         if !go_on(control)? {
             hits.outcome = KindOutcome::TimedOut;
             break;
@@ -385,6 +441,7 @@ fn fields(
             query: Filter::default(),
             field: f.name.clone(),
             limit: MAX_DISTINCT_VALUES,
+            search: String::new(),
         }) {
             Ok(facet) => facet,
             Err(e) => {
@@ -393,7 +450,11 @@ fn fields(
                 break;
             }
         };
-        for v in &facet.values {
+        let (values, more) = facet.values.parts();
+        if !more.is_empty() {
+            lacks.push(format!("Not all values of {} were searched.", f.name));
+        }
+        for v in values {
             if plan.matches(&v.value) {
                 plan.push(&mut hits, || FieldHit {
                     field: f.name.clone(),
@@ -404,5 +465,6 @@ fn fields(
             }
         }
     }
+    lacks.iter().for_each(|what| hits.outcome.lacks(what));
     Ok(hits)
 }

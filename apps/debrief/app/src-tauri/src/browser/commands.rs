@@ -7,8 +7,9 @@ use super::{emit, BrowserEvent, BrowserState, ChatStatusDto, SourceInfo};
 use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
-use debrief_ai::browser::draft::without_flagged;
-use debrief_ai::browser::{check_store_query, query::search_for_event, PageReader, QuerySource, SearchEngine, WebUrl};
+use debrief_ai::browser::{leak::check_store, query::search_for_event, Exit, PageReader, QuerySource, SearchEngine, WebUrl};
+use debrief_ai::web::SafeQuery;
+use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -75,8 +76,14 @@ pub async fn browser_open(app: App, _win: CurrentWindow, target: OpenTarget) -> 
 #[serde(rename_all = "camelCase")]
 pub struct EventQueryDto {
     pub query: String,
-    /// What was taken out for the user's privacy ("2 file paths", "1 value from your logs").
+    /// What was taken out for the user's privacy ("2 file paths", "1 names from your logs", "not known: ..."), to type in again.
     pub removed: Vec<String>,
+    /// The text with the sentences that stand in the logs, for one click; `query` may be empty then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_sentences: Option<String>,
+    /// Why the text couldn't be checked against the loaded logs: values from them may still stand in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
     /// Who wrote the text.
     pub source: QuerySource,
 }
@@ -84,31 +91,35 @@ pub struct EventQueryDto {
 /// What the model is asked when it drafts the search for "Search the web for this error".
 const SEARCH_QUESTION: &str = "Find web pages that explain this error and how to fix it.";
 
-pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -> CmdResult<EventQueryDto> {
+pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: EventId) -> CmdResult<EventQueryDto> {
     let w = win.arc().clone();
     blocking(move || {
         let engine = || {
             let store = w.engine.store()?;
-            search_for_event(store.as_ref(), record_id)
-                .map(|q| EventQueryDto {
-                    query: q.query,
-                    removed: q.removed,
-                    source: QuerySource::Engine,
-                })
-                .map_err(|e| crate::CmdError::from(format!("nothing to search for: {e}")))
+            let q = search_for_event(store.as_ref(), record_id)?;
+            Ok(EventQueryDto {
+                query: q.query,
+                removed: q.removed,
+                with_sentences: q.with_sentences,
+                not_checked: q.not_checked,
+                source: QuerySource::Engine,
+            })
         };
-        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))
-            .map_err(|e| crate::CmdError::from(format!("nothing to search for: {}", e.message)))?;
+        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))?;
         if drafted.source == QuerySource::Engine {
             return engine();
         }
         let access = crate::ai::commands::WindowStore(w.clone());
-        let checked = check_store_query((&access as &dyn debrief_ai::StoreAccess).into(), &drafted.query).map_err(crate::CmdError::from)?;
-        match without_flagged(&checked) {
-            (query, _) if query.is_empty() => engine(),
-            (query, removed) => Ok(EventQueryDto {
-                query,
-                removed,
+        let report = check_store((&access as &dyn debrief_ai::StoreAccess).into(), &drafted.query, Exit::Text);
+        match SafeQuery::of(&report) {
+            // The engine's text may hold more.
+            Ok(q) if q.query.is_empty() => engine(),
+            Err(_) => engine(),
+            Ok(q) => Ok(EventQueryDto {
+                query: q.query,
+                removed: q.removed,
+                with_sentences: q.with_sentences,
+                not_checked: q.not_checked,
                 source: QuerySource::Model,
             }),
         }

@@ -30,6 +30,7 @@ pub mod process;
 pub mod runtime;
 pub mod sandbox;
 pub mod scratch;
+mod start_look;
 pub mod stderr_pipe;
 pub mod supervisor;
 #[cfg(feature = "test-support")]

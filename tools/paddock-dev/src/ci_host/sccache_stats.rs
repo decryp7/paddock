@@ -1183,7 +1183,7 @@ Multi-level cache levels              2
         let metrics = d.path().join(METRICS_DIR).join(METRICS_FILE);
         let text = said(std::time::Duration::ZERO);
         assert!(text.contains("not measured to the end") && !metrics.try_exists().unwrap(), "{text}");
-        said(GROWTH_LIMIT);
+        said(paddock_testkit::HANG_GUARD);
         assert!(std::fs::read_to_string(metrics).unwrap().contains("build_folder_mb"));
         assert!(
             GROWTH_LIMIT.as_secs() <= 5,

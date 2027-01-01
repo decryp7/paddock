@@ -482,7 +482,7 @@ impl SegmentSink {
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 for seg in &segs {
-                    let _ = std::fs::remove_file(self.seg_dir.join(&seg.file));
+                    let _ = paddock_env::remove_file(self.seg_dir.join(&seg.file));
                 }
                 return Err(e);
             }
@@ -571,7 +571,7 @@ impl SharedSink for SegmentSink {
             Some(w) => w,
             None => slot.insert(self.open_segment(n)?),
         };
-        let batch = batch.assign_ids(EventId(w.next_id()))?;
+        let batch = batch.assign_ids(EventId::new(w.next_id())?)?;
         // A batch holds the events of one source (the batcher is made per source).
         let offset = batch.rows().next().map_or(0, |r| self.shift_of(r.source()));
         let batch = batch.shifted(offset)?;
@@ -632,7 +632,7 @@ impl Drop for SegmentSink {
         }
         // Closed but never listed: no reader knows them (opening the store would sweep them too).
         for seg in std::mem::take(&mut lock(&self.pending).0) {
-            let _ = std::fs::remove_file(self.seg_dir.join(&seg.file));
+            let _ = paddock_env::remove_file(self.seg_dir.join(&seg.file));
         }
     }
 }
@@ -972,7 +972,7 @@ mod tests {
         let observe: Observe = {
             let seen = seen.clone();
             Box::new(move |b: &EventBatch| {
-                if let Some(last) = b.rows().map(|r| r.id().0).max() {
+                if let Some(last) = b.rows().map(|r| r.id().get()).max() {
                     seen.fetch_max(last + 1, Ordering::SeqCst);
                 }
             })

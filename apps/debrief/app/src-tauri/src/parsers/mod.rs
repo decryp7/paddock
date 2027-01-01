@@ -26,12 +26,11 @@ pub(crate) struct ParserLibrary {
 impl ParserLibrary {
     /// The library in `dir` (built-in parsers only without a folder). Never fails: broken files are listed.
     pub(crate) fn load(dir: Option<&Path>) -> ParserLibrary {
-        ParserLibrary {
-            lib: Mutex::new(match dir {
-                Some(d) => Library::load(d),
-                None => Library::builtin_only(),
-            }),
+        let lib = dir.map_or_else(Library::builtin_only, Library::load);
+        if let Some((file, problem)) = lib.index_problem() {
+            crate::config_store::note(file, Some(problem));
         }
+        ParserLibrary { lib: Mutex::new(lib) }
     }
 
     /// What every window's store reads with.

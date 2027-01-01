@@ -243,16 +243,20 @@ impl Session {
         if self.handed_off.load(Ordering::SeqCst) {
             return Some(TookPart::PageNeededThem);
         }
-        let moved = match (crate::sync::lock(&self.last_url).as_ref(), self.page.info()) {
-            (Some(last), Ok(now)) => *last != now.url,
-            _ => false,
-        };
-        if moved {
-            return Some(TookPart::Navigated);
+        use chromium_driver::Error::{Protocol, Timeout};
+        let last = crate::sync::lock(&self.last_url).clone();
+        if let Some(last) = last {
+            match self.page.info() {
+                Ok(now) if last != now.url => return Some(TookPart::Navigated),
+                Err(Protocol(_) | Timeout(_)) => return Some(TookPart::NotKnown),
+                // The same page, or the browser is gone and nothing is left to keep open.
+                Ok(_) | Err(_) => {}
+            }
         }
         match crate::sync::lock(&self.chromium).page_count() {
             Ok(n) if n > 1 => Some(TookPart::OpenedPages(n)),
-            _ => None,
+            Err(Protocol(_) | Timeout(_)) => Some(TookPart::NotKnown),
+            Ok(_) | Err(_) => None,
         }
     }
 
@@ -277,6 +281,8 @@ pub enum TookPart {
     Navigated,
     /// The browser has this many pages: the user opened more than the one the AI drives.
     OpenedPages(usize),
+    /// The browser does not say where its page is or how many it has.
+    NotKnown,
 }
 
 /// What happened to a window's browser when its work ended.
@@ -304,6 +310,9 @@ impl Finish {
                 "its browser was left open because a page needed the user (a check, consent or a sign-in)".to_string()
             }
             Finish::KeptOpen(TookPart::Navigated) => "its browser was left open because the user navigated the page".to_string(),
+            Finish::KeptOpen(TookPart::NotKnown) => {
+                "its browser was left open because it does not say whether the user used it".to_string()
+            }
             Finish::KeptOpen(TookPart::OpenedPages(n)) => {
                 format!("its browser was left open because the user opened another page ({n} pages)")
             }

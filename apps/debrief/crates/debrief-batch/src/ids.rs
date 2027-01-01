@@ -5,15 +5,15 @@ use std::fmt;
 /// A stable event identity: assigned once by the store's writer, never reused or renumbered.
 /// It is not the event's position in time order.
 ///
-/// Ids stay below [`EventId::LIMIT`] (API design 2.1). [`EventId::new`] and reading an id from JSON refuse the rest. Until
-/// commit 6b of roadmap 2047 the number is public, so `EventId(n)` still goes around that check: use `new` and `get`.
+/// Ids stay below [`EventId::LIMIT`] (API design 2.1): [`EventId::new`], a batch of events and reading an id from JSON refuse the
+/// rest, and there is no other way to make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(into = "u64", try_from = "u64")
 )]
-pub struct EventId(pub u64);
+pub struct EventId(pub(crate) u64);
 
 /// A number that can't be an event's id: it is [`EventId::LIMIT`] or more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +45,13 @@ impl EventId {
 impl From<EventId> for u64 {
     fn from(id: EventId) -> u64 {
         id.0
+    }
+}
+
+/// Each `u32` is below [`EventId::LIMIT`].
+impl From<u32> for EventId {
+    fn from(number: u32) -> EventId {
+        EventId(u64::from(number))
     }
 }
 

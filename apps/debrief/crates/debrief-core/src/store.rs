@@ -2,17 +2,18 @@
 //! [`Workspace`] is the in-memory implementation; another backend (for example
 //! DuckDB) can be swapped in by implementing [`LogStore`].
 
-use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExportResult, ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, Page,
     PageRequest, SourceContext, Timeline, TimelineRequest, WorkspaceState, WorkspaceSummary,
 };
 use crate::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, QueryRequest, RequestsRequest,
-    TraceRequest, TraceSummary,
+    TraceRequest,
 };
 use crate::exceptions::ExceptionGroup;
 use crate::patterns::Pattern;
+use crate::ports::{Bounded, TracesReply};
 use crate::profile::Profile;
 use crate::ql::{Completion, QlError, QlResult, QueryControl, RunError};
 use crate::workspace::Workspace;
@@ -118,13 +119,13 @@ pub trait LogStore: Send + Sync {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats>;
 
     /// Ids of every event with `field = value`, across all sources.
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32>;
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<crate::batch::EventId>>;
 
     /// Traces (no trace id) or one trace's waterfall.
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)>;
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply>;
 
     /// Requests grouped by an id field, longest first.
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>>;
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>>;
 
     /// What was happening in a time window, across every source.
     fn moment(&self, req: &MomentRequest) -> Result<MomentSummary>;
@@ -196,7 +197,11 @@ pub trait LogStore: Send + Sync {
     /// span kind's summary over the selection. A store without runs has none.
     fn runs(&self, req: &crate::spans::RunsRequest) -> crate::spans::RunsReply {
         let _ = req;
-        crate::spans::RunsReply::default()
+        crate::spans::RunsReply {
+            summaries: Bounded::complete(Vec::new()),
+            rules: Bounded::complete(Vec::new()),
+            runs: Bounded::complete(Vec::new()),
+        }
     }
 
     /// The Runs editor's preview of a candidate rule over the loaded data
@@ -246,7 +251,7 @@ pub trait LogStore: Send + Sync {
     }
 
     /// What redaction would change in the events of a query (before an export).
-    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<crate::workspace::RedactionSummary> {
+    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         let _ = req;
         anyhow::bail!("this store cannot preview redaction")
     }
@@ -300,9 +305,13 @@ pub trait LogStore: Send + Sync {
     }
 
     /// Suggests clock offsets from correlation ids shared across sources.
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> crate::skew::SuggestResult {
-        let _ = req;
-        crate::skew::SuggestResult::default()
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> Bounded<crate::skew::SuggestResult> {
+        Bounded::complete(crate::skew::SuggestResult {
+            reference: None,
+            fields: req.id_fields(),
+            suggestions: Bounded::complete(Vec::new()),
+            insufficient: Bounded::complete(Vec::new()),
+        })
     }
 }
 
@@ -423,15 +432,15 @@ impl LogStore for Workspace {
         Workspace::field_stats(self, req)
     }
 
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<crate::batch::EventId>> {
         Workspace::correlate(self, req)
     }
 
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         Workspace::traces(self, req)
     }
 
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         Workspace::requests(self, req)
     }
 
@@ -507,7 +516,7 @@ impl LogStore for Workspace {
         Workspace::set_view_redaction(self, on)
     }
 
-    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<crate::workspace::RedactionSummary> {
+    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         Workspace::redaction_summary(self, req)
     }
 
@@ -544,7 +553,7 @@ impl LogStore for Workspace {
         Ok(Workspace::set_source_offset(self, req)?)
     }
 
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> crate::skew::SuggestResult {
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> Bounded<crate::skew::SuggestResult> {
         Workspace::suggest_offsets(self, req)
     }
 }

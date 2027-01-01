@@ -20,8 +20,8 @@ pub async fn known_issues_match(app: App, win: CurrentWindow) -> CmdResult<Issue
     .await
 }
 
-/// A digest of the data's problems for the model: the exception types and error messages with counts.
-fn problems_digest(store: &dyn debrief_core::ports::Store) -> String {
+/// A digest of the data's problems for the model: the exception types and error messages with counts, the most frequent of each.
+fn problems_digest(store: &dyn debrief_core::ports::Store) -> debrief_core::ports::StoreResult<String> {
     let req = debrief_core::api::QueryRequest {
         query: debrief_core::query::Query {
             ql: "level >= error".into(),
@@ -29,7 +29,8 @@ fn problems_digest(store: &dyn debrief_core::ports::Store) -> String {
         },
     };
     let mut out = String::new();
-    for g in store.exception_groups(&req).map(|a| a.result).unwrap_or_default().iter().take(8) {
+    let most = "the digest names the eight most frequent";
+    for g in store.exception_groups(&req)?.result.without_cuts(most).iter().take(8) {
         out.push_str(&format!(
             "- exception {}: {} ({} events)\n",
             g.type_name,
@@ -37,10 +38,10 @@ fn problems_digest(store: &dyn debrief_core::ports::Store) -> String {
             g.count
         ));
     }
-    for p in store.patterns(&req).map(|a| a.result).unwrap_or_default().iter().take(8) {
+    for p in store.patterns(&req)?.result.without_cuts(most).iter().take(8) {
         out.push_str(&format!("- message: {} ({} events)\n", p.template, p.count));
     }
-    out
+    Ok(out)
 }
 
 /// The AI's suggestions of which knowledge notes describe the problems in the data. Each is verified by the engine
@@ -58,7 +59,9 @@ pub async fn known_issues_suggest(app: App, win: CurrentWindow) -> AiResult<Vec<
         let assistant = core(&a2)?.assistant(&known, cancel)?;
         let access = crate::ai::commands::WindowStore(w.clone());
         let store: debrief_ai::StoreRef<'_> = (&access as &dyn StoreAccess).into();
-        let digest = store.with(problems_digest);
+        let digest = store
+            .with(problems_digest)
+            .map_err(|e| debrief_ai::AiError::Engine(format!("the problems in your logs can't be read: {e}")))?;
         Ok(assistant.suggest_known_issues(store, &files, &digest)?)
     })
     .await

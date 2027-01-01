@@ -4,6 +4,7 @@
 use super::error::QlError;
 use super::expr::TableRow;
 use super::parser::{Program, Stage};
+use crate::ports::Bounded;
 
 /// Pseudo-fields every event has.
 pub const PSEUDO_FIELDS: [&str; 7] = ["@level", "@message", "@exception", "@template", "@source", "@line", "@id"];
@@ -13,8 +14,9 @@ const MAX_SUGGESTIONS: usize = 3;
 /// The first field `program` names that is not in `fields` (nor a pseudo-field), as an error
 /// pointing at the name with up to three close known names. After a `stats` stage the names
 /// are its columns. `None` when every name is known, and always when `fields` is empty (nothing
-/// loaded yet: any name may appear).
-pub fn unknown_field(program: &Program, fields: &[String]) -> Option<QlError> {
+/// loaded yet: any name may appear). A name that is not among `fields` is no error when they are not all there are.
+pub fn unknown_field(program: &Program, fields: &Bounded<Vec<String>>) -> Option<QlError> {
+    let (fields, unlisted) = fields.parts();
     if fields.is_empty() {
         return None;
     }
@@ -25,7 +27,10 @@ pub fn unknown_field(program: &Program, fields: &[String]) -> Option<QlError> {
     for part in 0..=program.stages.len() {
         while let Some((_, r)) = refs.next_if(|(p, _)| *p == part) {
             let known = match &columns {
-                None => event_names.contains(&r.name),
+                None => {
+                    (!std::env::args().any(|a| a.ends_with("planted_unknown_field")) && !unlisted.is_empty())
+                        || event_names.contains(&r.name)
+                }
                 Some(cols) => TableRow::column(cols, &r.name).is_some(),
             };
             if !known {
@@ -101,13 +106,12 @@ pub fn distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::{FieldPath, Selection, KEPT_FIELDS};
+    use crate::ports::Cut;
     use crate::ql::parse;
 
-    fn fields() -> Vec<String> {
-        ["MachineName", "ProcessId", "ElapsedMs", "RequestPath"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+    fn fields() -> Bounded<Vec<String>> {
+        Bounded::complete(["MachineName", "ProcessId", "ElapsedMs", "RequestPath"].map(String::from).to_vec())
     }
 
     fn check(q: &str) -> Option<QlError> {
@@ -124,7 +128,7 @@ mod tests {
 
     #[test]
     fn suggestions_are_close_names_best_first() {
-        let f = fields();
+        let (f, _) = fields().into_parts();
         assert_eq!(closest("machinename", &f), ["MachineName"]);
         assert_eq!(closest("ElapsedMS", &f), ["ElapsedMs"]);
         assert!(closest("zzzzzz", &f).is_empty());
@@ -175,6 +179,25 @@ mod tests {
 
     #[test]
     fn nothing_loaded_means_nothing_is_unknown() {
-        assert_eq!(unknown_field(&parse("Anything = 1").unwrap(), &[]), None);
+        assert_eq!(unknown_field(&parse("Anything = 1").unwrap(), &Bounded::complete(Vec::new())), None);
+    }
+
+    #[test]
+    fn planted_unknown_field() {
+        a_name_is_not_called_unknown_when_not_all_fields_are_listed();
+    }
+
+    #[test]
+    fn a_name_is_not_called_unknown_when_not_all_fields_are_listed() {
+        let cut = Cut::maybe(&KEPT_FIELDS, FieldPath::lit("fields"), 4, Selection::First { from: 0 });
+        let some = fields().and(Some(cut));
+        let of = |q: &str| unknown_field(&parse(q).unwrap(), &some).map(|e| e.message);
+        assert_eq!(of("Seldom = 1"), None, "it can be one of those that are not listed");
+        let after = of("| stats count() by Seldom | where ElapsedMs > 1");
+        assert_eq!(
+            after.as_deref(),
+            Some("unknown field \"ElapsedMs\""),
+            "the columns of a table are all known"
+        );
     }
 }

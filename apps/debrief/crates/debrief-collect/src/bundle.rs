@@ -1,25 +1,23 @@
 //! The `.debriefz` zip being written, with a size budget.
 
 use anyhow::{Context, Result};
-use std::fs::File;
+use paddock_env::NewFile;
 use std::io::Write;
-use std::path::Path;
 use zip::write::SimpleFileOptions;
 
-pub struct Bundle {
-    zip: zip::ZipWriter<File>,
+pub struct Bundle<'a> {
+    zip: zip::ZipWriter<&'a mut NewFile>,
     used: u64,
     budget: u64,
 }
 
-impl Bundle {
-    pub fn create(path: &Path, budget: u64) -> Result<Bundle> {
-        let file = File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
-        Ok(Bundle {
+impl<'a> Bundle<'a> {
+    pub fn new(file: &'a mut NewFile, budget: u64) -> Bundle<'a> {
+        Bundle {
             zip: zip::ZipWriter::new(file),
             used: 0,
             budget,
-        })
+        }
     }
 
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
@@ -53,7 +51,7 @@ impl Bundle {
     }
 
     pub fn finish(self) -> Result<()> {
-        let mut f = self.zip.finish().context("cannot finish the bundle")?;
-        f.flush().context("cannot flush the bundle")
+        self.zip.finish().context("cannot finish the bundle")?;
+        Ok(())
     }
 }

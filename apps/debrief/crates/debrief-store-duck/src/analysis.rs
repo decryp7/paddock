@@ -5,22 +5,24 @@
 
 use crate::read::{count, minutes, Ctx};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
-use crate::{engine, lock, DuckStore, Inner};
+use crate::{engine, event_id, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
-use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
-    ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LifecycleEvent, MomentRequest, MomentSummary,
-    QueryRequest, RequestsRequest, TraceRequest, TraceSummary,
+    AnalysisCoverage, ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LifecycleEvent, MomentRequest,
+    MomentSummary, QueryRequest, RequestsRequest, TraceRequest,
 };
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
 use debrief_core::chart::{chart_defs, chart_value, parse_y, Agg, Buckets, SeriesBuilder};
 use debrief_core::exceptions::{self, ExceptionGroup};
-use debrief_core::patterns::{self, MinerConfig, Pattern, PatternMiner, MAX_CLUSTERS};
-use debrief_core::ports::{Analysis, Analyzed, Coverage, Filter, StoreError, StoreResult};
+use debrief_core::limits::{self, FieldPath, Selection as Kept, CHART_MARKS, CORRELATED, EVENTS, PATTERNS};
+use debrief_core::patterns::{self, MinerConfig, Pattern, PatternMiner};
+use debrief_core::ports::{page::DataVersion, Analysis, AnalysisRun, Bounded, Cut, Filter, StoreError, StoreResult, TracesReply};
 use debrief_core::profile::compile_conditions;
 use debrief_core::ql::{Expr, QueryControl};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{to_record, ArrowRow, BatchSlots, FieldKeys, OwnedRow, RowRef};
+use debrief_core::time_span::TimeSpan;
 use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection, Statement};
 use serde::de::DeserializeOwned;
@@ -28,18 +30,16 @@ use serde::Serialize;
 use std::sync::Arc;
 
 /// Most events one analysis looks at; the coverage says when it stopped early.
-pub const MAX_ANALYSED: usize = 2_000_000;
+pub const MAX_ANALYSED: usize = EVENTS.limit() as usize;
 
 /// Most events of its window the Moment (an interactive summary) reads, in time order; the coverage says when
 /// it stopped early. 2M events took 15-30 s and 300 MB at 10M events.
-pub const MOMENT_EVENTS: usize = 250_000;
+pub const MOMENT_EVENTS: usize = limits::MOMENT_EVENTS.limit() as usize;
 
 /// The events a compiled filter selects, as an SQL condition; `keep` must outlive its use.
 struct Selection {
     condition: String,
     keep: Vec<Arc<crate::hits::HitsFile>>,
-    /// How many events it selects, when the scan that wrote the selection counted them.
-    matched: Option<u64>,
 }
 
 /// How an analysis reads its events.
@@ -74,10 +74,7 @@ impl Read<'_> {
 }
 
 /// Most events a correlation lists.
-const MAX_CORRELATED: usize = 10_000;
-
-/// Lifecycle markers drawn on a chart.
-const MAX_LIFECYCLE: usize = 500;
+const MAX_CORRELATED: u64 = CORRELATED.limit();
 
 /// Events read in time order a window of time at a time (see [`EventStream::ordered`]).
 struct Chunks<'c> {
@@ -395,24 +392,27 @@ impl<'c> EventStream<'c> {
     }
 
     /// Drains the rest (counting matches) and returns how much was analysed.
-    pub(crate) fn finish(mut self) -> StoreResult<Coverage> {
+    pub(crate) fn finish(mut self) -> StoreResult<AnalysisCoverage> {
         while self.next().is_some() {}
         if let Some(e) = self.error.take() {
             return Err(e);
         }
         self.matched += self.unread;
-        let mut limits = Vec::new();
-        if self.matched > self.yielded {
-            limits.push(format!(
-                "analysed the first {} of {} matching events; narrow the query to see the rest",
-                self.yielded, self.matched
-            ));
-        }
-        Ok(Coverage {
-            matched: self.matched,
+        Ok(AnalysisCoverage {
             analysed: self.yielded,
-            limits,
+            total: self.matched,
         })
+    }
+}
+
+impl EventStream<'_> {
+    /// [`Self::finish`] of a stream that has no limit: it gave every event, or this is an error.
+    pub(crate) fn finish_all(self) -> StoreResult<()> {
+        if self.finish()?.is_complete() {
+            Ok(())
+        } else {
+            Err(StoreError::Engine("a reading without a limit stopped early".into()))
+        }
     }
 }
 
@@ -442,7 +442,7 @@ impl<'c> Deferred<'c> {
         }
     }
 
-    pub(crate) fn finish(mut self) -> StoreResult<Coverage> {
+    pub(crate) fn finish(mut self) -> StoreResult<AnalysisCoverage> {
         self.begin();
         match (self.error.take(), self.stream.take()) {
             (Some(e), _) => Err(e),
@@ -500,7 +500,7 @@ impl Iterator for EventStream<'_> {
                     if self.yielded < self.limit as u64 {
                         self.yielded += 1;
                         return Some(OwnedRow {
-                            id: r.id().0,
+                            id: r.id(),
                             rec: to_record(&r),
                             source,
                         });
@@ -552,10 +552,14 @@ impl Inner {
     /// The data version (bumped by every change to the events, persisted, so cached results of an
     /// earlier session are never mistaken for current ones).
     pub(crate) fn data_version(&self, conn: &Connection) -> StoreResult<u64> {
-        let v: Option<String> = conn
-            .query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get(0))
-            .ok();
-        Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+        match conn.query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get::<_, String>(0)) {
+            Ok(v) => v
+                .parse()
+                .map_err(|_| StoreError::Damaged(format!("the version of the data is not a number: {v}; open the logs again"))),
+            // Nothing was written yet.
+            Err(duckdb::Error::QueryReturnedNoRows) => Ok(0),
+            Err(e) => Err(engine(e)),
+        }
     }
 
     /// The cached value of `kind` for the canonical text `key` in the current data version.
@@ -592,23 +596,20 @@ impl Inner {
         &self,
         kind: &str,
         q: &Filter,
-        compute: impl FnOnce() -> StoreResult<Analyzed<T>>,
-    ) -> StoreResult<Analyzed<T>> {
+        compute: impl FnOnce() -> StoreResult<Bounded<T>>,
+    ) -> StoreResult<AnalysisRun<Bounded<T>>> {
         let conn = self.conn()?;
+        let version = DataVersion::new(self.data_version(&conn)?);
         let text = canonical(q);
-        let hit = |conn: &Connection| -> StoreResult<Option<Analyzed<T>>> {
+        let hit = |conn: &Connection| -> StoreResult<Option<Bounded<T>>> {
             let Some(value) = self.cache_get(conn, kind, &text)? else {
                 return Ok(None);
             };
-            Ok(serde_json::from_str::<(T, u64, u64, Vec<String>)>(&value)
-                .ok()
-                .map(|(result, matched, analysed, limits)| Analyzed {
-                    result,
-                    coverage: Coverage { matched, analysed, limits },
-                }))
+            // One that can't be read is computed again.
+            Ok(serde_json::from_str(&value).ok())
         };
         if let Some(found) = hit(&conn)? {
-            return Ok(found);
+            return Ok(AnalysisRun::not_kept(found, version));
         }
         // Single flight: whoever asks second waits for the first and reads its result from the cache.
         let flight_key = format!("{kind}\u{0}{text}");
@@ -620,8 +621,7 @@ impl Inner {
                 None => compute().and_then(|out| {
                     // An analysis ends with its working set free but resident: back to the OS before the next work starts.
                     debrief_alloc::release();
-                    let value = serde_json::to_string(&(&out.result, out.coverage.matched, out.coverage.analysed, &out.coverage.limits))
-                        .map_err(|e| StoreError::Engine(e.to_string()))?;
+                    let value = serde_json::to_string(&out).map_err(|e| StoreError::Engine(e.to_string()))?;
                     self.cache_put(&conn, kind, &text, &value)?;
                     Ok(out)
                 }),
@@ -633,7 +633,7 @@ impl Inner {
         if flights.get(&flight_key).is_some_and(|f| Arc::strong_count(f) == 1) {
             flights.remove(&flight_key);
         }
-        result
+        result.map(|found| AnalysisRun::not_kept(found, version))
     }
 
     /// The select list of a read over `q`: `cols` plus the instance key's fields, everything when part of
@@ -650,27 +650,36 @@ impl Inner {
     }
 
     /// Streams the events matching `q` (and `read.extra`, an SQL condition) to `f`, in time order when
-    /// `read.ordered`, at most [`MAX_ANALYSED`] of them, with the columns `read.columns`.
+    /// `read.ordered`, at most `read.limit` of them, with the columns `read.columns`. With the result comes how many it looked at.
     fn analyse<T>(
         &self,
         q: &Filter,
         read: Read<'_>,
         f: impl FnOnce(&mut EventStream<'_>, &CompiledQuery) -> T,
-    ) -> StoreResult<Analyzed<T>> {
+    ) -> StoreResult<(T, AnalysisCoverage)> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
+        let limit = read.limit.min(self.analysed_at_most());
         let select = self.select_list(&sf, &cq, &read.columns);
         let filter = format!("{} AND {}", sf.all_sql(), read.extra.unwrap_or("TRUE"));
         let mut stream = if read.ordered {
-            EventStream::ordered(&conn, &select, &filter, self.schema.clone(), &ctx, &cq, sf.exact, read.limit)?
+            EventStream::ordered(&conn, &select, &filter, self.schema.clone(), &ctx, &cq, sf.exact, limit)?
         } else {
             let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
-            EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, read.limit)?
+            EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, limit)?
         };
         let result = f(&mut stream, &cq);
-        let coverage = stream.finish()?;
-        Ok(Analyzed { result, coverage })
+        Ok((result, stream.finish()?))
+    }
+
+    pub(crate) fn analysed_at_most(&self) -> usize {
+        self.analysed_at_most.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The version of the data now. An analysis asks for it before it reads: then it is never newer than what was read.
+    fn version_now(&self) -> StoreResult<DataVersion> {
+        Ok(DataVersion::new(self.data_version(&*self.conn()?)?))
     }
 
     /// Writes every event matching the request's query, in time order (or newest first), with one of the
@@ -683,7 +692,13 @@ impl Inner {
             .cloned()
             .ok_or_else(|| StoreError::Invalid(format!("unknown export format \"{}\"", req.format)))?;
         let path = std::path::Path::new(&req.path);
-        debrief_core::overwrite::check_overwrite(path, req.overwrite).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        debrief_core::overwrite::check_overwrite(path, req.overwrite)?;
+        let notes = crate::read_lock(&self.options).part_notes.clone();
+        let notes = notes.ok_or_else(|| {
+            StoreError::Invalid(
+                "this program was started without a folder for the notes about unfinished exports, so it writes none".into(),
+            )
+        })?;
         let redactor = if req.redact {
             let r = debrief_core::redact::Redactor::from_config(&self.profile().profile.redact, debrief_core::redact::Salt::random())
                 .map_err(|e| StoreError::Invalid(format!("the profile's redaction rules: {e:#}")))?;
@@ -709,28 +724,33 @@ impl Inner {
             sf.exact,
             usize::MAX,
         )?;
-        let file = std::fs::File::create(path).map_err(|e| StoreError::Io(format!("cannot create {}: {e}", req.path)))?;
-        let mut out = std::io::BufWriter::new(file);
         let mut counts = debrief_core::redact::Counts::new();
-        let names = &ctx.names;
-        let mut rows = stream.by_ref().map(|r| {
-            let group = cq.group_key_of(&r);
-            let source_name = names.get(&r.rec.source).map_or("", String::as_str);
-            let record = match &redactor {
-                Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
-                None => std::borrow::Cow::Owned(r.rec),
-            };
-            debrief_core::export::ExportRow {
-                record,
-                source_name,
-                group,
-            }
-        });
-        let written = exporter.export(&mut rows, &mut out);
-        drop(rows);
-        stream.finish()?;
-        let events = written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))?;
-        std::io::Write::flush(&mut out).map_err(|e| StoreError::Io(format!("cannot write {}: {e}", req.path)))?;
+        // A source's and an instance's name stand beside the event, not in it.
+        let clean = |name: &str, counts: &mut debrief_core::redact::Counts| match &redactor {
+            Some(x) => x.apply(name, counts).into_owned(),
+            None => name.to_string(),
+        };
+        let names: std::collections::HashMap<_, _> = ctx.names.iter().map(|(id, name)| (*id, clean(name, &mut counts))).collect();
+        let events = debrief_core::overwrite::write_asking(&notes, path, req.overwrite, |out| {
+            let mut rows = stream.by_ref().map(|r| {
+                let group = clean(&cq.group_key_of(&r), &mut counts);
+                let source_name = names.get(&r.rec.source).map_or("", String::as_str);
+                let record = match &redactor {
+                    Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
+                    None => std::borrow::Cow::Owned(r.rec),
+                };
+                debrief_core::export::ExportRow {
+                    record,
+                    source_name,
+                    group,
+                }
+            });
+            let written = exporter.export(&mut rows, out);
+            drop(rows);
+            // Cancelled or failed: then the rows that came are not all.
+            stream.finish_all()?;
+            written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))
+        })?;
         Ok(debrief_core::api::ExportResult {
             format: exporter.id().into(),
             path: req.path.clone(),
@@ -740,7 +760,7 @@ impl Inner {
     }
 
     /// Calls `f` with each event matching `q` in time order, at most `limit` of them.
-    pub(crate) fn stream_rows(&self, q: &Filter, limit: usize, f: &mut dyn FnMut(OwnedRow)) -> StoreResult<Coverage> {
+    pub(crate) fn stream_rows(&self, q: &Filter, limit: usize, f: &mut dyn FnMut(OwnedRow)) -> StoreResult<AnalysisCoverage> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
@@ -760,31 +780,28 @@ impl Inner {
         stream.finish()
     }
 
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
-        self.cached("patterns", &req.query, || {
-            let mut overflow = 0;
-            let mut out = self.analyse(&req.query, Read::ordered(Columns::only(true, Vec::<String>::new())), |rows, _| {
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
+        self.cached("patterns.2", &req.query, || {
+            let read = Read::ordered(Columns::only(true, Vec::<String>::new()));
+            let ((patterns, overflow), looked_at) = self.analyse(&req.query, read, |rows, _| {
                 let mut miner = PatternMiner::new(MinerConfig::default());
                 patterns::mine_pipelined(rows, &mut miner, &crate::mining::stages());
-                overflow = miner.overflowed();
-                miner.clusters()
+                (miner.clusters(), miner.overflowed())
             })?;
-            if overflow > 0 {
-                out.coverage.limits.push(format!(
-                    "patterns: the first {MAX_CLUSTERS} distinct patterns are kept; {overflow} events are counted as other messages"
-                ));
-            }
-            Ok(out)
+            // The events of the patterns beyond the limit are in the list, counted together as other messages.
+            let first = Kept::First { from: 0 };
+            let others = (overflow > 0).then(|| Cut::maybe(&PATTERNS, FieldPath::lit("patterns"), patterns.len() as u64, first));
+            Ok(Bounded::with(patterns, looked_at.cut(&EVENTS, FieldPath::lit("events"))).and(others))
         })
     }
 
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
-        self.cached("exceptions", &req.query, || {
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
+        self.cached("exceptions.2", &req.query, || {
             let read = Read {
                 extra: Some("e.exception IS NOT NULL"),
                 ..Read::ordered(Columns::only(false, Vec::<String>::new()))
             };
-            self.analyse(&req.query, read, |rows, cq| {
+            let (groups, looked_at) = self.analyse(&req.query, read, |rows, cq| {
                 exceptions::group_pipelined(
                     rows.map(|r| {
                         let key = cq.group_key_of(&r);
@@ -793,16 +810,9 @@ impl Inner {
                     &crate::mining::stages(),
                 )
                 .0
-            })
+            })?;
+            Ok(Bounded::with(groups, looked_at.cut(&EVENTS, FieldPath::lit("events"))))
         })
-    }
-
-    /// `known` (counted while the selection was written) or else a count of the events `filter` selects.
-    fn matched_or_count(&self, conn: &Connection, filter: &str, known: Option<u64>) -> StoreResult<u64> {
-        match known {
-            Some(n) => Ok(n),
-            None => Ok(count(conn, &format!("SELECT count(*) FROM {FROM} WHERE {filter}"))? as u64),
-        }
     }
 
     /// The SQL condition that selects exactly the events matching a compiled filter: the filter's own SQL when
@@ -813,7 +823,6 @@ impl Inner {
             return Ok(Selection {
                 condition: sf.all_sql(),
                 keep: sf.keep.clone(),
-                matched: None,
             });
         }
         let sql = format!(
@@ -824,10 +833,9 @@ impl Inner {
         let mut stream = EventStream::new(conn, &sql, self.schema.clone(), ctx, cq, false, usize::MAX)?;
         let mut ids = self.hits.writer().map_err(|e| StoreError::Io(format!("{e:#}")))?;
         for r in stream.by_ref() {
-            ids.push(r.id).map_err(|e| StoreError::Io(format!("{e:#}")))?;
+            ids.push(r.id.get()).map_err(|e| StoreError::Io(format!("{e:#}")))?;
         }
-        stream.finish()?;
-        let matched = ids.len();
+        stream.finish_all()?;
         let hits = ids.finish().map_err(|e| StoreError::Io(format!("{e:#}")))?;
         let (condition, file) = hits
             .condition()
@@ -835,14 +843,12 @@ impl Inner {
         Ok(Selection {
             condition,
             keep: file.into_iter().chain(sf.keep.iter().cloned()).collect(),
-            // The scan that wrote the ids counted them: no second pass over the events to count.
-            matched: Some(matched),
         })
     }
 
-    /// Anomalies detected in SQL (see `crate::anomalies`): memory for per-instance aggregates, not per event,
+    /// Reads the instances in SQL (see `crate::anomalies`): memory for per-instance aggregates, not per event,
     /// and every matching event analysed.
-    fn anomalies_sql(&self, q: &Filter, cfg: &AnomalyConfig) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+    fn instances_sql<T>(&self, q: &Filter, read: impl FnOnce(&mut crate::anomalies::SqlInputs<'_>) -> StoreResult<T>) -> StoreResult<T> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
@@ -856,31 +862,27 @@ impl Inner {
             .map(|f| text_expr(f, &ctx.fields))
             .collect::<Option<_>>()
             .ok_or_else(ungroupable)?;
-        let Selection {
-            condition: filter,
-            keep: _keep,
-            matched,
-        } = self.exact_selection(&conn, &ctx, &sf, &cq)?;
-        let matched = self.matched_or_count(&conn, &filter, matched)?;
-        let mut inputs = crate::anomalies::SqlInputs::new(&conn, &filter, &key, parts, &ctx.fields);
-        let result = analysis::detect_with(&mut inputs, cfg)?;
-        Ok(Analyzed {
-            result,
-            coverage: Coverage {
-                matched,
-                analysed: matched,
-                limits: Vec::new(),
-            },
+        let selected = self.exact_selection(&conn, &ctx, &sf, &cq)?;
+        let mut inputs = crate::anomalies::SqlInputs::new(&conn, &selected.condition, &key, parts, &ctx.fields);
+        read(&mut inputs)
+    }
+
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
+        self.cached("anomalies.4", &req.query, || {
+            // Every event is looked at.
+            self.instances_sql(&req.query, |inputs| analysis::detect_with(inputs, &AnomalyConfig::default()))
+                .map(Bounded::complete)
         })
     }
 
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
-        self.cached("anomalies", &req.query, || {
-            self.anomalies_sql(&req.query, &AnomalyConfig::default())
-        })
+    /// Not kept: live tail asks for another span each time.
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+        let version = self.version_now()?;
+        let ends = self.instances_sql(&req.query, |inputs| analysis::anomaly::last_words(inputs))?;
+        Ok(AnalysisRun::not_kept(ends, version))
     }
 
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
         // Two statements stream at once: one connection each.
         let (conn_a, conn_b) = (self.conn()?, self.conn()?);
         let ctx = self.ctx(&conn_a)?;
@@ -895,15 +897,17 @@ impl Inner {
         // The sides are read one after the other, so the second statement starts when the first is drained: started
         // together they both hold their scan buffers in DuckDB's memory limit for the whole comparison.
         let (sql_a, sql_b) = (sql(&fa, &qa), sql(&fb, &qb));
-        let mut a = Deferred::new(|| EventStream::new(&conn_a, &sql_a, self.schema.clone(), &ctx, &qa, fa.exact, MAX_ANALYSED));
-        let mut b = Deferred::new(|| EventStream::new(&conn_b, &sql_b, self.schema.clone(), &ctx, &qb, fb.exact, MAX_ANALYSED));
+        let most = self.analysed_at_most();
+        let mut a = Deferred::new(|| EventStream::new(&conn_a, &sql_a, self.schema.clone(), &ctx, &qa, fa.exact, most));
+        let mut b = Deferred::new(|| EventStream::new(&conn_b, &sql_b, self.schema.clone(), &ctx, &qb, fb.exact, most));
         let result = analysis::compare_windows(&mut a, &mut b, &CompareConfig::default());
-        let coverage = a.finish()?.and(b.finish()?);
-        Ok(Analyzed { result, coverage })
+        let (a, b) = (a.finish()?, b.finish()?);
+        Ok(Bounded::with(result, a.cut(&EVENTS, FieldPath::lit("a.events"))).and(b.cut(&EVENTS, FieldPath::lit("b.events"))))
     }
 
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
         let conn = self.conn()?;
+        let version = DataVersion::new(self.data_version(&conn)?);
         let mut keys = FieldKeys::new();
         let expr = Expr::TextEq {
             field: keys.key(&req.field),
@@ -919,62 +923,58 @@ impl Inner {
             ))
             .map_err(engine)?;
         let ids = stmt
-            .query_map([], |r| r.get::<_, u64>(0).map(EventId))
+            .query_map([], |r| r.get::<_, u64>(0))
             .map_err(engine)?
+            .map(event_id)
             .collect::<Result<Vec<_>, _>>()
             .map_err(engine)?;
-        let mut limits = Vec::new();
-        if matched > ids.len() as u64 {
-            limits.push(format!("the first {MAX_CORRELATED} of {matched} events are listed"));
-        }
-        Ok(Analyzed {
-            coverage: Coverage {
-                matched,
-                analysed: matched,
-                limits,
-            },
-            result: ids,
-        })
+        let ids = Bounded::counted(ids, matched, &CORRELATED, FieldPath::lit("ids"));
+        Ok(AnalysisRun::not_kept(ids, version))
     }
 
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
         let fields = analysis::trace::SPAN_INPUT_FIELDS.map(String::from);
-        self.analyse(&req.query, Read::ordered(Columns::only(true, fields)), |rows, _| {
+        let version = self.version_now()?;
+        let (found, looked_at) = self.analyse(&req.query, Read::ordered(Columns::only(true, fields)), |rows, _| {
             let spans = analysis::spans(rows);
             if req.trace_id.is_empty() {
-                (trace_summaries(&spans), Vec::new())
+                TracesReply::list_of(trace_summaries(&spans))
             } else {
-                (Vec::new(), analysis::waterfall(&spans, &req.trace_id))
+                TracesReply::waterfall_of(analysis::waterfall(&spans, &req.trace_id))
             }
-        })
+        })?;
+        Ok(AnalysisRun::not_kept(
+            found.and(looked_at.cut(&EVENTS, FieldPath::lit("events"))),
+            version,
+        ))
     }
 
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
         let fields: Vec<String> = req.id_field.split('|').map(|f| f.trim().to_string()).collect();
-        self.analyse(&req.query, Read::ordered(Columns::only(false, fields)), |rows, cq| {
-            let mut out = analysis::request_durations(
+        let version = self.version_now()?;
+        let (found, looked_at) = self.analyse(&req.query, Read::ordered(Columns::only(false, fields)), |rows, cq| {
+            analysis::request_durations(
                 rows.map(|r| {
                     let key = cq.group_key_of(&r);
                     (r, key)
                 }),
                 &req.id_field,
-            );
-            analysis::trace::rank_requests(&mut out);
-            out
-        })
+            )
+        })?;
+        let found = analysis::trace::rank_requests(found).and(looked_at.cut(&EVENTS, FieldPath::lit("events")));
+        Ok(AnalysisRun::not_kept(found, version))
     }
 
     /// The metrics of the events of `q` as `MetricCollector` collects them, aggregated in SQL (only their
     /// averages are used: the Moment's window before): PerfMon counters per machine and instance, the other
     /// events' metric fields per instance.
-    fn metric_averages<'f>(&self, q: &Filter, metrics: &'f [String]) -> StoreResult<Analyzed<MetricCollector<'f>>> {
+    fn metric_averages<'f>(&self, q: &Filter, metrics: &'f [String]) -> StoreResult<MetricCollector<'f>> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (sf, cq) = self.compile(&ctx, q)?;
         let Selection {
             condition: filter,
             keep: _keep,
-            matched: known,
         } = self.exact_selection(&conn, &ctx, &sf, &cq)?;
         let unreadable = |f: &str| StoreError::Invalid(format!("the field name {f:?} cannot be read"));
         let text = |f: &str| text_expr(f, &ctx.fields).ok_or_else(|| unreadable(f));
@@ -1029,21 +1029,11 @@ impl Inner {
                 }
             }
         }
-        let matched = self.matched_or_count(&conn, &filter, known)?;
-        Ok(Analyzed {
-            result: collector,
-            coverage: Coverage {
-                matched,
-                analysed: matched,
-                limits: Vec::new(),
-            },
-        })
+        Ok(collector)
     }
 
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
-        let query = self.resolve_window(&req.query)?;
-        let (from, to) = (req.from.min(req.to), req.from.max(req.to));
-        let [window, previous, all] = moment_queries(&query, from, to);
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
+        let (window, previous, all) = moment_queries(&req.query, req.span);
         let profile = self.profile();
         let cfg = &profile.profile.activity;
         let metric_fields = || {
@@ -1057,26 +1047,27 @@ impl Inner {
             limit: MOMENT_EVENTS,
             ..Read::ordered(Columns::only(true, fields))
         };
-        let builder = self.analyse(&window, read, |rows, cq| {
-            let mut b = MomentBuilder::new(cfg, from);
+        let (builder, looked_at) = self.analyse(&window, read, |rows, cq| {
+            let mut b = MomentBuilder::new(cfg, req.span);
             for r in rows {
                 b.add(&r, &cq.group_key_of(&r));
             }
             b
         })?;
-        let before = self.metric_averages(&previous, &cfg.metrics)?;
+        let before = previous.map(|q| self.metric_averages(&q, &cfg.metrics)).transpose()?;
         // Detected over every event once per data version and query (cached), whatever the window.
-        let anomalies = self.anomalies(&QueryRequest { query: all })?;
-        let overlapping = anomalies.result.into_iter().filter(|a| a.from <= to && a.to >= from).collect();
-        Ok(Analyzed {
-            result: builder.result.finish(to, before.result, overlapping),
-            coverage: builder.coverage.and(before.coverage).and(anomalies.coverage),
-        })
+        let anomalies = self.anomalies(&QueryRequest { query: all })?.result;
+        let (found, unseen) = anomalies.parts();
+        let overlapping = found.iter().filter(|a| a.span.overlaps(req.span)).cloned().collect();
+        let before = before.unwrap_or_else(|| MetricCollector::new(&cfg.metrics));
+        let cut = looked_at.cut(&limits::MOMENT_EVENTS, FieldPath::lit("events"));
+        let moment = Bounded::with(builder.finish(before, overlapping), cut);
+        Ok(unseen.iter().fold(moment, |m, cut| m.and(Some(cut.clone()))))
     }
 
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
-        let anomalies = self.anomalies(req)?;
-        let groups = self.exception_groups(req)?;
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
+        let anomalies = self.anomalies(req)?.result;
+        let groups = self.exception_groups(req)?.result;
         let summary = self.summary()?;
         let quarantined = self
             .registry()
@@ -1090,10 +1081,9 @@ impl Inner {
             unrecognized: &summary.unrecognized,
             quarantined,
         };
-        Ok(Analyzed {
-            result: findings(&anomalies.result, &groups.result, &inputs),
-            coverage: anomalies.coverage.and(groups.coverage),
-        })
+        let ((anomalies, cut), (groups, more)) = (anomalies.parts(), groups.parts());
+        let found = Bounded::complete(findings(anomalies, groups, &inputs));
+        Ok(cut.iter().chain(more).fold(found, |found, cut| found.and(Some(cut.clone()))))
     }
 
     /// Runs between lifecycle markers: every timed event, in time order, fed to the profile's span rules.
@@ -1116,15 +1106,15 @@ impl Inner {
             let mut stream = EventStream::ordered(&conn, &select, "e.ts IS NOT NULL", self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
             for r in stream.by_ref() {
                 let lane = cq.group_key(&r.rec, &r.source);
-                book::feed_one(&r.rec, &r.source, &lane, &rules, &mut pairers);
+                book::feed_one(r.id, &r.rec, &r.source, &lane, &rules, &mut pairers);
             }
-            stream.finish()?;
+            stream.finish_all()?;
         }
         let anns = book::annotations(&rules, &pairers, &ctx.default_group_by);
         Ok(book::runs_reply(&profile, &rules, &pairers, &anns, req))
     }
 
-    pub(crate) fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+    pub(crate) fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
         let buckets = req.buckets.clamp(1, 200);
         {
             let conn = self.conn()?;
@@ -1132,16 +1122,12 @@ impl Inner {
             let (sf, _) = self.compile(&ctx, &req.query)?;
             let exprs = (text_expr(&req.field, &ctx.fields), number_expr(&req.field, &ctx.fields));
             if let (true, (Some(t), Some(n))) = (sf.exact, exprs) {
-                return self.field_stats_sql(&conn, &sf, &t, &n, buckets);
+                return self.field_stats_sql(&conn, &sf, &t, &n, buckets).map(Bounded::complete);
             }
         }
-        Ok(self
-            .analyse(
-                &req.query,
-                Read::unordered(Columns::only(req.field == "@message", [req.field.clone()])),
-                |rows, _| analysis::field_stats(rows, &req.field, req.buckets.clamp(1, 200)),
-            )?
-            .result)
+        let read = Read::unordered(Columns::only(req.field == "@message", [req.field.clone()]));
+        let (stats, looked_at) = self.analyse(&req.query, read, |rows, _| analysis::field_stats(rows, &req.field, buckets))?;
+        Ok(Bounded::with(stats, looked_at.cut(&EVENTS, FieldPath::lit("events"))))
     }
 
     /// Field statistics as SQL aggregates (no row leaves the database): counts, the numeric summary with the
@@ -1180,7 +1166,7 @@ impl Inner {
             .map_err(engine)?;
         let (total, count, numbers, min, max, mean, stddev, q) = row;
         let mut top = Vec::new();
-        let mut distinct = 0usize;
+        let mut distinct = 0;
         {
             let mut stmt = conn
                 .prepare(&format!(
@@ -1193,7 +1179,7 @@ impl Inner {
                 .map_err(engine)?;
             for row in rows {
                 let (value, c, d) = row.map_err(engine)?;
-                distinct = (d as usize).min(debrief_core::analysis::field_stats::MAX_DISTINCT);
+                distinct = d;
                 top.push(ValueCount { value, count: c });
             }
         }
@@ -1252,9 +1238,8 @@ impl Inner {
         Ok(FieldStats {
             count,
             missing: total - count,
-            distinct,
             numeric,
-            top,
+            top: FieldStats::top(top, distinct),
         })
     }
 
@@ -1287,7 +1272,7 @@ impl Inner {
         for r in stream.by_ref() {
             f(r);
         }
-        stream.finish()?;
+        stream.finish_all()?;
         Ok(())
     }
 
@@ -1327,29 +1312,23 @@ impl Inner {
         let cols = Columns::only(names.iter().any(|n| n == "@message"), names);
         let select = self.select_list(&sf, &cq, &cols);
         let ordered = agg == Agg::Last;
-        let (from, to) = match (req.query.from, req.query.to) {
-            (Some(f), Some(t)) => (f, t),
-            (qf, qt) => {
-                let (min, max) = if exact {
-                    conn.query_row(&format!("SELECT min(e.ts), max(e.ts) FROM {FROM} WHERE {filter}"), [], |r| {
-                        Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
-                    })
-                    .map_err(engine)?
-                } else {
-                    let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
-                    let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, usize::MAX)?;
-                    let (mut min, mut max): (Option<i64>, Option<i64>) = (None, None);
-                    for ts in stream.by_ref().filter(|r| keep(r)).filter_map(|r| r.ts()) {
-                        min = Some(min.map_or(ts, |m| m.min(ts)));
-                        max = Some(max.map_or(ts, |m| m.max(ts)));
-                    }
-                    stream.finish()?;
-                    (min, max)
-                };
-                let from = qf.or(min).unwrap_or(0);
-                (from, qt.or(max).unwrap_or(from))
-            }
+        let time = req.query.time;
+        let data = if time.span().is_some_and(TimeSpan::closed) {
+            None
+        } else if exact {
+            conn.query_row(&format!("SELECT min(e.ts), max(e.ts) FROM {FROM} WHERE {filter}"), [], |r| {
+                Ok(r.get::<_, Option<i64>>(0)?.zip(r.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(engine)?
+            .map(|(first, last)| TimeSpan::holding(first, last))
+        } else {
+            let sql = format!("SELECT {select} FROM {FROM} WHERE {filter}");
+            let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, sf.exact, usize::MAX)?;
+            let data = TimeSpan::of_times(stream.by_ref().filter(|r| keep(r)).filter_map(|r| r.ts()));
+            stream.finish_all()?;
+            data
         };
+        let (from, to) = time.shown(data).map_or((0, 0), |s| (s.from(), s.last()));
         let buckets = Buckets::of(&def, from, to, req.buckets).map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
         let mut builder = SeriesBuilder::new(buckets);
         // count(), min() and max() of a filter SQL expresses are one GROUP BY (sums and averages stay in Rust,
@@ -1416,7 +1395,7 @@ impl Inner {
             .filter(|(_, k)| *k == "fatal")
             .fold(0u64, |m, (i, _)| m | (1 << i));
         let mask = (profile.lifecycle_mask | fatal) & ctx.visible;
-        let mut lifecycle = Vec::new();
+        let mut lifecycle = Bounded::complete(Vec::new());
         if mask != 0 {
             let sql = format!(
                 "SELECT {} FROM {FROM} WHERE {} AND (e.markers & {mask}::UBIGINT) <> 0 AND e.ts >= {from} AND e.ts <= {to} {}",
@@ -1426,22 +1405,17 @@ impl Inner {
             );
             // Only the structural criteria apply to lifecycle markers.
             let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
-            for r in stream.by_ref() {
-                if !cq.structural_row(&r, None) {
-                    continue;
-                }
-                let m = r.markers() & mask;
-                lifecycle.push(LifecycleEvent {
-                    kind: ctx.marker_kinds[m.trailing_zeros() as usize].clone(),
-                    ts: r.ts().unwrap_or_default(),
-                    group: cq.group_key_of(&r),
-                    id: u32::try_from(r.id).unwrap_or(u32::MAX),
-                });
-                if lifecycle.len() >= MAX_LIFECYCLE {
-                    break;
-                }
+            let marks = stream.by_ref().filter(|r| cq.structural_row(r, None)).map(|r| LifecycleEvent {
+                kind: ctx.marker_kinds[(r.markers() & mask).trailing_zeros() as usize].clone(),
+                ts: r.ts().unwrap_or_default(),
+                group: cq.group_key_of(&r),
+                id: r.id,
+            });
+            lifecycle = Bounded::first(marks, &CHART_MARKS, FieldPath::lit("lifecycle"));
+            // The rest isn't read, but what went wrong on the way is told.
+            if let Some(e) = stream.error.take() {
+                return Err(e);
             }
-            drop(stream);
         }
         Ok(ChartData {
             def,
@@ -1455,31 +1429,34 @@ impl Inner {
 }
 
 impl Analysis for DuckStore {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
         self.inner.patterns(req)
     }
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
         self.inner.exception_groups(req)
     }
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         self.inner.anomalies(req)
     }
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+        self.inner.last_words(req)
+    }
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
         self.inner.compare(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
         self.inner.correlate(req)
     }
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
         self.inner.traces(req)
     }
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
         self.inner.requests(req)
     }
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
         self.inner.moment(req)
     }
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
         self.inner.overview(req)
     }
     fn runs(&self, req: &debrief_core::spans::RunsRequest) -> StoreResult<debrief_core::spans::RunsReply> {
@@ -1558,17 +1535,10 @@ mod tests {
                             computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             // Long enough that the other threads arrive while this one is still computing.
                             std::thread::sleep(std::time::Duration::from_millis(300));
-                            Ok(Analyzed {
-                                result: vec![1u32, 2, 3],
-                                coverage: Coverage {
-                                    matched: 3,
-                                    analysed: 3,
-                                    limits: Vec::new(),
-                                },
-                            })
+                            Ok(Bounded::complete(vec![1u32, 2, 3]))
                         })
                         .unwrap();
-                    assert_eq!(out.result, vec![1, 2, 3]);
+                    assert_eq!(out.result.into_parts().0, vec![1, 2, 3]);
                 });
             }
         });
@@ -1657,9 +1627,13 @@ mod tests {
                 query: Filter::default(),
                 field: "Host".into(),
                 limit: 10,
+                search: String::new(),
             })
             .unwrap();
-        assert_eq!((facet.total, facet.distinct), (n, 3));
+        assert_eq!(
+            (facet.total, facet.values.is_complete(), facet.values.parts().0.len()),
+            (n, true, 3)
+        );
         let select = rows_sql(&inner.schema);
         let schema = || inner.schema.clone();
         // Exact: the first `limit` events, across windows of 500 events (about four minutes); the rest
@@ -1673,12 +1647,12 @@ mod tests {
             "time order across both files"
         );
         let coverage = stream.finish().unwrap();
-        assert_eq!((coverage.matched, coverage.analysed), (2 * n as u64, limit as u64));
-        assert_eq!(coverage.limits.len(), 1);
+        assert_eq!((coverage.total, coverage.analysed), (2 * n as u64, limit as u64));
+        assert!(!coverage.is_complete());
         // Exact under the limit: everything, nothing counted twice.
         let all = EventStream::windowed(&conn, &select, &sf.all_sql(), schema(), &ctx, &cq, true, usize::MAX, 500, false).unwrap();
         let coverage = all.finish().unwrap();
-        assert_eq!((coverage.matched, coverage.analysed), (2 * n as u64, 2 * n as u64));
+        assert_eq!((coverage.total, coverage.analysed), (2 * n as u64, 2 * n as u64));
         // Newest first: the windows backwards, each sorted descending.
         let desc = EventStream::windowed(&conn, &select, &sf.all_sql(), schema(), &ctx, &cq, true, 3_000, 500, true).unwrap();
         let newest: Vec<String> = desc.map(|r| r.rec.message.clone()).collect();
@@ -1690,10 +1664,10 @@ mod tests {
         // Not exact: every candidate is read and checked by the engine (all match here). No match: empty.
         let stream = EventStream::ordered(&conn, &select, &sf.all_sql(), schema(), &ctx, &cq, false, 5).unwrap();
         let coverage = stream.finish().unwrap();
-        assert_eq!((coverage.matched, coverage.analysed), (2 * n as u64, 5));
+        assert_eq!((coverage.total, coverage.analysed), (2 * n as u64, 5));
         let mut empty = EventStream::ordered(&conn, &select, "FALSE", schema(), &ctx, &cq, true, 5).unwrap();
         assert!(empty.next().is_none());
-        assert_eq!(empty.finish().unwrap().matched, 0);
+        assert_eq!(empty.finish().unwrap().total, 0);
         drop(conn);
         drop(store);
     }

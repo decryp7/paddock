@@ -370,13 +370,13 @@ impl Doc {
             ResolvedBlock::Annotations { caption, items } => {
                 self.caption(caption);
                 for a in items {
-                    let to = a.to.map(|t| format!(" – {}", format_ts(Some(t)))).unwrap_or_default();
+                    let to = a.span.end_shown().map(|t| format!(" – {}", format_ts(Some(t)))).unwrap_or_default();
                     let kind = if a.kind.is_empty() {
                         String::new()
                     } else {
                         format!(" ({})", a.kind)
                     };
-                    let text = format!("• {}{to}: {}{kind}", format_ts(Some(a.from)), a.label);
+                    let text = format!("• {}{to}: {}{kind}", format_ts(Some(a.span.from())), a.label);
                     self.text(&text, Font::Regular, 9.5, self.colors.text, 6.0);
                 }
             }

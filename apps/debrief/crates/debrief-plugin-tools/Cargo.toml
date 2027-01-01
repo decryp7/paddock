@@ -18,6 +18,8 @@ debrief-plugin-api = { path = "../debrief-plugin-api" }
 debrief-monitor = { path = "../debrief-monitor" }
 debrief-collect = { path = "../debrief-collect" }
 debrief-plugin-windows = { path = "../debrief-plugin-windows" }
+# A template replaces the file that the user chose only when it is written whole (`write_atomic`).
+paddock-env = { path = "../../../../crates/paddock-env" }
 anyhow.workspace = true
 quick-xml.workspace = true
 serde.workspace = true

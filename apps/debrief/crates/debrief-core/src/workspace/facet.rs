@@ -1,6 +1,6 @@
 //! Value counts of one field.
 
-use super::{Facet, FacetRequest, FacetValue, Workspace};
+use super::{Facet, FacetRequest, Workspace};
 use anyhow::Result;
 use std::collections::HashMap;
 
@@ -24,15 +24,6 @@ impl Workspace {
                 *counts.entry(self.view_text(&req.field, v).into_owned()).or_default() += 1;
             }
         }
-        let distinct = counts.len();
-        let mut values: Vec<FacetValue> = counts.into_iter().map(|(value, count)| FacetValue { value, count }).collect();
-        values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
-        values.truncate(req.limit.clamp(1, 1000));
-        Ok(Facet {
-            field: req.field.clone(),
-            values,
-            distinct,
-            total,
-        })
+        Ok(Facet::of_counts(req, counts, total))
     }
 }

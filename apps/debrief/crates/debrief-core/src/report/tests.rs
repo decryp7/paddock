@@ -1,5 +1,6 @@
 use super::html::{escape, render, HtmlRenderer};
 use super::*;
+use crate::time_span::TimeSpan;
 use serde_json::json;
 
 fn sample() -> Value {
@@ -15,11 +16,11 @@ fn sample() -> Value {
                 {"id": "b1", "type": "text", "markdown": "# Hi"},
                 {"id": "b2", "type": "events", "caption": "Bookmarks", "ids": [1, 2]},
                 {"id": "b3", "type": "chart", "title": "Errors", "spec": {"id": "c", "title": "C", "y": "count()"}, "svg": "<svg><script>alert(1)</script><rect width=\"1\"/></svg>"},
-                {"id": "b4", "type": "timeline", "svg": "<svg/>", "from": 1, "to": 2},
+                {"id": "b4", "type": "timeline", "svg": "<svg/>", "span": {"from": 1, "until": 3}},
                 {"id": "b4b", "type": "chart", "title": "No snapshot"},
                 {"id": "b5", "type": "table", "query": "| stats count()", "columns": ["count()"], "rows": [[3]]},
                 {"id": "b6", "type": "finding", "severity": "critical", "title": "Spike", "detail": "x"},
-                {"id": "b7", "type": "annotations", "items": [{"from": 1, "label": "reboot"}]},
+                {"id": "b7", "type": "annotations", "items": [{"span": {"from": 1, "until": 2}, "label": "reboot"}]},
                 {"id": "b8", "type": "hologram", "beam": 3},
                 {"id": "b9", "type": "events"}
             ]
@@ -94,7 +95,7 @@ fn defaults_and_limits() {
     assert!(err(one(json!({"id": "b", "type": "finding", "title": long}))).contains("title"));
     assert!(err(one(json!({"id": "b", "type": "finding", "title": "t", "detail": long}))).contains("detail"));
     assert!(err(one(json!({"id": "b", "type": "annotations", "caption": long, "items": []}))).contains("caption"));
-    let items = vec![json!({"from": 1, "label": "x"}); MAX_EVENT_IDS + 1];
+    let items = vec![json!({"span": {"from": 1, "until": 2}, "label": "x"}); MAX_EVENT_IDS + 1];
     assert!(err(one(json!({"id": "b", "type": "annotations", "items": items}))).contains("annotations per block"));
     let mut s = Report::parse(json!({"id": "x"})).unwrap();
     s.sections.push(Section {
@@ -140,7 +141,7 @@ fn resolved(message: &str) -> ResolvedReport {
                 ResolvedBlock::Events {
                     caption: "c\"".into(),
                     events: vec![EventLine {
-                        id: 1,
+                        id: crate::batch::EventId::from(1),
                         ts: Some(0),
                         level: "Error".into(),
                         source: "a<b".into(),
@@ -173,14 +174,12 @@ fn resolved(message: &str) -> ResolvedReport {
                     caption: String::new(),
                     items: vec![
                         AnnotationItem {
-                            from: 0,
-                            to: Some(1),
+                            span: TimeSpan::holding(0, 1),
                             label: "<l>".into(),
                             kind: "k".into(),
                         },
                         AnnotationItem {
-                            from: 0,
-                            to: None,
+                            span: TimeSpan::holding(0, 0),
                             label: "m".into(),
                             kind: String::new(),
                         },

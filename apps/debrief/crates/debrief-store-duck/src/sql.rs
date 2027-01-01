@@ -472,18 +472,14 @@ pub fn expr_sql(e: &Expr, schema: &dyn FieldSource, group_by: &[String]) -> Opti
                 format!("e.source IN ({})", ids.join(", "))
             }
         }
-        Expr::Time { from, to } => {
-            let mut parts = Vec::new();
-            if let Some(f) = from {
-                parts.push(format!("e.ts >= {f}"));
-            }
-            if let Some(t) = to {
-                parts.push(format!("e.ts <= {t}"));
-            }
-            if parts.is_empty() {
-                "TRUE".into()
+        Expr::Time(span) => {
+            let from = span.begin().map(|from| format!("e.ts >= {from}"));
+            let until = span.until().map(|until| format!("e.ts < {until}"));
+            let ends: Vec<String> = from.into_iter().chain(until).collect();
+            if ends.is_empty() {
+                "e.ts IS NOT NULL".into()
             } else {
-                format!("coalesce({}, FALSE)", parts.join(" AND "))
+                format!("coalesce({}, FALSE)", ends.join(" AND "))
             }
         }
         Expr::Group { set, scopes, .. } => {
@@ -577,9 +573,6 @@ pub fn compile_scoped(
     marker_kinds: &[String],
     schema: &dyn FieldSource,
 ) -> StoreResult<(SqlFilter, CompiledQuery)> {
-    if q.window.is_some() {
-        return Err(StoreError::unsupported("live time windows", "6c"));
-    }
     let cq = CompiledQuery::new_scoped(q, default_group_by, key_scopes, marker_kinds).map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
     Ok((compile_query(&cq, schema), cq))
 }
@@ -588,6 +581,8 @@ pub fn compile_scoped(
 mod tests {
     use super::*;
     use debrief_core::query::FieldFilter;
+    use debrief_core::query::Times;
+    use debrief_core::time_span::TimeSpan;
 
     fn plain() -> EventSchema {
         EventSchema::plain()
@@ -657,8 +652,7 @@ mod tests {
     #[test]
     fn simple_filters_compile_exactly() {
         let q = Filter {
-            from: Some(10),
-            to: Some(20),
+            time: Times::During(TimeSpan::holding(10, 20)),
             levels: vec![Level::Warning, Level::Error],
             text: " it's ".into(),
             markers: vec!["start".into()],
@@ -669,7 +663,7 @@ mod tests {
         assert!(f.exact);
         assert_eq!(
             f.structural_sql(),
-            "(e.source IN (1, 2)) AND (coalesce(e.ts >= 10 AND e.ts <= 20, FALSE))"
+            "(e.source IN (1, 2)) AND (coalesce(e.ts >= 10 AND e.ts < 21, FALSE))"
         );
         let content = f.content_sql();
         assert!(content.contains("e.level IN (3, 4)"), "{content}");
@@ -769,10 +763,10 @@ mod tests {
         };
         assert!(matches!(compile(&bad, &[], &[], &plain()), Err(StoreError::Invalid(_))));
         let live = Filter {
-            window: Some(debrief_core::query::TimeWindow::Live { last_ms: 5 }),
+            time: debrief_core::query::Times::Live { last_ms: 5 },
             ..Filter::default()
         };
-        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Unsupported { .. })));
+        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Invalid(why)) if why.contains("live window")));
     }
 
     #[test]

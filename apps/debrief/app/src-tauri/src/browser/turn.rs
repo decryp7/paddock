@@ -4,6 +4,7 @@
 
 use super::approvals::{Approvals, ChatApprover};
 use super::hub::BrowserHub;
+use super::renderer::ChromiumPage;
 use super::ActivityLog;
 use super::{emit, BrowserEvent, BrowserState};
 use crate::app::App;
@@ -63,12 +64,11 @@ impl TurnBrowser {
                 },
             );
         }
-        let reader = super::page_for(app, owner, None, None)?;
+        let window = super::of_window(app, owner)?;
         let (h2, o2, c2) = (hub.clone(), owner.to_string(), chat.to_string());
-        let may_drive: Option<Box<dyn Fn() -> bool + Send + Sync>> = driving.then(|| Box::new(move || h2.is_driving(&o2, &c2)) as _);
-        let driver = super::page_for(app, owner, may_drive, Some(control.clone()))?;
+        let driver = ChromiumPage::of_chat(window.clone(), control.clone(), move || driving && h2.is_driving(&o2, &c2));
         Some(TurnBrowser {
-            reader: Box::new(reader),
+            reader: Box::new(ChromiumPage::reader(window)),
             driver: Box::new(driver),
             control,
             approver: ChatApprover {
