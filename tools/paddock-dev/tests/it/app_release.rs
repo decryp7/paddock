@@ -306,6 +306,80 @@ fn every_app_starts_its_release_with_the_same_text() {
     }
 }
 
+/// What is wrong with the secrets on their way to the release: a name that the jobs use, [`FILE`] declares or a caller hands on, and another one
+/// of the three doesn't know. The server hands on an empty text for it and says nothing. For a secret that only a tag reads, no rehearsal shows it.
+fn lost_secrets(all: &[(String, String)]) -> Vec<String> {
+    let (_, text) = all.iter().find(|(name, _)| name == FILE).expect(FILE);
+    let names = |y: &Yaml| -> BTreeSet<String> {
+        let keys = y.as_hash().into_iter().flatten().map(|(key, _)| key);
+        keys.map(|key| key.as_str().unwrap().to_string()).collect()
+    };
+    let declared = names(&parse(text)["on"]["workflow_call"]["secrets"]);
+    let word = |rest: &str| {
+        rest.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    };
+    let used: BTreeSet<String> = text.split("secrets.").skip(1).map(word).collect();
+    let mut out = Vec::new();
+    if used != declared {
+        out.push(format!("{FILE}: uses {used:?}, declares {declared:?}"));
+    }
+    for (app, text) in callers(all) {
+        let jobs = parse(text)["jobs"].clone();
+        let call = CALL.trim_start_matches("uses: ").trim_end();
+        let (_, job) = jobs
+            .as_hash()
+            .unwrap()
+            .iter()
+            .find(|(_, job)| job["uses"].as_str() == Some(call))
+            .expect(call);
+        let handed = names(&job["secrets"]);
+        if handed != declared {
+            out.push(format!("{app}: hands on {handed:?}, declared are {declared:?}"));
+        }
+        for (key, value) in job["secrets"].as_hash().into_iter().flatten() {
+            let key = key.as_str().unwrap();
+            if value.as_str() != Some(&format!("${{{{ secrets.{key} }}}}")) {
+                out.push(format!("{app}: hands on another value as {key}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_secret_of_the_release_arrives_under_its_name() {
+    let all: Vec<_> = workflows()
+        .into_iter()
+        .map(|(name, text)| (name, text.replace("\r\n", "\n")))
+        .collect();
+    assert_eq!(lost_secrets(&all), Vec::<String>::new());
+    assert!(!callers(&all).is_empty(), "nobody starts a release");
+    let caller = "dyno-release.yml";
+    let handed = "      PADDOCK_TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}\n";
+    let declared = "      PADDOCK_TAURI_UPDATER_PUBKEY:\n        required: false\n";
+    for (file, from, to, what) in [
+        (caller, handed, "", "dyno: hands on {"),
+        (
+            caller,
+            "secrets.PADDOCK_TAURI_UPDATER_PUBKEY",
+            "secrets.PADDOCK_TAURI_UPDATER_KEY",
+            "another value as PADDOCK_TAURI_UPDATER_PUBKEY",
+        ),
+        (FILE, declared, "", "app-release.yml: uses {"),
+        (
+            FILE,
+            "secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+            "secrets.PASSWORD",
+            "app-release.yml: uses {",
+        ),
+    ] {
+        let found = lost_secrets(&changed(&all, file, from, to));
+        assert!(found.iter().any(|f| f.contains(what)), "{what}: {found:?}");
+    }
+}
+
 #[test]
 fn the_signing_job_names_its_image_by_hash() {
     let text = text();

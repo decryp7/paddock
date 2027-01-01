@@ -94,6 +94,8 @@ In this order. What people look at comes first, because every later change is a 
 2. Set the version in `apps/dyno/Cargo.toml` and renew the lock files. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
    does nothing for Dyno, and the release ends red. The last nightly is green.
 3. **Dress rehearsal:** `./dev ci dispatch dyno-release.yml --ref <branch> --input gates=true --max 30m`. Every job but `publish` has to be green.
+   A rehearsal never gets the key for updates, its password or the public key, so it can't show that these three arrive: only a tag reads them. A test compares their names on the whole way
+   (`tools/paddock-dev/tests/it/app_release.rs`). If one is missing on a tag all the same, nothing is published, and the next try needs a new version number.
 4. Go through the checks by hand below, with the packages of that rehearsal. A failure blocks the tag. Measure the overhead numbers in [architecture.md](architecture.md) again on a quiet
    machine (roadmap G13), and look whether the pictures in `docs/screenshots/window` still show the pages as they are.
 5. **The release commit.** The branch holds the newest `main`, and `docs/gates.toml` has no `[[register_growth]]` block that `main` has too (`./dev land` would take it out in a commit of its own). Set the
