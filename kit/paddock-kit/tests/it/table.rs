@@ -419,6 +419,28 @@ fn a_view_at_the_end_follows_new_rows_until_the_person_leaves_it(cx: &mut TestAp
     assert!(s.page.shows("row-0") && s.page.shows("row-4"));
 }
 
+/// Whether the newest rows come last, and the view follows them, or first, and it stands at the top.
+#[gpui::test]
+fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {
+    for first in [false, true] {
+        let s = show(cx, 100, move |t| if first { t } else { t.follow() });
+        s.update(|t, cx| t.change(cx, |r| r.down = first));
+        let place = |newest: u64| if first { 0 } else { newest };
+        let is_in_view = |newest: u64| {
+            let rows = s.page.bounds("table-rows").unwrap();
+            let row = s.page.bounds(&format!("row-{}", place(newest)));
+            row.is_some_and(|row| row.top() >= rows.top() && row.bottom() <= rows.bottom())
+        };
+        assert!(is_in_view(99), "newest first: {first}");
+        let before = s.page.bounds("table-rows").unwrap();
+        s.page.resize(f32::from(before.size.width), 200.0);
+        assert!(s.page.bounds("table-rows").unwrap().size.height < before.size.height);
+        assert!(is_in_view(99), "newest first: {first}");
+        s.update(|t, cx| t.change(cx, |r| r.count = 200));
+        assert!(is_in_view(199), "newest first: {first}");
+    }
+}
+
 #[gpui::test]
 fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
     let s = show(cx, 100, |t| t);
