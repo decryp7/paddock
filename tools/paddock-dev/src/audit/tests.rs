@@ -1111,6 +1111,8 @@ fn unpacked(files: &[&str]) -> tempfile::TempDir {
     let mut git = crate::git_env::git();
     git.arg("-C").arg(dir.path()).args(["init", "-q"]);
     assert!(run_bounded(git, Limits::hang_guarded()).unwrap().success());
+    std::fs::create_dir(dir.path().join("scripts")).unwrap();
+    std::fs::write(dir.path().join("scripts/npm-audit-allow.json"), r#"{"allow":[]}"#).unwrap();
     dir
 }
 
@@ -1156,7 +1158,6 @@ fn only_the_folder_that_is_named_is_asked_for() {
 #[test]
 fn one_folder_ends_no_exception() {
     let dir = unpacked(&TWO_APPS);
-    std::fs::create_dir(dir.path().join("scripts")).unwrap();
     let allow =
         json!({"allow": [{"id": exception().id, "reason": "only a build uses it", "approvedBy": "user", "approved": "2026-12-01"}]});
     std::fs::write(dir.path().join(ALLOW_FILE), allow.to_string()).unwrap();
