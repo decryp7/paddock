@@ -552,7 +552,7 @@ pub fn older_versions(root: &Path, base: &str, log: &mut dyn Write) -> Result<BT
         whole.extend(in_full(&git, some)?.iter().map(|u| u.only(&all_paths)));
     }
     for (d, own, paths) in &asked {
-        let main = if paths.len() > 1 { &whole } else { &near };
+        let main = if paths.is_empty() { &whole } else { &near };
         for u in main.iter().filter(|u| u.covers(paths)).take(TRIES).map(|u| u.only(paths)) {
             if listed(d) || u.reversed(own) {
                 ids.extend(u.changes.iter().flatten().flat_map(|(_, (old, new))| [old.clone(), new.clone()]));
