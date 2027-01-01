@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The job that compared the test cache with the plan is gone (roadmap 2042)
+
+- `ci.yml` has no job `test cache (shadow report)` any more. The reuse of test results rests until 31 January 2027, decided by the user on 1 January 2027, and `docs/test-cache.toml` names
+  no run. A number may come back only after the key names every crate that a test is built from (roadmap 2075).
+
 ### A dispatch goes on when all runners of a system are offline (roadmap 2036)
 
 - `./dev ci dispatch` and `./dev land` refused to start a run while every Windows or every macOS runner was offline. They now name these runners in a warning and start the run; its jobs wait

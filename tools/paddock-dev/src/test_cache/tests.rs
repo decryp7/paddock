@@ -2476,7 +2476,7 @@ fn the_s3_write_backs_off_and_retries_a_503_and_loses_only_the_record_that_never
     assert!(matches!(&got[2], Err(e) if e.0.contains("503")), "{got:?}");
 }
 
-/// User decision 287: none of the five test-cache steps of ci.yml has `continue-on-error`; each has an id, and a step named
+/// User decision 287: none of the four test-cache steps of ci.yml has `continue-on-error`; each has an id, and a step named
 /// `Test cache not held (...)` in the same job reads that id's `held` output, so the run shows a cache that was not held.
 #[test]
 fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step() {
@@ -2489,19 +2489,8 @@ fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step
         ("crate", "Test cache store check", "cache_check"),
         ("crate", "Record test results (test cache)", "cache_record"),
     ];
-    let lookup_job = docs[0]["jobs"].as_hash().unwrap().iter().find(|(_, j)| {
-        j["steps"].as_vec().is_some_and(|s| {
-            s.iter()
-                .any(|st| st["name"].as_str() == Some("Test cache lookup (the plan job's own)"))
-        })
-    });
-    let lookup_job = lookup_job.expect("the lookup step").0.as_str().unwrap().to_string();
-    let mut all: Vec<(String, &str, &str)> = sites.iter().map(|(j, s, i)| (j.to_string(), *s, *i)).collect();
-    all.push((lookup_job, "Test cache lookup (the plan job's own)", "cache_lookup"));
-    for (job, name, id) in all {
-        let steps = docs[0]["jobs"][job.as_str()]["steps"]
-            .as_vec()
-            .unwrap_or_else(|| panic!("job {job}"));
+    for (job, name, id) in sites {
+        let steps = docs[0]["jobs"][job]["steps"].as_vec().unwrap_or_else(|| panic!("job {job}"));
         let step = steps
             .iter()
             .find(|s| s["name"].as_str() == Some(name))
