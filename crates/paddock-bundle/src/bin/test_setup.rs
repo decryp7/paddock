@@ -4,5 +4,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
+    paddock_proc::guardian::run_if_requested();
     std::process::exit(paddock_setup::program());
 }

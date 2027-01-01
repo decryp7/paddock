@@ -52,8 +52,11 @@ fn checked(dir: &str) -> Result<Checked, checkdir::DirRefusal> {
     let made = proof
         .exists()
         .then(|| folders::ensure_updates(&updates.to_string_lossy()));
-    let place = matches!(made, Some(Ok(_))).then(|| FileLog::new(updates.join("setup.log")));
-    let updates_unsafe = made.and_then(Result::err);
+    let (place, updates_unsafe) = match made {
+        None => (None, None),
+        Some(Ok(_)) => (Some(FileLog::new(updates.join("setup.log"))), None),
+        Some(Err(why)) => (None, Some(why)),
+    };
     let log = SetupLog::open(&proof, place, SystemClock);
     Ok(Checked {
         proof,

@@ -202,13 +202,14 @@ impl Machine for Fake {
         ));
         let p = self
             .procs
-            .iter()
+            .iter_mut()
             .find(|p| p.id.pid() == pid && p.alive)
             .ok_or(OpenFailure::Gone)?;
         if for_end && p.gone_on_end {
             return Err(OpenFailure::Gone);
         }
         if for_end && p.denied_on_end {
+            p.alive = !p.ends_before;
             return Err(OpenFailure::Denied(5));
         }
         if (p.needs_privilege && !self.privilege_on) || p.denied {
@@ -368,11 +369,14 @@ fn a_program_that_always_comes_back_still_runs() {
 
 #[test]
 fn a_program_that_ends_by_itself_in_between_has_ended() {
-    let mut f = Fake::new(vec![dyno(10, 1)]);
-    f.procs[0].ends_before = true;
-    let r = run(&mut f);
-    assert_eq!((r.exit_code(), f.alive(10)), (0, false), "{r:?}");
-    assert_eq!(r.actions[0].outcome, Outcome::Ended);
+    for refused_to_open in [false, true] {
+        let mut f = Fake::new(vec![dyno(10, 1)]);
+        f.procs[0].ends_before = true;
+        f.procs[0].denied_on_end = refused_to_open;
+        let r = run(&mut f);
+        assert_eq!((r.exit_code(), f.alive(10)), (0, false), "{r:?}");
+        assert_eq!(r.actions[0].outcome, Outcome::Ended);
+    }
 }
 
 #[test]

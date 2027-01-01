@@ -313,8 +313,8 @@ pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds)
     report
 }
 
-/// Ends each listed program that the process table names now. One that was left alone or could not be ended before isn't tried again. Gives
-/// how many there were.
+/// Ends each listed program that the process table names now. One that was opened before and left alone, or that did
+/// not end, isn't tried again. Gives how many there were.
 fn end_listed<M: Machine>(
     machine: &mut M,
     req: &Request<'_>,
@@ -493,6 +493,8 @@ fn end_by_handle<M: Machine>(
             action.outcome = Outcome::Skipped("it exited before it was opened to end".into());
             return action;
         }
+        // One that is just ending may refuse it.
+        Err(OpenFailure::Denied(_)) if machine.wait_exit(&held, Duration::ZERO).0 => return action,
         Err(OpenFailure::Denied(code)) => {
             action.outcome =
                 Outcome::Failed(format!("it could not be opened to end (error {code})"));

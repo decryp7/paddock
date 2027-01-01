@@ -635,8 +635,8 @@ Var PaddockTrusted
 ;   _RESTART  the full path of a program to start again as the desktop user, or "" (only used with /UPDATE and /R)
 !macro PADDOCK_ABORT _MSG _LEVEL _RESTART
   DetailPrint "${PRODUCTNAME}: ${_MSG}"
-  ; The reason survives the installer in $INSTDIR\updates\setup.log, written by the tool through its checked log (a refused fresh
-  ; install removes only an empty $INSTDIR, and the folder holding the log stays). Not for a refused folder (nothing safe to
+  ; The reason survives the installer in $INSTDIR\updates\setup.log, written by the tool through its checked log, when
+  ; the app is installed already. A refused first install has no folder and leaves nothing: there the message is all. Not for a refused folder (nothing safe to
   ; write to) and not without the tool. Never a path under %TEMP% from this elevated process.
   !if ${_LEVEL} != ${PADDOCK_LEVEL_BAD_DIR}
   !if ${_LEVEL} != ${PADDOCK_LEVEL_TOOL_MISSING}

@@ -6,6 +6,7 @@
 
 use super::*;
 use paddock_setup::{checkdir, native::test_seams, seams};
+use paddock_testkit::TestCommand;
 
 /// How the parts of the registry of these tests begin. The seam takes only plain letters.
 pub const PREFIX: &str = "paddock-test-";
@@ -270,14 +271,13 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
     let registry = Registry::new(own.path(), &root);
     let folder = root.join("Try App");
     let run = |words: &[&str]| {
-        let mut asked = command(SETUP);
-        asked.args(words).envs(registry.seams(&local));
-        let out = run_bounded(asked, Limits::hang_guarded()).unwrap();
-        let Outcome::Exited(status) = out.outcome else {
-            panic!("{words:?}: {:?}", out.outcome);
-        };
-        let said = String::from_utf8_lossy(out.stdout().bytes().unwrap()).into_owned();
-        (status.code().unwrap(), said)
+        let mut asked = TestCommand::new(SETUP);
+        for (name, value) in registry.seams(&local) {
+            asked.env(name, value);
+        }
+        let out = asked.args(words).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code().unwrap(), said)
     };
     let there = || folder.try_exists().unwrap();
     let dir = folder.display().to_string();
