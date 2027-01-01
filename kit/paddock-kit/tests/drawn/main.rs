@@ -9,12 +9,14 @@ use gpui::theme::{Accent, Look};
 use gpui::{Font, FontStyle, FontWeight, font, px};
 
 mod editor;
+mod table;
 
 fn main() {
     run(
         env!("CARGO_PKG_NAME"),
         &[
             ("every_weight_is_a_file_of_its_own", every_weight_is_a_file_of_its_own),
+            ("the_tables_pictures", table::pictures),
             (
                 "a_mark_and_a_part_are_drawn_in_each_look",
                 editor::a_mark_and_a_part_are_drawn_in_each_look,
