@@ -431,7 +431,9 @@ mod tests {
             // The child is late by looks, not by time: it goes on when it has been looked at for so many seconds.
             let after = |seconds: u64| move |n: &u32| u64::from(*n) >= seconds * LOOKS_A_SECOND;
             looked_at.wait_for(after(connects)).await.unwrap();
+            eprintln!("DIAG child connects, seen look {}", *looked_at.borrow());
             let mut io = platform::connect(&address).await.unwrap();
+            eprintln!("DIAG child connected, seen look {}", *looked_at.borrow());
             let Some(answers) = answers else {
                 return std::future::pending().await;
             };
@@ -476,6 +478,7 @@ mod tests {
             assert!(r.is_ok(), "{:?}", r.err());
         }
         let (r, looks) = started(idle, Does::OnlyConnects, false).await;
+        eprintln!("DIAG after the others: {looks} looks");
         let said = why(r);
         assert!(
             said.contains("connected but sent no handshake") && said.contains("has done nothing"),
@@ -486,6 +489,18 @@ mod tests {
         let said = why(r);
         assert!(said.contains("did not connect") && said.contains("has done nothing"), "{said}");
         assert!((600..640).contains(&looks), "{looks}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn diag_only_connects_alone() {
+        let real = std::time::Instant::now();
+        let (r, looks) = started(crate::process::DEFAULT_CONNECT_WINDOW, Does::OnlyConnects, false).await;
+        eprintln!("DIAG alone: {looks} looks in {:?}: {}", real.elapsed(), why(r));
+        let real = std::time::Instant::now();
+        let (r, looks) = started(crate::process::DEFAULT_CONNECT_WINDOW, Does::Answers(0, 0), false).await;
+        eprintln!("DIAG answers at once: {looks} looks in {:?}: {:?}", real.elapsed(), r.err());
+        panic!("DIAG end");
     }
 
     /// ADR 0071: a test's child, whose first run a busy computer may hold for long, is waited for until it connects or exits.
