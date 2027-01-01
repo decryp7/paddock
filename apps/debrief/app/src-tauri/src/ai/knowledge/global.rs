@@ -322,7 +322,7 @@ fn load(folder: &Folder) -> State {
             newer_list(folder.list.path())
         }
         (Some(Problem::Unreadable { reason }), _) => {
-            trouble.stays(until_repaired(&format!("The list {}", folder.list.path().display()), &reason));
+            log::warn!("{reason}");
             vec![]
         }
     };
