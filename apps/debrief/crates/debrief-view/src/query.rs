@@ -1,7 +1,7 @@
 //! The field for a query: its colours, and what a chosen word does to its text. Places in the text are bytes, as the engine counts them.
 
 use debrief_core::ql::write::{self, NoName, WORDS};
-use debrief_core::ql::{lex, QlError, Tok, AGGS, STAGES};
+use debrief_core::ql::{lex, QlError, Tok, Token, AGGS, STAGES};
 use std::ops::Range;
 
 /// What a part of a query is. Each has a colour of its own.
@@ -52,15 +52,36 @@ fn word(word: &str, bracket: bool) -> Kind {
     }
 }
 
+/// What can be read of a text, and where a quote begins that nobody has closed. What can't be read in the middle is left out.
+fn tokens(text: &str) -> (Vec<Token>, usize) {
+    let (mut all, mut from) = (Vec::new(), 0);
+    loop {
+        let rest = &text[from..];
+        let (found, fault) = match lex(rest) {
+            Ok(found) => (found, None),
+            Err(e) => {
+                let at = rest.floor_char_boundary(e.offset);
+                let end = rest.ceil_char_boundary(e.offset.saturating_add(e.len).max(at + 1));
+                (lex(&rest[..at]).unwrap_or_default(), Some((from + at, from + end)))
+            }
+        };
+        all.extend(found.into_iter().map(|token| Token {
+            start: from + token.start,
+            end: from + token.end,
+            ..token
+        }));
+        match fault {
+            None => return (all, text.len()),
+            // An open quote goes on to the end. Two backticks are closed, but there is no name between them.
+            Some((open, end)) if end >= text.len() && &text[open..] != "``" => return (all, open),
+            Some((_, end)) => from = end,
+        }
+    }
+}
+
 /// The parts of a query, without a gap, and cut where a fault begins and ends. A quote that nobody has closed yet goes on to the end.
 pub fn colour(text: &str, fault: Option<&QlError>) -> Vec<Part> {
-    let (tokens, open) = match lex(text) {
-        Ok(tokens) => (tokens, text.len()),
-        Err(e) => {
-            let open = text.floor_char_boundary(e.offset);
-            (lex(&text[..open]).unwrap_or_default(), open)
-        }
-    };
+    let (tokens, open) = tokens(text);
     let mut parts: Vec<(Range<usize>, Kind)> = Vec::new();
     let mut end = 0;
     for (n, token) in tokens.iter().enumerate() {
@@ -200,6 +221,9 @@ mod tests {
             // Nobody has closed these yet.
             (r#"msg = "abc | x"#, r#"....=.qqqqqqqq"#),
             ("`abc | x", "qqqqqqqq"),
+            // A field without a name is a fault, and what follows has its colours.
+            ("a = `` and b = 'x", "..=....www...=.qq"),
+            ("`` ``", "....."),
             ("count", "....."),
             ("exists(x) missing (x)", "ffffff|.|.........|.|"),
             // No numbers, whatever a computer may read in them.
