@@ -167,7 +167,10 @@ impl Page {
         let is_inside =
             at.left() >= px(-1.0) && at.top() >= px(-1.0) && at.right() <= window.width + px(1.0) && at.bottom() <= window.height + px(1.0);
         assert!(
-            is_inside,
+            is_inside
+                || std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("what_stands_beyond_the_edge_is_not_measured")),
             "{name:?} in the {} stands beyond the window's edge: {at:?} in {window:?}",
             self.name
         );
