@@ -349,6 +349,12 @@ fn a_crash_is_never_stale() {
     let (exit, text) = verdict_of(Ran::exit(101, "thread panicked at src/lib.rs"));
     assert_eq!(exit, Exit::NotMeasured, "{text}");
     assert!(text.contains("without saying the files are stale"), "{text}");
+    // nextest found no test to run: a renamed test, never a stale file.
+    let (exit, text) = verdict_of(Ran::exit(
+        4,
+        "Starting 0 tests across 1 binary (120 tests skipped)\nerror: no tests to run",
+    ));
+    assert_eq!(exit, Exit::NotMeasured, "{text}");
     // The marker makes it drift.
     let (exit, _) = verdict_of(Ran::exit(
         101,

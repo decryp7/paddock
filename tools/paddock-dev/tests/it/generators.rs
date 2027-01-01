@@ -11,25 +11,31 @@ fn repo_root() -> PathBuf {
     PathBuf::from(paddock_env::winpath::real_for_tools(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap())
 }
 
-/// Rule 89: the registry is where agents read a regenerate command, and the guard hook refuses a plain `cargo test`, so every
-/// `regenerate` (and the line with its folder) must be one the hook lets through. The hook's own reading decides; the control is a
-/// plain `cargo test` line, which it refuses.
+/// Rule 89: an agent runs the commands of the registry, by hand or through `./dev gen check`, and the guard hook refuses a plain
+/// `cargo test`. So every command must be one the hook lets through. The hook's own reading decides; the control is a plain `cargo test`
+/// line, which it refuses.
 #[test]
-fn every_regenerate_command_of_the_registry_passes_the_guard_hook() {
+fn every_command_of_the_registry_passes_the_guard_hook() {
     let runs_plain_cargo_test = |line: &str| paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(line).unwrap();
     let reg = Registry::parse(&fs::read_to_string(repo_root().join("docs/generators.toml")).unwrap())
         .unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let blocked: Vec<String> = reg
         .generators
         .iter()
-        // `none: <why>` is a sentence, no command.
-        .filter(|g| !g.regenerate.starts_with("none"))
-        .filter(|g| runs_plain_cargo_test(&g.regenerate) || runs_plain_cargo_test(&g.regenerate_line()))
-        .map(|g| format!("{}: {}", g.id, g.regenerate))
+        .flat_map(|g| {
+            let mut lines = vec![g.check_line(), g.build_line()];
+            // `none: <why>` is a sentence, no command.
+            if !g.regenerate.starts_with("none") {
+                lines.extend([g.regenerate.clone(), g.regenerate_line()]);
+            }
+            lines.into_iter().map(move |line| (&g.id, line))
+        })
+        .filter(|(_, line)| runs_plain_cargo_test(line))
+        .map(|(id, line)| format!("{id}: {line}"))
         .collect();
     assert!(
         blocked.is_empty(),
-        "regenerate commands the hook refuses (use `cargo nextest run`):\n{}",
+        "commands the hook refuses (use `cargo nextest run`):\n{}",
         blocked.join("\n")
     );
     assert!(runs_plain_cargo_test(
