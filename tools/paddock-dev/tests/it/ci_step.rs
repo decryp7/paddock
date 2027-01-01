@@ -919,38 +919,45 @@ mod processes {
     }
 
     /// A stop while a step still waits for room: its command never starts, and neither does a second one beside it.
-    #[test]
-    fn a_stop_during_the_wait_starts_nothing() {
-        for two in [false, true] {
-            let job = Job::new();
-            std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
-            let started = |name: &str| job.dir.path().join(name);
-            let starts = |name: &str| script(&job, &format!("{name}.sh"), &format!("echo yes > '{}'", started(name).display()));
-            starts("first");
-            let beside = format!("Second={}", starts("second"));
-            let mut args = vec!["--name", "First", "--kind", "test"];
-            if two {
-                args.extend(["--beside", beside.as_str()]);
-            }
-            args.extend(["--", "bash", "first.sh"]);
-            let mut c = job.step(true, &args);
-            // By this limit every machine is full, and the longest wait is far longer than this test.
-            c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "3600");
-            c.env("GITHUB_REF", "refs/heads/ci/x")
-                .env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
-            c.env_remove("DEVKIT_RUN_ROOM");
-            let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-            // Kept until the end: the step still writes there when it is stopped.
-            let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().unwrap()));
-            let all = 1 + usize::from(two);
-            let waits = lines.by_ref().map(Result::unwrap).filter(|l| l.contains("waits for room"));
-            assert_eq!(waits.take(all).count(), all, "each says that it waits");
-            assert!(paddock_proc::ask(ProcessId::of(child.id()).unwrap()));
-            assert_eq!(child.wait().unwrap().signal(), Some(15), "two: {two}");
-            for name in ["first", "second"] {
-                assert!(!started(name).try_exists().unwrap(), "two: {two}: {name} started");
-            }
+    fn stop_during_the_wait(two: bool) {
+        let job = Job::new();
+        std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+        let started = |name: &str| job.dir.path().join(name);
+        let starts = |name: &str| script(&job, &format!("{name}.sh"), &format!("echo yes > '{}'", started(name).display()));
+        starts("first");
+        let beside = format!("Second={}", starts("second"));
+        let mut args = vec!["--name", "First", "--kind", "test"];
+        if two {
+            args.extend(["--beside", beside.as_str()]);
         }
+        args.extend(["--", "bash", "first.sh"]);
+        let mut c = job.step(true, &args);
+        // By this limit every machine is full, and the longest wait is far longer than this test.
+        c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "3600");
+        c.env("GITHUB_REF", "refs/heads/ci/x")
+            .env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        // Kept until the end: the step still writes there when it is stopped.
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().unwrap()));
+        let all = 1 + usize::from(two);
+        let waits = lines.by_ref().map(Result::unwrap).filter(|l| l.contains("waits for room"));
+        assert_eq!(waits.take(all).count(), all, "each says that it waits");
+        assert!(paddock_proc::ask(ProcessId::of(child.id()).unwrap()));
+        assert_eq!(child.wait().unwrap().signal(), Some(15), "two: {two}");
+        for name in ["first", "second"] {
+            assert!(!started(name).try_exists().unwrap(), "two: {two}: {name} started");
+        }
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_of_one_command_starts_nothing() {
+        stop_during_the_wait(false);
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_of_two_commands_starts_neither() {
+        stop_during_the_wait(true);
     }
 
     /// So does one of a step without a record that waits for its command because of what the tests have to say.
