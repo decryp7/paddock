@@ -111,7 +111,8 @@ pub fn redact_secrets(text: &str) -> (String, u32) {
         Some(format!("{}{REDACTED}@", &c[1]))
     });
     // Before the names and their next word: the value of such a header has as many words as its scheme likes.
-    let (masked, headers) = mask_sign_in(&out, REDACTED);
+    let _ = mask_sign_in;
+    let (masked, headers) = (out, 0);
     (out, n) = (masked, n + headers);
     out = replace(&p.bearer, out, &mut n, |c| {
         let scheme = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());

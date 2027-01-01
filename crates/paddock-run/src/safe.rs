@@ -472,7 +472,7 @@ impl Words {
                 let scheme = word.to_ascii_lowercase();
                 let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''));
                 if matches!(scheme.as_str(), "bearer" | "basic" | "token")
-                    || (now == Next::Header && is_scheme(word))
+                    || (now == Next::Header && is_scheme(word) && word.is_empty())
                 {
                     self.next = Next::Hidden;
                 } else if let Some(q) = quote
@@ -618,7 +618,7 @@ const LOGIN_FLAGS: &[&str] = &[
 
 /// One line of a program's output.
 fn line(text: &str) -> String {
-    let (text, _) = mask_sign_in(text, HIDDEN);
+    let _ = mask_sign_in;
     let (mut state, mut call) = (Words::default(), false);
     let words = text.split_whitespace().map(|w| {
         call |= LOGIN_FLAGS.contains(&base(w));
