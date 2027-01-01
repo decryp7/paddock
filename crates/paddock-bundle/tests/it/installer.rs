@@ -164,9 +164,15 @@ impl Pc {
 
     /// An installer of the app as it is now, made in the folder `work`.
     fn packed(&self, work: &str) -> PathBuf {
+        self.packed_without(work, None)
+    }
+
+    /// The same, with a piece of our template taken out.
+    fn packed_without(&self, work: &str, piece: Option<&str>) -> PathBuf {
         let harness = Harness {
             key: self.key.clone(),
             setup_version: "9.8.7".into(),
+            without: piece.map(String::from),
         };
         let makensis = PathBuf::from(std::env::var_os("PADDOCK_MAKENSIS").unwrap());
         let (programs, work) = (self.app.programs(), self.place(work));
@@ -1048,6 +1054,68 @@ fn a_service_that_does_not_stop_ends_the_update_before_the_files() {
     pc.choose("EXIT_STOP", "1062");
     assert_eq!(pc.install("/UPDATE"), 0);
     assert_eq!(asked_service(&pc), ["stop", "start"], "{:?}", pc.log());
+}
+
+/// What `look` sees with the installer as it is, and then with one that lacks `guard`.
+fn with_and_without<T>(pc: &mut Pc, work: &str, guard: &str, look: impl Fn(&Pc) -> T) -> [T; 2] {
+    let with = look(pc);
+    let lacking = pc.packed_without(work, Some(guard));
+    let whole = std::mem::replace(&mut pc.installer, lacking);
+    let without = look(pc);
+    pc.installer = whole;
+    [with, without]
+}
+
+/// The looks of the tests here see it when a guard of an update is missing: each is taken out once, and the look comes out otherwise.
+#[test]
+fn an_update_without_one_of_its_guards_is_seen() {
+    let Some(mut pc) = with_service() else { return };
+    assert_eq!(pc.install(""), 0);
+    registered(&pc, "2");
+    let replaced = |pc: &Pc| pc.calls().contains(&"add-files".into());
+
+    // The service is stopped before the files.
+    pc.choose("EXIT_STOP", "5");
+    let guard = "    !insertmacro SERVICE_STOPPED\n";
+    let seen = with_and_without(&mut pc, "no stop", guard, |pc| {
+        (pc.install("/UPDATE"), replaced(pc))
+    });
+    assert_eq!(seen, [(43, false), (0, true)]);
+
+    // And waited for while it is about to stop.
+    pc.choose("EXIT_STOP", "0,1061,1062");
+    let guard = "      ${OrIf} $0 == 1061 ; it is about to stop or to run\n";
+    let seen = with_and_without(&mut pc, "no waiting", guard, |pc| {
+        (pc.install("/UPDATE"), replaced(pc))
+    });
+    assert_eq!(seen, [(0, true), (43, false)]);
+
+    // It is started again, and one that Windows doesn't know is told.
+    pc.choose("EXIT_START", "1060");
+    let guard = "      !insertmacro SERVICE_STEP \"${SC}\" \"start\" \" ${SERVICE_NAME}\"\n";
+    let told = |pc: &Pc| pc.said("the service does not run: Windows knows no service");
+    let seen = with_and_without(&mut pc, "no start", guard, |pc| {
+        (pc.install("/UPDATE"), told(pc))
+    });
+    assert_eq!(seen, [(0, true), (0, false)]);
+
+    // An app from an older form of installer is refused, with the reason beside it.
+    let quoted = format!("\"{}\"", pc.folder().display());
+    let args = ["/v", "InstallLocation", "/d", &quoted, "/f"];
+    pc.reg("add", UNINSTALL, &args).unwrap();
+    let guard = "    ; The reason is written beside that app, not into the folder behind /D=, which nobody has checked yet.\n    StrCpy $INSTDIR $InstalledIn\n";
+    let other = pc.place("Program Files").join("Another Name");
+    let other = other.display().to_string();
+    let beside = format!("note --dir {}", pc.folder().display());
+    let seen = with_and_without(&mut pc, "no reason beside it", guard, |pc| {
+        (pc.install_into(&other), pc.said(&beside))
+    });
+    assert_eq!(seen, [(50, true), (50, false)]);
+    let guard = "    StrCpy $OlderForm 1\n";
+    let seen = with_and_without(&mut pc, "no refusal", guard, |pc| {
+        (pc.install("/UPDATE"), replaced(pc))
+    });
+    assert_eq!(seen, [(50, false), (0, true)]);
 }
 
 /// The app is installed and its service doesn't run: the person is told.
