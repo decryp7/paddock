@@ -333,7 +333,7 @@ impl<S: Inspect> Inspect for Delegating<'_, S> {
             None => self.inner.store_overview(),
         }
     }
-    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
+    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
         self.inner.store_segments(req)
     }
     fn store_fields(&self) -> StoreResult<StoreFields> {
@@ -360,10 +360,10 @@ impl<S: Console> Console for Delegating<'_, S> {
     fn sql_run(&self, req: &SqlRequest) -> StoreResult<SqlResult> {
         self.inner.sql_run(req)
     }
-    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<SqlPage> {
+    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<Bounded<Vec<SqlRow>>> {
         self.inner.sql_page(req)
     }
-    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<SqlIds> {
+    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         self.inner.sql_ids(req)
     }
     fn sql_export(&self, req: &SqlExportRequest) -> StoreResult<SqlExportResult> {
@@ -402,7 +402,7 @@ impl<S: Skew> Skew for Delegating<'_, S> {
 }
 
 impl<S: Tail> Tail for Delegating<'_, S> {
-    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
         self.inner.tail_files()
     }
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {

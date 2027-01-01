@@ -360,7 +360,7 @@ impl LiveSession {
         }
         if !appended.is_empty() {
             if let Ok(files) = store.tail_files() {
-                self.observe(&files, Instant::now());
+                self.observe(files.result(), Instant::now());
             }
         }
         let look = match self.look(store, appended, options, moment, &mut report) {
@@ -380,7 +380,7 @@ impl LiveSession {
 
     /// Per-file live state (watched as `mode_of` says) and totals.
     pub fn status(&mut self, store: &(impl LivePorts + ?Sized), mode_of: impl Fn(&Path) -> WatchMode) -> StoreResult<TailStatus> {
-        let files = store.tail_files()?;
+        let files = store.tail_files()?.into_result();
         let now = Instant::now();
         self.observe(&files, now);
         let records = store.summary()?.total;

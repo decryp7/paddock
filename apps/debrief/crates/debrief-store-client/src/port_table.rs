@@ -43,9 +43,9 @@ pub mod ty {
         Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation,
         ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
         ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchReply,
-        SearchRequest, SegmentsPage, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage,
-        SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-        SummaryReply, Tail, TailAppend, TailFile, TracesReply,
+        SearchRequest, SegmentRow, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest,
+        SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail,
+        TailAppend, TailFile, TracesReply,
     };
     pub use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
     pub use debrief_core::redact::copy::{RedactedExport, RedactedExportRequest};
@@ -168,7 +168,7 @@ macro_rules! store_port_table {
             Inspect {
                 plain {
                     call StoreOverview: fn store_overview() -> StoreOverview;
-                    call StoreSegments: fn store_segments(req: &SegmentsRequest) -> SegmentsPage;
+                    call StoreSegments: fn store_segments(req: &SegmentsRequest) -> Bounded<Vec<SegmentRow>>;
                     call StoreFields: fn store_fields() -> StoreFields;
                     call StoreIndex: fn store_index() -> StoreIndex;
                 }
@@ -187,8 +187,8 @@ macro_rules! store_port_table {
                 plain {
                     call SqlSchema: fn sql_schema() -> SqlSchema;
                     analysis SqlRun: fn sql_run(req: &SqlRequest) -> SqlResult;
-                    call SqlPage: fn sql_page(req: &SqlPageRequest) -> SqlPage;
-                    call SqlIds: fn sql_ids(req: &SqlIdsRequest) -> SqlIds;
+                    call SqlPage: fn sql_page(req: &SqlPageRequest) -> Bounded<Vec<SqlRow>>;
+                    call SqlIds: fn sql_ids(req: &SqlIdsRequest) -> Bounded<Vec<EventId>>;
                     analysis SqlExport: fn sql_export(req: &SqlExportRequest) -> SqlExportResult;
                 }
                 custom {}
@@ -211,7 +211,7 @@ macro_rules! store_port_table {
             }
             Tail {
                 plain {
-                    call TailFiles: fn tail_files() -> Vec<TailFile>;
+                    call TailFiles: fn tail_files() -> Bounded<Vec<TailFile>>;
                 }
                 custom {
                     OpenAtEnd: fn open_at_end(paths: &[PathBuf]) -> ImportSession = client remote_open_at_end, server serve_open_at_end;

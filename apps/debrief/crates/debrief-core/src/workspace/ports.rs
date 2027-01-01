@@ -558,10 +558,10 @@ impl crate::ports::Skew for WorkspaceStore {
 
 /// Opening at the end; the per-file state is the workspace's own (`Workspace::tail_status`).
 impl crate::ports::Tail for WorkspaceStore {
-    fn tail_files(&self) -> StoreResult<Vec<crate::ports::TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<crate::ports::TailFile>>> {
         let ws = self.read();
         let records: std::collections::HashMap<u32, usize> = ws.sources().iter().map(|s| (s.id, s.records)).collect();
-        Ok(ws
+        let files = ws
             .tail_status()
             .files
             .into_iter()
@@ -580,7 +580,8 @@ impl crate::ports::Tail for WorkspaceStore {
                 note: None,
                 changed_ms: f.last_event,
             })
-            .collect())
+            .collect();
+        Ok(Bounded::complete(files))
     }
 
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {

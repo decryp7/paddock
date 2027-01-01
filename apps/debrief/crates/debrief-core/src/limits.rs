@@ -91,6 +91,20 @@ rows! {
     FIELD_VALUES: TopBy = "fields.values", 20;
     /// Different values of a field that are counted.
     FIELD_DISTINCT: Maybe = "fields.distinct", 10_000;
+    /// Files of the store on one page of their list; a question can ask for fewer.
+    SEGMENTS: First = "store.segments", 500;
+    /// Logs named for one file of the store.
+    SEGMENT_LOGS: First = "store.segment_logs", 8;
+    /// Fields that the store's page lists, those of the most events.
+    STORE_FIELDS: TopBy = "store.fields", 2_000;
+    /// Fields that the store keeps numbers of, in each of its files.
+    KEPT_FIELDS: Maybe = "store.kept_fields", 512;
+    /// Rows of an SQL answer on one page.
+    SQL_PAGE: First = "sql.page", 500;
+    /// Rows of an SQL answer that are kept; long ones end it earlier.
+    SQL_KEPT: First = "sql.kept", 10_000;
+    /// Events of an SQL answer whose rows were not all kept.
+    SQL_EVENTS: Maybe = "sql.events", 10_000;
     /// Events that the preview of an extractor reads.
     EXTRACTED_EVENTS: First = "extract.events", 200_000;
     /// Matches that the preview of an extractor shows; a question can ask for fewer.

@@ -409,6 +409,7 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
         name(j(s
             .tail_files()
             .unwrap()
+            .result()
             .iter()
             .map(|f| (f.name.clone(), f.offset, f.lines, f.read))
             .collect::<Vec<_>>())),

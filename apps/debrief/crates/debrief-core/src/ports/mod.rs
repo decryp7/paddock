@@ -22,18 +22,16 @@ mod session;
 pub mod timeline;
 
 pub use console::{
-    SqlColumn, SqlNote, SqlPage, SqlPageRequest, SqlRequest, SqlResult, SqlSchema, SqlView, SqlViewColumn, MAX_CELL_CHARS, MAX_SQL_LEN,
+    SqlColumn, SqlNote, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, SqlView, SqlViewColumn, MAX_CELL_CHARS, MAX_SQL_LEN,
     SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS, SQL_MEMORY_LIMIT, SQL_NOTE_CHARS, SQL_PAGE_ROWS, SQL_THREADS, SQL_TIME_LIMIT,
     SQL_VIEWS_VERSION,
 };
-pub use console::{
-    SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SQL_EXPORT_MAX_BYTES, SQL_EXPORT_MAX_ROWS, SQL_EXPORT_TIME_LIMIT,
-};
+pub use console::{SqlExportRequest, SqlExportResult, SqlIdsRequest, SQL_EXPORT_MAX_BYTES, SQL_EXPORT_MAX_ROWS, SQL_EXPORT_TIME_LIMIT};
 pub use console_views::{ai_views_text, sql_views, Columns, AI_VIEWS, SQL_VIEW_TABLE};
 pub use inspect::{
-    parse_size, FieldStorage, FieldType, LastImport, MaintenanceAction, MaintenanceReport, RunningJob, SegmentRow, SegmentsPage,
-    SegmentsRequest, StoreActivity, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, WorkerMemory, IMPORT_BUDGET_BYTES,
-    MAX_FIELD_ROWS, MAX_SEGMENT_ROWS, QUERY_BUDGET_BYTES, SEGMENT_SOURCES,
+    parse_size, FieldStorage, FieldType, LastImport, MaintenanceAction, MaintenanceReport, RunningJob, SegmentRow, SegmentsRequest,
+    StoreActivity, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, WorkerMemory, IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS,
+    MAX_SEGMENT_ROWS, QUERY_BUDGET_BYTES,
 };
 
 pub use dto::{
@@ -330,7 +328,7 @@ pub trait Inspect: Send + Sync {
     fn store_overview(&self) -> StoreResult<StoreOverview> {
         Err(StoreError::unsupported("the store overview", "ADR 0030"))
     }
-    fn store_segments(&self, _req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
+    fn store_segments(&self, _req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
         Err(StoreError::unsupported("the segment list", "ADR 0030"))
     }
     fn store_fields(&self) -> StoreResult<StoreFields> {
@@ -364,12 +362,12 @@ pub trait Console: Send + Sync {
     fn sql_run(&self, _req: &SqlRequest) -> StoreResult<SqlResult> {
         Err(StoreError::unsupported("the SQL console", "ADR 0030"))
     }
-    fn sql_page(&self, _req: &SqlPageRequest) -> StoreResult<SqlPage> {
+    fn sql_page(&self, _req: &SqlPageRequest) -> StoreResult<Bounded<Vec<SqlRow>>> {
         Err(StoreError::unsupported("the SQL console", "ADR 0030"))
     }
-    /// The event ids of a kept result (*Open in Events* on all its rows); [`StoreError::NotFound`] when the result
+    /// The event ids of a kept result (*Open in Events* on all its rows), in the order of the rows, each once; [`StoreError::NotFound`] when the result
     /// is gone, [`StoreError::Invalid`] when it has no `id` column of an integer type.
-    fn sql_ids(&self, _req: &SqlIdsRequest) -> StoreResult<SqlIds> {
+    fn sql_ids(&self, _req: &SqlIdsRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         Err(StoreError::unsupported("the SQL console's event ids", "ADR 0030"))
     }
     /// Runs the query again and streams its rows as CSV to the request's file (bounded by
@@ -427,7 +425,7 @@ pub trait Skew: Send + Sync {
 /// Live tail: how the store's files were last read (a query) and opening files at their end.
 pub trait Tail: Send + Sync {
     /// The followed files as the store last read them.
-    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
         Err(StoreError::unsupported("the live tail state", "6c"))
     }
     /// Opens files and folders for live tail at their current end: text files are followed from there (only lines

@@ -302,7 +302,7 @@ fn file_changes_become_states_and_the_status_lists_rates() {
     assert_eq!((st.totals.files, st.totals.tailing, st.totals.records), (1, 1, 6));
     let f = &st.files[0];
     assert_eq!((f.state.clone(), f.mode), (TailFileState::Tailing, WatchMode::Events));
-    assert_eq!(store.tail_files().unwrap().len(), 1);
+    assert_eq!(store.tail_files().unwrap().result().len(), 1);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(
         session.status(&store, |_| WatchMode::Off).unwrap().files[0].state,

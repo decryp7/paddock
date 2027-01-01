@@ -7,10 +7,11 @@ use crate::read::minutes;
 use crate::writer::meta_u64;
 use crate::{engine, lock, read_lock, DuckStore, FORMAT_VERSION};
 use debrief_core::batch::ColumnType;
+use debrief_core::limits::{highest, FieldPath, Selection, KEPT_FIELDS, SEGMENTS, SEGMENT_LOGS, STORE_FIELDS};
 use debrief_core::ports::{
-    parse_size, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport, SegmentRow,
-    SegmentsPage, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SEGMENT_SOURCES, SQL_MEMORY_LIMIT,
+    parse_size, Bounded, Cut, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport,
+    SegmentRow, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
 };
 use duckdb::{params, Connection};
 use std::collections::HashMap;
@@ -169,7 +170,7 @@ impl Inspect for DuckStore {
         })
     }
 
-    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
+    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
         let conn = self.inner.conn()?;
         let total: u64 = conn.query_row("SELECT count(*) FROM segments", [], |r| r.get(0)).map_err(engine)?;
         let mut stmt = conn
@@ -183,18 +184,15 @@ impl Inspect for DuckStore {
             .map_err(engine)?
             .collect::<duckdb::Result<_>>()
             .map_err(engine)?;
+        let page = |rows| Bounded::page(rows, (req.offset as u64).min(total), total, &SEGMENTS, FieldPath::root());
         if listed.is_empty() {
-            return Ok(SegmentsPage {
-                total,
-                offset: req.offset,
-                rows: Vec::new(),
-            });
+            return Ok(page(Vec::new()));
         }
         let files: Vec<String> = listed.iter().map(|l| l.0.clone()).collect();
         // Time range (to the minute) and sources, from the histogram the writer kept.
         let sql = minutes::sql(&minutes::Ask::PerFile {
             files: &quoted(&files),
-            most: SEGMENT_SOURCES,
+            most: SEGMENT_LOGS.limit() as usize,
         });
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         type Hist = (Option<i64>, Option<i64>, u64, Vec<u32>);
@@ -238,17 +236,12 @@ impl Inspect for DuckStore {
                     end_id,
                     rows,
                     live,
-                    sources,
-                    source_count,
+                    sources: Bounded::counted(sources, source_count, &SEGMENT_LOGS, FieldPath::lit("sources")),
                     indexed,
                 }
             })
             .collect();
-        Ok(SegmentsPage {
-            total,
-            offset: req.offset,
-            rows,
-        })
+        Ok(page(rows))
     }
 
     fn store_fields(&self) -> StoreResult<StoreFields> {
@@ -269,15 +262,17 @@ impl Inspect for DuckStore {
                 }
             }
         }
+        let mut total = 0;
         let declared: HashMap<String, ColumnType> = self.inner.schema.declared().iter().map(|c| (c.name.clone(), c.ty)).collect();
         let mut stmt = conn
             .prepare(
-                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*) FROM segment_fields \
+                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*), count(*) OVER () FROM segment_fields \
                  GROUP BY key ORDER BY n DESC, key LIMIT ?",
             )
             .map_err(engine)?;
         let rows = stmt
-            .query_map(params![MAX_FIELD_ROWS as u64 + 1], |r| {
+            .query_map(params![MAX_FIELD_ROWS as u64], |r| {
+                total = r.get(5)?;
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, u64>(1)?,
@@ -289,10 +284,8 @@ impl Inspect for DuckStore {
             .map_err(engine)?
             .collect::<duckdb::Result<Vec<_>>>()
             .map_err(engine)?;
-        let truncated = rows.len() > MAX_FIELD_ROWS;
-        let fields = rows
+        let fields: Vec<StoreField> = rows
             .into_iter()
-            .take(MAX_FIELD_ROWS)
             .map(|(key, n, numeric, distinct, with_key)| {
                 let all_numeric = n > 0 && numeric == n;
                 let (ty, storage, promoted_segments) = match (declared.get(&key), promoted.get(&key)) {
@@ -324,7 +317,11 @@ impl Inspect for DuckStore {
                 }
             })
             .collect();
-        Ok(StoreFields { events, fields, truncated })
+        let (of, shown) = (|| FieldPath::lit("fields"), fields.len() as u64);
+        let unknown = crate::stats::may_miss_fields(&conn).map_err(engine)?;
+        let fields = Bounded::with(fields, Cut::counted_top(&STORE_FIELDS, of(), shown, total, highest("events"), 0))
+            .and(unknown.then(|| Cut::maybe(&KEPT_FIELDS, of(), shown, Selection::First { from: 0 })));
+        Ok(StoreFields { events, fields })
     }
 
     fn store_index(&self) -> StoreResult<StoreIndex> {

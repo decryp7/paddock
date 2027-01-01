@@ -130,7 +130,7 @@ fn opening_at_the_end_follows_only_what_is_written_next() {
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
     assert_eq!(store.summary().unwrap().total, 0, "nothing before the end is read");
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Append);
     assert_eq!(files[0].size, std::fs::metadata(&path).unwrap().len());
@@ -161,7 +161,7 @@ fn a_file_that_cannot_be_followed_from_the_middle_is_listed_as_read_whole() {
     );
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Whole);
     assert_eq!(store.summary().unwrap().total, 2, "the file was read in full");

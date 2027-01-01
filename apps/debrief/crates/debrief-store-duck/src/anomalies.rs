@@ -195,12 +195,7 @@ impl<'c> SqlInputs<'c> {
         }
         if self.keys.is_none() {
             let read = || -> duckdb::Result<Option<std::collections::HashSet<String>>> {
-                let widest: i64 = self.conn.query_row(
-                    "SELECT coalesce(max(c), 0) FROM (SELECT count(*) AS c FROM segment_fields GROUP BY file)",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if widest >= crate::stats::MAX_FIELDS as i64 {
+                if crate::stats::may_miss_fields(self.conn)? {
                     return Ok(None);
                 }
                 let mut stmt = self.conn.prepare("SELECT DISTINCT key FROM segment_fields")?;

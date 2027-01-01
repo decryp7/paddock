@@ -45,18 +45,19 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => ChartData, GroupsReply, LanesReply, ParsePreview, ParserChange, RunsReply, SpanProposal, TracesReply;
+    Tells::Cuts => ChartData, GroupsReply, LanesReply, ParsePreview, ParserChange, RunsReply, SpanProposal, SqlResult, StoreFields, TracesReply;
     Tells::Otherwise("it never stops early: more events than the language evaluates are refused") => QlResult;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
     Tells::Otherwise("nothing, or the handle of an import") => (), ImportSession;
     Tells::Otherwise("everything that was opened and removed: a store that is opened again needs all of it") => OpenedFiles;
+    Tells::Otherwise("its lists name each log that was read, and each that was not: no limit ends them") => ImportReport, TailAppend;
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
-        ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, Facet, ImportReport, PageReply, PartialMatches, SearchReply, SegmentsPage,
-        SourceContext, SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SummaryReply, TailAppend, Timeline, Vec<EventView>, Vec<TailFile>;
+        ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
+    Tells::NotYet => CatalogueReply, Facet, PageReply, PartialMatches, SearchReply,
+        SourceContext, SummaryReply, Timeline, Vec<EventView>;
 }
 
 /// One row of the port table and what its answer tells.
@@ -137,7 +138,6 @@ mod tests {
     fn each_row_that_does_not_tell_yet_is_named_here() {
         // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
         const NOT_YET: &[&str] = &[
-            "AppendTail",
             "Summary",
             "Page",
             "Events",
@@ -147,14 +147,6 @@ mod tests {
             "Catalogue",
             "Search",
             "PartialMatches",
-            "StoreSegments",
-            "StoreFields",
-            "SqlSchema",
-            "SqlRun",
-            "SqlPage",
-            "SqlIds",
-            "TailFiles",
-            "SessionWait",
         ];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
