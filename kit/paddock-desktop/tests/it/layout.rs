@@ -84,14 +84,17 @@ impl Run {
             let two = Kind::new("sample.two", "Two", gpui::component::IconName::Info, |_, _, _, cx| {
                 cx.new(|cx| Counter(cx.focus_handle(), 0))
             });
-            // A memo is in no file, and a letter is in one. Each click types something.
-            let typed = |id, typed| {
+            // A memo is in no file, and a letter is in one.
+            let typed = |id, in_file| {
                 Kind::new(id, id, gpui::component::IconName::Info, move |_, saved, _, cx| {
-                    let clicks = saved["memo"].as_u64().unwrap_or(0) as u32;
-                    cx.new(|cx| Memo(Counter(cx.focus_handle(), clicks), typed))
+                    cx.new(|cx| Memo {
+                        text: saved.typed.clone().unwrap_or_default(),
+                        in_file,
+                        focus: cx.focus_handle(),
+                    })
                 })
             };
-            let (memo, letter) = (typed("sample.memo", Typed::OnlyHere), typed("sample.letter", Typed::Unsaved));
+            let (memo, letter) = (typed("sample.memo", false), typed("sample.letter", true));
             dock::start(vec![text("sample.one"), two, memo, letter], cx);
             layout::start_with(file, cx);
         });
@@ -148,8 +151,8 @@ impl Run {
     /// Opens the memo and types once.
     fn write_memo(&self) {
         self.act(|dock, window, cx| dock.show("sample.memo", window, cx));
-        self.page.click("memo-0");
-        assert!(self.page.shows("memo-1"));
+        self.page.click("memo-");
+        assert!(self.page.shows("memo-x"));
     }
 
     fn is_hidden(&self) -> bool {
@@ -388,19 +391,23 @@ impl Content for Counter {
     }
 }
 
-/// Clicks as [`Counter`] does, and counts as something that the person typed.
-struct Memo(Counter, Typed);
+/// Each click on it types an "x".
+struct Memo {
+    text: String,
+    in_file: bool,
+    focus: FocusHandle,
+}
 
 impl Render for Memo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let click = cx.listener(|memo, _, _, cx| {
-            memo.0.1 += 1;
+            memo.text.push('x');
             cx.notify();
         });
-        let name = format!("memo-{}", self.0.1);
+        let name = format!("memo-{}", self.text);
         div()
             .size_full()
-            .track_focus(&self.0.0)
+            .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, click)
             .child(div().debug_selector(move || name).child("memo"))
     }
@@ -408,21 +415,21 @@ impl Render for Memo {
 
 impl Focusable for Memo {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.0.0.clone()
+        self.focus.clone()
     }
 }
 
 impl Content for Memo {
-    fn save(&self, _: &App) -> Value {
-        if self.0.1 == 0 { Value::Null } else { json!({ "memo": self.0.1 }) }
-    }
-
     fn typed(&self, _: &App) -> Typed {
-        if self.0.1 == 0 { Typed::Nothing } else { self.1 }
+        match (self.text.is_empty(), self.in_file) {
+            (true, _) => Typed::Nothing,
+            (false, true) => Typed::Unsaved(self.text.clone()),
+            (false, false) => Typed::OnlyHere(self.text.clone()),
+        }
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
-        self.0.1 = 0;
+        self.text.clear();
         cx.notify();
     }
 }
@@ -435,11 +442,11 @@ fn text_that_no_file_keeps_is_asked_about(cx: &mut TestAppContext) {
     run.act(|dock, window, cx| dock.put("sample.memo", Place::Closed, window, cx));
     run.dialog().expect("it closes").press("escape");
     run.cx.run_until_parked();
-    assert!(run.page.shows("memo-1"));
+    assert!(run.page.shows("memo-x"));
     let ended = run.end();
     run.dialog().expect("the program ends").press("escape");
     run.cx.run_until_parked();
-    assert!(!ended.get() && run.page.shows("memo-1"));
+    assert!(!ended.get() && run.page.shows("memo-x"));
     let ended = run.end();
     run.dialog().expect("the program ends").click("discard-panels");
     run.cx.run_until_parked();
@@ -452,15 +459,15 @@ fn the_x_of_the_window_discards_in_the_file_too(cx: &mut TestAppContext) {
     let (_folder, file) = file();
     let run = Run::new(cx, &file);
     run.act(|dock, window, cx| dock.show("sample.letter", window, cx));
-    run.page.click("memo-0");
+    run.page.click("memo-");
     run.wait(1000);
-    assert!(stored(&file).to_string().contains("\"memo\":1"));
+    assert!(stored(&file).to_string().contains("\"typed\":\"x\""));
     assert!(!run.page.click_close());
     run.dialog().expect("it is unsaved").click("discard-panels");
     run.wait(1000);
     assert!(!run.cx.windows().contains(&run.page.window()));
     let now = stored(&file).to_string();
-    assert!(now.contains("sample.letter") && !now.contains("\"memo\":1"), "{now}");
+    assert!(now.contains("sample.letter") && !now.contains("\"typed\":\"x\""), "{now}");
 }
 
 /// The person discards the text, and then the last work of the program fails, so the program stays. The text is still there, in the panel
@@ -470,7 +477,7 @@ fn an_end_that_is_called_off_discards_nothing(cx: &mut TestAppContext) {
     let (_folder, file) = file();
     let run = Run::new(cx, &file);
     run.act(|dock, window, cx| dock.show("sample.letter", window, cx));
-    run.page.click("memo-0");
+    run.page.click("memo-");
     let fails = Rc::new(Cell::new(true));
     let work = fails.clone();
     run.cx.clone().update(|cx| {
@@ -494,8 +501,8 @@ fn an_end_that_is_called_off_discards_nothing(cx: &mut TestAppContext) {
         run.cx.run_until_parked();
         assert_eq!(ended.get(), !stays);
         run.wait(1000);
-        assert_eq!(run.page.shows("memo-1"), stays);
-        assert_eq!(stored(&file).to_string().contains("\"memo\":1"), stays);
+        assert_eq!(run.page.shows("memo-x"), stays);
+        assert_eq!(stored(&file).to_string().contains("\"typed\":\"x\""), stays);
     }
 }
 

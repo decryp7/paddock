@@ -12,7 +12,7 @@ mod window;
 
 pub(crate) use close::Agreed;
 pub use drafts::Typed;
-pub use panel::{Content, Kind, start};
+pub use panel::{Before, Content, Kind, start};
 pub use tree::Area;
 
 use crate::{layout, windows};
@@ -248,7 +248,7 @@ impl Dock {
             let dock = dock.read(cx);
             let (panels, host) = (dock.panels(cx).collect::<Vec<_>>(), dock.host);
             // The layout says itself when it can't store an arrangement.
-            let room = if dock.has_place(cx) { usize::MAX } else { 0 };
+            let room = dock.has_place(cx).then_some(usize::MAX);
             close::may_close(&panels, Way::Ends, room, host, agreed, cx)
         });
         // The windows of its panels go with it.
@@ -325,7 +325,7 @@ impl Dock {
             self.adopt(&panel, window, cx);
         }
         for away in saved.away {
-            let Some(panel) = DockPanel::open(away.id(), &away.panel["state"], window, cx) else {
+            let Some(panel) = DockPanel::open(away.id(), &Before::read(&away.panel), window, cx) else {
                 continue;
             };
             self.put_at(panel, Some(away.place), away.anchor, window, cx);
@@ -376,7 +376,7 @@ impl Dock {
             [one] => self.window(&one.read(cx).id, cx),
             _ => None,
         };
-        let room = if self.has_place(cx) { self.drafts.room() } else { 0 };
+        let room = self.has_place(cx).then(|| self.drafts.room());
         let Some(asked) = close::may_close(&panels, Way::Closes, room, own.unwrap_or(self.host), &agreed, cx) else {
             agreed.carry_out(cx);
             self.let_go(&panels, window, cx);
@@ -580,9 +580,11 @@ impl Dock {
     /// Makes a closed panel again, with what was in it when it closed, and says where it was. `None`: the program doesn't have it.
     fn reopen(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(Entity<DockPanel>, Option<Closed>)> {
         let last = self.closed.iter().position(|c| c.id == id);
-        let looked = last.map_or(&Value::Null, |at| &self.closed[at].state);
-        let state = self.drafts.get(id).unwrap_or(looked);
-        let Some(panel) = DockPanel::open(id, state, window, cx) else {
+        let before = Before {
+            state: last.map_or(Value::Null, |at| self.closed[at].state.clone()),
+            typed: self.drafts.get(id).cloned(),
+        };
+        let Some(panel) = DockPanel::open(id, &before, window, cx) else {
             log::error!("the program has no panel {id}");
             return None;
         };
@@ -700,12 +702,12 @@ impl Dock {
         let had_keyboard = panels.iter().any(|p| p.focus_handle(cx).contains_focused(window, cx));
         for panel in panels {
             let one = panel.read(cx);
-            let (id, typed, mut state) = (one.id.clone(), one.typed(cx), one.state(cx));
+            let (id, typed, state) = (one.id.clone(), one.typed(cx), one.state(cx));
             let away = self.out(&id, cx).map(|out| out.place.clone());
             let Some((_, anchor)) = self.take(&id, window, cx) else { continue };
             let id = id.to_string();
-            if typed != Typed::Nothing {
-                self.drafts.keep(&id, state.take());
+            if let Some(text) = typed.text() {
+                self.drafts.keep(&id, text.to_owned());
             }
             self.closed.push(Closed { id, away, anchor, state });
         }

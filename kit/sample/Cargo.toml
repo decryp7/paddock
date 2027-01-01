@@ -25,7 +25,6 @@ paddock-proc.workspace = true
 paddock-setup = { workspace = true, optional = true }
 paddock-widgets.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [build-dependencies]
 paddock-bundle.workspace = true
@@ -34,6 +33,7 @@ paddock-bundle.workspace = true
 paddock-bundle.workspace = true
 paddock-env.workspace = true
 paddock-testkit.workspace = true
+serde_json.workspace = true
 
 # The real program that installs updates, for the tests that pack it. A release takes the one that is built with the app's names and key.
 [[bin]]

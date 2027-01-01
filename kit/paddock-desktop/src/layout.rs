@@ -148,8 +148,9 @@ pub(crate) fn store(name: &str, value: Value, cx: &mut App) {
     drop(write(BTreeMap::from([(name.to_owned(), value)]), cx));
 }
 
-/// Keeps a part that this program can't use as it is, beside the ones kept before: what somebody typed may be in it. The file has an end,
-/// and when it is full the person is told.
+/// Keeps a part that this program can't use as it is, beside the ones kept before: what somebody typed may be in it. Nothing ever removes
+/// one, and the file takes 128 parts and 8 MiB. Filling that takes years of changing programs, and then the person is told that nothing
+/// more is stored.
 pub(crate) fn set_aside(name: &str, value: Value, cx: &mut App) {
     for n in 1.. {
         let aside = if n == 1 {
