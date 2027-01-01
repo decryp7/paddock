@@ -83,6 +83,27 @@ pub struct Anomaly {
     pub message: String,
     /// Up to five event ids that show the problem.
     pub sample_ids: Vec<u32>,
+    /// Of a crash: how its instance ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_words: Option<LastWords>,
+}
+
+/// What an instance logged last before it seems to have crashed, for a reader of a log that still grows: it sees only the newest event
+/// so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastWords {
+    /// The time of its last event.
+    pub last: i64,
+    /// The log itself says that the process ended.
+    pub named: bool,
+    /// The reason is a fatal event, not an error with an exception.
+    pub fatal: bool,
+}
+
+/// Whether a fatal event says that its process ends, as "Host terminated unexpectedly" does.
+fn says_terminated(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("terminat") || says_stopped(message)
 }
 
 /// An event's id as the DTOs carry it (saturating until 6c widens them).
@@ -448,6 +469,7 @@ fn error_spikes<I: AnomalyInputs + ?Sized>(
         .map(|((i, range, z, peak, med), sample_ids)| {
             let key = &instances[i].key;
             Anomaly {
+                last_words: None,
                 kind: AnomalyKind::ErrorSpike,
                 instance: Some(key.clone()),
                 span: range.span,
@@ -467,7 +489,17 @@ fn error_spikes<I: AnomalyInputs + ?Sized>(
 /// to the instance's last event. Whether a program goes on after an error is known only when something else came later; a
 /// fatal event says itself that the program ends, and after it often nothing comes.
 fn crash_trigger<'a>(inst: &Instance, ending: &'a Ending, end: i64) -> Option<&'a Trigger> {
-    ending.trigger.as_ref().filter(|t| t.level == Level::Fatal || inst.last < end)
+    let trigger = ending.trigger.as_ref()?;
+    (trigger.level == Level::Fatal || inst.last < end || names_its_end(ending, trigger)).then_some(trigger)
+}
+
+/// Whether the log itself says that the process ended after `trigger`.
+fn names_its_end(ending: &Ending, trigger: &Trigger) -> bool {
+    match trigger.level {
+        Level::Fatal => ending.stopped || says_terminated(&trigger.message),
+        // "Stopping the job failed" is an error of a program that goes on.
+        _ => ending.stopped && ending.last_id != trigger.id,
+    }
 }
 
 fn silences<I: AnomalyInputs + ?Sized>(
@@ -488,6 +520,7 @@ fn silences<I: AnomalyInputs + ?Sized>(
         let mut report = |from: i64, to: i64| {
             let gap = to - from;
             out.push(Anomaly {
+                last_words: None,
                 kind: AnomalyKind::Silence,
                 instance: Some(key.clone()),
                 span: TimeSpan::holding(from, to),
@@ -522,17 +555,17 @@ fn crashes<I: AnomalyInputs + ?Sized>(
     endings: &[Ending],
     cfg: &AnomalyConfig,
 ) -> Result<Vec<Anomaly>, I::Error> {
-    let crashed: Vec<(usize, &Trigger, u32)> = instances
+    let crashed: Vec<(usize, &Trigger, &Ending)> = instances
         .iter()
         .zip(endings)
         .enumerate()
-        .filter_map(|(i, (inst, e))| Some((i, crash_trigger(inst, e, layout.end)?, e.last_id)))
+        .filter_map(|(i, (inst, e))| Some((i, crash_trigger(inst, e, layout.end)?, e)))
         .collect();
     let which: Vec<usize> = crashed.iter().map(|c| c.0).collect();
     // The trigger and the last event may be among the latest errors.
     let latest = inputs.latest_error_ids(&which, MAX_SAMPLES + 2)?;
     let mut out = Vec::new();
-    for ((i, trigger, last_id), errors) in crashed.into_iter().zip(latest.into_iter().chain(std::iter::repeat_with(Vec::new))) {
+    for ((i, trigger, ending), errors) in crashed.into_iter().zip(latest.into_iter().chain(std::iter::repeat_with(Vec::new))) {
         let key = &instances[i].key;
         let crash_ts = trigger.ts;
         let restart = instances
@@ -550,7 +583,7 @@ fn crashes<I: AnomalyInputs + ?Sized>(
         if let Some((next, first)) = restart {
             message.push_str(&format!("; restarted as {next} {} later", fmt_duration(first - crash_ts)));
         }
-        let mut ids: Vec<u32> = vec![trigger.id, last_id];
+        let mut ids: Vec<u32> = vec![trigger.id, ending.last_id];
         ids.extend(errors);
         let mut seen = Vec::new();
         ids.retain(|id| {
@@ -560,6 +593,11 @@ fn crashes<I: AnomalyInputs + ?Sized>(
         });
         ids.truncate(MAX_SAMPLES);
         out.push(Anomaly {
+            last_words: Some(LastWords {
+                last: instances[i].last,
+                named: names_its_end(ending, trigger),
+                fatal: trigger.level == Level::Fatal,
+            }),
             kind: AnomalyKind::Crash,
             instance: Some(key.clone()),
             span: TimeSpan::holding(crash_ts, restart.map_or(crash_ts, |(_, first)| first)),
@@ -604,6 +642,7 @@ fn slow_outliers<I: AnomalyInputs + ?Sized>(
             let first_instance = instances.get(group.first_instance).map_or("", |i| i.key.as_str());
             let place = if group.single { first_instance } else { "several instances" };
             out.push(Anomaly {
+                last_words: None,
                 kind: AnomalyKind::SlowOutlier,
                 instance: group.single.then(|| first_instance.to_string()),
                 span,
@@ -653,6 +692,7 @@ fn rate_changes<I: AnomalyInputs + ?Sized>(inputs: &mut I, layout: &Layout, coun
             let peak_idx = (a..=b).max_by(|x, y| ratio(&totals, &baselines, *x).total_cmp(&ratio(&totals, &baselines, *y)));
             let i = peak_idx.unwrap_or(a);
             Anomaly {
+                last_words: None,
                 kind: AnomalyKind::RateChange,
                 instance: None,
                 span,

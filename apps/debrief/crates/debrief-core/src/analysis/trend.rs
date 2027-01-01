@@ -228,6 +228,7 @@ pub fn judge_series(mut s: GrowthSeries, cfg: &TrendConfig) -> Option<Anomaly> {
         ids.push(last);
     }
     Some(Anomaly {
+        last_words: None,
         kind: AnomalyKind::MemoryGrowth,
         instance: Some(place.to_string()),
         span: TimeSpan::holding(from, to),

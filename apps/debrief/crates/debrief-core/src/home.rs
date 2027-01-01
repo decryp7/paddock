@@ -296,6 +296,7 @@ mod tests {
         let anomalies: Vec<Anomaly> = (0..MAX_HOME_MARKS + 5)
             .rev()
             .map(|i| Anomaly {
+                last_words: None,
                 kind: AnomalyKind::ErrorSpike,
                 instance: None,
                 span: TimeSpan::holding(i as i64, i as i64 + 1),
@@ -310,6 +311,7 @@ mod tests {
         // A late, high-scored anomaly survives the cap, and the result is in time order.
         let mut with_worst = anomalies;
         with_worst.push(Anomaly {
+            last_words: None,
             kind: AnomalyKind::Crash,
             instance: None,
             span: TimeSpan::holding(10_000, 10_001),

@@ -9,15 +9,18 @@
 //!   `silence_after` since live tail started (from the timeline's lanes over the recent window). Of more than
 //!   [`MAX_LANES`] instances the rest isn't watched, and an alert says how many that are;
 //! - **detectors** (error spike, crash, slow outlier, rate change, memory growth): the store's anomaly analysis
-//!   over the recent window, and over those since the last look, throttled to `detect_every_ms`.
+//!   over the recent window, and over those since the last look, throttled to `detect_every_ms`. An instance has crashed when
+//!   the log says so, or when nothing of it came in the 5 seconds after its last words ([`AnomalyConfig::crash_window`]); what
+//!   another instance logs proves nothing. Not seen is a crash by exception after which nothing at all was logged for longer than
+//!   the window, until the restarted program writes under the same instance key.
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
 //! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
 //! or the wall clock with `[live] clock = "wall"`.
-//! (The in-memory workspace computes the same alerts from its records; this is the store's version of it.)
+//! (The in-memory workspace has alerts of its own, from its records and without this function.)
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
-use crate::analysis::{Anomaly, AnomalyKind};
+use crate::analysis::{Anomaly, AnomalyConfig, AnomalyKind, LastWords};
 use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
 use crate::batch::SourceId;
 use crate::ports::{
@@ -132,16 +135,46 @@ fn rule_name(rule: &AlertRule) -> String {
     format!("the rule \"{}\"", rule.name)
 }
 
+/// An alert's id: the same for everything that one alert and its pause stand for.
+fn alert_id(kind: &str, who: Option<&str>, span: TimeSpan, pause: i64) -> String {
+    format!("{kind}:{}:{}", who.unwrap_or(""), span.from().div_euclid(pause.max(1)))
+}
+
+/// What a live log shows of a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Crash {
+    /// The log says that the process ended, or the instance has been silent for long enough.
+    Sure,
+    /// A fatal event, and so far nothing says whether the program goes on.
+    Fatal,
+    /// An error with an exception, and the program goes on, or nobody knows yet.
+    NotYet,
+}
+
+impl Crash {
+    /// `last_words` are those of an instance that didn't log anything more for `silent` milliseconds, or up to now. Another instance's
+    /// event proves nothing.
+    fn of(last_words: LastWords, silent: i64, long_enough: i64) -> Crash {
+        match last_words {
+            LastWords { named: true, .. } => Crash::Sure,
+            _ if silent >= long_enough => Crash::Sure,
+            LastWords { fatal: true, .. } => Crash::Fatal,
+            _ => Crash::NotYet,
+        }
+    }
+}
+
 /// A look, or why there was none.
 fn or_not(look: Result<Look<LiveAlert>>) -> Look<LiveAlert> {
     look.unwrap_or_else(|why| Look::CouldNot(why.to_string()))
 }
 
-/// How many events there are in `span`.
-fn events_in(store: &(impl LivePorts + ?Sized), span: TimeSpan) -> Result<usize> {
+/// How many events there are in `span`, of these instances (none: of all).
+fn events_in(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>) -> Result<usize> {
     let page = store.page(&PageQuery {
         query: Query {
             time: Times::During(span),
+            groups,
             ..Query::default()
         },
         offset: 0,
@@ -269,7 +302,7 @@ impl LiveSession {
                 Look::CouldNot(why.to_string())
             }
         };
-        let verdict = self.alerts.judge::<LiveAlert>(0, 0, 0, look);
+        let verdict = self.alerts.judge::<LiveAlert>(0, 0, look);
         report.not_judged.extend(verdict.not_judged);
         report.alerts_raised = report.alerts.len();
         report.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -344,10 +377,8 @@ impl LiveSession {
     }
 
     /// Puts what a watch tells into the report. This is the only way an alert gets out.
-    fn tell(&self, verdict: Verdict<LiveAlert>, cooldown: i64, report: &mut TailReport) {
+    fn tell(&self, verdict: Verdict<LiveAlert>, report: &mut TailReport) {
         for (mut alert, older) in verdict.tell {
-            let who = alert.rule.as_deref().or(alert.instance.as_deref()).unwrap_or("");
-            alert.id = format!("{}:{who}:{}", alert.kind, alert.span.from().div_euclid(cooldown.max(1)));
             if older > 0 {
                 alert.message.push_str(&format!("; {older} more before it since the last look"));
             }
@@ -411,10 +442,10 @@ impl LiveSession {
         if !appended.is_empty() || self.rules_owed || self.rules.iter().any(|r| r.watch.owes()) {
             self.rules_owed = false;
             for i in 0..self.rules.len() {
-                let look = or_not(self.rule(store, &self.rules[i], now));
+                let look = or_not(self.rule(store, &self.rules[i], now, rules.cooldown));
                 let r = &mut self.rules[i];
-                let verdict = r.watch.judge(now, rules.cooldown, r.rule.window, look);
-                self.tell(verdict, rules.cooldown, report);
+                let verdict = r.watch.judge(now, rules.cooldown.max(r.rule.window), look);
+                self.tell(verdict, report);
             }
         }
         self.last_round = Some(now);
@@ -423,8 +454,8 @@ impl LiveSession {
                 if self.silence.looked() != now || self.silence.owes() {
                     let look = or_not(self.silences(store, &rules, before, now, &summary.default_group_by));
                     let reach = rules.silence_after.saturating_add(rules.window);
-                    let verdict = self.silence.judge(now, rules.cooldown, reach, look);
-                    self.tell(verdict, rules.cooldown, report);
+                    let verdict = self.silence.judge(now, rules.cooldown.max(reach), look);
+                    self.tell(verdict, report);
                 }
             }
             _ => {
@@ -439,10 +470,10 @@ impl LiveSession {
                 let recent = now.saturating_sub(rules.window);
                 self.detectors.begin(self.baseline.map_or(recent, |b| b.min(recent)));
             }
-            let look = or_not(self.detect(store, &rules, now));
-            let verdict = self.detectors.judge(now, rules.cooldown, rules.window, look);
+            let look = or_not(self.detect(store, &rules, now, summary.to.map_or(now, |newest| newest.min(now))));
+            let verdict = self.detectors.judge(now, rules.cooldown.max(rules.window), look);
             self.detectors_owed = self.detectors.owes();
-            self.tell(verdict, rules.cooldown, report);
+            self.tell(verdict, report);
         }
         Ok(())
     }
@@ -456,7 +487,7 @@ impl LiveSession {
     }
 
     /// The times at which a rule's threshold was reached within its window, now or since it last looked.
-    fn rule(&self, store: &(impl LivePorts + ?Sized), r: &RuleWatch, now: i64) -> Result<Look<LiveAlert>> {
+    fn rule(&self, store: &(impl LivePorts + ?Sized), r: &RuleWatch, now: i64, cooldown: i64) -> Result<Look<LiveAlert>> {
         let rule = &r.rule;
         let since = |at: i64| {
             let from = at.saturating_sub(rule.window);
@@ -516,7 +547,7 @@ impl LiveSession {
         };
         let findings = reached.into_iter().map(|(count, span)| {
             let window = fmt_duration(rule.window);
-            let when = match now.saturating_sub(span.last()) <= rule.window {
+            let when = match now.saturating_sub(span.from()) <= rule.window {
                 true => format!("in the last {window}"),
                 false => format!("within {window} up to {}", fmt_clock(span.last())),
             };
@@ -526,9 +557,10 @@ impl LiveSession {
                 at: span.last(),
                 span,
                 late: true,
+                pause: cooldown,
                 muted: self.muted("rule", Some(&rule.name)),
                 what: LiveAlert {
-                    id: String::new(),
+                    id: alert_id("rule", Some(&rule.name), span, cooldown),
                     kind: "rule".into(),
                     rule: Some(rule.name.clone()),
                     instance: None,
@@ -580,9 +612,10 @@ impl LiveSession {
                 at: now,
                 span: TimeSpan::holding(now, now),
                 late: true,
+                pause: rules.cooldown,
                 muted: self.muted(UNWATCHED, None),
                 what: LiveAlert {
-                    id: String::new(),
+                    id: alert_id(UNWATCHED, None, span, rules.cooldown),
                     kind: UNWATCHED.into(),
                     rule: None,
                     instance: None,
@@ -613,9 +646,10 @@ impl LiveSession {
                 at: l.last,
                 span: TimeSpan::holding(l.last, l.last),
                 late: true,
+                pause: rules.cooldown,
                 muted: self.muted(kind, Some(&l.key)),
                 what: LiveAlert {
-                    id: String::new(),
+                    id: alert_id(kind, Some(&l.key), TimeSpan::holding(l.last, now), rules.cooldown),
                     kind: kind.into(),
                     rule: None,
                     instance: Some(l.key.clone()),
@@ -633,22 +667,25 @@ impl LiveSession {
         Ok(Look::saw(findings))
     }
 
-    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked.
-    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64) -> Result<Look<LiveAlert>> {
+    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked. `answered`
+    /// is the newest event's time: an instance's silence counts only up to there, whatever the clock says.
+    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64, answered: i64) -> Result<Look<LiveAlert>> {
         let reach = self.detectors.reach(now, rules.window);
         let after = self.detectors.looked().saturating_add(1);
         let mut windows = reach.windows;
         let newest = windows[0].from();
         let missed = match TimeSpan::including(after, newest.saturating_sub(1)) {
-            Ok(span) => events_in(store, span)? > 0,
+            Ok(span) => events_in(store, span, vec![])? > 0,
             Err(_) => false,
         };
         if !missed {
             windows.truncate(1);
         }
+        // A program that died before a quiet time has its crash only together with the event that ends the quiet time.
+        let quiet = (after <= newest && !missed).then(|| TimeSpan::holding(after.saturating_sub(rules.window), now));
         let mut findings = Vec::new();
         for (i, window) in windows.into_iter().enumerate() {
-            if i > 0 && events_in(store, TimeSpan::holding(window.from().max(after), window.last()))? == 0 {
+            if i > 0 && events_in(store, TimeSpan::holding(window.from().max(after), window.last()), vec![])? == 0 {
                 continue;
             }
             let found = store.anomalies(&QueryRequest {
@@ -657,19 +694,70 @@ impl LiveSession {
                     ..Query::default()
                 },
             })?;
-            // Silence has its own live alarm.
-            let wanted = |a: &Anomaly| a.kind != AnomalyKind::Silence && rules.kinds.contains(&a.kind);
-            findings.extend(found.result.into_iter().filter(wanted).map(|a| self.finding(a)));
+            findings.extend(self.findings(store, rules, found.result, window, answered)?);
+        }
+        if let Some(span) = quiet.filter(|_| rules.kinds.contains(&AnomalyKind::Crash)) {
+            let mut found = store.anomalies(&QueryRequest {
+                query: Query {
+                    time: Times::During(span),
+                    ..Query::default()
+                },
+            })?;
+            found.result.retain(|a| a.kind == AnomalyKind::Crash);
+            findings.extend(self.findings(store, rules, found.result, span, answered)?);
         }
         let unread = match reach.beyond.filter(|_| missed) {
-            Some(span) if events_in(store, span)? > 0 => Some(span),
+            Some(span) if events_in(store, span, vec![])? > 0 => Some(span),
             _ => None,
         };
         Ok(Look::Saw { findings, unread })
     }
 
+    /// What the analysis of `window` found, as alerts. Silence has its own live alarm.
+    fn findings(
+        &self,
+        store: &(impl LivePorts + ?Sized),
+        rules: &LiveRules,
+        found: Vec<Anomaly>,
+        window: TimeSpan,
+        answered: i64,
+    ) -> Result<Vec<Finding<LiveAlert>>> {
+        let long_enough = AnomalyConfig::default().crash_window;
+        let mut findings = Vec::new();
+        for mut a in found {
+            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) {
+                continue;
+            }
+            let mut pause = rules.cooldown;
+            if let Some(words) = a.last_words {
+                let mut silent = answered.saturating_sub(words.last);
+                let proof = TimeSpan::including(
+                    words.last.saturating_add(1),
+                    answered.min(words.last.saturating_add(long_enough - 1)),
+                );
+                if let (true, Ok(proof)) = (!words.named && silent >= long_enough, proof) {
+                    // The analysis knows nothing of what came after its window.
+                    if proof.last() > window.last() && events_in(store, proof, a.instance.iter().cloned().collect())? > 0 {
+                        silent = 0;
+                    }
+                }
+                match Crash::of(words, silent, long_enough) {
+                    // Who crashes again was alive in between, so only what comes at once belongs to the same crash.
+                    Crash::Sure => pause = pause.min(long_enough),
+                    Crash::Fatal => {
+                        let who = a.instance.as_deref().unwrap_or("The program");
+                        a.message = format!("{who} logged a fatal event at {}", fmt_clock(a.span.from()));
+                    }
+                    Crash::NotYet => continue,
+                }
+            }
+            findings.push(self.finding(a, pause));
+        }
+        Ok(findings)
+    }
+
     /// A detector's finding as an alert.
-    fn finding(&self, a: Anomaly) -> Finding<LiveAlert> {
+    fn finding(&self, a: Anomaly, pause: i64) -> Finding<LiveAlert> {
         let kind = crate::workspace::kind_name(a.kind);
         let crash = a.kind == AnomalyKind::Crash;
         let levels = match a.kind {
@@ -679,13 +767,14 @@ impl LiveSession {
         Finding {
             kind,
             who: a.instance.clone(),
-            // A crash is one from its fatal event on, and it is seen when something else was logged after the program's end.
+            // A crash is one from its fatal event on, and it is seen only after the program's end.
             at: if crash { a.span.from() } else { a.span.last() },
             span: a.span,
             late: crash,
+            pause,
             muted: self.muted(kind, a.instance.as_deref()),
             what: LiveAlert {
-                id: String::new(),
+                id: alert_id(kind, a.instance.as_deref(), a.span, pause),
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),

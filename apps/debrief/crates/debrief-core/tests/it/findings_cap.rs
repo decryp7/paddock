@@ -9,6 +9,7 @@ use std::time::Instant;
 
 fn anomaly(kind: AnomalyKind, i: i64, score: f64) -> Anomaly {
     Anomaly {
+        last_words: None,
         kind,
         instance: None,
         span: TimeSpan::holding(i * 1000, i * 1000 + 500),

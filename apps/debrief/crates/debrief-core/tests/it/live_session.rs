@@ -594,6 +594,98 @@ fn a_rule_that_is_written_while_live_tail_runs_begins_then() {
     assert_eq!(round(35, "ERR"), ["all errors"]);
 }
 
+/// What is told of crashes, round by round: each round appends one text.
+fn crashes_told(tag: &str, rounds: &[String]) -> Vec<Vec<String>> {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1h\"\n";
+    let dir = Dir::new(tag);
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    rounds
+        .iter()
+        .map(|text| {
+            append(&path, text);
+            let report = refresh(&store, &mut session, &path);
+            report.alerts.into_iter().filter(|a| a.kind == "crash").map(|a| a.message).collect()
+        })
+        .collect()
+}
+
+fn error_of(second: u32, machine: &str) -> String {
+    let error = line(second, "ERR", machine, "Request failed");
+    format!("{error}System.InvalidOperationException: boom\n   at Shop.Pay()\n")
+}
+
+fn tick(second: u32, machine: &str) -> String {
+    line(second, "INF", machine, "tick")
+}
+
+#[test]
+fn a_program_that_goes_on_after_an_exception_did_not_crash() {
+    let machines = [(21, "WEB02"), (24, "WEB01"), (26, "WEB01"), (40, "WEB02")];
+    let mut rounds = vec![error_of(20, "WEB01")];
+    rounds.extend(machines.map(|(second, machine)| tick(second, machine)));
+    assert_eq!(crashes_told("goes-on", &rounds), [[""; 0]; 5]);
+}
+
+#[test]
+fn another_instance_proves_no_crash_before_five_seconds_of_silence() {
+    let rounds = [error_of(20, "WEB01"), tick(24, "WEB02"), tick(25, "WEB02"), tick(26, "WEB02")];
+    let told: Vec<usize> = crashes_told("five-seconds", &rounds).iter().map(Vec::len).collect();
+    assert_eq!(told, [0, 0, 1, 0]);
+}
+
+#[test]
+fn a_second_crash_is_told_during_the_pause_of_the_first() {
+    let rounds = [
+        [error_of(20, "WEB01"), tick(30, "WEB02")].concat(),
+        tick(40, "WEB01"),
+        [error_of(60, "WEB01"), tick(70, "WEB02")].concat(),
+    ];
+    let told = crashes_told("second-crash", &rounds);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 1]);
+    assert!(told[2][0].contains("10:01:00"), "{told:?}");
+}
+
+#[test]
+fn a_fatal_event_is_told_at_once_and_called_a_crash_only_when_it_is_one() {
+    let rounds = [line(20, "FTL", "WEB01", "No space left"), tick(21, "WEB01"), tick(40, "WEB02")];
+    let told = crashes_told("fatal-goes-on", &rounds);
+    assert_eq!(told, [vec!["WEB01 logged a fatal event at 10:00:20".to_string()], vec![], vec![]]);
+    let silent = crashes_told("fatal-silent", &[[rounds[0].clone(), tick(25, "WEB02")].concat()]);
+    assert!(silent[0][0].starts_with("WEB01 crashed at 10:00:20"), "{silent:?}");
+}
+
+#[test]
+fn an_error_before_the_words_that_the_program_stops_is_a_crash_at_once() {
+    let text = [
+        error_of(20, "WEB01"),
+        line(21, "INF", "WEB01", "Application is shutting down"),
+        tick(21, "WEB02"),
+    ]
+    .concat();
+    assert_eq!(crashes_told("names-its-end", &[text])[0].len(), 1);
+}
+
+#[test]
+fn a_crash_before_a_quiet_time_is_told_when_the_log_goes_on() {
+    let told = crashes_told("quiet-time", &[error_of(20, "WEB01"), tick(900, "WEB01-new")]);
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn a_rule_names_the_real_time_of_what_it_counted() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
+    let dir = Dir::new("real-time");
+    let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let errors: String = [20, 24, 29].iter().map(|s| line(*s, "ERR", "A", "boom")).collect();
+    append(&path, &[errors, line(32, "INF", "A", "tick")].concat());
+    let report = refresh(&store, &mut session, &path);
+    assert_eq!(report.alerts[0].message, "errors: 3 matching events within 10 s up to 10:00:29");
+}
+
 #[test]
 fn of_two_crashes_of_an_instance_the_newest_is_told_and_the_other_one_counted() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\ncooldown = \"1h\"\n";
