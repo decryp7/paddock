@@ -703,3 +703,61 @@ fn warm_up_reports_a_worker_that_cannot_start() {
     let w = StoreWorker::new(WorkerConfig::new("/nonexistent/debrief-store-worker")).unwrap();
     assert!(w.warm_up().is_err());
 }
+
+/// What the worker computes takes as long as it takes: nothing moves but its processor time, for longer than it may stand still.
+#[test]
+fn a_long_statement_is_waited_for() {
+    use debrief_core::ports::{Console, SqlRequest};
+    let (w, store, _dir) = impatient("long");
+    let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let endless = SqlRequest {
+            sql: "SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3".into(),
+            ..SqlRequest::default()
+        };
+        let _ = tx.send(store.sql_run(&endless).map(drop));
+    });
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
+    let before = used();
+    // So much work takes longer than the two seconds on every processor there is.
+    let enough = 3 * 1_000_000 * std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    paddock_testkit::wait_until("the worker has computed", || used() - before > enough);
+    assert!(ended.try_recv().is_err(), "the call goes on");
+    w.shutdown();
+    let error = ended.recv_timeout(paddock_testkit::HANG_GUARD).unwrap().unwrap_err().to_string();
+    assert!(!error.contains("stood still"), "{error}");
+}
+
+/// The project's file is a pipe that nobody writes to, so the worker waits for it and does nothing at all. It is ended, and the next call
+/// gets a fresh one.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_stands_still_is_ended() {
+    let (w, store, dir) = impatient("still");
+    let pid = w.status().pid.unwrap();
+    let worker = paddock_proc::ProcessId::of(pid).expect("the worker runs");
+    let pipe = dir.0.join("project.zip");
+    let made = paddock_proc::command("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let error = w
+        .open_project(&pipe, &dir.0.join("opened"), Profile::default_profile(), None)
+        .err()
+        .expect("nothing was opened")
+        .to_string();
+    assert!(error.contains("it was ended, because it stood still for "), "{error}");
+    paddock_testkit::wait_until("the worker has ended", || worker.presence() == paddock_proc::Presence::Gone);
+    let next = store.summary().unwrap();
+    assert_eq!(next.total, 0);
+    assert_ne!(w.status().pid, Some(pid));
+}
+
+/// An empty store in a worker that may stand still for two seconds.
+fn impatient(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    let mut cfg = confined(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.patience.stall = Duration::from_secs(2);
+    let w = StoreWorker::new(cfg).unwrap();
+    let dir = TempDir::new(tag);
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    (w, store, dir)
+}

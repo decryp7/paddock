@@ -41,26 +41,33 @@ use debrief_ipc::peer::{NoCalls, PeerOptions};
 use debrief_ipc::process::SpawnSpec;
 use debrief_ipc::sandbox::SandboxSpec;
 use debrief_ipc::supervisor::{ChildStatus, Supervisor, SupervisorConfig};
-use debrief_ipc::{IpcError, Json, StreamEvent};
+use debrief_ipc::waiting::{self, Caller, NoAnswer, Patience, Working};
+use debrief_ipc::{IpcError, Json};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Deadline of an ordinary call (a page, a timeline, an aggregate).
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// Deadline of a long call that can be cancelled (analyses, the query language, exports, previews).
-pub const LONG_TIMEOUT: Duration = Duration::from_secs(3600);
-/// Deadline of waiting for an import.
-pub const WAIT_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
-/// How often a cancellable call checks its control.
+/// When the worker no longer works. It waits for its plugins by the same rule, so it gets the time to end one that stands still and to go
+/// on. How much processor time it used says nothing: a statement computes on every processor, in memory, for as long as it takes, and a
+/// Cancel ends it.
+pub fn worker_patience() -> Patience {
+    let plugin = Patience::default();
+    Patience {
+        stall: plugin.stall * 2,
+        spin: Duration::MAX,
+        ..plugin
+    }
+}
+
+/// How often a call looks whether it was cancelled.
 const POLL: Duration = Duration::from_millis(50);
 
 /// Memory cap of the worker process by default: well above the import budget (768 MB), so only a runaway is stopped
@@ -100,6 +107,9 @@ pub struct WorkerConfig {
     /// How long a worker that starts may do nothing ([`debrief_ipc::process::DEFAULT_CONNECT_WINDOW`]; an exit ends the
     /// wait at once). Tests that start a freshly built worker use [`WorkerConfig::for_tests`].
     pub connect_window: Duration,
+    /// When a call is given up because the worker no longer works. Only tests set other times.
+    #[doc(hidden)]
+    pub patience: Patience,
 }
 
 impl WorkerConfig {
@@ -118,6 +128,7 @@ impl WorkerConfig {
     pub fn new(exe: impl Into<PathBuf>) -> WorkerConfig {
         WorkerConfig {
             connect_window: debrief_ipc::process::DEFAULT_CONNECT_WINDOW,
+            patience: worker_patience(),
             exe: exe.into(),
             memory_cap: Some(DEFAULT_MEMORY_CAP),
             supervisor: SupervisorConfig::new("the store worker"),
@@ -252,6 +263,7 @@ pub struct Conn {
     child: Child,
     /// Store folder -> handle in this process.
     handles: Mutex<HashMap<PathBuf, u64>>,
+    patience: Patience,
 }
 
 impl debrief_ipc::supervisor::Connection for Conn {
@@ -343,7 +355,7 @@ impl StoreWorker {
             memory_mode: cfg.memory_mode,
             tuning: cfg.tuning.clone(),
         }));
-        let now = launch_now.clone();
+        let (now, patience) = (launch_now.clone(), cfg.patience);
         let sup = Supervisor::new(sup_cfg, move |stop| {
             let mut spec = spec.clone();
             let current = lock(&now).clone();
@@ -354,6 +366,7 @@ impl StoreWorker {
             Ok(Conn {
                 child: launch_until(&spec, Arc::new(NoCalls), stop)?,
                 handles: Mutex::new(HashMap::new()),
+                patience,
             })
         });
         Ok(StoreWorker {
@@ -386,11 +399,9 @@ impl StoreWorker {
             return Ok(());
         }
         let body = encode(&plugins)?;
-        self.inner
-            .sup
-            .call(|c| raw(c, &StoreRequest::SetPlugins(body), CALL_TIMEOUT))
-            .map_err(ipc_error)
-            .and_then(decode::<()>)
+        self.on_lease(&nobody_cancels, |c| {
+            Ok(decode::<()>(raw(c, &StoreRequest::SetPlugins(body), &nobody_cancels)?)?)
+        })
     }
 
     fn third_party(&self) -> Vec<ThirdPartyPlugin> {
@@ -412,11 +423,7 @@ impl StoreWorker {
 
     /// The worker's own report (starts it if needed).
     pub fn worker_status(&self) -> StoreResult<WorkerStatus> {
-        self.inner
-            .sup
-            .call(|c| raw(c, &StoreRequest::Status, CALL_TIMEOUT))
-            .map_err(ipc_error)
-            .and_then(decode)
+        self.on_lease(&nobody_cancels, |c| Ok(decode(raw(c, &StoreRequest::Status, &nobody_cancels)?)?))
     }
 
     /// Stops the worker (it starts again on the next call).
@@ -439,8 +446,7 @@ impl StoreWorker {
             parsers: Arc::new(Mutex::new(None)),
             limits,
         };
-        let lease = self.inner.sup.lease().map_err(ipc_error)?;
-        store.ensure_open(&lease.conn, create).inspect_err(|e| self.report(&lease, e))?;
+        self.on_lease(&nobody_cancels, |c| store.ensure_open(c, create, &nobody_cancels))?;
         Ok(store)
     }
 
@@ -464,12 +470,11 @@ impl StoreWorker {
             limits: limits.clone(),
             parsers: None,
         };
-        let lease = self.inner.sup.lease().map_err(ipc_error)?;
-        let opened: StoreResult<OpenedProject> = encode(&req)
-            .and_then(|b| raw(&lease.conn, &StoreRequest::OpenProject(b), LONG_TIMEOUT).map_err(ipc_error))
-            .and_then(decode);
-        let opened = opened.inspect_err(|e| self.report(&lease, e))?;
-        lock(&lease.conn.handles).insert(opened.dir.clone(), opened.store);
+        let opened = self.on_lease(&nobody_cancels, |c| {
+            let opened: OpenedProject = decode(raw(c, &StoreRequest::OpenProject(encode(&req)?), &nobody_cancels)?)?;
+            lock(&c.handles).insert(opened.dir.clone(), opened.store);
+            Ok(opened)
+        })?;
         let store = RemoteStore {
             worker: self.clone(),
             dir: opened.dir,
@@ -492,13 +497,39 @@ impl StoreWorker {
         }
     }
 
-    fn report(&self, lease: &debrief_ipc::supervisor::Lease<Conn>, e: &StoreError) {
-        if let StoreError::Engine(m) = e {
-            if m.starts_with(CRASHED) {
-                self.inner.sup.report(lease, &IpcError::Died(m.clone()));
+    /// Runs `f` on the worker, started when it does not run. Whoever cancels stops waiting for the start too. A failure of the worker
+    /// itself is counted, whoever hears of it.
+    fn on_lease<T>(&self, cancelled: &dyn Fn() -> bool, f: impl FnOnce(&Conn) -> Result<T, Failed>) -> StoreResult<T> {
+        let lease = self.inner.sup.lease_while(|| !cancelled()).map_err(ipc_error)?;
+        f(&lease.conn).map_err(|failed| {
+            if let Failed::Worker(e) = &failed {
+                self.inner.sup.report(&lease, e);
             }
-        }
+            match failed {
+                _ if cancelled() => StoreError::Cancelled,
+                Failed::Worker(e) => ipc_error(e),
+                Failed::Store(e) => e,
+            }
+        })
     }
+}
+
+/// Why a call on the worker has no result.
+enum Failed {
+    /// The worker itself failed, or the connection to it.
+    Worker(IpcError),
+    Store(StoreError),
+}
+
+impl From<StoreError> for Failed {
+    fn from(e: StoreError) -> Failed {
+        Failed::Store(e)
+    }
+}
+
+/// For a call that nobody can cancel.
+fn nobody_cancels() -> bool {
+    false
 }
 
 /// Prefix of the error of a call whose worker failed.
@@ -508,6 +539,7 @@ fn ipc_error(e: IpcError) -> StoreError {
     match e {
         IpcError::Remote(r) if r.code == debrief_ipc::peer::code::CANCELLED => StoreError::Cancelled,
         IpcError::Remote(r) => protocol::from_remote(r),
+        IpcError::Cancelled => StoreError::Cancelled,
         other => StoreError::Engine(format!("{CRASHED} ({other}); try again")),
     }
 }
@@ -522,8 +554,57 @@ fn encode(body: &impl Serialize) -> StoreResult<Json> {
         .map_err(|e| StoreError::Invalid(format!("cannot encode the request: {e}")))
 }
 
-fn raw(c: &Conn, req: &StoreRequest, timeout: Duration) -> Result<Json, IpcError> {
-    c.child.peer().request(req, Some(timeout)).map_err(|e| died(c, e))
+fn json(bytes: &[u8]) -> StoreResult<Json> {
+    debrief_ipc::wire::decode(bytes).map_err(|e| StoreError::Engine(format!("the store worker sent an invalid reply: {e}")))
+}
+
+/// A call whose progress nobody looks at.
+fn raw(c: &Conn, req: &StoreRequest, cancelled: &dyn Fn() -> bool) -> Result<Json, Failed> {
+    let bytes = ask(c, req, 1, cancelled, &mut |_| Ok(()))?;
+    Ok(json(&bytes)?)
+}
+
+/// The one way a call goes to the worker. It is waited for as a plugin is ([`waiting::answer`]): it ends with the answer, with a Cancel, or
+/// when the worker no longer works. An error of `item` ends it too.
+fn ask(
+    c: &Conn,
+    req: &StoreRequest,
+    credit: u32,
+    cancelled: &dyn Fn() -> bool,
+    item: &mut dyn FnMut(Vec<u8>) -> StoreResult<()>,
+) -> Result<Vec<u8>, Failed> {
+    struct Asker<'a> {
+        cancelled: &'a dyn Fn() -> bool,
+        item: &'a mut dyn FnMut(Vec<u8>) -> StoreResult<()>,
+        refused: Option<StoreError>,
+    }
+    impl Caller for Asker<'_> {
+        fn cancelled(&self) -> bool {
+            (self.cancelled)()
+        }
+        fn item(&mut self, bytes: Vec<u8>) -> Result<(), IpcError> {
+            (self.item)(bytes).map_err(|e| {
+                self.refused = Some(e);
+                IpcError::Cancelled
+            })
+        }
+    }
+    let worker = |e| Failed::Worker(died(c, e));
+    let mut stream = c.child.peer().stream_request(req, credit).map_err(worker)?;
+    let mut asker = Asker {
+        cancelled,
+        item,
+        refused: None,
+    };
+    let answer = waiting::answer(&mut stream, Working::on(c.child.pid(), c.patience), POLL, &mut asker);
+    if let Some(e) = asker.refused {
+        return Err(Failed::Store(e));
+    }
+    answer.map_err(|no| match no {
+        // The worker interrupts the statement; one that does not stop in time is left to finish.
+        NoAnswer::Cancelled | NoAnswer::StillRuns => Failed::Store(StoreError::Cancelled),
+        NoAnswer::EndedAfterCancel(e) | NoAnswer::Failed(e) => worker(e),
+    })
 }
 
 fn died(c: &Conn, e: IpcError) -> IpcError {
@@ -546,7 +627,7 @@ pub struct RemoteStore {
 
 impl RemoteStore {
     /// The store's handle in `conn`, opening it there first (after a restart: reopening the database).
-    fn ensure_open(&self, conn: &Conn, create: bool) -> StoreResult<u64> {
+    fn ensure_open(&self, conn: &Conn, create: bool, cancelled: &dyn Fn() -> bool) -> Result<u64, Failed> {
         if !create {
             if let Some(h) = lock(&conn.handles).get(&self.dir) {
                 return Ok(*h);
@@ -562,38 +643,25 @@ impl RemoteStore {
             limits: self.limits.clone(),
             parsers: lock(&self.parsers).clone(),
         };
-        let h: Handle = decode(raw(conn, &StoreRequest::OpenStore(encode(&req)?), CALL_TIMEOUT).map_err(ipc_error)?)?;
+        let h: Handle = decode(raw(conn, &StoreRequest::OpenStore(encode(&req)?), cancelled)?)?;
         if h.wire != protocol::WIRE_VERSION {
             return Err(StoreError::Engine(format!(
                 "the store worker speaks protocol {} but the app expects {}; reinstall Debrief so both are the same version",
                 h.wire,
                 protocol::WIRE_VERSION
-            )));
+            ))
+            .into());
         }
         lock(&conn.handles).insert(self.dir.clone(), h.store);
         Ok(h.store)
     }
 
-    fn call_with<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize, timeout: Duration) -> StoreResult<T> {
-        let body = encode(body)?;
-        let lease = self.worker.inner.sup.lease().map_err(ipc_error)?;
-        let result = self
-            .ensure_open(&lease.conn, false)
-            .and_then(|store| raw(&lease.conn, &StoreRequest::Call { store, op, body }, timeout).map_err(ipc_error))
-            .and_then(decode);
-        if let Err(e) = &result {
-            self.worker.report(&lease, e);
-        }
-        result
-    }
-
     fn call<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
-        self.call_with(op, body, CALL_TIMEOUT)
-    }
-
-    /// A long call (compaction, moving events, reading a tail): [`LONG_TIMEOUT`].
-    fn long<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
-        self.call_with(op, body, LONG_TIMEOUT)
+        let body = encode(body)?;
+        self.worker.on_lease(&nobody_cancels, |conn| {
+            let store = self.ensure_open(conn, false, &nobody_cancels)?;
+            Ok(decode(raw(conn, &StoreRequest::Call { store, op, body }, &nobody_cancels)?)?)
+        })
     }
 
     /// A long call that `control` can cancel: it runs as a stream, so a cancel reaches the worker, which interrupts
@@ -602,71 +670,26 @@ impl RemoteStore {
     fn call_controlled<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize, control: &QueryControl) -> StoreResult<T> {
         control.check().map_err(|_| StoreError::Cancelled)?;
         let body = encode(body)?;
-        let lease = self.worker.inner.sup.lease().map_err(ipc_error)?;
-        let result = (|| {
-            let store = self.ensure_open(&lease.conn, false)?;
+        let cancelled = || control.is_cancelled();
+        self.worker.on_lease(&cancelled, |conn| {
+            let store = self.ensure_open(conn, false, &cancelled)?;
             let req = StoreRequest::Call { store, op, body };
-            let mut stream = lease
-                .conn
-                .child
-                .peer()
-                .stream_request(&req, 1)
-                .map_err(|e| ipc_error(died(&lease.conn, e)))?;
-            let started = Instant::now();
-            let mut cancelled: Option<Instant> = None;
-            loop {
-                match cancelled {
-                    None if control.is_cancelled() => {
-                        cancelled = Some(Instant::now());
-                        stream.cancel();
-                    }
-                    // The worker interrupts the statement; one that does not stop in time is left to finish.
-                    Some(at) if at.elapsed() > debrief_ipc::peer::CANCEL_GRACE => return Err(StoreError::Cancelled),
-                    _ => {}
-                }
-                if started.elapsed() > LONG_TIMEOUT {
-                    stream.cancel();
-                    return Err(StoreError::Engine(format!(
-                        "{} took longer than {} s",
-                        op.name(),
-                        LONG_TIMEOUT.as_secs()
-                    )));
-                }
-                match stream.next(Some(POLL)).map_err(|e| ipc_error(died(&lease.conn, e)))? {
-                    StreamEvent::Idle => continue,
-                    // The worker's progress, relayed to the control (the app samples it for the UI).
-                    StreamEvent::Item(bytes) => match debrief_ipc::wire::decode::<debrief_core::ql::QueryProgress>(&bytes) {
-                        Ok(p) => control.report(p),
-                        Err(e) => {
-                            return Err(StoreError::Engine(format!(
-                                "the store worker sent an invalid progress for {}: {e}",
-                                op.name()
-                            )));
-                        }
-                    },
-                    StreamEvent::Done(bytes) => {
-                        let json: Json = debrief_ipc::wire::decode(&bytes)
-                            .map_err(|e| StoreError::Engine(format!("the store worker sent an invalid reply: {e}")))?;
-                        return decode(json);
-                    }
-                }
-            }
-        })();
-        let result = match result {
-            Err(_) if control.is_cancelled() => Err(StoreError::Cancelled),
-            other => other,
-        };
-        if let Err(e) = &result {
-            self.worker.report(&lease, e);
-        }
-        result
+            // The worker's progress, relayed to the control (the app samples it for the UI).
+            let bytes = ask(conn, &req, 1, &cancelled, &mut |bytes| {
+                let p = debrief_ipc::wire::decode::<debrief_core::ql::QueryProgress>(&bytes)
+                    .map_err(|e| StoreError::Engine(format!("the store worker sent an invalid progress for {}: {e}", op.name())))?;
+                control.report(p);
+                Ok(())
+            })?;
+            Ok(decode(json(&bytes)?)?)
+        })
     }
 
     /// An analysis: cancellable through the thread's current control (`QueryControl::scope`; none: not).
     fn analysis<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
         match QueryControl::current() {
             Some(control) => self.call_controlled(op, body, &control),
-            None => self.call_with(op, body, LONG_TIMEOUT),
+            None => self.call(op, body),
         }
     }
 
@@ -680,7 +703,7 @@ impl RemoteStore {
             move || {
                 let _ = b.call::<()>(StoreOp::SessionCancel, &s);
             },
-            move || c.call_with(StoreOp::SessionWait, &s, WAIT_TIMEOUT),
+            move || c.call(StoreOp::SessionWait, &s),
         )
     }
 
@@ -706,6 +729,7 @@ mod remote_ports;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// ADR 0071 row 2: the product ends the start of a worker that does nothing at all for as long as every other program may stand still,
     /// and the tests that start a freshly built worker wait until it connects or exits.
@@ -763,6 +787,84 @@ mod tests {
         assert_eq!(extra_library_dir(&cfg, &Path::new("/app/bin").join(libduckdb_file()), &[]), None);
         let (var, _) = library_path_var();
         assert_eq!(extra_library_dir(&cfg, &found, &[(var.to_string(), "/dev/duckdb".into())]), None);
+    }
+
+    /// A store of a worker that starts and never connects, and whether the start has begun.
+    fn on_a_silent_worker() -> (RemoteStore, Arc<AtomicBool>) {
+        let begun = Arc::new(AtomicBool::new(false));
+        let starts = begun.clone();
+        let silent = move |stop: &debrief_ipc::supervisor::Stop| {
+            starts.store(true, Ordering::SeqCst);
+            while !stop.asked() {
+                std::thread::yield_now();
+            }
+            Err(IpcError::Cancelled)
+        };
+        let store = RemoteStore {
+            worker: StoreWorker {
+                inner: Arc::new(Inner {
+                    sup: Supervisor::new(SupervisorConfig::new("the store worker"), silent),
+                    disabled: Vec::new(),
+                    safe_mode: false,
+                    third_party: Mutex::default(),
+                    unavailable: None,
+                    launch: Arc::new(Mutex::new(WorkerLaunch {
+                        memory_cap: None,
+                        memory_mode: protocol::MemoryMode::Normal,
+                        tuning: protocol::StoreTuning::default(),
+                    })),
+                }),
+            },
+            dir: PathBuf::from("store"),
+            profile: Arc::new(Mutex::new(Profile::default_profile())),
+            parsers: Arc::default(),
+            limits: None,
+        };
+        (store, begun)
+    }
+
+    /// A query, an analysis and a scan end with their Cancel while the worker starts, and the start goes on for the others.
+    #[test]
+    fn a_cancel_is_heard_while_the_worker_starts() {
+        use debrief_core::ports::{Analysis, Query};
+        let (store, begun) = on_a_silent_worker();
+        type Call = fn(&RemoteStore, &QueryControl) -> StoreResult<()>;
+        let calls: [Call; 3] = [
+            |s, c| s.run_query_with(&query(), c).map(drop),
+            |s, c| c.scope(|| s.overview(&query())).map(drop),
+            |s, c| c.scope(|| s.scan(&debrief_core::ports::Filter::default(), &mut |_| ControlFlow::Continue(()))),
+        ];
+        for call in calls {
+            let control = QueryControl::new();
+            let (tx, ended) = std::sync::mpsc::channel();
+            let (waits, its) = (store.clone(), control.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(call(&waits, &its));
+            });
+            paddock_testkit::wait_until("the worker starts", || begun.load(Ordering::SeqCst));
+            control.cancel();
+            let answer = ended
+                .recv_timeout(paddock_testkit::HANG_GUARD)
+                .expect("the call ends after its Cancel");
+            assert_eq!(answer, Err(StoreError::Cancelled));
+        }
+        store.worker.shutdown();
+    }
+
+    fn query() -> debrief_core::api::QueryRequest {
+        debrief_core::api::QueryRequest {
+            query: debrief_core::query::Query::default(),
+        }
+    }
+
+    /// The worker ends a plugin that stands still, and that takes it as long as the plugin may: it must not be taken for still itself. What
+    /// it computes has no limit.
+    #[test]
+    fn the_worker_gets_the_time_to_end_a_plugin() {
+        let worker = worker_patience();
+        assert!(worker.stall > Patience::default().stall);
+        assert_eq!(worker.spin, Duration::MAX);
+        assert_eq!(WorkerConfig::new("worker").patience, worker);
     }
 
     #[test]

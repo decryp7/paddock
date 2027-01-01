@@ -1978,6 +1978,7 @@ dependencies = [
  "debrief-ipc",
  "debrief-plugin-api",
  "log",
+ "paddock-testkit",
  "serde",
  "serde_json",
  "tempfile",
