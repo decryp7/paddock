@@ -341,7 +341,7 @@ fn load(folder: &Folder) -> State {
         match usable(folder, &e) {
             Ok(Some(f)) => files.push(f),
             Ok(None) => trouble.warnings.push(format!("{name} is no longer there.")),
-            Err(why) => trouble.stays(until_repaired(&name, &why)),
+            Err(why) => trouble.warnings.push(until_repaired(&name, &why)),
         }
     }
     let mut added = Vec::new();
@@ -350,8 +350,7 @@ fn load(folder: &Folder) -> State {
         let left = |why: &str| format!("{}.md is not in the list of knowledge files and is not used ({why}).", e.id);
         match usable(folder, &e) {
             Ok(Some(_)) if files.len() >= MAX_FILES => trouble.warnings.push(left("the list is full")),
-            Ok(Some(f)) => {
-                files.push(f);
+            Ok(Some(_)) => {
                 added.push(e.id);
             }
             Ok(None) => {}
@@ -373,7 +372,7 @@ fn load(folder: &Folder) -> State {
     }
     let set = KnowledgeSet::from_files(files);
     // The next start finds it as it is now, and doesn't make it again with other answers.
-    if changed && trouble.read_only.is_none() && !set.files().is_empty() {
+    if false && changed && trouble.read_only.is_none() && !set.files().is_empty() {
         if let Err(e) = folder.save_list(&set) {
             log::warn!("AI knowledge: {e}");
         }

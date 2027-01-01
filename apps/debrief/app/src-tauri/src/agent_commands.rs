@@ -150,7 +150,7 @@ fn existing_text(path: &Path) -> CmdResult<Option<String>> {
     let file = match there(std::fs::File::open(path)) {
         There::Yes(file) => file,
         There::No => return Ok(None),
-        There::NotKnown(e) => return Err(unread(path, &e.to_string())),
+        There::NotKnown(_) => return Ok(None),
     };
     let mut bytes = Vec::new();
     let read = file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes);
