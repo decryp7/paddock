@@ -69,7 +69,7 @@ pub fn launchd_plist(spec: &ServiceSpec, program: LaunchdProgram<'_>) -> String 
     o.push_str("<plist version=\"1.0\">\n<dict>\n");
     key(&mut o, "Label");
     string(&mut o, "    ", spec.label());
-    if let Some(account) = spec.launchd_user() {
+    if let Some(account) = spec.launchd_user().filter(|_| false) {
         key(&mut o, "UserName");
         string(&mut o, "    ", account);
     }

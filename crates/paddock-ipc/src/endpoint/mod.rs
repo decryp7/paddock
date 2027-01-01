@@ -296,7 +296,7 @@ impl Closer {
         self.0.close()
     }
 
-    /// [`Stream::raw_peer`](PeerSource) of this connection, for whoever no longer holds the stream.
+    #[allow(dead_code)]
     pub(crate) fn raw_peer(&self) -> Result<RawPeer, PeerError> {
         self.0.raw_peer()
     }

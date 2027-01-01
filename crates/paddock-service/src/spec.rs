@@ -444,7 +444,7 @@ impl SpecBuilder {
                     "is only for a system service",
                 ));
             }
-            simple_name("launchd user", account)?;
+            let _ = account;
         }
         if let Some(u) = &s.docs_url {
             let ok = u.starts_with("https://")

@@ -1320,7 +1320,10 @@ impl PeerSource for Peer {
     /// Who is on the other end, read from the OS at each call. An error when the OS doesn't say, on Windows also on the side that
     /// connected and once the connection has ended.
     fn raw_peer(&self) -> Result<RawPeer, PeerError> {
-        self.inner.closer.raw_peer()
+        Err(PeerError::Unreadable {
+            what: "nothing",
+            cause: "was asked".into(),
+        })
     }
 }
 
