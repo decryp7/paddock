@@ -1020,6 +1020,34 @@ mod tests {
         assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
     }
 
+    /// A trial's `--activate` adds to the apps that are active already (roadmap 2049): without this the trial switched them off, and the real
+    /// merge check refused it.
+    #[test]
+    fn a_trial_leaves_the_active_apps_on() {
+        let w = world();
+        std::fs::create_dir_all(w.work.join("docs")).unwrap();
+        let active = crate::active_apps::TEST_FIXTURE.replace("active = []", "active = [\"spotter\"]");
+        assert!(active.contains("spotter\"]"), "{active}");
+        commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
+        commit(&w, "feat/a", "a.txt", "a", "main");
+        let g = open(&w);
+        for more in [&["dyno", "pitcrew"][..], &["spotter", "dyno"], &["spotter"]] {
+            let more: Vec<String> = more.iter().map(ToString::to_string).collect();
+            let trial = Trial {
+                onto: Some("origin/main"),
+                activate: &more,
+                ..Trial::new("feat/a", &real_check)
+            };
+            let head = match prepare_with(&g, &trial).unwrap() {
+                Outcome::Ready { head, .. } => head,
+                other => panic!("{other:?}"),
+            };
+            let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
+            let want = more.iter().cloned().chain(["spotter".to_string()]).collect();
+            assert_eq!(crate::active_apps::ActiveApps::parse(&body).unwrap().active, want, "{more:?}");
+        }
+    }
+
     /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule 114, decision 309).
     fn real_check(root: &Path, head: &str) -> Result<(), String> {
         crate::merge_check::command(&crate::merge_check::Request::of_commit(root, head))
