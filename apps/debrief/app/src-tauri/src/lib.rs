@@ -55,7 +55,6 @@ pub mod names;
 pub mod notes;
 pub mod notification_centre;
 pub mod notify;
-pub mod old_app_folders;
 pub mod opener;
 pub mod ordering;
 pub mod panel_windows;
