@@ -66,7 +66,7 @@ fn contracts(root: &Path) -> Vec<(String, String)> {
         .expect("git names the files of the checkout");
     let mut all = Vec::new();
     for target in paddock_dev::audit::plan(&tracked) {
-        let contract = paddock_testkit::path::text(&target.dir.join("paddock.ci.json"));
+        let contract = paddock_testkit::path::text(target.dir.join("paddock.ci.json"));
         if target.kind == paddock_dev::audit::Kind::Cargo && tracked.contains(&contract) {
             let read = serde_json::from_str(&std::fs::read_to_string(root.join(&contract)).unwrap()).unwrap();
             let mut text = String::new();
