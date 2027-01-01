@@ -185,12 +185,12 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
 }
 
-/// The jobs of a workflow that run a plain `cargo deny`: a step of their own, the crates' contract phase, or the action app-gates.
+/// The jobs of a workflow that run a plain `cargo deny`: a step of their own, the contract phase of the crates or the kit, or the action app-gates.
 fn jobs_with_a_plain_deny(jobs: &yaml_rust2::yaml::Hash) -> Vec<String> {
     let denies = |s: &yaml_rust2::Yaml| {
         s["run"]
             .as_str()
-            .is_some_and(|r| r.contains("cargo deny") || r.contains("ci run crates deny"))
+            .is_some_and(|r| r.contains("cargo deny") || r.contains("ci run crates deny") || r.contains("ci run kit deny"))
             || s["uses"].as_str().is_some_and(|u| u == "./.gitea/actions/app-gates")
     };
     jobs.iter()
@@ -236,7 +236,7 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         let with_deny = jobs_with_a_plain_deny(jobs);
         assert_eq!(
             with_deny,
-            ["app", "paddock-dev", "crates"],
+            ["app", "paddock-dev", "kit", "crates"],
             "the jobs of ci.yml that run cargo deny"
         );
         for id in with_deny {
@@ -248,6 +248,39 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         }
     }
     assert_eq!(said_in, ["ci.yml"]);
+}
+
+/// The jobs of ci.yml that run a plain `cargo deny` and don't know whether the run is a release: they lack the variable of the step that plans it.
+fn deny_without_the_release(ci: &str) -> Vec<String> {
+    use paddock_dev::check::util::workflows::passed;
+    let want = passed(ci, "plan", Some("Affected projects"), "PLAN_RELEASE").unwrap();
+    assert!(want.is_some(), "the step that plans the run says whether it is a release");
+    let doc = crate::workflow_steps::parse(ci);
+    let jobs = jobs_with_a_plain_deny(doc["jobs"].as_hash().unwrap());
+    assert!(jobs.len() >= 4, "{jobs:?}");
+    jobs.into_iter()
+        .filter(|job| passed(ci, job, None, "PLAN_RELEASE").unwrap() != want)
+        .collect()
+}
+
+/// The rehearsal of a release asks as strictly as the tag's run, so a hole is red while there is still time (roadmap 2027).
+#[test]
+fn a_release_asks_strictly_in_each_job_with_a_deny() {
+    let text = |name: &str| {
+        let found = crate::workflow_steps::workflows().into_iter().find(|(n, _)| n == name);
+        found.expect("the workflow is there").1
+    };
+    let ci = text("ci.yml");
+    assert_eq!(deny_without_the_release(&ci), Vec::<String>::new());
+    let doc = crate::workflow_steps::parse(&text("dyno-release.yml"));
+    let calls = doc["jobs"].as_hash().unwrap().values();
+    let calls: Vec<_> = calls.filter(|j| j["uses"].as_str() == Some("./.gitea/workflows/ci.yml")).collect();
+    assert!(!calls.is_empty() && calls.iter().all(|j| j["with"]["release"].as_bool() == Some(true)));
+    // The control: the job of the kit without its line.
+    let (before, kit) = ci.split_at(ci.find("\n  kit:\n").unwrap());
+    let line = kit.lines().find(|l| l.trim_start().starts_with("PLAN_RELEASE:")).unwrap();
+    let broken = format!("{before}{}", kit.replacen(line, "", 1));
+    assert_eq!(deny_without_the_release(&broken), ["kit"]);
 }
 
 /// What a plain deny line asks for before `check`: its scope.
@@ -267,6 +300,7 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
         ".gitea/workflows/ci.yml",
         ".gitea/actions/app-gates/action.yml",
         "crates/paddock.ci.json",
+        "kit/paddock.ci.json",
     ] {
         let text = std::fs::read_to_string(root.join(f)).unwrap().replace("\\\"", "\"");
         let plain: Vec<String> = text.lines().filter(|l| l.contains(EXPRESSION)).map(String::from).collect();
@@ -281,8 +315,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             );
         }
     }
-    // The folders: the tool, the crates, and the Cargo workspace of each app that app-gates runs.
-    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string()];
+    // The folders: the tool, the crates, the kit, and the Cargo workspace of each app that app-gates runs.
+    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string(), "kit".to_string()];
     for e in std::fs::read_dir(root.join("apps")).unwrap().flatten() {
         let app = e.file_name().to_string_lossy().into_owned();
         let Ok(text) = std::fs::read_to_string(e.path().join("paddock.ci.json")) else {
@@ -295,8 +329,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             None => {}
         }
     }
-    // The tool, the crates and five apps: the two demos are gone (roadmap 1706).
-    assert!(folders.len() >= 7, "{folders:?}");
+    // The tool, the crates, the kit and five apps: the two demos are gone (roadmap 1706).
+    assert!(folders.len() >= 8, "{folders:?}");
     let files: Vec<String> = folders
         .iter()
         .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))
