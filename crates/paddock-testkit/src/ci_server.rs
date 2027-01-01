@@ -11,7 +11,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 /// The body of every answer: no run.
 const BODY: &str = r#"{"workflow_runs":[],"total_count":0}"#;
@@ -37,7 +36,7 @@ pub fn url() -> &'static str {
 
 /// Reads the request head, then answers the empty run list and closes.
 fn answer(mut stream: std::net::TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(crate::HANG_GUARD));
     let (mut seen, mut buf) = (Vec::new(), [0u8; 1024]);
     while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
         match stream.read(&mut buf) {
@@ -101,7 +100,7 @@ fn answer_route(
     want: &str,
     log: &Mutex<Vec<String>>,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(crate::HANG_GUARD));
     let (mut seen, mut buf) = (Vec::new(), [0u8; 1024]);
     while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
         match stream.read(&mut buf) {
