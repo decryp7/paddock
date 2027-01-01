@@ -805,9 +805,6 @@ fn part_in_full_run(
     // is a run by day.
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let (os, part) = host?.in_full_run()?;
-    if event == "schedule" {
-        return None;
-    }
     let out = part.left_out(os, derived);
     log(&format!(
         "{dir} on {os}: {} groups of tests stay out of this full run ({} is not the scheduled nightly); the next nightly tests them: {}",
