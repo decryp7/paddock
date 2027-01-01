@@ -934,6 +934,32 @@ fn the_keys_close_a_panel_in_its_own_window(cx: &mut TestAppContext) {
     assert!(!b.cx.windows().contains(&out.window()));
 }
 
+/// The one used last comes to the front only in the window whose panel closes. In another one it would take away what stands there.
+#[gpui::test]
+fn closing_a_panel_in_its_own_window_leaves_the_tabs_alone(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [used, shown] = ["one", "two"].map(|key| format!("sample.draft#clean-{key}"));
+    let out = b.popped_out("sample.files");
+    b.act(|_, window, _| window.activate_window());
+    b.show(&used);
+    // Shown while the person is in the other window, so nobody has used it.
+    b.cx.clone()
+        .update_window(out.window(), |_, window, _| window.activate_window())
+        .unwrap();
+    b.cx.run_until_parked();
+    b.show(&shown);
+    let in_front = || (b.page.shows(&format!("panel-{used}")), b.page.shows(&format!("panel-{shown}")));
+    assert_eq!(in_front(), (false, true));
+    out.click("panel-sample.files");
+    let closes = b.cx.clone().update_window(out.window(), |_, window, cx| {
+        b.dock.update(cx, |dock, cx| dock.close_current(window, cx))
+    });
+    assert!(closes.unwrap().unwrap());
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert_eq!(in_front(), (false, true), "another tab came to the front");
+}
+
 #[gpui::test]
 fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
     let b = bench(cx);
