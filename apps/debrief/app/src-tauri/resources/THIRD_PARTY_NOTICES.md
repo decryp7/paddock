@@ -564,9 +564,9 @@ Licence expressions (packages):
 - yaml-rust2 0.13.0 — MIT OR Apache-2.0 [MIT-146]
 - yoke 0.8.3 — Unicode-3.0 [Unicode-3.0-2]
 - yoke-derive 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
-- zbus 5.19.2 — MIT [MIT-139]
+- zbus 5.19.3 — MIT [MIT-139]
 - zbus-secret-service-keyring-store 1.0.1 — MIT OR Apache-2.0 [MIT-158]
-- zbus_macros 5.19.2 — MIT [MIT-139]
+- zbus_macros 5.19.3 — MIT [MIT-139]
 - zbus_names 4.3.5 — MIT [MIT-139]
 - zcheapstr 1.1.0 — MIT [MIT-57]
 - zerocopy 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT [MIT-137]
@@ -7683,7 +7683,7 @@ Used by (2):
 ### MIT-139
 
 Used by (5):
-  zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
+  zbus 5.19.3, zbus_macros 5.19.3, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
 
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 

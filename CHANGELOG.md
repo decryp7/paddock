@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
+
+- `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
+  a service on D-Bus could stop answering until it was restarted. Nothing else in these files changes.
+
 ### Updates without Tauri on macOS and Linux (roadmap 1928)
 
 - `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
