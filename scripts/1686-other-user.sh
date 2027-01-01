@@ -52,7 +52,10 @@ on_no_shared_mount() {
   local kind mount on="" on_kind=""
   [ "$2" != / ] || not_measured "$1 is /, the whole disk, whose owner must not change"
   while IFS=$'\t' read -r kind mount; do
-    case "$2/" in "${mount%/}"/*) [ "${#mount}" -lt "${#on}" ] || { on=$mount on_kind=$kind; } ;; esac
+    # No "${mount%/}"/* as a case pattern: bash 5.1 and 5.2 don't match it when it is empty, as it is for / (run 15338).
+    if [ "$mount" = / ] || [ "$2" = "$mount" ] || [ "${2#"$mount"/}" != "$2" ]; then
+      [ "${#mount}" -lt "${#on}" ] || { on=$mount on_kind=$kind; }
+    fi
     [ "$kind" != shared ] || case "$mount/" in "$2"/*) not_measured "the shared mount $mount lies below $1 ($2)" ;; esac
   done <<< "$MOUNTS"
   [ "$on_kind" = own ] || not_measured "$1 ($2) lies on the mount '$on', which may belong to other jobs too"
