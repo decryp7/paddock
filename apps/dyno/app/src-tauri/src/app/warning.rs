@@ -48,8 +48,7 @@ pub(super) fn start(cx: &mut App) {
         Warning {
             ends: None,
             tells: None,
-            // "What's new" would stand in front of the warning.
-            opens: super::show_alone,
+            opens: super::show,
             _hears: cx.observe(&power, hears),
         }
     });

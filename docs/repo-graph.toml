@@ -232,7 +232,8 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "changelogs"
-files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md"]
+# Only Pitwall still compiles its changelog in. In every other app it is prose, and a word in it builds nothing.
+files = ["apps/pitwall/CHANGELOG.md"]
 reaches = ["owner"]
 
 [[input]]

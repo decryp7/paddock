@@ -16,6 +16,7 @@
 - "What's new" in the menu and in About opens the page of the running version's release in the browser. Nothing opens by itself after an update.
 - The address comes from the one that the updater reads: the same repository, and the tag `<app>-v<version>` (`paddock_updater::release::page`). A build without the update
   key belongs to no release and offers nothing.
+- For the planner a changelog is prose, and a word in it builds no app. Only Pitwall still compiles its own in, until it moves (`changelogs` in `docs/repo-graph.toml`).
 - `CHANGELOG.md` stays the source of the release's page and of `latest.json`. The message about a new version shows its notes from `latest.json`, as before.
 
 ## Cost

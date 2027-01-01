@@ -1317,7 +1317,7 @@ fn the_menu_leads_into_safe_mode_and_back(cx: &mut TestAppContext) {
     for (args, label) in [(&[][..], "Restart in safe mode"), (&["--safe-mode"], "Restart as usual")] {
         let (cx, _) = a_run(cx, home.path(), args);
         cx.update(|cx| {
-            menus(cx).unwrap();
+            menus(&spec(), cx).unwrap();
             let menus = cx.get_menus().unwrap();
             let here = |item: &gpui::OwnedMenuItem| matches!(item, gpui::OwnedMenuItem::Action { name, .. } if name == label);
             assert!(menus[0].items.iter().any(here), "{label}");
@@ -1418,6 +1418,6 @@ fn where_there_is_no_helper_the_removal_ends_too(cx: &mut TestAppContext) {
 /// Two builds of one version, a rehearsal and the release, look different in the About window.
 #[test]
 fn about_names_the_commit_of_the_build() {
-    let facts = about(Some("0123abcd"), Arc::new(RecordStore::new(None))).unwrap();
+    let facts = about(Some("0123abcd")).unwrap();
     assert_eq!(facts.info().commit.as_deref(), Some("0123abcd"));
 }

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- "What's new" in the menu and in About opens the page of your version in the browser. Dyno has no window of its own for it any more, and nothing opens by itself after an update.
 - On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and leaves that one as it is. An update from 1.2.1 or later works as before.
 - When Dyno finds a settings file from an older version, it says so. Before, it called the file damaged. Dyno keeps the file beside its own as `settings.json.old-form` and begins with the defaults.
 
