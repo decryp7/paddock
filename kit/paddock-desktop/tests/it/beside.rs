@@ -113,8 +113,9 @@ fn a_test_that_forgets_to_wait_always_sees_the_old_state(cx: &mut TestAppContext
     recv("the other program has it", &is_stored);
     // The answer is at the gate. Without one the next look would sometimes see it.
     let gate = s.cx.read(|cx| cx.global::<news::Gate>().clone());
-    wait_until("its thread has ended", || gate.runs().is_empty());
-    assert!(s.page.shows("said-nothing"));
+    wait_until("its thread has ended, and the page still shows the old state", || {
+        gate.runs().is_empty() && s.page.shows("said-nothing")
+    });
     wait_until("the page knows it", || news::looks(&s.cx, || s.page.shows("said-new")));
 }
 

@@ -275,12 +275,12 @@ impl Dock {
         if let Some(Err(e)) = &loaded {
             log::warn!("the saved arrangement of the panels is not used, but the first one: {e:#}");
         }
-        let is_whole = match &loaded {
-            Some(Ok(out)) => out.is_whole(),
-            Some(Err(_)) => false,
-            None => true,
+        let (is_arranged, is_whole) = match &loaded {
+            Some(Ok(out)) => (true, out.is_whole()),
+            Some(Err(_)) => (false, false),
+            None => (false, true),
         };
-        if !matches!(loaded, Some(Ok(_))) {
+        if !is_arranged {
             dock.arrange(window, cx);
         }
         (dock, is_whole)

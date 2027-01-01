@@ -217,7 +217,7 @@ pub(super) fn kinds(cx: &App) -> Rc<[Kind]> {
 
 /// The kind of the panel with this id, and its key. `None`: the program has no such panel.
 fn kind_of(id: &str, cx: &App) -> Option<(Kind, Id)> {
-    // conformance: dropped-error — an id that is none belongs to no panel of this program
+    // An id that is none belongs to no panel of this program
     let id = Id::parse(id).ok()?;
     let kind = kinds(cx).iter().find(|k| k.id == id.view())?.clone();
     Some((kind, id))
