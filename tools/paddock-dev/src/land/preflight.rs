@@ -67,8 +67,11 @@ impl fmt::Display for Line {
 /// and no commit object (only the trees git writes), so no merge message is made here.
 pub fn git_merge(git: &crate::git::Git<'_>, a: &str, b: &str) -> Result<Probe, String> {
     let p = git.merge_probe(a, b)?;
-    if p.conflicted.is_empty() {
+    if p.clean {
         return Ok(Probe::Clean);
+    }
+    if p.conflicted.is_empty() {
+        return Ok(Probe::Conflict(vec!["git names no file".into()]));
     }
     let mut paths: Vec<String> = p.conflicted.into_iter().collect();
     paths.sort();

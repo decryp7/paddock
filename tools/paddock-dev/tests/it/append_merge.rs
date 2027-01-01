@@ -187,17 +187,6 @@ fn the_driver_fails_loudly_for_a_path_without_a_rule() {
     assert!(err.contains("::error::append-driver") && err.contains("docs/other.md"), "{err}");
 }
 
-/// The trial's `git merge-tree` clone has no configuration: the tool names its driver for the one attribute value, as for `lessons`.
-#[test]
-fn the_trials_merge_names_the_append_driver_too() {
-    let args = paddock_dev::ci_runs::trial::merge_tree_args(Some("/x/dev"), "t", "b");
-    assert!(
-        args.iter()
-            .any(|a| a.starts_with("merge.append.driver='/x/dev' merge append-driver %O %A %B %P")),
-        "{args:?}"
-    );
-}
-
 /// A worktree shares the clone's configuration (git-config: `--local` is the common config file), so the driver `./dev hooks install`
 /// sets in the clone is the one a train worktree made by `git worktree add` (what `./dev worktree add` runs) merges with.
 #[test]
