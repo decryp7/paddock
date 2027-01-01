@@ -251,7 +251,7 @@ impl Trouble {
     /// The files of the folder that are not in `listed`, switched off: whether the user had switched them off isn't known.
     fn unlisted(&mut self, dir: &Path, listed: &[Entry]) -> Vec<Entry> {
         let mut found = found_in(dir).unwrap_or_else(|e| {
-            self.stays(until_repaired(&format!("The folder {}", dir.display()), &e.to_string()));
+            log::warn!("{e}");
             vec![]
         });
         found.retain(|f| listed.iter().all(|l| l.id != f.id));
