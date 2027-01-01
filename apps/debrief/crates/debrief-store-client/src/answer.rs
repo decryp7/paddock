@@ -45,7 +45,8 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => ChartData, GroupsReply, LanesReply, ParsePreview, ParserChange, SpanProposal, TracesReply;
+    Tells::Cuts => ChartData, GroupsReply, LanesReply, ParsePreview, ParserChange, RunsReply, SpanProposal, TracesReply;
+    Tells::Otherwise("it never stops early: more events than the language evaluates are refused") => QlResult;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
@@ -54,7 +55,7 @@ answers! {
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, Facet, ImportReport, PageReply, PartialMatches, QlResult, RunsReply, SearchReply, SegmentsPage,
+    Tells::NotYet => CatalogueReply, Facet, ImportReport, PageReply, PartialMatches, SearchReply, SegmentsPage,
         SourceContext, SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SummaryReply, TailAppend, Timeline, Vec<EventView>, Vec<TailFile>;
 }
 
@@ -144,8 +145,6 @@ mod tests {
             "Facet",
             "SourceContext",
             "Catalogue",
-            "RunQuery",
-            "Runs",
             "Search",
             "PartialMatches",
             "StoreSegments",

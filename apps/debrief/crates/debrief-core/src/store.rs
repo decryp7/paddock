@@ -197,7 +197,11 @@ pub trait LogStore: Send + Sync {
     /// span kind's summary over the selection. A store without runs has none.
     fn runs(&self, req: &crate::spans::RunsRequest) -> crate::spans::RunsReply {
         let _ = req;
-        crate::spans::RunsReply::default()
+        crate::spans::RunsReply {
+            summaries: Bounded::complete(Vec::new()),
+            rules: Bounded::complete(Vec::new()),
+            runs: Bounded::complete(Vec::new()),
+        }
     }
 
     /// The Runs editor's preview of a candidate rule over the loaded data

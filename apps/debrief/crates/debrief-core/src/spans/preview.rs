@@ -63,8 +63,10 @@ impl SpanPreviewer {
         let summary = summarize(&checked.rule, &all, pairer.dropped_runs + pairer.ignored_events);
         let first = |list: Vec<AnnotationDto>, name: &'static str| {
             let total = list.len() as u64;
-            let shown = list.into_iter().take(SPAN_PREVIEW.limit() as usize).collect();
-            Bounded::counted(shown, total, &SPAN_PREVIEW, FieldPath::lit(name))
+            let shown: Vec<AnnotationDto> = list.into_iter().take(SPAN_PREVIEW.limit() as usize).collect();
+            let not_kept = pairer.not_kept(name, shown.len());
+            let list = Bounded::counted(shown, total, &SPAN_PREVIEW, FieldPath::lit(name));
+            not_kept.fold(list, |list, cut| list.and(Some(cut)))
         };
         let anomalies: Vec<AnnotationDto> = all
             .iter()

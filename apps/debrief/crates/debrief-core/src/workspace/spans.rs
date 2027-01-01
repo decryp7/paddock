@@ -109,5 +109,6 @@ impl Workspace {
             ..Default::default()
         })
         .summaries
+        .into_result()
     }
 }

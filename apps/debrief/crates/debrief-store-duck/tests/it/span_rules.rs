@@ -104,6 +104,7 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
     let runs = store
         .runs(&serde_json::from_value(serde_json::json!({"kind": "view"})).unwrap())
         .unwrap();
-    assert_eq!(runs.total, 5, "{:#?}", runs.runs); // 3 closed, 1 without a start, 1 open
-    assert!(runs.summaries.iter().any(|s| s.kind == "view"));
+    assert!(runs.runs.is_complete());
+    assert_eq!(runs.runs.result().len(), 5, "{:#?}", runs.runs); // 3 closed, 1 without a start, 1 open
+    assert!(runs.summaries.result().iter().any(|s| s.kind == "view"));
 }

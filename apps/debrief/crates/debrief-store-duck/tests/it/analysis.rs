@@ -220,11 +220,17 @@ fn check_analyses(p: &Pair) {
         ["Crash", "ErrorSpike", "MemoryGrowth", "RateChange", "Silence", "SlowOutlier"]
     );
     // Runs between lifecycle markers (the default profile's span rules), and a filtered page of them.
-    for rr in [json!({}), json!({"from": mid, "sort": "duration", "descending": true, "limit": 5})] {
+    for rr in [
+        json!({}),
+        json!({"time": TimeSpan::since(mid), "sort": "duration", "descending": true, "limit": 5}),
+    ] {
         let rr: debrief_core::spans::RunsRequest = req(rr);
         same("runs", to(p.ws.runs(&rr)), to(p.duck.runs(&rr).unwrap()), &ids);
     }
-    assert!(p.duck.runs(&req(json!({}))).unwrap().total > 0, "the samples have runs");
+    assert!(
+        !p.duck.runs(&req(json!({}))).unwrap().runs.result().is_empty(),
+        "the samples have runs"
+    );
     // A trace's waterfall.
     let traces = p.ws.traces(&req(json!({"query": all}))).unwrap().traces.into_result();
     if let Some(t) = traces.first() {
@@ -306,6 +312,9 @@ fn every_analysis_says_how_many_events_it_did_not_look_at() {
         span: half(5_000),
     };
     assert_eq!(said(&store.moment(&moment).unwrap()), ["events: 3 of Exact { n: 5 }"]);
+    // The query language never answers from a part of the events.
+    let refused = store.run_query(&all).unwrap_err().to_string();
+    assert!(refused.contains("matches 10 events, more than the 3"), "{refused}");
     assert!(store.anomalies(&all).unwrap().result.is_complete());
     assert!(store.last_words(&all).unwrap().result.is_complete());
 }

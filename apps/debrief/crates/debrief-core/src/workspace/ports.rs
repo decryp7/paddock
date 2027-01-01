@@ -23,7 +23,7 @@ use crate::ports::{
     ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search,
     SearchReply, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
 };
-use crate::ql::{Completion, QlError, QlResult, QueryControl, RunError};
+use crate::ql::{Completion, QlError, QlResult, QueryControl};
 use crate::store::LogStore;
 use crate::Profile;
 use paddock_limits::FieldPath;
@@ -269,10 +269,7 @@ impl Query for WorkspaceStore {
         self.read().source_context(req).map_err(invalid)
     }
     fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult> {
-        LogStore::run_query_with(&*self.read(), req, control).map_err(|e| match e {
-            RunError::Invalid(q) => StoreError::Query(q),
-            RunError::Cancelled => StoreError::Cancelled,
-        })
+        Ok(LogStore::run_query_with(&*self.read(), req, control)?)
     }
     fn check_query(&self, text: &str) -> StoreResult<Option<QlError>> {
         Ok(self.read().check_query(text))

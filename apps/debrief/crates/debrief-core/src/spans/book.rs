@@ -3,10 +3,12 @@
 
 use super::draft::Classifier;
 use super::{summarize, to_annotation, Pairer, Per, RunSort, RunStatus, RunStyle, RunsReply, RunsRequest, SpanRule, MAX_RUNS_PAGE};
+use crate::limits::RUNS;
 use crate::model::Record;
 use crate::plugin::annotate::AnnotationDto;
 use crate::profile::CompiledProfile;
 use crate::time_span::TimeSpan;
+use paddock_limits::{Bounded, FieldPath};
 
 /// Enabled rules of a profile with their classifiers.
 pub fn enabled_rules(profile: &CompiledProfile) -> Vec<(&SpanRule, Classifier)> {
@@ -60,7 +62,7 @@ pub fn runs_reply(
     anns: &[Vec<AnnotationDto>],
     req: &RunsRequest,
 ) -> RunsReply {
-    let instances: std::collections::HashSet<&String> = req.instances.iter().take(super::dto::MAX_REQUEST_INSTANCES).collect();
+    let instances: std::collections::HashSet<&String> = req.instances.iter().collect();
     let selected =
         |a: &AnnotationDto| overlaps(a, req.time) && (instances.is_empty() || a.instance.as_ref().is_some_and(|i| instances.contains(i)));
     let mut summaries = Vec::new();
@@ -83,12 +85,17 @@ pub fn runs_reply(
     sort_runs(&mut rows, req.sort, req.descending);
     let total = rows.len();
     let limit = req.limit.unwrap_or(200).clamp(1, MAX_RUNS_PAGE);
+    let page: Vec<AnnotationDto> = rows.into_iter().skip(req.offset).take(limit).cloned().collect();
+    let shown = page.len();
+    let asked = |rule: &SpanRule| req.kind.as_ref().is_none_or(|k| *k == rule.kind);
+    let not_kept = rules.iter().zip(pairers).filter(|((rule, _), _)| asked(rule));
+    let page = Bounded::page(page, req.offset.min(total) as u64, total as u64, &RUNS, FieldPath::lit("runs"));
     RunsReply {
-        rules: profile.profile.span.clone(),
-        summaries,
-        runs: rows.into_iter().skip(req.offset).take(limit).cloned().collect(),
-        total,
-        offset: req.offset.min(total),
+        rules: Bounded::complete(profile.profile.span.clone()),
+        summaries: Bounded::complete(summaries),
+        runs: not_kept
+            .flat_map(|(_, pairer)| pairer.not_kept("runs", shown))
+            .fold(page, |list, cut| list.and(Some(cut))),
     }
 }
 

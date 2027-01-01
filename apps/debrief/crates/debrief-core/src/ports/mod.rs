@@ -137,6 +137,17 @@ impl From<crate::overwrite::FileExists> for StoreError {
     }
 }
 
+impl From<crate::ql::RunError> for StoreError {
+    fn from(e: crate::ql::RunError) -> StoreError {
+        use crate::ql::RunError;
+        match e {
+            RunError::Invalid(q) => StoreError::Query(q),
+            RunError::Cancelled => StoreError::Cancelled,
+            RunError::TooMany { .. } => StoreError::Invalid(e.to_string()),
+        }
+    }
+}
+
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e.to_string())

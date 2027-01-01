@@ -43,12 +43,12 @@ fn coverage_runs_and_span_previews_come_through_the_trait() {
 
     // The built-in run rule pairs the two starts with the stop between them.
     let runs = ws.runs(&RunsRequest::default());
-    assert!(!runs.runs.is_empty(), "{runs:?}");
+    assert!(!runs.runs.result().is_empty(), "{runs:?}");
     let none = ws.runs(&RunsRequest {
         kind: Some("no-such-kind".into()),
         ..RunsRequest::default()
     });
-    assert!(none.runs.is_empty());
+    assert!(none.runs.result().is_empty());
 
     let draft: SpanDraft = serde_json::from_value(serde_json::json!({
         "kind": "svc", "label": "Service", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}, "per": "instance"

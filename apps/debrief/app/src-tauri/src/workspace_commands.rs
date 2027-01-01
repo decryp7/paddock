@@ -1143,20 +1143,21 @@ mod tests {
         let req: debrief_core::spans::RunsRequest = serde_json::from_value(json!({"sort": "duration", "descending": true})).unwrap();
         let reply = serde_json::to_value(block(query_runs(main_window(&app), req)).unwrap()).unwrap();
         // The wire shape the UI reads.
-        assert_eq!(reply["total"], 2);
-        assert_eq!(reply["summaries"][0]["kind"], "run");
-        assert_eq!(reply["summaries"][0]["closed"], 1);
-        assert_eq!(reply["summaries"][0]["open"], 1);
-        let first = &reply["runs"][0];
+        let (runs, summaries) = (&reply["runs"]["result"], &reply["summaries"]["result"]);
+        assert_eq!(runs.as_array().unwrap().len(), 2);
+        assert_eq!(summaries[0]["kind"], "run");
+        assert_eq!(summaries[0]["closed"], 1);
+        assert_eq!(summaries[0]["open"], 1);
+        let first = &runs[0];
         assert_eq!(first["run"]["status"], "closed");
         assert_eq!(first["run"]["durationMs"], 9 * 60_000);
         assert_eq!(first["run"]["start"]["message"], "Application started");
         assert_eq!(first["instance"], "1");
-        assert_eq!(reply["runs"][1]["run"]["status"], "open");
+        assert_eq!(runs[1]["run"]["status"], "open");
         // Another window has its own (empty) workspace.
         window(&app, "w-2");
         let other = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
-        assert_eq!(block(query_runs(other, Default::default())).unwrap().total, 0);
+        assert_eq!(block(query_runs(other, Default::default())).unwrap().runs.result().len(), 0);
     }
     #[test]
     fn problems_fixes_and_the_index_of_the_calling_window() {

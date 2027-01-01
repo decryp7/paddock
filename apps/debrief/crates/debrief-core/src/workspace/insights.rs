@@ -65,9 +65,12 @@ impl Workspace {
                 Some(_) => RunError::Cancelled,
                 None => RunError::Invalid(QlError::new(format!("{e:#}"), 0, 0)),
             })?;
+        if ids.len() > self.analysed_at_most {
+            let (matching, limit) = (ids.len() as u64, self.analysed_at_most as u64);
+            return Err(RunError::TooMany { matching, limit });
+        }
         let mut it = ids
             .iter()
-            .take(self.analysed_at_most)
             .map(|&id| &self.records[id as usize])
             .map(|r| (r, self.source_name(r.source)));
         ql::run_with(&program, &mut it, control)
@@ -358,6 +361,10 @@ mod tests {
         ws.analysed_at_most = 3;
         let capped = ws.analysis_coverage(&req).unwrap();
         assert_eq!((capped.analysed, capped.total, capped.is_complete()), (3, 5, false));
+        assert_eq!(
+            ws.run_query_with(&req, &QueryControl::new()),
+            Err(RunError::TooMany { matching: 5, limit: 3 })
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

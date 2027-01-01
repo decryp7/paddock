@@ -73,6 +73,12 @@ rows! {
     OUTLIERS: TopBy = "outliers.shown", 200;
     /// Runs that show what a proposed rule pairs.
     SPAN_SAMPLES: First = "spans.samples", 20;
+    /// Runs on one page of the table; a question can ask for fewer.
+    RUNS: First = "spans.page", 1_000;
+    /// Runs of one rule that are kept for each instance, the newest ones.
+    KEPT_RUNS: Maybe = "spans.kept_runs", 1_000;
+    /// Instances, or values of the field that pairs them, that one rule follows.
+    RUN_GROUPS: Maybe = "spans.groups", 10_000;
     /// Runs, and runs that need a look, that the preview of a rule shows.
     SPAN_PREVIEW: First = "spans.preview", 20;
     /// Rules proposed from examples, the likeliest first.

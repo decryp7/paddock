@@ -258,7 +258,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
 
     assert_eq!(store.tail_status(), Default::default());
     assert!(store.annotations(&Default::default()).is_empty());
-    assert!(store.runs(&Default::default()).runs.is_empty());
+    assert!(store.runs(&Default::default()).runs.result().is_empty());
     let draft = serde_json::from_str(
         r#"{"draft": {"kind": "run", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}}"#,
     )
