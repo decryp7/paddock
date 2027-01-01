@@ -619,6 +619,8 @@ pub(crate) fn store_error(e: StoreError) -> CmdError {
         StoreError::Locked(m) => {
             CmdError::new(ErrorCode::Busy, m).hint("Close the other Debrief window or program that has this project open, then try again.")
         }
+        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::not_found(e.to_string()),
+        e @ StoreError::PlaceNotKnown => CmdError::busy(e.to_string()),
     }
 }
 

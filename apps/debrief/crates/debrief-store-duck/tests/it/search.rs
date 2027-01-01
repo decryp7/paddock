@@ -271,3 +271,52 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
         .unwrap();
     assert_eq!(r.total, (commits * 200) as u64);
 }
+
+/// No store can search the values of fields yet. Each question with such a filter is refused, so an empty answer never
+/// stands for "looked in the fields and found nothing".
+#[test]
+fn a_search_in_the_fields_is_refused_by_every_question() {
+    use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest};
+    use debrief_core::ports::{Analysis, Filter, PageQuery, StoreError};
+    use debrief_core::query::TextIn;
+    let logs = TempDir::new("fields-logs");
+    std::fs::write(
+        logs.0.join("a.clef"),
+        "{\"@t\":\"2026-10-14T10:02:00Z\",\"@m\":\"done\",\"CorrelationId\":\"c3\"}\n",
+    )
+    .unwrap();
+    let dir = TempDir::new("fields-store");
+    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    let filter = Filter {
+        text: "c3".into(),
+        text_in: TextIn::TextAndFields,
+        ..Filter::default()
+    };
+    let refused = |question: &str, answer: Result<(), StoreError>| {
+        assert_eq!(
+            answer,
+            Err(StoreError::Invalid("fields can't be searched yet".into())),
+            "{question}"
+        );
+    };
+    let page = PageQuery {
+        query: filter.clone(),
+        ..PageQuery::default()
+    };
+    refused("page", store.page(&page).map(drop));
+    let timeline = TimelineRequest {
+        query: filter.clone(),
+        buckets: 10,
+        always_show_lifecycle: false,
+    };
+    refused("timeline", store.timeline(&timeline).map(drop));
+    let facet = FacetRequest {
+        query: filter.clone(),
+        field: "CorrelationId".into(),
+        limit: 10,
+    };
+    refused("facet", store.facet(&facet).map(drop));
+    refused("partial matches", store.partial_matches(&filter).map(drop));
+    refused("patterns", store.patterns(&QueryRequest { query: filter }).map(drop));
+}

@@ -109,6 +109,9 @@ pub struct EventView {
     pub source: SourceId,
     pub source_name: String,
     pub line: u32,
+    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]). Until the
+    /// store keeps it (commit 7b of roadmap 2047) it is the line.
+    pub ordinal: u64,
     pub byte_offset: u64,
     /// The instance key (the query's group-by fields).
     pub group: String,
@@ -162,6 +165,16 @@ pub struct PartialMatches {
 }
 
 impl EventView {
+    /// The event's place in the order of all events.
+    pub fn key(&self) -> super::page::PageKey {
+        super::page::PageKey {
+            ts: self.ts,
+            source: self.source,
+            ordinal: self.ordinal,
+            id: self.id,
+        }
+    }
+
     /// The event as a record (for code written over records: redaction, reports). Ids beyond `u32` saturate
     /// until records carry `EventId`s.
     pub fn to_record(&self) -> crate::model::Record {
@@ -363,16 +376,12 @@ pub struct IndexStatus {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    #[test]
-    fn page_queries_are_bounded_and_camel_case() {
-        let q: PageQuery = serde_json::from_str(r#"{"anchor": 42, "limit": 9000}"#).unwrap();
-        assert_eq!(q.anchor, Some(EventId(42)));
-        assert_eq!(q.rows(), MAX_PAGE_ROWS);
-        assert_eq!(PageQuery::default().rows(), 500);
-        let view = EventView {
+    /// An event of a text file.
+    pub(crate) fn view() -> EventView {
+        EventView {
             id: EventId(1),
             ts: None,
             ts_state: TsState::Untimed,
@@ -384,11 +393,21 @@ mod tests {
             source: SourceId(2),
             source_name: "s".into(),
             line: 3,
+            ordinal: 3,
             byte_offset: 4,
             group: "g".into(),
             markers: vec![],
             search_match: None,
-        };
+        }
+    }
+
+    #[test]
+    fn page_queries_are_bounded_and_camel_case() {
+        let q: PageQuery = serde_json::from_str(r#"{"anchor": 42, "limit": 9000}"#).unwrap();
+        assert_eq!(q.anchor, Some(EventId(42)));
+        assert_eq!(q.rows(), MAX_PAGE_ROWS);
+        assert_eq!(PageQuery::default().rows(), 500);
+        let view = view();
         let json = serde_json::to_value(&view).unwrap();
         assert!(json.get("searchMatch").is_none());
         let mut rows = vec![

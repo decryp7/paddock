@@ -1,13 +1,14 @@
 //! The in-memory workspace behind the store ports, part two: clock skew, live tail, partial search matches,
 //! redaction summaries, cancelled queries and the operations it leaves to a real store. Data is invented per test.
 
-use debrief_core::api::QueryRequest;
+use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest};
+use debrief_core::ports::in_logs::{in_logs, InLogs};
 use debrief_core::ports::{
-    Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew, StoreError, Tail,
-    TailRead,
+    Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
+    StoreError, Tail, TailRead,
 };
 use debrief_core::ql::QueryControl;
-use debrief_core::query::{Query, TextMode};
+use debrief_core::query::{Query, TextIn, TextMode};
 use debrief_core::skew::{ClockOffsets, OffsetSpec, SetOffsetRequest, SuggestRequest};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
@@ -262,4 +263,62 @@ fn run_rule_drafts_are_previewed_through_the_profiles_port() {
     let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap();
     assert!(!preview.errors.is_empty(), "{preview:?}");
     assert!(preview.runs.is_empty());
+}
+
+/// No store can search the values of fields yet. Each question with such a filter is refused, so an empty answer never
+/// stands for "looked in the fields and found nothing".
+#[test]
+fn a_search_in_the_fields_is_refused_by_every_question() {
+    let d = Dir::new("fields");
+    let store = fresh();
+    store.open(&[two_servers(&d).0]).unwrap().wait().unwrap();
+    let filter = Query {
+        text: "c3".into(),
+        text_in: TextIn::TextAndFields,
+        ..Query::default()
+    };
+    let refused = |question: &str, answer: Result<(), StoreError>| {
+        assert_eq!(
+            answer,
+            Err(StoreError::Invalid("fields can't be searched yet".into())),
+            "{question}"
+        );
+    };
+    let page = PageQuery {
+        query: filter.clone(),
+        ..PageQuery::default()
+    };
+    refused("page", store.page(&page).map(drop));
+    let timeline = TimelineRequest {
+        query: filter.clone(),
+        buckets: 10,
+        always_show_lifecycle: false,
+    };
+    refused("timeline", store.timeline(&timeline).map(drop));
+    let facet = FacetRequest {
+        query: filter.clone(),
+        field: "CorrelationId".into(),
+        limit: 10,
+    };
+    refused("facet", store.facet(&facet).map(drop));
+    refused("partial matches", store.partial_matches(&filter).map(drop));
+    refused("patterns", store.patterns(&QueryRequest { query: filter }).map(drop));
+}
+
+/// Until the stores answer `read`, nobody learns from `in_logs` that a text is not in the logs, or that it is.
+#[test]
+fn a_store_that_can_not_read_yet_makes_in_logs_not_known() {
+    let d = Dir::new("in-logs");
+    let store = fresh();
+    store.open(&[two_servers(&d).0]).unwrap().wait().unwrap();
+    for (text, why) in [
+        ("A 3", "reading events as a whole is not available in this store yet"),
+        ("nowhere", "reading events as a whole is not available in this store yet"),
+        ("  ", "there is no text to look for"),
+    ] {
+        match in_logs(&store, text) {
+            InLogs::NotKnown(reason) => assert!(reason.contains(why), "{text:?}: {reason}"),
+            other => panic!("{text:?}: {other:?}"),
+        }
+    }
 }

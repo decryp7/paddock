@@ -14,9 +14,12 @@
 mod console;
 mod console_views;
 mod dto;
+pub mod in_logs;
 mod inspect;
 mod live;
+pub mod page;
 mod session;
+pub mod timeline;
 
 pub use console::{
     SqlColumn, SqlNote, SqlPage, SqlPageRequest, SqlRequest, SqlResult, SqlSchema, SqlView, SqlViewColumn, MAX_CELL_CHARS, MAX_SQL_LEN,
@@ -40,6 +43,9 @@ pub use dto::{
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use session::ImportSession;
+
+/// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
+pub use paddock_limits::{Bounded, Cut, Page, Total};
 
 use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
 use crate::api::{
@@ -94,6 +100,18 @@ pub enum StoreError {
     /// The store is open in another process (its database file is locked); retry after closing it there.
     #[error("{0}")]
     Locked(String),
+    /// The event that a page should begin at doesn't exist any more. Ask with its key: the neighbours are still there.
+    #[error("event {0} is not in the logs any more; its file was removed or read again")]
+    EventGone(EventId),
+    /// The page should begin at a place, and the store doesn't know the places now.
+    #[error("the places of the events aren't known yet; try again when the logs are read in")]
+    PlaceNotKnown,
+    /// More rows of a kept result were asked for, and it isn't kept any more: the data changed, or newer results took its place.
+    #[error("this result is not kept any more; run it again")]
+    ResultGone,
+    /// Bars were asked for with the rule of another list of lanes.
+    #[error("the lanes are made by another rule now; ask for the lanes again")]
+    RuleChanged,
 }
 
 impl StoreError {
@@ -108,7 +126,7 @@ impl StoreError {
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            StoreError::Busy(_) | StoreError::Io(_) | StoreError::Engine(_) | StoreError::Locked(_)
+            StoreError::Busy(_) | StoreError::Io(_) | StoreError::Engine(_) | StoreError::Locked(_) | StoreError::PlaceNotKnown
         )
     }
 }
@@ -157,6 +175,11 @@ pub trait Query: Send + Sync {
     fn summary(&self) -> StoreResult<SummaryReply>;
     /// One page of matching events, in time order (untimed last).
     fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
+    /// Events for a reader in the program: the whole answer or an error (see [`page`]). The stores answer it from commit 6b
+    /// of roadmap 2047 on; until then it is an error, which no reader can take for "none".
+    fn read(&self, _req: &page::ReadQuery) -> StoreResult<page::ReadReply> {
+        Err(StoreError::unsupported("reading events as a whole", "2047, commit 6b"))
+    }
     /// Events by id, in the order asked (missing ids left out).
     fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>>;
     /// Instance lanes and the level histogram (timed events only).

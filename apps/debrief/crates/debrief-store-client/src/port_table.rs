@@ -1,6 +1,6 @@
 //! The one declarative source of the store ports on the wire (ADR 0042).
 //!
-//! [`store_port_table!`] lists, per port trait, every method that crosses to the store worker. Three callbacks
+//! [`store_port_table!`] lists, per port trait, every method that crosses to the store worker. Four callbacks
 //! expand the table: [`crate::protocol::StoreOp`] (the operation enum), the client's `impl Port for RemoteStore`
 //! blocks ([`crate::client`]) and the worker's dispatch (`debrief-store-worker`). A new port method is **one row here**
 //! plus the trait method and the engine's implementation; nothing else lists operations.
@@ -21,7 +21,7 @@
 
 /// The worker protocol's version. Bump it when an operation is removed, reordered or its DTO changes shape; the
 /// app and its worker ship together, and the client refuses a worker that reports another version.
-pub const WIRE_VERSION: u32 = 4;
+pub const WIRE_VERSION: u32 = 5;
 
 /// The names the table's types resolve through (the callbacks expand in other modules and crates).
 pub mod ty {

@@ -529,6 +529,7 @@ impl Inner {
             source: row.source(),
             source_name,
             line: row.line(),
+            ordinal: u64::from(row.line()),
             byte_offset: row.byte_offset(),
             search_match: None,
         }

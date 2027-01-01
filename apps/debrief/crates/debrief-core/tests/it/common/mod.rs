@@ -124,6 +124,7 @@ impl Query for Fake {
                 source: SourceId(e.2),
                 source_name: String::new(),
                 line: 1,
+                ordinal: 1,
                 byte_offset: 0,
                 group: String::new(),
                 markers: vec![],
