@@ -354,13 +354,16 @@ fn a_message_for_a_window_is_seen_only_there(cx: &mut TestAppContext) {
     let app = App::new(cx);
     app.cx.update(|cx| show("second", cx));
     let second = app.page("second").unwrap().window();
+    let [main, other] = ["main", "second"].map(|name| app.cx.read(|cx| windows::opening(name, cx)).unwrap());
     let told = |cause: &str, window: Option<&str>| {
         let before = app.system.shown().len();
         let new = message(cause, NoticeSeverity::Error, cause);
-        app.post(match window {
-            Some(name) => new.for_window(name),
-            None => new,
-        });
+        match window {
+            Some(name) => app
+                .cx
+                .update(|cx| notices::post_in(if name == "main" { main } else { other }, new, cx)),
+            None => app.post(new),
+        }
         app.cx.run_until_parked();
         app.system.shown().len() > before
     };

@@ -302,13 +302,6 @@ impl NewNotice {
         self
     }
 
-    /// It belongs to the window with this name, and to what is open there. Only that window lists it.
-    pub fn for_window(mut self, name: impl Into<String>) -> NewNotice {
-        self.scope = NoticeScope::Project;
-        self.link.window = Some(name.into());
-        self
-    }
-
     pub fn link(mut self, link: NoticeLink) -> NewNotice {
         self.link = link;
         self

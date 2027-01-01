@@ -31,7 +31,7 @@ impl Holds {
 #[derive(Debug)]
 pub struct Shown {
     pub id: NoticeId,
-    /// The name of the window that it is for. Empty: each window shows it.
+    /// The window that it is for, by [`crate::windows::Opening::key`]. Empty: each window shows it.
     window: SharedString,
     /// Whether its whole text shows.
     pub whole: bool,
@@ -39,7 +39,7 @@ pub struct Shown {
     pub failed: Option<SharedString>,
     /// It goes by itself.
     goes: bool,
-    /// The windows in which it is one of those that stand there; in the others it waits behind them. The empty name stands for each window
+    /// The windows in which it is one of those that stand there; in the others it waits behind them. The empty one stands for each window
     /// without messages of its own.
     in_front: HashSet<SharedString>,
     /// When it goes; `None` while somebody reads it, newer ones cover it or nobody looks.
@@ -93,7 +93,7 @@ impl Showing {
         });
     }
 
-    /// How this window is told from others here: by its name when a message is for it alone, else by the empty one.
+    /// How this window is told from others here: by itself when a message is for it alone, else by the empty one.
     fn view<'a>(&self, window: &'a str) -> &'a str {
         if self.all.iter().any(|s| s.window == window) { window } else { "" }
     }

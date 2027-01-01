@@ -320,3 +320,21 @@ fn two_of_one_name_are_both_written_at_the_end(cx: &mut TestAppContext) {
     run.end();
     assert_eq!(files.each_ref().map(|file| file.written().last().copied()), [None, Some(1)]);
 }
+
+/// The settings have that name already, and the end would say of this one that it is the settings.
+#[gpui::test]
+fn the_question_tells_two_of_one_name_apart(cx: &mut TestAppContext) {
+    let run = Run::new(cx);
+    let files = ["the files", "the files", "settings"].map(|name| File::new(name, &run.cx));
+    for file in &files {
+        file.refuses(true);
+        file.change(1, &run.cx);
+    }
+    run.end();
+    let why = "The disk is full.";
+    let lines = format!("\n- the files: {why}\n- the files (2): {why}\n- settings (3): {why}");
+    let asked = run.question().expect("the program ends");
+    assert!(asked.shows(&format!("What you changed last is lost then:{lines}")));
+    asked.click("quit");
+    run.cx.run_until_parked();
+}

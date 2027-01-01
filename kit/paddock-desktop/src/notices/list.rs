@@ -2,7 +2,7 @@
 
 use crate::pick::{Offer, Pick};
 
-use super::{Notices, act, cross, face, listed, name_here, settle, title};
+use super::{Notices, act, cross, face, key_here, listed, settle, title};
 use gpui::button::{Button, Kind, own_focus};
 use gpui::component::Icon;
 use gpui::menu::chosen;
@@ -20,15 +20,16 @@ use jiff::tz::TimeZone;
 use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId, NoticeScope, PROJECT_CAP};
 use std::collections::HashSet;
 
-/// All messages of its window and of the whole program, the newest first, those that went from the corner too. Make it when the person comes to its place and drop it when they
-/// leave: what they saw then counts as read.
+/// All messages of its window and of the whole program, the newest first, those that went from the corner too. Make it when the person comes to
+/// its place and drop it when they leave: what it showed last counts as read then. What the person's choice hides ([`List::by_source`]) stays
+/// unread.
 ///
 /// `paddock-health` keeps the newest [`APP_CAP`], and [`PROJECT_CAP`] of each window. When a new one comes, the oldest that was read goes,
 /// then the oldest that is no error.
 pub struct List {
     zone: TimeZone,
     scroll: ScrollHandle,
-    /// The name of its window.
+    /// What messages know its window by.
     window: SharedString,
     /// What the person has seen here, and how often it had come by then.
     seen: Vec<(NoticeId, u32)>,
@@ -117,8 +118,11 @@ impl List {
 
     /// Brings the message that the person was led to, if this is the list for it: what they chose before must not hide it.
     fn go(&mut self, all: &[Notice], window: &Window, cx: &mut Context<Self>) -> Option<NoticeId> {
-        let wanted = cx.try_global::<Notices>()?.wanted.clone();
-        let (_, id) = wanted.filter(|(name, _)| *name == self.window || name.is_empty() && window.is_window_active())?;
+        let wanted = cx.try_global::<Notices>()?.wanted.as_ref()?;
+        if wanted.window != self.window && !(wanted.window.is_empty() && window.is_window_active()) {
+            return None;
+        }
+        let id = wanted.id;
         cx.global_mut::<Notices>().wanted = None;
         let notice = all.iter().find(|n| n.id == id)?;
         if !self.is_chosen(notice) {
@@ -304,7 +308,7 @@ impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
-        self.window = name_here(window, cx);
+        self.window = key_here(window.window_handle(), cx);
         let all = listed(&self.window, cx);
         let goes_to = self.go(&all, window, cx);
         let own = all.iter().any(|n| n.scope == NoticeScope::Project);
@@ -326,6 +330,10 @@ impl Render for List {
                 let next = order.get(at + 1).or_else(|| order.get(at.checked_sub(1)?)).copied();
                 rows.push(self.row(rows.len(), n, next, goes_to == Some(n.id), window, cx).into_any_element());
             }
+        }
+        if cx.try_global::<Notices>().is_none_or(|n| !n.centre.can_put_back(&self.window)) {
+            // Something else is open in this window now.
+            self.gone = 0;
         }
         let [clears, undoes] = ["list-clear", "list-undo"].map(|id| own_focus(&id.into(), window, cx));
         let clear = (!these.is_empty()).then(|| {

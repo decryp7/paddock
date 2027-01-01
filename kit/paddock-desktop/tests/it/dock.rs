@@ -1633,8 +1633,11 @@ fn the_window_of_a_panel_stands_for_the_window_of_its_dock(cx: &mut TestAppConte
     bench.cx.run_until_parked();
     for (window, shown) in [("main-0", 0), ("main-1", 1)] {
         let (scope, severity) = (notices::NoticeScope::App, notices::NoticeSeverity::Error);
-        let new = notices::NewNotice::new(window, "app", severity, "It is done", scope).for_window(window);
-        bench.cx.update(|cx| notices::post(new, cx));
+        let new = notices::NewNotice::new(window, "app", severity, "It is done", scope);
+        bench.cx.update(|cx| {
+            let window = windows::opening(window, cx).unwrap();
+            notices::post_in(window, new, cx);
+        });
         assert_eq!(system.shown().len(), shown, "{window}");
     }
 }

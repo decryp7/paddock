@@ -119,6 +119,20 @@ impl App {
         self.clock.advance_ms(60_000);
     }
 
+    fn opening(&self, window: &str) -> windows::Opening {
+        self.cx.read(|cx| windows::opening(window, cx)).unwrap()
+    }
+
+    fn post_in(&self, window: &str, new: NewNotice) {
+        self.post_to(self.opening(window), new);
+    }
+
+    fn post_to(&self, window: windows::Opening, new: NewNotice) {
+        self.cx.update(|cx| notices::post_in(window, new, cx));
+        self.cx.run_until_parked();
+        self.clock.advance_ms(60_000);
+    }
+
     fn say(&self, cause: &str) {
         self.post(message(cause));
     }
@@ -467,8 +481,8 @@ fn each_window_lists_its_own_messages_and_those_of_the_program(cx: &mut TestAppC
     app.come();
     let (second, _main) = second(&app);
     app.say("all");
-    app.post(message("one").for_window("main"));
-    app.post(message("two").for_window("second"));
+    app.post_in("main", message("one"));
+    app.post_in("second", message("two"));
     assert_eq!((rows(&app.page), rows(&second)), (vec![1, 2], vec![1, 3]));
     assert_eq!((cards(&app.page), cards(&second)), (vec![1, 2], vec![1, 3]));
     assert_eq!(counts(&app, &second), [2, 2, 3]);
@@ -495,8 +509,8 @@ fn each_window_lists_its_own_messages_and_those_of_the_program(cx: &mut TestAppC
 fn what_the_person_saw_in_the_list_of_a_window_is_read(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
     let (second, main) = second(&app);
-    app.post(message("one").for_window("main"));
-    app.post(message("two").for_window("second"));
+    app.post_in("main", message("one"));
+    app.post_in("second", message("two"));
     app.cx.update(|cx| windows::to_front("second", cx));
     app.cx.run_until_parked();
     app.cx.update(|cx| {
@@ -509,37 +523,113 @@ fn what_the_person_saw_in_the_list_of_a_window_is_read(cx: &mut TestAppContext) 
     assert_eq!(counts(&app, &second), [1, 0, 1]);
 }
 
+type Goes = fn(&App, &Page);
+
+/// Every way in which a window goes: the program closes it, the person does and its question lets it, or the system takes it.
 #[gpui::test]
 fn the_messages_of_a_window_go_with_it_and_come_back_from_what_was_saved(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
-    let (page, _main) = second(&app);
     app.say("all");
-    app.post(message("two").for_window("second"));
-    let saved = app.cx.read(|cx| serde_json::to_value(notices::saved("second", cx)).unwrap());
-    page.vanish();
-    assert_eq!(app.unread(), 1, "only the one of the program is left");
-    // Nobody would see a message for a window that isn't there, so the program has it.
     app.come();
-    app.post(message("late").for_window("second"));
-    assert!(rows(&app.page) == [1, 3] && cards(&app.page) == [1, 3]);
+    let ways: [(&str, Goes); 3] = [
+        ("the program", |app, _| app.cx.update(|cx| windows::close("second", cx))),
+        ("the person", |app, page| {
+            let window = page.window();
+            app.cx
+                .update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        windows::before_close(window, cx, |_, _| Some(gpui::Task::ready(true)))
+                    })
+                })
+                .unwrap();
+            app.cx.update(|cx| windows::ask_to_close(window, cx));
+        }),
+        ("the system", |_, page| page.vanish()),
+    ];
+    for (who, goes) in ways {
+        let (page, _main) = second(&app);
+        let before = app.opening("second");
+        app.post_in("second", message("two"));
+        let here = app.cx.read(|cx| notices::saved(before, cx)).notices.len();
+        assert_eq!((app.unread(), here), (2, 1), "{who}");
+        let saved = app.cx.read(|cx| serde_json::to_value(notices::saved(before, cx)).unwrap());
+        goes(&app, &page);
+        app.cx.run_until_parked();
+        assert_eq!(app.unread(), 1, "only the one of the program is left: {who}");
+        let last = app.system.withdrawn().len();
+        assert!(last > 0, "a click on the system's notification would lead nowhere: {who}");
+        // A later window has the name, and nothing of the earlier one.
+        let (page, _main) = second(&app);
+        assert!(app.opening("second") != before && rows(&page) == [1], "{who}");
+        assert_eq!(app.cx.update(|cx| notices::restore(before, Some(&saved), cx)), None);
+        app.cx.run_until_parked();
+        assert_eq!((rows(&page), app.unread()), (vec![1], 1), "{who}");
+        let after = app.opening("second");
+        assert_eq!(app.cx.update(|cx| notices::restore(after, Some(&saved), cx)), None);
+        app.cx.run_until_parked();
+        assert_eq!((rows(&page).len(), rows(&app.page), cards(&page)), (2, vec![1], vec![1]), "{who}");
+        app.cx.update(|cx| windows::close("second", cx));
+        app.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_message_for_a_window_that_has_gone_is_for_the_program(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    second(&app);
+    let before = app.opening("second");
+    app.cx.update(|cx| windows::close("second", cx));
+    app.cx.run_until_parked();
     let (page, _main) = second(&app);
-    assert_eq!(rows(&page), [1, 3]);
-    assert_eq!(app.cx.update(|cx| notices::restore("second", Some(&saved), cx)), None);
+    app.post_to(before, message("late"));
+    assert_eq!((rows(&app.page), rows(&page), cards(&app.page)), (vec![1], vec![1], vec![1]));
+}
+
+#[gpui::test]
+fn undo_brings_nothing_of_what_was_open_before(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let (page, _main) = second(&app);
+    app.post_in("second", message("of project A"));
+    page.click("list-clear");
+    assert!(page.shows("list-undo"));
+    let here = app.opening("second");
+    assert_eq!(app.cx.update(|cx| notices::restore(here, None, cx)), None);
     app.cx.run_until_parked();
-    assert_eq!((rows(&app.page), rows(&page)), (vec![1, 3], vec![1, 3, 4]));
-    assert_eq!(cards(&page), [1, 3], "one of an earlier time isn't told again");
-    let why = app.cx.update(|cx| notices::restore("second", Some(&serde_json::json!("x")), cx));
-    assert!(why.is_some());
-    // It is over, wherever it stands.
-    app.post(message("gone").for_window("second"));
-    app.cx.update(|cx| notices::resolve("gone", cx));
+    assert!(!page.shows("list-undo") && rows(&page).is_empty());
+    // What it removed of the program itself comes back all the same.
+    app.say("all");
+    app.post_in("second", message("of project B"));
+    page.click("list-clear");
+    app.cx.update(|cx| notices::restore(here, None, cx));
     app.cx.run_until_parked();
-    assert_eq!((rows(&page), cards(&page)), (vec![1, 3], vec![1, 3]));
-    assert_eq!(app.system.withdrawn().last(), Some(&NoticeId(5)));
-    app.post(message("import.1").for_window("second"));
+    page.click("list-undo");
+    assert_eq!(rows(&page), [2]);
+}
+
+#[gpui::test]
+fn a_cause_that_is_over_in_one_window_stays_in_the_other(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let (page, _main) = second(&app);
+    app.post_in("main", message("errors on WEB02"));
+    app.post_in("second", message("errors on WEB02"));
+    app.say("errors on WEB02");
+    app.come();
+    let over = app.opening("second");
+    app.cx.update(|cx| notices::resolve_in(over, "errors on WEB02", cx));
+    app.cx.run_until_parked();
+    assert_eq!((rows(&app.page), rows(&page)), (vec![1, 3], vec![3]));
+    assert_eq!(app.system.withdrawn(), [NoticeId(2)]);
+    // Or wherever it stands.
+    app.cx.update(|cx| notices::resolve("errors on WEB02", cx));
+    app.cx.run_until_parked();
+    assert_eq!((rows(&app.page), rows(&page)), (vec![], vec![]));
+    app.post_in("second", message("import.1"));
     app.cx.update(|cx| notices::resolve_kind("import", None, cx));
     app.cx.run_until_parked();
-    assert_eq!(rows(&page), [1, 3]);
+    assert_eq!(rows(&page), [0; 0]);
+    let why = app.cx.update(|cx| notices::restore(over, Some(&serde_json::json!("x")), cx));
+    assert!(why.is_some(), "what can't be read is said");
 }
 
 #[gpui::test]
@@ -548,8 +638,8 @@ fn the_time_of_a_message_waits_until_somebody_is_in_its_window(cx: &mut TestAppC
     let (second, _main) = second(&app);
     app.cx.update(|cx| windows::to_front("main", cx));
     app.cx.run_until_parked();
-    let done = |cause: &str| NewNotice::new(cause, "app", NoticeSeverity::Success, "Done", NoticeScope::App).for_window("second");
-    app.post(done("a"));
+    let done = |cause: &str| NewNotice::new(cause, "app", NoticeSeverity::Success, "Done", NoticeScope::App);
+    app.post_in("second", done("a"));
     let wait = || {
         app.cx.executor().advance_clock(ALWAYS);
         app.cx.run_until_parked();
@@ -647,18 +737,19 @@ fn the_text_of_a_message_can_be_copied(cx: &mut TestAppContext) {
 #[gpui::test(iterations = 10)]
 fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
-    let asked = Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let asked = Rc::<std::cell::RefCell<Vec<Option<windows::Opening>>>>::default();
     let ask = asked.clone();
     app.post(from("job", "before"));
     assert!(!app.page.shows("notice-lead-1"), "only when the program has such a way");
     app.cx
-        .update(|cx| notices::lead_to_list("Show in Notifications", move |window, _| ask.borrow_mut().push(window.into()), cx));
+        .update(|cx| notices::lead_to_list("Show in Notifications", move |window, _| ask.borrow_mut().push(window), cx));
     for cause in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"] {
         app.post(from("update", cause).quiet());
     }
-    app.post(from("job", "here").for_window("main"));
+    app.post_in("main", from("job", "here"));
     app.page.click("notice-lead-16");
-    assert_eq!(*asked.borrow(), ["main"]);
+    let main = app.opening("main");
+    assert_eq!(*asked.borrow(), [Some(main)]);
     assert!(!app.page.shows("notice-card-16") && app.unread() == 16);
     // What was chosen before hides it no longer, it is in sight and the keyboard is on it.
     come_by_source(&app);
@@ -672,7 +763,7 @@ fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestA
         app.cx.run_until_parked();
     };
     click(1);
-    assert_eq!(*asked.borrow(), ["main", ""]);
+    assert_eq!(*asked.borrow(), [Some(main), None]);
     assert!(app.page.shows("list-marked-1") && !app.page.shows("list-marked-16"));
     click(2);
     let (row, frame) = (app.page.bounds("list-row-2").unwrap(), app.page.frame());
@@ -688,11 +779,14 @@ fn a_message_of_a_window_leads_to_the_list_of_that_window(cx: &mut TestAppContex
     let (second, _main) = second(&app);
     app.cx.update(|cx| {
         windows::to_front("main", cx);
-        let go = |window: &str, cx: &mut gpui::App| _ = windows::to_front(window, cx);
+        let go = |window: Option<windows::Opening>, cx: &mut gpui::App| {
+            let window = window.and_then(|window| windows::of_opening(window, cx)).unwrap();
+            window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        };
         notices::lead_to_list("Show in Notifications", go, cx);
     });
     app.cx.run_until_parked();
-    app.post(message("two").for_window("second"));
+    app.post_in("second", message("two"));
     assert!(app.system.click(Click {
         notice: NoticeId(1),
         target: Target::Toast

@@ -78,8 +78,18 @@ impl Global for Keeping {}
 /// `name` stands in the log, and in the question to the person when it can't be stored: "the files of this window". It names no file of the
 /// person's. Each has one of its own; a second one with the same name gets a number.
 pub fn keep(name: impl Into<SharedString>, read: impl Fn(&mut App) -> Option<Write> + 'static, cx: &mut App) -> Kept {
-    let name = name.into();
+    let name = free(name.into(), cx);
     keep_as(name.clone(), name, read, cx)
+}
+
+/// The end tells them apart by their names, and so does the person.
+fn free(name: SharedString, cx: &mut App) -> SharedString {
+    let keeping = cx.default_global::<Keeping>();
+    if name == settings::STORES || keeping.all.values().any(|known| known.name == name) {
+        format!("{name} ({})", keeping.next + 1).into()
+    } else {
+        name
+    }
 }
 
 /// As [`keep`], with words of their own for the person.
@@ -90,14 +100,10 @@ pub(crate) fn keep_as(
     cx: &mut App,
 ) -> Kept {
     ending::watch(cx);
-    let mut name = name.into();
+    let name = free(name.into(), cx);
     let keeping = cx.default_global::<Keeping>();
     keeping.next += 1;
     let id = keeping.next;
-    // The end tells them apart by their names.
-    if keeping.all.values().any(|known| known.name == name) {
-        name = format!("{name} ({id})").into();
-    }
     let keeper = Keeper {
         name,
         what,

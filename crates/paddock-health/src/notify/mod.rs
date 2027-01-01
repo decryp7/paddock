@@ -311,6 +311,18 @@ impl NotificationCentre {
             .is_some()
     }
 
+    /// The cause cleared for this window alone: its own message goes. True when one was removed.
+    pub fn resolve_in(&self, window: &str, cause: &str) -> bool {
+        if let Some(removed) = lock(&self.removed).get_mut(window) {
+            removed.project.retain(|n| n.cause != cause);
+        }
+        let mut projects = lock(&self.projects);
+        let gone = projects
+            .get_mut(window)
+            .and_then(|c| c.resolve_cause(cause));
+        self.changed_if(gone.is_some())
+    }
+
     /// The cause cleared (the service is back): removes its message from the app list and every window's list. True
     /// when one was removed.
     pub fn resolve(&self, cause: &str) -> bool {
@@ -384,6 +396,11 @@ impl NotificationCentre {
         }
     }
 
+    /// Whether [`NotificationCentre::put_back`] has something to undo in this window, though it may all be over.
+    pub fn can_put_back(&self, window: &str) -> bool {
+        lock(&self.removed).contains_key(window)
+    }
+
     /// Undoes the last [`NotificationCentre::dismiss_all`] of this window, once; returns how many messages came back. One
     /// whose cause is over, or has a newer message, stays away.
     pub fn put_back(&self, window: &str) -> usize {
@@ -452,6 +469,13 @@ impl NotificationCentre {
             window.to_string(),
             Centre::with(self.caps.project, renumbered),
         );
+        // What the window had before belongs to something else.
+        lock(&self.removed).retain(|of, removed| {
+            if of == window {
+                removed.project.clear();
+            }
+            of != window || !removed.app.is_empty()
+        });
         self.changed();
         warning
     }

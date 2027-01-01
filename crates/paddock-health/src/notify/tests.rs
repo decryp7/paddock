@@ -486,8 +486,14 @@ fn a_messages_file_as_it_is_written_today_reads_as_before() {
 fn each_window_takes_back_its_own_and_all_counts_every_list() {
     let c = NotificationCentre::new(None, Arc::new(FakeClock::at_wall_ms(5_000)));
     let of = |cause: &str, window: &str| {
-        let new = NewNotice::new(cause, "app", NoticeSeverity::Info, cause, NoticeScope::App);
-        c.post(Some(window), new.for_window(window)).notice
+        let new = NewNotice::new(
+            cause,
+            "app",
+            NoticeSeverity::Info,
+            cause,
+            NoticeScope::Project,
+        );
+        c.post(Some(window), new).notice
     };
     let (a, b) = (of("a", "main"), of("b", "w-2"));
     assert_eq!(
