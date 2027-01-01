@@ -82,15 +82,25 @@ fn the_first_job_fetches_and_the_next_one_takes_it_and_renews_its_time() {
 #[test]
 fn of_many_jobs_at_once_one_fetches_and_all_get_whole_files() {
     let m = Machine::new();
-    let (mount, own, fetches) = (m.mount(), m.own(), AtomicUsize::new(0));
-    let all = std::sync::Barrier::new(4);
+    let (mount, own) = (m.mount(), m.own());
+    let (fetches, waiting) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // The first one is not done before the three others stand at the maker's lock. Without that lock a second one comes in here.
     let fetch = |dir: &Path| {
-        fetches.fetch_add(1, Ordering::SeqCst);
+        if fetches.fetch_add(1, Ordering::SeqCst) == 0 {
+            while waiting.load(Ordering::SeqCst) < 3 && fetches.load(Ordering::SeqCst) == 1 {
+                std::thread::yield_now();
+            }
+        }
         good(dir)
     };
     let job = || {
-        all.wait();
-        let got = files(&mount, &own, "a test", &fetch, &|_| {}).unwrap();
+        let first = std::cell::Cell::new(true);
+        let got = files(&mount, &own, "a test", &fetch, &|line| {
+            if line.contains(".lock-") && first.replace(false) {
+                waiting.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .unwrap();
         assert!(whole(&got).unwrap());
         got
     };
