@@ -134,7 +134,7 @@ fn a_full_bridge_has_everything_asked_for_again(cx: &mut TestAppContext) {
     for at in 0..bridge::MOST + 3 {
         front.tell(Push::Alert(Box::new(alert(&at.to_string()))));
     }
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(alerts.borrow().len(), bridge::MOST);
     assert_eq!(*missed.borrow(), [Anew { another: false }]);
 }
