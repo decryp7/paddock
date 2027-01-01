@@ -1690,11 +1690,16 @@ fn the_divider_between_two_groups_stops_at_the_least_size_of_each(cx: &mut TestA
         "{before:?} {after:?}"
     );
     for (by, what) in [(2000.0, "the lower one"), (-2000.0, "the upper one")] {
-        b.page.drag("divider-below", 0.0, by);
-        let (upper, lower) = heights();
-        // A title stands above each panel.
-        let (least, whole) = if by > 0.0 { (100.0, lower) } else { (250.0, upper) };
-        assert!((least - 30.0..=least + 1.0).contains(&whole), "{what}: {upper} {lower}");
+        let stops = |when: &str| {
+            let (upper, lower) = heights();
+            // A title stands above each panel.
+            let (least, whole) = if by > 0.0 { (100.0, lower) } else { (250.0, upper) };
+            assert!((least - 30.0..=least + 1.0).contains(&whole), "{what}, {when}: {upper} {lower}");
+        };
+        b.page.hold("divider-below", 0.0, by);
+        stops("while it is dragged");
+        b.page.release();
+        stops("after that");
     }
 }
 
