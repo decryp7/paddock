@@ -19,7 +19,7 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -206,17 +206,69 @@ impl SegmentWriter {
     }
 }
 
-/// Deletes what a crash may have left in `dir`: unfinished segments and files the manifest does not list.
-pub fn sweep(dir: &Path, listed: &BTreeSet<String>) -> Vec<PathBuf> {
-    let mut left = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return left };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if listed.contains(&name) {
-            continue;
+/// What became of a data file that the store no longer needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Removal {
+    Gone,
+    /// It is still there, for example because a reader has it open: to be tried again.
+    Stays,
+    /// It is no data file of this store: nobody may delete it for the store.
+    NotOurs,
+}
+
+/// Whether `name` is the name of a file, and no way to another folder.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    !name.contains(['/', '\\']) && matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
+}
+
+/// Deletes the data file `name` of the store in `store`; the one place that does. A store comes from anywhere, so what its tables name is
+/// looked at here, at the moment of the delete: only a file that lies in the store's own folder of data files goes, links resolved.
+pub(crate) fn remove(store: &Path, name: &str) -> Removal {
+    let own = store
+        .canonicalize()
+        .and_then(|store| Ok((store.join(SEGMENTS_DIR), store.join(SEGMENTS_DIR).canonicalize()?)));
+    let folder = match own {
+        Ok((expected, folder)) if expected == folder && is_file_name(name) => folder,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Removal::Gone,
+        Err(why) => {
+            log::warn!("the data files of a store could not be looked at, so none is deleted: {why}");
+            return Removal::Stays;
         }
-        if std::fs::remove_file(e.path()).is_err() {
-            left.push(e.path());
+        Ok(_) => {
+            log::warn!("a store names a file to delete that is not in its own folder; it is left alone: {name:?}");
+            return Removal::NotOurs;
+        }
+    };
+    // A link goes itself, never what it leads to.
+    match std::fs::remove_file(folder.join(name)) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Removal::Stays,
+        _ => Removal::Gone,
+    }
+}
+
+/// Deletes what a crash may have left among the data files of the store in `store`: unfinished segments and files that the manifest does
+/// not list. Returns what is still there.
+pub fn sweep(store: &Path, listed: &BTreeSet<String>) -> Vec<PathBuf> {
+    let dir = store.join(SEGMENTS_DIR);
+    let mut left = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(why) => {
+            log::warn!("the data files of a store could not be listed, so none is swept: {why}");
+            return left;
+        }
+    };
+    for entry in entries {
+        let name = match entry {
+            Ok(entry) => entry.file_name().to_string_lossy().into_owned(),
+            Err(why) => {
+                log::warn!("not every data file of a store could be listed, so the rest is not swept: {why}");
+                break;
+            }
+        };
+        if !listed.contains(&name) && remove(store, &name) != Removal::Gone {
+            left.push(dir.join(name));
         }
     }
     left
@@ -250,7 +302,8 @@ mod tests {
     #[test]
     fn segments_are_written_whole_and_swept() {
         let dir_scratch = tempfile::tempdir().unwrap();
-        let dir = dir_scratch.path().join(format!("debrief-seg-{}", std::process::id()));
+        let store = dir_scratch.path();
+        let dir = store.join(SEGMENTS_DIR);
         std::fs::create_dir_all(&dir).unwrap();
         let schema = Arc::new(EventSchema::plain());
         let mut w = SegmentWriter::create(&dir, &schema, 100, 110, 0).unwrap();
@@ -271,9 +324,64 @@ mod tests {
         assert_eq!(empty.rows, 0);
         SegmentWriter::create(&dir, &schema, 200, 210, 0).unwrap().discard();
         std::fs::write(dir.join("stray.tmp"), b"x").unwrap();
-        assert!(sweep(&dir, &[seg.file.clone()].into()).is_empty());
+        assert!(sweep(store, &[seg.file.clone()].into()).is_empty());
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, [std::ffi::OsString::from(&seg.file)]);
-        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// What a store names is a file of its own or nothing that it may delete.
+    #[test]
+    fn only_a_file_among_the_stores_own_data_files_is_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("store");
+        let outside = [root.path().join("outside.txt"), store.join("data.duckdb")];
+        std::fs::create_dir_all(store.join(SEGMENTS_DIR)).unwrap();
+        for file in &outside {
+            std::fs::write(file, "x").unwrap();
+        }
+        let absolute = outside[0].to_string_lossy().into_owned();
+        for name in [
+            absolute.as_str(),
+            "../../outside.txt",
+            "../data.duckdb",
+            r"..\data.duckdb",
+            "..",
+            ".",
+            "",
+            "a/../../data.duckdb",
+        ] {
+            assert_eq!(remove(&store, name), Removal::NotOurs, "{name}");
+        }
+        let own = store.join(SEGMENTS_DIR).join("seg.parquet");
+        std::fs::write(&own, "x").unwrap();
+        assert_eq!(remove(&store, "seg.parquet"), Removal::Gone);
+        assert!(!own.try_exists().unwrap());
+        assert_eq!(remove(&store, "seg.parquet"), Removal::Gone, "gone already");
+        for file in &outside {
+            assert!(file.try_exists().unwrap(), "{}", file.display());
+        }
+    }
+
+    /// A link among the data files goes itself. When the folder of data files is a link, nothing behind it goes.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_behind_a_link_is_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, other) = (root.path().join("store"), root.path().join("other"));
+        for folder in [store.join(SEGMENTS_DIR), other.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let file = other.join("theirs.parquet");
+        std::fs::write(&file, "x").unwrap();
+        let link = store.join(SEGMENTS_DIR).join("link.parquet");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(sweep(&store, &BTreeSet::new()).is_empty());
+        assert!(link.symlink_metadata().is_err() && file.try_exists().unwrap());
+
+        std::fs::remove_dir(store.join(SEGMENTS_DIR)).unwrap();
+        std::os::unix::fs::symlink(&other, store.join(SEGMENTS_DIR)).unwrap();
+        assert_eq!(remove(&store, "theirs.parquet"), Removal::NotOurs);
+        assert_eq!(sweep(&store, &BTreeSet::new()).len(), 1);
+        assert!(file.try_exists().unwrap());
     }
 }

@@ -17,7 +17,7 @@
 //! offers Rebuild search index; there is no exemption here.
 
 use crate::schema::{canonical_columns, parquet_from, READY};
-use crate::segments::{Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
+use crate::segments::{self, Removal, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
 use crate::writer::{delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, segment_files, set_meta};
 use anyhow::Result;
 use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
@@ -79,28 +79,26 @@ fn live_rows(conn: &Connection, dir: &Path) -> Result<HashMap<String, u64>> {
     Ok(live)
 }
 
-/// Deletes the files in `trash` that can be deleted now.
-pub(crate) fn empty_trash(conn: &Connection) -> Result<()> {
-    let paths: Vec<String> = {
+/// Deletes the data files that `trash` names, those that can be deleted now. What it names elsewhere is left alone and forgotten.
+pub(crate) fn empty_trash(conn: &Connection, dir: &Path) -> Result<()> {
+    let names: Vec<String> = {
         let mut stmt = conn.prepare("SELECT path FROM trash")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<duckdb::Result<_>>()?
     };
-    for p in paths {
-        let gone = match std::fs::remove_file(&p) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        };
-        if gone {
-            conn.execute("DELETE FROM trash WHERE path = ?", params![p])?;
+    for name in names {
+        if segments::remove(dir, &name) != Removal::Stays {
+            conn.execute("DELETE FROM trash WHERE path = ?", params![name])?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn delete_or_trash(conn: &Connection, path: &Path) -> Result<()> {
-    if std::fs::remove_file(path).is_err() && path.exists() {
-        conn.execute("INSERT OR IGNORE INTO trash VALUES (?)", params![path.to_string_lossy()])?;
+/// Deletes the data file `name` of the store in `dir`, now or, while a reader holds it, later.
+pub(crate) fn delete_or_trash(conn: &Connection, dir: &Path, name: &str) -> Result<()> {
+    if segments::remove(dir, name) == Removal::Stays {
+        // Its name only: a store is given to others, and where it lay is not for them.
+        conn.execute("INSERT OR IGNORE INTO trash VALUES (?)", params![name])?;
     }
     Ok(())
 }
@@ -178,7 +176,7 @@ pub(crate) fn pending(conn: &Connection) -> Result<std::collections::HashSet<Str
 
 /// [`compact`]; `force` merges small segments however few there are ("Compact now" in the Store pane).
 pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSchema>, force: bool) -> Result<Compaction> {
-    empty_trash(conn)?;
+    empty_trash(conn, dir)?;
     let live = live_rows(conn, dir)?;
     let listed: Vec<Listed> = {
         let mut stmt = conn.prepare(
@@ -278,7 +276,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSche
             }
         }
         for l in &group {
-            delete_or_trash(conn, &seg_dir.join(&l.file))?;
+            delete_or_trash(conn, dir, &l.file)?;
         }
         done.replaced += group.len();
         done.written += usize::from(live > 0);
