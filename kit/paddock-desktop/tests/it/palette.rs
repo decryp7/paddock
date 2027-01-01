@@ -151,7 +151,7 @@ fn a_command_that_is_off_is_seen_and_does_nothing(cx: &mut TestAppContext) {
         .press("secondary-shift-p")
         .type_text("import")
         .press("enter")
-        .click("palette-import");
+        .click_off("palette-import");
     assert_eq!(app.ran(), [""; 0]);
     assert!(app.page.shows("palette-import"));
 }
@@ -344,7 +344,7 @@ fn focused(app: &App) -> Option<FocusHandle> {
 fn escape_after_a_click_on_what_is_off(cx: &mut TestAppContext) {
     let app = App::new(cx, false, None);
     let before = focused(&app);
-    app.page.press("secondary-shift-p").click("palette-import").type_text("dark");
+    app.page.press("secondary-shift-p").click_off("palette-import").type_text("dark");
     assert!(
         app.page.shows("palette-dark") && !app.page.shows("palette-import"),
         "the field hears what is typed"

@@ -177,7 +177,7 @@ fn a_slow_answer_does_not_take_the_place_of_the_chosen_week(cx: &mut TestAppCont
     choose(4);
     stage.cx.run_until_parked();
     assert!(main.shows("Export…") && asks(&stage));
-    main.click_off("export");
+    stage.meanwhile(&holds, || main.click_off("export"));
     assert!(!main.shows("Markdown…"), "what is there is of another week");
     drop(holds);
     stage.until("the week is read", || !asks(&stage));

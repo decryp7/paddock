@@ -1,5 +1,5 @@
 use super::*;
-use gpui::test_support::{self, Page as Window_};
+use gpui::test_support::{self, news, Page as Window_};
 use gpui::theme::{Accent, Look};
 use gpui::TestAppContext;
 use paddock_jobs::FakeClock;
@@ -49,7 +49,7 @@ impl Stage {
     }
 
     fn finding(cx: &TestAppContext, keys: Keys, program: Result<Program, String>) -> Self {
-        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
+        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| cx.set_global(news::Gate::default()));
         let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();
         let (saved, list) = (settings.clone(), keys.clone());
@@ -80,13 +80,13 @@ impl Stage {
             );
             drop(settings::show_at(SECTION, cx));
         });
-        cx.run_until_parked();
+        news::rests(&cx);
         let (control, asked) = told.try_recv().unwrap();
         let window = cx.read(|cx| paddock_desktop::windows::get("settings", cx)).unwrap();
         let page = Window_::new("settings", window, &cx);
         // Everything has room, so nothing has to be scrolled to.
         page.resize(1000.0, 1600.0);
-        cx.run_until_parked();
+        news::rests(&cx);
         Self {
             cx,
             page,
@@ -99,7 +99,7 @@ impl Stage {
 
     fn click(&self, name: &str) {
         self.page.click(name);
-        self.cx.run_until_parked();
+        news::rests(&self.cx);
     }
 
     /// Makes a key and gives it as the window shows it.
@@ -243,11 +243,11 @@ fn a_key_is_revoked_only_after_the_question(cx: &mut TestAppContext) {
     let revoked = || stage.control.get().keys[0].revoked;
     stage.click("ai-key-revoke-1");
     stage.dialog().press("escape");
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(!revoked());
     stage.click("ai-key-revoke-1");
     stage.dialog().click("Revoke key");
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(revoked());
     assert!(stage.page.shows("Revoked"));
     assert!(!stage.page.shows("ai-key-revoke-1"));
@@ -272,7 +272,7 @@ fn every_question_is_listed_until_the_list_is_cleared(cx: &mut TestAppContext) {
     assert!(stage.page.shows("table-message"));
     stage.asked.record(asked("power_state", 1_700_000_000_000));
     stage.asked.record(asked("wake", 1_700_000_000_000));
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(stage.page.shows("row-1") && !stage.page.shows("row-2"));
     stage.click("ai-calls-clear");
     assert!(stage.page.shows("table-message"));

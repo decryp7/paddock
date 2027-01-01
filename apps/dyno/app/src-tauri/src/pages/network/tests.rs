@@ -675,7 +675,7 @@ mod in_a_window {
         assert!(main.shows(PRIVATE));
         main.click_off("resolve").click_off("look-up");
         // Also in the menu, away from the panel, whose button has the same words.
-        main.press("escape").click("more-1").click("Ask for the host name");
+        main.press("escape").click("more-1").click_off("Ask for the host name");
         stage.rests();
         assert_eq!(stage.agent.fake.with(|s| s.names_asked.clone()), Vec::<std::net::IpAddr>::new());
         assert_eq!(stage.opened(), None);
