@@ -126,7 +126,6 @@ fn a_command_that_nobody_knows_is_a_finding() {
 #[cfg(unix)]
 #[test]
 fn a_command_that_asks_itself_waits_before_it_starts_cargo() {
-    use std::os::unix::fs::PermissionsExt;
     let (launched, _) = all();
     let itself: Vec<&[String]> = launched
         .iter()
@@ -142,12 +141,8 @@ fn a_command_that_asks_itself_waits_before_it_starts_cargo() {
         }
         std::fs::create_dir_all(&bin).unwrap();
         let cargo = bin.join("cargo");
-        std::fs::write(
-            &cargo,
-            format!("#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\" >> '{}'\nexit 1\n", started.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = format!("#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\" >> '{}'\nexit 1\n", started.display());
+        paddock_testkit::exe::write_program(&cargo, text).unwrap();
         let mut c = crate::dev_bin::command();
         c.args(words)
             .arg("--root")
