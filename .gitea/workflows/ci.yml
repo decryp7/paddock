@@ -183,8 +183,6 @@ jobs:
       # docs/prerequisites.toml with scope = "start"). A need that stops the job ends it with one typed infrastructure verdict
       # (ci_runs/infra.rs), so the run stops here and only its failed jobs are rerun; one that warns is counted and the run goes on.
       - name: Start check
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: ./dev start-check --needs own-network,results-upload
 
       # ADR 0060: C100 cannot be the only guard of its own wiring (a change that deletes the line deletes the check too), so a plain
@@ -206,7 +204,6 @@ jobs:
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         env:
           PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: ./dev ci reuse --workflow ci.yml
 
       # ADR 0116: the packages each runner class can skip, from the test-result store (the one step of the plan job that holds the
@@ -219,7 +216,6 @@ jobs:
           PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
           PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
           PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
           PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
@@ -235,7 +231,6 @@ jobs:
         id: plan
         env:
           PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PLAN_BASE: ${{ github.event.inputs.base }}
           # A landing run plans the diff from this commit and stays a full run (plan_ci::choose_base, ADR 0117 WP-8).
           PLAN_LANDING_BASE: ${{ github.event.inputs.landing_base }}
@@ -289,8 +284,6 @@ jobs:
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
       # `continue-on-error` (rule 113): neither must read as green.
       - name: Job model check
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: ./dev ci job-model check
 
       # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
@@ -562,8 +555,6 @@ jobs:
       PADDOCK_AUDIT_BESIDE: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
       # A release, a rehearsal of one too, asks for known holes as strictly as the tag's run (deny_policy::run_kind).
       PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
@@ -597,9 +588,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
       - uses: ./.gitea/actions/old-versions
         if: runner.os == 'Linux'
@@ -618,6 +613,8 @@ jobs:
           name: paddock-${{ github.job }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           # llvm-tools: as in run-test.yml.
           components: ${{ runner.os == 'Windows' && 'clippy,rustfmt,llvm-tools' || 'clippy,rustfmt' }}
@@ -1122,7 +1119,6 @@ jobs:
           PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
           PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           # The test cache's own RustFS key (C141: only `./dev ci test-cache` steps name it). Without the secrets the step is a notice.
           PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
           PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
@@ -1237,7 +1233,6 @@ jobs:
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1).
-      # The read credential is set on the ./dev steps only.
       # tools/paddock-dev/tests/it/audit_npm.rs measures the npm audit allow list's growth against this (ER-46), as conformance does: the dispatch's
       # `base`, else origin/main; a base it cannot read fails the test as not measured (run 8327: a shallow checkout had none).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
@@ -1264,25 +1259,19 @@ jobs:
         with:
           base: ${{ inputs.base || 'origin/main' }}
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Tools
+      - name: Tools
         run: ./dev ci run tools tests --kind test
 
       # The agent hooks' tests (.claude/hooks/*.test.sh).
       # Blocking since its first green run on the real tree, ci.yml run 9030 (b3ad2dd2d, 2026-11-25; ER-41).
       # A change under .claude/hooks/ marks this job.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Hooks tests
+      - name: Hooks tests
         run: ./dev ci run tools hooks --kind test
 
       # ER-40: a committed SVG is generated from its .drawio and never hand-edited. The check re-exports every diagram with the pinned
       # draw.io (ci-image/Dockerfile: DRAWIO_VERSION) and fails on a difference that is not the host's fonts (`./dev svg-drift`, tools/paddock-dev/src/svg_drift.rs).
       # A diagram or SVG change marks this job through the graph's declared inputs (docs/repo-graph.toml, the `doc-images` input).
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: SVG drift (ER-40)
+      - name: SVG drift (ER-40)
         run: ./dev ci run tools svg-drift --kind check
 
       - uses: ./.gitea/actions/sccache-stats
@@ -1311,8 +1300,6 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # The job runs as root in the container, where Chromium refuses to start with its sandbox (the real-browser test of
       # paddock-chromium); the driver drops the sandbox only for root AND with this opt-in.
       PADDOCK_BROWSER_NO_SANDBOX: "1"
@@ -1334,6 +1321,8 @@ jobs:
             !/apps/*/docs/images/
             !/apps/*/docs/design/
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -1364,6 +1353,11 @@ jobs:
       - name: Build every crate from its package
         if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         run: ./dev ci run crates packaged --kind compile
+
+      # As in the job `crate`: the tests below drive the image's browser.
+      - name: The tests' browser
+        if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
+        run: node conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --catalogue crates/paddock-chromium/src/chromium.toml
 
       # Merged line coverage over all test binaries, adapters included (the per-binary summary counts unused generic instances).
       # Native glue files are left out (crates/README.md: never logic, reviewed by hand), and so are paddock-proc's test child (a
@@ -1443,8 +1437,6 @@ jobs:
         working-directory: crates
         shell: bash
     env:
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox (ignored when not root).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
@@ -1491,10 +1483,14 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): the job's kept folders end in its slot and its temp
       # folders are the runner's per-job folder, so concurrent jobs on one host never share either.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # The test browser outside the checkout, the slot's kept folder (the installer stamps the
       # pinned version in it).
@@ -1529,6 +1525,8 @@ jobs:
       # Toolchain and sccache on every OS: sccache's local disk cache (host runners: the job slot's kept folder sccache-s<n>,
       # containers: the lane's own folder sccache-<lane> on the /sccache mount, never the mount itself; ADR 0111).
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           components: clippy
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -1554,6 +1552,11 @@ jobs:
           catalogue: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates/paddock-chromium/src/chromium.toml
           env-prefix: PADDOCK
           dir: ${{ env.PADDOCK_TEST_BROWSER_DIR }}
+
+      # On Linux the image's, if it is the build that chromium.toml pins.
+      - name: The tests' browser (Linux)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' }}
+        run: node conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --catalogue crates/paddock-chromium/src/chromium.toml
 
       # The tests of this leg that failed in the branch's last red run, before everything else (input `failed_first`; ./dev plan --ci names them in
       # `matrix.first`, roadmap 1994). When one fails again the job ends here; else the leg runs whole, these tests included.
@@ -1920,8 +1923,6 @@ jobs:
       run:
         shell: bash
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # The merge base's reference: the dispatch's `base` (the commit of main a branch is built on), else origin/main (as the conformance job).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
@@ -1950,8 +1951,12 @@ jobs:
 
       # Set up first and unconditionally, so a failed check never leaves the steps after it without their toolchain.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           components: clippy,rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}

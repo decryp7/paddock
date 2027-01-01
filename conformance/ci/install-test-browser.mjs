@@ -7,7 +7,7 @@
 //
 //   node install-test-browser.mjs --catalogue chromium.toml|--pin app/chromium-pin.json|--rust-source runtime.rs
 //        [--dir <folder>] [--env-prefix DEBRIEF] [--zip-out <file>]
-//   node install-test-browser.mjs --installed <executable> --rust-source runtime.rs
+//   node install-test-browser.mjs --installed <executable> --catalogue chromium.toml|--rust-source runtime.rs
 //
 // `--installed` installs nothing: it asks a browser that is there already, the CI image's, for its version, and ends red when that is not the
 // pin. Without it a new pin would be tested with the old browser of the image.
@@ -97,7 +97,7 @@ export function installedProblem({ exe, version, ask = (e) => execFileSync(e, ['
     return `${exe} does not say its version (${e.message}). Next: run it with --version in the job's CI image`;
   }
   if (said.split(/\s+/).at(-1) === version) return null;
-  return `the tests would run with "${said}", but the app pins ${version}. Next: give ci-image/Dockerfile that CHROME_VERSION and its sum, and the image a new ci-image/VERSION, or put the pin back`;
+  return `the tests would run with "${said}", but ${version} is pinned. Next: give ci-image/Dockerfile that CHROME_VERSION and its sum, and the image a new ci-image/VERSION, or put the pin back`;
 }
 
 async function installBuild({ version, url, sha, id, dir, fetchBytes, extract, grant, sign, zipOut }) {
@@ -224,7 +224,7 @@ export function parseArgs(argv) {
   }
   if (o['zip-out'] && !o.catalogue) throw new Error('--zip-out needs --catalogue');
   if ([o.catalogue, o.pin, o['rust-source']].filter(Boolean).length !== 1) throw new Error('give exactly one of --catalogue <toml>, --pin <json> and --rust-source <file>');
-  if (o.installed !== undefined && !o['rust-source']) throw new Error('--installed needs --rust-source');
+  if (o.installed !== undefined && o.pin) throw new Error('--installed needs --catalogue or --rust-source');
   if (o['env-prefix'] && !/^[A-Z][A-Z0-9_]*$/.test(o['env-prefix'])) throw new Error('--env-prefix must be upper-case letters, digits and underscores');
   return o;
 }
@@ -232,7 +232,7 @@ export function parseArgs(argv) {
 async function main(argv, env = process.env) {
   const o = parseArgs(argv);
   if (o.installed !== undefined) {
-    const { version } = parseRustPin(readFileSync(o['rust-source'], 'utf8'));
+    const { version } = o.catalogue ? readCatalogue(readFileSync(o.catalogue, 'utf8')) : parseRustPin(readFileSync(o['rust-source'], 'utf8'));
     const problem = installedProblem({ exe: o.installed, version });
     if (problem) throw new Error(problem);
     console.log(`the tests' browser is the pinned ${version}: ${o.installed}`);

@@ -58,9 +58,9 @@ test('install-test-browser --installed: a browser that is not the pin is red wit
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.match(pinned.stdout, /is the pinned 140\.0\.1/);
   for (const [given, problem] of [
-    [() => browser('echo "Google Chrome for Testing 140.0.10 "'), /would run with "Google Chrome for Testing 140\.0\.10", but the app pins 140\.0\.1\. Next: give ci-image\/Dockerfile/],
+    [() => browser('echo "Google Chrome for Testing 140.0.10 "'), /would run with "Google Chrome for Testing 140\.0\.10", but 140\.0\.1 is pinned\. Next: give ci-image\/Dockerfile/],
     [() => browser('exit 1'), /does not say its version .*Next: /s],
-    [() => browser(':'), /would run with "", but the app pins/],
+    [() => browser(':'), /would run with "", but 140\.0\.1 is pinned/],
     [() => join(dir, 'gone'), /does not say its version .*Next: /s],
     [() => '', /CHROMIUM_TEST_PATH is empty\. Next: /],
   ]) {
@@ -69,7 +69,12 @@ test('install-test-browser --installed: a browser that is not the pin is red wit
     assert.match(r.stderr, problem);
   }
   assert.equal(existsSync(join(dir, 'env')), false, 'it only asks');
-  assert.throws(() => parseArgs(['--installed', 'x', '--catalogue', 'y']), /--installed needs --rust-source/);
+  // The shared crates' pin is a catalogue.
+  writeFileSync(join(dir, 'chromium.toml'), 'format = 1\nname = "chromium"\nversion = "140.0.1"\n');
+  const catalogue = (version) => node('install-test-browser.mjs', ['--installed', browser(`echo "Google Chrome for Testing ${version}"`), '--catalogue', join(dir, 'chromium.toml')]);
+  assert.equal(catalogue('140.0.1').status, 0);
+  assert.match(catalogue('139.0.0').stderr, /but 140\.0\.1 is pinned/);
+  assert.throws(() => parseArgs(['--installed', 'x', '--pin', 'y']), /--installed needs --catalogue or --rust-source/);
 });
 
 test('install-test-browser: pins from JSON or Rust source are validated; ids, urls and executables per platform', () => {
