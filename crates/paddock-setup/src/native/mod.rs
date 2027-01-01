@@ -13,7 +13,7 @@ mod registry;
 mod staging_fs;
 mod start;
 #[cfg(feature = "test-seams")]
-mod test_seams;
+pub mod test_seams;
 mod wide;
 
 pub use mutex::{installer_probe, wait_for_installer};
@@ -47,10 +47,13 @@ struct Checked {
 fn checked(dir: &str) -> Result<Checked, checkdir::DirRefusal> {
     let proof = checkdir::check(&RealDirs, dir)?;
     let updates = PathBuf::from(proof.path()).join("updates");
-    let updates_unsafe = folders::ensure_updates(&updates.to_string_lossy()).err();
-    let place = updates_unsafe
-        .is_none()
-        .then(|| FileLog::new(updates.join("setup.log")));
+    // Before a first install there is no folder. Then nothing is made, so that a refused install leaves nothing, and there is no log.
+    // The first command after the installer made the folder makes `updates\`.
+    let made = proof
+        .exists()
+        .then(|| folders::ensure_updates(&updates.to_string_lossy()));
+    let place = matches!(made, Some(Ok(_))).then(|| FileLog::new(updates.join("setup.log")));
+    let updates_unsafe = made.and_then(Result::err);
     let log = SetupLog::open(&proof, place, SystemClock);
     Ok(Checked {
         proof,
@@ -126,9 +129,9 @@ pub fn main(argv: &[String], _: OnlySystemLibraries) -> i32 {
     run(command).code()
 }
 
-/// Ends a command that has a log: the exit code and its meaning go to `setup.log`.
-fn finish(c: &mut Checked, exit: Exit) -> Exit {
-    c.log.exit(exit.code(), exit.sentence());
+/// Ends a command that has a log: its name, the exit code and its meaning go to `setup.log`.
+fn finish(c: &mut Checked, command: &str, exit: Exit) -> Exit {
+    c.log.exit(command, exit.code(), exit.sentence());
     exit
 }
 
@@ -178,7 +181,7 @@ fn run(command: Command) -> Exit {
                 }
                 c.log.line("check-dir", "folder accepted");
                 say(&format!("ok {}", c.proof.path()));
-                finish(&mut c, Exit::Ok)
+                finish(&mut c, "check-dir", Exit::Ok)
             }
             Err(refusal) => {
                 // Nothing is written for a refusal: the folder is the thing refused.
@@ -225,7 +228,7 @@ fn run(command: Command) -> Exit {
             let (exit, lines) = guard::outcome(&decision);
             lines.iter().for_each(|l| say(l));
             match folder.as_mut() {
-                Some(c) => finish(c, exit),
+                Some(c) => finish(c, "guard", exit),
                 None => exit,
             }
         }
@@ -258,7 +261,7 @@ fn run(command: Command) -> Exit {
                     &still_running,
                 ));
             }
-            finish(&mut c, exit)
+            finish(&mut c, "stop-all", exit)
         }
         Command::CleanRun { dir, scope } => {
             let mut c = match folder_of(&dir) {
@@ -274,6 +277,7 @@ fn run(command: Command) -> Exit {
             );
             finish(
                 &mut c,
+                "clean-run",
                 if done.failed > 0 {
                     Exit::Failed
                 } else {
@@ -302,7 +306,7 @@ fn run(command: Command) -> Exit {
             } else {
                 Exit::Ok
             };
-            finish(&mut c, exit)
+            finish(&mut c, "check-version", exit)
         }
         Command::NotOlder { installed, version } => {
             match crate::versioncheck::may_replace(&installed, &version) {
@@ -317,13 +321,26 @@ fn run(command: Command) -> Exit {
                 }
             }
         }
-        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str(), "") {
-            Ok(_) => Exit::Ok,
-            Err(why) => {
-                eprintln!("paddock-setup: the app was not started: {why}");
-                Exit::Failed
+        Command::StartAsUser { dir, program } => {
+            let (exit, said) = match start::as_desktop_user(program.as_str(), "") {
+                Ok(_) => {
+                    say("started");
+                    (Exit::Ok, "the app was started".to_string())
+                }
+                // The installer shows it to the person.
+                Err(why) => {
+                    say(&why);
+                    (Exit::Failed, format!("the app was not started: {why}"))
+                }
+            };
+            match for_the_log(&dir) {
+                Some(mut c) => {
+                    c.log.line("start-as-user", &said);
+                    finish(&mut c, "start-as-user", exit)
+                }
+                None => exit,
             }
-        },
+        }
         Command::RemoveData { dir, folder } => {
             let mut c = match folder_of(&dir) {
                 Ok(c) => c,
@@ -344,7 +361,7 @@ fn run(command: Command) -> Exit {
             c.log
                 .line("remove-data", &format!("the user's data: {why}"));
             say(&format!("the user's data: {why}"));
-            finish(&mut c, exit)
+            finish(&mut c, "remove-data", exit)
         }
         Command::RemoveMyData { folder } => {
             // Where the app itself looks (`paddock_env::dirs`).
@@ -368,7 +385,12 @@ fn run(command: Command) -> Exit {
                 Err(exit) => return exit,
             };
             c.log.line("refused", &text);
-            finish(&mut c, Exit::Ok)
+            // The installer names the log only after 0.
+            if c.log.dropped() > 0 {
+                eprintln!("paddock-setup: the reason could not be written to setup.log");
+                return Exit::Failed;
+            }
+            finish(&mut c, "note", Exit::Ok)
         }
         Command::CleanFiles { dir, keep } => {
             let mut c = match folder_of(&dir) {
@@ -391,7 +413,7 @@ fn run(command: Command) -> Exit {
                     }
                 }
             };
-            finish(&mut c, exit)
+            finish(&mut c, "clean-files", exit)
         }
         Command::AddFiles { dir, list } => {
             let mut c = match folder_of(&dir) {
@@ -408,7 +430,7 @@ fn run(command: Command) -> Exit {
                     Exit::Failed
                 }
             };
-            finish(&mut c, exit)
+            finish(&mut c, "add-files", exit)
         }
         Command::CleanStaging { dir, keep } => {
             let mut c = match folder_of(&dir) {
@@ -436,7 +458,7 @@ fn run(command: Command) -> Exit {
                     Exit::Failed
                 }
             };
-            finish(&mut c, exit)
+            finish(&mut c, "clean-staging", exit)
         }
         Command::ApplyUpdate {
             file,
@@ -574,9 +596,9 @@ fn apply_update(
         ),
     );
     match result {
-        Ok(()) => finish(&mut c, Exit::Ok),
+        Ok(()) => finish(&mut c, "apply-update", Exit::Ok),
         Err(r) => {
-            finish(&mut c, Exit::Refused(r));
+            finish(&mut c, "apply-update", Exit::Refused(r));
             refused(r)
         }
     }
@@ -644,7 +666,12 @@ impl stop::StopPort for StopAdapter {
 impl stop::StopPort for StopAdapter {
     fn stop_all(&mut self, dir: &str, images: &[String]) -> Result<stop::StopReport, String> {
         use paddock_proc::installed::{Bounds, stop_all_here};
-        let report = stop_all_here(std::path::Path::new(dir), images, &Bounds::default());
-        stop::StopReport::of(&report)
+        let (dir, bounds) = (std::path::Path::new(dir), Bounds::default());
+        #[cfg(feature = "test-seams")]
+        if crate::principals::current().plays_administrators() {
+            let report = test_seams::stop_own(dir, images, &bounds);
+            return stop::StopReport::of(&report);
+        }
+        stop::StopReport::of(&stop_all_here(dir, images, &bounds))
     }
 }

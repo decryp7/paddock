@@ -35,7 +35,9 @@
 ; and says so instead (above).
 ;
 ; Command line contract with paddock-setup.exe (exit 0 = done unless stated):
-;   check-dir --dir <dir>                                       3 = refused, 6 = allowed, but its updates folder could not be made safe
+;   check-dir --dir <dir>                                       3 = refused, 6 = allowed, but its updates folder could not be made safe;
+;                                                               stdout says why. It makes no folder that isn't there (a first install)
+;   note --dir <dir> --text <text>                              5 = nothing was written, for example because there is no folder yet
 ;   guard --product <name> --main <exe> --dir <dir> [--update] [--restart]
 ;                                                               2 = blocked: stdout is the message on the first line and,
 ;                                                               when the old copy is to be started again, a last line
@@ -66,7 +68,7 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "16"
+!define PADDOCK_INCLUDE_VERSION "17"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
 ; A test build has none, so that it is never taken for a finished installer.
 !ifndef PADDOCK_TEST_HARNESS
@@ -186,7 +188,13 @@ Var PaddockTrusted
 ; folders as $R5 ($INSTDIR) and $R4 ($EXEDIR), already safe inside quotes. Without the program, $0 is "nosetup" and nothing runs.
 ; _OTHERWISE says what a code other than 0 means, because nobody may take it for a success. Either it is a sentence: the run goes on, and
 ; the sentence stands in the details and in a test's log. The tool itself writes its reason into setup.log. Or it is ANSWERED_BELOW: the lines below the call have a branch for every code, `$0 != 0` among them.
+; ANSWERED_BELOW_WITH_WORDS is the same, with what the tool said in $1.
 !macro _PADDOCK_RUN _ARGS _OTHERWISE
+  !if "${_OTHERWISE}" == "ANSWERED_BELOW_WITH_WORDS"
+    !define _PADDOCK_HOW ExecToStack
+  !else
+    !define _PADDOCK_HOW ExecToLog
+  !endif
   !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
   !insertmacro _PADDOCK_ARG $R4 "$EXEDIR"
   ${If} $PaddockHaveSetup == 1
@@ -194,7 +202,7 @@ Var PaddockTrusted
     !insertmacro _PADDOCK_TOOL_GONE "before a call"
   ${EndIf}
   ${If} $PaddockHaveSetup == 1
-    !insertmacro _PADDOCK_CALL ExecToLog '${_ARGS}' $0
+    !insertmacro _PADDOCK_CALL ${_PADDOCK_HOW} '${_ARGS}' $0
     ; Removed while it ran (or at start): a failure code with the file gone is the removal, not a failure of the tool.
     ${If} $0 != 0
     ${AndIfNot} ${FileExists} "${PADDOCK_SETUP}"
@@ -205,11 +213,14 @@ Var PaddockTrusted
     StrCpy $0 "nosetup"
   ${EndIf}
   !if "${_OTHERWISE}" != "ANSWERED_BELOW"
+  !if "${_PADDOCK_HOW}" == "ExecToLog"
     ${If} $0 != 0
       DetailPrint "NOTE ${_OTHERWISE} (code $0)"
       !insertmacro _PADDOCK_TEST_LOG "NOTE ${_OTHERWISE} (code $0)"
     ${EndIf}
   !endif
+  !endif
+  !undef _PADDOCK_HOW
 !macroend
 
 ; Registers "$INSTDIR\<image>" for every comma-separated name (at compile time) with the Restart Manager session $R8.
@@ -342,13 +353,16 @@ Var PaddockTrusted
   ${EndIf}
 !macroend
 
-; Refuses a folder outside Program Files (ADR 2.2). First check of PREINSTALL, after PADDOCK_INSTALLING.
+; Refuses a folder outside Program Files (ADR 2.2). First check of PREINSTALL, after PADDOCK_INSTALLING. At a first install there is no
+; folder yet, and nothing is made before the install is accepted. The person sees what the tool says: nobody can read the log of a refusal.
 !macro PADDOCK_CHECK_DIR
-  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW
-  ${If} $0 == 6
-    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed. The folder $INSTDIR\updates could not be made safe. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more." ${PADDOCK_LEVEL_BAD_DIR} ""
-  ${ElseIf} $0 != 0
-    !insertmacro PADDOCK_ABORT "Install ${PRODUCTNAME} in Program Files. The folder $INSTDIR is not allowed." ${PADDOCK_LEVEL_BAD_DIR} ""
+  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW_WITH_WORDS
+  ${If} $0 != 0
+    !insertmacro _PADDOCK_TRIM_EOL $1
+    ${If} $1 == ""
+      StrCpy $1 "${PRODUCTNAME} was not installed. It is not known whether the folder $INSTDIR is safe (code $0). Restart Windows and run this installer again."
+    ${EndIf}
+    !insertmacro PADDOCK_ABORT "$1" ${PADDOCK_LEVEL_BAD_DIR} ""
   ${EndIf}
   ; The uninstaller trusts only the textual form "$PROGRAMFILES64\<one name>" (_PADDOCK_TRUST_FOLDER), so the installer accepts only
   ; that form too: an 8.3 path (C:\PROGRA~1\X) or forward slashes would pass check-dir and leave an install that cannot be uninstalled.
@@ -397,16 +411,7 @@ Var PaddockTrusted
         StrCpy $2 "$2 --restart"
       ${EndIf}
     ${EndIf}
-    ClearErrors
-    ${IfNot} ${FileExists} "${PADDOCK_SETUP}"
-      !insertmacro _PADDOCK_TOOL_GONE "before guard"
-    ${EndIf}
-    !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
-    !insertmacro _PADDOCK_CALL ExecToStack 'guard --product "${PRODUCTNAME}" --main "${MAINBINARYNAME}.exe" --dir "$R5"$2' $0
-    ${If} $0 != 0
-    ${AndIfNot} ${FileExists} "${PADDOCK_SETUP}"
-      !insertmacro _PADDOCK_TOOL_GONE "after a call"
-    ${EndIf}
+    !insertmacro _PADDOCK_RUN 'guard --product "${PRODUCTNAME}" --main "${MAINBINARYNAME}.exe" --dir "$R5"$2' ANSWERED_BELOW_WITH_WORDS
     ${If} $0 == 2
       ; $1 is the message, then optionally a last line RESTART:<program>.
       StrCpy $2 ""
@@ -603,10 +608,20 @@ Var PaddockTrusted
 !macro _PADDOCK_START_AS_USER _EXE
   !ifdef PADDOCK_BUNDLER
     ; Our own program, because the plug-in belongs to Tauri.
-    !insertmacro _PADDOCK_CALL ExecToLog 'start-as-user --program "${_EXE}"' $R7
+    ; The next line changes $R9, and a message that is still to be shown may be in $1.
+    StrCpy $R4 "${_EXE}"
+    !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
+    Push $1
+    ; It writes into setup.log itself why Windows didn't start the app.
+    !insertmacro _PADDOCK_CALL ExecToStack 'start-as-user --dir "$R5" --program "$R4"' $R7
     ${If} $R7 != 0
-      !insertmacro _PADDOCK_NOTE "the app was not started for the user (code $R7). Start it from the Start menu"
+      !insertmacro _PADDOCK_TRIM_EOL $1
+      !insertmacro _PADDOCK_TEST_LOG "NOTE ${PRODUCTNAME} did not start: $1"
+      ${If} $PassiveMode != 1
+        MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} did not start. Start it from the Start menu.$\r$\n$\r$\n$1" /SD IDOK
+      ${EndIf}
     ${EndIf}
+    Pop $1
   !else ifdef PADDOCK_TEST_HARNESS
     !insertmacro _PADDOCK_TEST_LOG "RunAsUser ${_EXE}"
   !else

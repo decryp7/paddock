@@ -1,8 +1,10 @@
 //! The installer for Windows, really installing: into a folder of the test and a part of the user's registry of its own, without an
-//! administrator. A stand-in answers for `paddock-setup`, writes down each call and ends as the test wants.
+//! administrator. A stand-in answers for `paddock-setup`, writes down each call and ends as the test wants. Only [`whole`] has the real one.
 //!
-//! The letters are the cases of the old test, whose list is in the notes to roadmap 1597 (11.2a). A real `paddock-setup`, a second user and
-//! a restart are steps by hand.
+//! The letters are the cases of the old test, whose list is in the notes to roadmap 1597 (11.2a). A second user and a restart are steps by
+//! hand.
+
+mod whole;
 
 use crate::support::{MANIFEST, Try, drawing, ico};
 use paddock_bundle::Source;
@@ -82,7 +84,10 @@ fn me() -> ProcessId {
 
 /// The process that made the part `name`. None: we didn't make it.
 fn whose(name: &str) -> Option<ProcessId> {
-    let id = name.strip_prefix("Paddock test ")?.split(' ').next()?;
+    let id = name
+        .strip_prefix("Paddock test ")
+        .or_else(|| name.strip_prefix(whole::PREFIX))?;
+    let id = id.split([' ', '.']).next()?;
     let (pid, started) = id.split_once('-')?;
     let started = StartTime::from_micros(started.parse().ok()?);
     Some(ProcessId::new(pid.parse().ok()?, started))
@@ -90,11 +95,14 @@ fn whose(name: &str) -> Option<ProcessId> {
 
 /// Removes what a stopped run left, and nothing of a process that runs or that nobody can look at.
 fn remove_parts_of_stopped_runs() {
-    let said = reg("query", "HKCU\\Software", &[]).expect("every user has this key");
-    for name in said.lines().filter_map(|line| line.rsplit('\\').next()) {
-        if whose(name).is_some_and(|id| id.presence() == Presence::Gone) {
-            // Another test may have been first.
-            reg("delete", &format!("HKCU\\Software\\{name}"), &["/f"]);
+    // The second one is there only after a test made it.
+    for above in ["HKCU\\Software", "HKCU\\Software\\PaddockSetupTest"] {
+        let said = reg("query", above, &[]).unwrap_or_default();
+        for name in said.lines().filter_map(|line| line.rsplit('\\').next()) {
+            if whose(name).is_some_and(|id| id.presence() == Presence::Gone) {
+                // Another test may have been first.
+                reg("delete", &format!("{above}\\{name}"), &["/f"]);
+            }
         }
     }
 }
@@ -198,8 +206,12 @@ impl Pc {
     }
 
     fn uninstall_from(&self, folder: &Path) {
+        self.uninstall_by(self.program(&folder.join("uninstall.exe")));
+    }
+
+    fn uninstall_by(&self, uninstaller: Command) {
         self.forget();
-        self.start_uninstall(folder);
+        self.start_uninstall(uninstaller);
         self.all_ended();
         let log = self.log();
         assert!(
@@ -209,8 +221,7 @@ impl Pc {
     }
 
     /// Without `run_bounded`, which would end the copy too.
-    fn start_uninstall(&self, folder: &Path) {
-        let mut asked = self.program(&folder.join("uninstall.exe"));
+    fn start_uninstall(&self, mut asked: Command) {
         let status = asked.arg("/S").status().unwrap();
         assert!(status.success());
         wait_until("the uninstaller's last step", || {
@@ -352,14 +363,20 @@ fn ends(asked: Command) -> i32 {
 fn what_a_stopped_run_left_goes_and_what_a_running_one_has_stays() {
     // The same pid with another start is a process that has ended.
     let ended = ProcessId::new(me().pid(), StartTime::from_micros(1));
-    let [left, runs] = [ended, me()].map(|id| format!("HKCU\\{} two words", own_part(id)));
-    for key in [&left, &runs] {
-        reg("add", &format!("{key}\\below"), &["/f"]).unwrap();
+    let names: [fn(ProcessId) -> String; 2] = [
+        |id| format!("{} two words", own_part(id)),
+        |id| format!("{}.two-words", whole::own_part(id)),
+    ];
+    for name in names {
+        let [left, runs] = [ended, me()].map(|id| format!("HKCU\\{}", name(id)));
+        for key in [&left, &runs] {
+            reg("add", &format!("{key}\\below"), &["/f"]).unwrap();
+        }
+        remove_parts_of_stopped_runs();
+        let there = [&left, &runs].map(|key| reg("query", key, &[]).is_some());
+        reg("delete", &runs, &["/f"]);
+        assert_eq!(there, [false, true]);
     }
-    remove_parts_of_stopped_runs();
-    let there = [&left, &runs].map(|key| reg("query", key, &[]).is_some());
-    reg("delete", &runs, &["/f"]);
-    assert_eq!(there, [false, true]);
 }
 
 /// P: somebody copies the uninstaller into a folder of theirs, puts programs of their own beside it and lets an administrator start it.
@@ -495,7 +512,9 @@ fn install_update_and_uninstall() {
     assert_eq!(pc.calls(), update);
     assert_eq!(
         pc.log().last(),
-        Some(&format!("start-as-user --program {folder}\\try.exe"))
+        Some(&format!(
+            "start-as-user --dir {folder} --program {folder}\\try.exe"
+        ))
     );
     pc.is_installed();
     assert_ne!(std::fs::read(pc.folder().join("try.exe")).unwrap(), b"old");
@@ -646,14 +665,15 @@ fn a_file_that_can_not_be_replaced_is_no_success() {
     pc.is_gone();
 }
 
-/// The installer goes on, but the reason stands in `setup.log`.
+/// The installer goes on, and the person is told with the tool's reason (a silent one shows no window).
 #[test]
 fn an_app_that_did_not_start_is_said() {
     let Some(mut pc) = pc() else { return };
     pc.ends("start-as-user", 5);
+    pc.choose("SAY_START_AS_USER", "Windows error 1058");
     assert_eq!(pc.install("/R"), 0);
     assert!(
-        pc.said("the app was not started for the user (code 5)"),
+        pc.said("NOTE Try App did not start: Windows error 1058"),
         "{:?}",
         pc.log()
     );
@@ -667,7 +687,9 @@ fn nothing_of_the_command_line_reaches_the_app() {
     let folder = pc.folder().display().to_string();
     assert_eq!(
         pc.log().last(),
-        Some(&format!("start-as-user --program {folder}\\try.exe"))
+        Some(&format!(
+            "start-as-user --dir {folder} --program {folder}\\try.exe"
+        ))
     );
     assert!(!pc.said("surprise"), "{:?}", pc.log());
 }
@@ -687,9 +709,12 @@ fn a_first_install_that_is_refused_leaves_nothing() {
     let not_running = "It is not known whether it is still running (code 5). Restart Windows";
     let no_older =
         "It is not known whether an older copy is installed for one user (code 5). Restart Windows";
+    let words = "what the tool says about the folder";
     for (command, code, level, says) in [
-        ("check-dir", 3, 41, "Install Try App in Program Files."),
-        ("check-dir", 6, 41, "updates could not be made safe"),
+        ("check-dir", 3, 41, words),
+        ("check-dir", 6, 41, words),
+        // It said nothing.
+        ("check-dir", 5, 41, "It is not known whether the folder"),
         (
             "stop-all",
             11,
@@ -706,6 +731,9 @@ fn a_first_install_that_is_refused_leaves_nothing() {
             says,
         };
         pc.chosen = not_the_same();
+        if says == words {
+            pc.choose("SAY_CHECK_DIR", words);
+        }
         pc.refuses(&refusal);
         assert_eq!(pc.files(), None, "{command} {code}");
         assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
@@ -788,7 +816,8 @@ fn an_older_copy_of_one_user_stops_it_and_runs_on() {
             "{log:?}"
         );
         assert_eq!(
-            log.contains(&format!("start-as-user --program {old}")),
+            log.iter()
+                .any(|line| line.ends_with(&format!(" --program {old}"))),
             starts,
             "{log:?}"
         );

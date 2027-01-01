@@ -155,8 +155,8 @@ impl<F: LogFs, C: Clock> SetupLog<F, C> {
     }
 
     /// Logs the exit code and its meaning.
-    pub fn exit(&mut self, code: i32, meaning: &str) {
-        self.line("exit", &format!("code={code} {meaning}"));
+    pub fn exit(&mut self, command: &str, code: i32, meaning: &str) {
+        self.line("exit", &format!("code={code} {command}: {meaning}"));
     }
 
     /// The access to the file system (tests read it back).
@@ -359,11 +359,11 @@ mod tests {
     #[test]
     fn exit_codes_are_logged() {
         let mut l = log(0);
-        l.exit(11, "a program is still running");
+        l.exit("stop-all", 11, "a program is still running");
         assert!(
             l.into_fs()
                 .current
-                .contains("phase=exit code=11 a program is still running")
+                .contains("phase=exit code=11 stop-all: a program is still running")
         );
     }
 
