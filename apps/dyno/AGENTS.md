@@ -6,7 +6,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 the family's kit in `kit/`, the link to the agent, tray, start at login, quit, commands). It has no web page inside.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=644ab83d -->
+<!-- paddock:block rules rev=e1462240 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -217,19 +217,18 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     over nothing passes), and a layout check counts only when two reads agree (ER-12; 2026-11-16: Dyno's layout check passed on
     zero rows and failed 31 of 240 runs under the pinned clock).
     (e) A claim that a timing-sensitive test passes or is stable states its runs, workers and OS. A timing fix
-    of a test that drives a window needs at least 20 runs per OS at 4 workers, or more when the measured failure rate requires it; a bare "N of N green" is
+    is proved by its planted cause: red before the repair, green after (decision 1994); a bare "N of N green" is
     rejected in review (ER-28, user, 2026-11-17). A speed claim made on a shared machine compares CPU time or interleaved A/B runs and states the load, never elapsed time alone (ER-28, user, 2026-11-24). *Why:* on 2026-11-16 a Debrief live-tail fix was reported "3 of 3" and was 3 of 7
     red, and "12 of 12" was 4 of 150 red (`fix/debrief-events-grid-live-tail`, `fix/debrief-live-tail-adr`).
-    (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
-    once `run-test` can add it; a test that cannot run on one of them says why in code. The user's Mac (`--mac`, after the review) runs each of
+    (f) New and changed Rust tests run once each on Linux and on Windows before they land (`./dev ci run-test --new`); for a race the cause is
+    planted: red before the repair, green after (decision 1994); a test that cannot run on one of them says why in code. The user's Mac (`--mac`, after the review) runs each of
     them once per branch name, and again before the landing only when it was red there or was changed since it ran there, never a red proof (user,
     29 December 2026). What protects the Mac: no red proof runs there under its `measure/` name, a run stops when it isn't at the commit that its
     list of allowed tests was read at, and `--mac` starts only after the review, on the joined head that lands, never on a side branch. Tests of a
     module that itself deletes files or ends a program don't start there with `run-test`, also not with a filter by hand, nor do the groups named in
     `run_test/clean_up.rs`. A test that gets there through another module's call can run, in its own folders, as in the landing's own macOS job.
-    These runs come besides the one run of rule 50 (a). The
-    nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under load, and each race it finds is a fix item. Check: no check yet (no
-    landing reads these runs, `run-test` adds no load and the nightly repeats nothing). Status: in force (user decision 873, 2026-12-22; decisions 848 and 851 of 2026-12-21).
+    These runs come besides the one run of rule 50 (a). Check: no check yet (no
+    landing reads these runs). Status: in force (user decision 873, 2026-12-22; decision 848 of 2026-12-21, changed by decision 1994).
     (g) A claim about how a CI runner behaves (busy, lost, slow, broken, without a tool) names the CI run and job it was read from; without them
     it is reworded or removed. Check: no check yet; review opens the run. Status: in force (user decision 873, 2026-12-22; decision 841 of 2026-12-21).
 
@@ -266,15 +265,12 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     runs them (AGENTS.md, "A developer's push runs the fast rows"). The landing (ER-49) needs the complete green CI run on the same commit alone: `./dev ci landing-held --sha <sha>` (exit 0 landable, 5 refused,
     6 not held: an unfinished or unreadable run is not held, ER-33). Set no job or thread numbers: tools use their own defaults (user decision 652). Fix every failure and push once;
     (a) and (b) still hold.
-    (i) After a CI run fails, each fix round reruns only what failed in the last run: the failed jobs, and inside them only
-    the failed tests (nextest or vitest filter) where the job's runner supports it. Jobs and tests that passed aren't rerun
-    during fix rounds. Dispatch `ci.yml` (workflow_dispatch) with the input `base` = the commit CI last tested, not main; use
-    "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only to
-    retry a suspected flake, never to turn red green (ER-12). When every round is green, run the full affected plan against
-    main once on the final tree (ER-8); that run catches anything a fix broke elsewhere. Then land. Nothing lands without that
-    full green run. `ci.yml` and `debrief.yml` take this as the dispatch input `since_run` = the failed run's number (`./dev
-    plan --since-run <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); the full run before
-    landing (ER-10) is a plain dispatch without `since_run`.
+    (i) After a red CI run, repair what failed, run those tests locally, push once and send the full run again (decision 1994). The tests that
+    failed run first in the jobs that can do it (AGENTS.md, "Failed tests first"), and then everything: `./dev ci dispatch` hands the last red run on by itself. There is no separate run of only
+    the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
+    a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
+    catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
+    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test
