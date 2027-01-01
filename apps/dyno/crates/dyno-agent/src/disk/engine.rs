@@ -724,6 +724,9 @@ impl Walk {
 
     /// Reads one folder and commits it; returns the child folders to read next.
     fn process(&self, task: &Task, epoch: u64) -> Vec<Task> {
+        if task.path.ends_with("made-up/films") {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
         let notable = self.cfg.limits.notable_bytes;
         let mut dirs: Vec<DirEntryInfo> = Vec::new();
         let mut mounts: Vec<std::ffi::OsString> = Vec::new();

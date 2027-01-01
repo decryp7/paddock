@@ -42,6 +42,7 @@ pub fn handle(shared: &crate::agent::Shared, request: Request) -> Result<Reply, 
             max_nodes,
         } => d
             .rings(scan, node, rings, min_share, max_nodes)
+            .inspect(|_| std::thread::sleep(std::time::Duration::from_secs(1)))
             .map(|r| Reply::DiskRings(Box::new(r))),
         Request::RetryDiskScan { scan } => d.retry(scan).map(|s| Reply::DiskScan(Box::new(s))),
         Request::OpenFullDiskAccessSettings => shared.disk.open_access_settings().map(|()| Reply::Ok),
