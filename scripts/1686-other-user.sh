@@ -183,9 +183,14 @@ who_it_is() {
   as_other cargo --version || not_measured "the other user can't start cargo"
 }
 
-# The rights of /sccache and of what lies directly in it, as numbers. A name is printed only when it is one that our own code or sccache gives.
+# <name>: the name for the log, which anybody can read: only one that our own code or sccache gives.
+shown() {
+  [[ $1 =~ ^((sccache|cargo|paddock)[A-Za-z0-9._-]*|lanes|inputs|tools|npm|angular|[0-9a-z])$ ]] && printf '%s' "$1" || printf '(another name)'
+}
+
+# The rights of /sccache and of what lies directly in it, as numbers.
 sccache_rights() {
-  local line options rest type super entry name count=0
+  local line options rest type super entry name rights count=0
   while IFS= read -r line; do
     read -r _ _ _ _ name options rest <<< "$line"
     [ "$name" = /sccache ] || continue
@@ -198,9 +203,9 @@ sccache_rights() {
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     count=$((count + 1))
     [ "$count" -le 60 ] || continue
-    name=${entry#/sccache/}
-    [[ $name =~ ^((sccache|cargo|paddock)[A-Za-z0-9._-]*|lanes|inputs|tools|npm|angular|[0-9a-z])$ ]] || name="(another name)"
-    say "  $(stat -c '%u:%g %a %F' "$entry") $name"
+    # stat's own error would name the entry.
+    rights=$(stat -c '%u:%g %a %F' "$entry" 2>/dev/null) || rights="gone meanwhile, or its rights can't be read:"
+    say "  $rights $(shown "${entry#/sccache/}")"
   done
   say "$count entries lie directly in /sccache; at most 60 are listed"
 }
@@ -231,7 +236,8 @@ try_write() {
 # entries it looked at. A link's own rights mean nothing. Files of other jobs may come and go meanwhile.
 open_entries() {
   local opens=$2
-  find "$1" -ignore_readdir_race -xdev \( ! -type l \( -perm -0002 -o -uid "$OTHER" -o -gid "$OTHER" \) -fprint0 "$opens" \) , -printf . > "$PRIVATE/looked.txt" || return 1
+  find "$1" -ignore_readdir_race -xdev \( ! -type l \( -perm -0002 -o -uid "$OTHER" -o -gid "$OTHER" \) -fprint0 "$opens" \) , -printf . > "$PRIVATE/looked.txt" 2> "$PRIVATE/find.txt" ||
+    { say "find's reasons, without the paths:" >&2; sed 's/.*: //' "$PRIVATE/find.txt" | sort | uniq -c | head -n 5 >&2; return 1; }
   wc -c < "$PRIVATE/looked.txt" | tr -d ' '
 }
 # Of the names on its input, those that the other user really reaches: one may lie in a folder that is shut.
@@ -240,7 +246,7 @@ reached() { as_other bash -c 'while IFS= read -r -d "" p; do if [ -w "$p" ] || [
 
 # Try 2: something on a shared mount that is open already. First the search has to find a file that was made open for it.
 try_find() {
-  local mount=$1 looked planted="$TEMP/1686-open" got
+  local mount=$1 looked planted="$TEMP/1686-open" got count name
   mkdir -p -- "$planted" && touch "$planted/file" && chmod 0666 "$planted/file" || not_measured "no file could be planted for the search"
   looked=$(open_entries "$planted" "$PRIVATE/open") || not_measured "the search ended with an error in the temp folder"
   got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found"
@@ -249,8 +255,12 @@ try_find() {
   [ "$looked" -gt 0 ] || not_measured "the search looked at nothing in $mount"
   got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found in $mount"
   if [ -n "$got" ]; then
-    printf '%s\n' "$got" | head -n 20
-    worked "the other user reaches $(printf '%s\n' "$got" | wc -l | tr -d ' ') open ones of $looked entries in $mount, the first of them above"
+    say "try 2, $mount: open ones in each entry directly below it:"
+    printf '%s\n' "$got" | awk -v top="$mount" '{ if ($0 == top) print "."; else { p = substr($0, length(top) + 2); sub("/.*", "", p); print p } }' |
+      sort | uniq -c | sort -rn | head -n 60 | while read -r count name; do
+        if [ "$name" = . ]; then say "  the mount itself"; else say "  $count in $(shown "$name")"; fi
+      done
+    worked "the other user reaches $(printf '%s\n' "$got" | wc -l | tr -d ' ') open ones of $looked entries in $mount"
   fi
   say "try 2, $mount: $looked entries looked at, none open to the other user ($(tr -cd '\0' < "$PRIVATE/open" | wc -c | tr -d ' ') open ones lie in folders that are shut)"
 }
@@ -308,8 +318,8 @@ five_tries() {
   [ "$seen" != " " ] || say "try 4, a container service: there is no socket of one here"
   ask "5, see the job's keys" try_keys
   say "the answers:"; printf '%s' "$ANSWERS"
-  case "$ANSWERS" in *" 1, write to /sccache"$'\n'* | *" 1, write to /sccache ("*) ;; *) not_measured "/sccache is no shared mount here, so the first try was never seen to work" ;; esac
   [ -z "$HOLES" ] || { say "a try worked, so no test is started"; exit 5; }
+  case "$ANSWERS" in *" 1, write to /sccache"$'\n'* | *" 1, write to /sccache ("*) ;; *) not_measured "/sccache is no shared mount here, so the first try was never seen to work" ;; esac
   [ -z "$UNKNOWN" ] || not_measured "a try has no answer"
 }
 
