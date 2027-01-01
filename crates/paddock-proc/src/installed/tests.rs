@@ -49,6 +49,8 @@ struct Proc {
     ends_when_ended: bool,
     /// Restart Manager names it once; after that it has ended.
     ends_after_rm: bool,
+    /// Restart Manager means an earlier program with this number, which has ended.
+    rm_means_an_earlier_one: bool,
 }
 
 /// The file name of a Windows path (the host may not split on a backslash).
@@ -83,6 +85,7 @@ fn proc(pid: u32, session: u32, image: &str) -> Proc {
         ends_in: None,
         ends_when_ended: false,
         ends_after_rm: false,
+        rm_means_an_earlier_one: false,
     }
 }
 
@@ -160,7 +163,10 @@ impl Machine for Fake {
                         }))
             })
             .map(|p| RmProcess {
-                id: p.id,
+                id: match p.rm_means_an_earlier_one {
+                    true => ProcessId::new(p.id.pid(), StartTime::from_micros(1)),
+                    false => p.id,
+                },
                 session: Some(p.session),
                 name: base_name(&p.image),
                 image: (!p.no_image).then(|| base_name(&p.image)),
@@ -1025,4 +1031,62 @@ fn each_program_that_still_runs_has_its_reason() {
         ["dyno.exe", "dyno-agent.exe", "paddock-setup.exe"]
     );
     assert_eq!(r.exit_code(), EXIT_STILL_RUNNING);
+}
+
+/// The second look at what Restart Manager named, where the program can be opened: its number belongs to another one, or it is just ending.
+#[test]
+fn the_second_look_knows_another_program_and_one_that_is_just_ending() {
+    let mut another = dyno(10, 4);
+    another.rm_means_an_earlier_one = true;
+    let mut ending = dyno(11, 4);
+    ending.ends_in = Some(MOMENT);
+    for mut p in [another, ending] {
+        p.hidden_from_table = true;
+        let mut f = Fake::new(vec![p]);
+        let r = run(&mut f);
+        assert_eq!(r.exit_code(), 0, "{r:?}");
+        assert!(r.actions.is_empty(), "{r:?}");
+        assert_eq!(f.count("open"), 1);
+    }
+}
+
+/// A program that Restart Manager named and that can't be opened is not known to have ended.
+#[test]
+fn a_second_look_that_is_refused_says_still_running() {
+    let mut p = dyno(10, 4);
+    (p.hidden_from_table, p.denied) = (true, true);
+    let mut f = Fake::new(vec![p]);
+    let r = run(&mut f);
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING, "{r:?}");
+    assert_eq!(r.still_running, ["dyno.exe"]);
+    assert_eq!(f.count("open"), 1);
+}
+
+/// Each program that says nothing of its end gets a second, and all of them together no more than the total.
+#[test]
+fn the_waits_for_an_end_stay_within_the_total() {
+    let silent = |pid| {
+        let mut p = proc(pid, 1, r"D:\somewhere else\dyno.exe");
+        p.no_image = true;
+        p
+    };
+    let mut f = Fake::new(vec![silent(10), silent(11), silent(12)]);
+    let second = Duration::from_secs(1);
+    f.wait_elapses = Some(second);
+    let imgs = images();
+    let req = Request {
+        dir: Path::new(DIR),
+        images: &imgs,
+        own: id(9000),
+        own_image: None,
+        own_session: None,
+        spare: &[],
+    };
+    let bounds = Bounds {
+        end_total: 2 * second,
+        ..Bounds::default()
+    };
+    let r = stop_all(&mut f, &req, &bounds);
+    assert_eq!(r.exit_code(), EXIT_STILL_RUNNING);
+    assert_eq!(f.waits, [second, second, Duration::ZERO]);
 }
