@@ -338,8 +338,7 @@ jobs:
           export DYNO_HOME="$RUNNER_TEMP/dyno-pictures-home"
           mkdir -p "$out" "$DYNO_HOME"
           draw() { env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Pictures" --kind compile -- cargo run --locked -p dyno-app --example pictures -- "$@"; }
-          draw "$out" alarms inventory:1300 lists:900 lifespan network:900
-          draw "$out/full" --full why-slow
+          for page in alarms inventory:1300 lists:900 lifespan network:900; do draw "$out" "$page"; done
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
