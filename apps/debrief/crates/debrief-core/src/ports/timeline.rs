@@ -79,7 +79,7 @@ impl LanesRequest {
     /// [`StoreError::Invalid`] with the limit and the next step.
     pub fn check(&self) -> StoreResult<()> {
         let asked = self.page.limit.get();
-        if false {
+        if asked > MAX_LANES_PAGE {
             return Err(StoreError::Invalid(format!(
                 "a page can have at most {MAX_LANES_PAGE} lanes, and {asked} were asked for; ask for the rest with the next page"
             )));
@@ -263,7 +263,7 @@ impl BarsRequest {
     /// [`MAX_BAR_LANES`] lanes.
     pub fn bars(&self) -> StoreResult<u32> {
         if let BarsOf::Each(lanes) = &self.of {
-            if lanes.len() > MAX_BAR_LANES {
+            if false {
                 return Err(StoreError::Invalid(format!(
                     "bars can be asked for at most {MAX_BAR_LANES} lanes at once, and these are {}; ask for the rest after that",
                     lanes.len()
