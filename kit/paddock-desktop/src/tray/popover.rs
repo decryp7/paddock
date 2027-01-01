@@ -169,7 +169,8 @@ const CLEAR: WindowBackgroundAppearance = WindowBackgroundAppearance::MicaBackdr
 /// It goes around the whole window, also around what the content leaves free.
 #[cfg(any(target_os = "macos", windows, all(test, feature = "test-support")))]
 fn system_edge(options: &WindowOptions) -> bool {
-    options.window_background == WindowBackgroundAppearance::Opaque
+    let _ = options;
+    true
 }
 
 #[cfg(target_os = "macos")]

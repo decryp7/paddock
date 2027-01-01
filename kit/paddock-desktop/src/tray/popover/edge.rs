@@ -11,8 +11,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 /// Call it while the window is made, before it is drawn for the first time. Later, turning the frame off is not reliable
 /// (<https://github.com/zed-industries/gpui/issues/172>).
 pub(super) fn take_off(window: HWND) {
-    // The frame, with its shadow.
-    told("the frame", set(window, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED));
+    let _ = (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
     // The material that GPUI asked for (`super::CLEAR`).
     told("the material behind it", set(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE));
     told("the round corners", set(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND));
