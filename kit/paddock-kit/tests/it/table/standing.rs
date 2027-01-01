@@ -1,0 +1,119 @@
+//! Rows come and go above the view, and what the person reads stays where it is.
+
+use super::*;
+
+/// Rows with a number each.
+struct Few(Vec<u64>);
+
+impl Rows for Few {
+    type Key = u64;
+    fn count(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        self.0.get(place as usize).copied()
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        self.0.iter().position(|k| k == key).map(|p| p as u64)
+    }
+    fn text(&self, place: u64, column: &'static str, _: &App) -> SharedString {
+        format!("{column} {}", self.0[place as usize]).into()
+    }
+    /// Row 0 holds the 99 rows below it.
+    fn branch(&self, place: u64) -> Option<Branch> {
+        Some(Branch {
+            level: 0,
+            open: (self.key(place) == Some(0)).then(|| self.0.contains(&1)),
+            heading: false,
+        })
+    }
+    fn toggle(&mut self, _: u64, _: &mut App) {
+        self.0.retain(|key| !(1..100).contains(key));
+    }
+}
+
+struct Stands {
+    table: Entity<Table<Few>>,
+    page: Page,
+    cx: TestAppContext,
+}
+
+impl Stands {
+    /// 1,000 rows, with row 300 at the top, 8 pixels of it cut off.
+    fn new(cx: &mut TestAppContext) -> Self {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+        let window = open(&cx, |cx| Table::new(Few((0..1_000).collect()), columns(), cx));
+        let table = cx.update(|cx| window.entity(cx)).unwrap();
+        let page = Page::new("table", window.into(), &cx);
+        page.resize(600.0, 28.0 + 320.0);
+        page.scroll("table-rows", 0.0, -(300.0 * 32.0 + 8.0));
+        let s = Self { table, page, cx };
+        assert_eq!(s.at(300), Some(-8.0));
+        s
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Vec<u64>)) {
+        let mut cx = self.cx.clone();
+        self.table.update(&mut cx, |t, cx| t.change(cx, |rows| f(&mut rows.0)));
+        cx.run_until_parked();
+    }
+
+    /// Where the row with this number stands, from the top of the view.
+    fn at(&self, key: u64) -> Option<f32> {
+        let place = self.cx.read(|cx| self.table.read(cx).rows().place(&key))?;
+        let view = self.page.bounds("table-rows")?;
+        Some(f32::from(self.page.bounds(&format!("row-{place}"))?.top() - view.top()))
+    }
+}
+
+#[gpui::test]
+fn rows_that_come_and_go_above_leave_the_view_where_it_is(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.change(|rows| drop(rows.splice(0..0, 5_000..5_070)));
+    assert_eq!(s.at(300), Some(-8.0), "70 more");
+    s.change(|rows| drop(rows.drain(0..170)));
+    assert_eq!(s.at(300), Some(-8.0), "170 fewer");
+    s.change(|rows| rows.retain(|k| k % 3 == 0));
+    assert_eq!((s.at(300), s.at(303)), (Some(-8.0), Some(24.0)), "a filter that leaves it");
+    s.change(|rows| rows.retain(|k| *k != 300));
+    assert_eq!(s.at(303), Some(24.0), "the next one that is still there");
+}
+
+#[gpui::test]
+fn when_no_row_in_view_is_left_the_nearest_one_is_shown(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.change(|rows| rows.retain(|k| !(290..400).contains(k)));
+    assert_eq!(s.at(289), Some(0.0));
+}
+
+/// A list that is sorted by a number that rises and falls.
+#[gpui::test]
+fn another_order_moves_the_rows_and_not_the_view(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.change(|rows| {
+        let first = rows.remove(300);
+        rows.push(first);
+    });
+    assert_eq!((s.at(300), s.at(301)), (None, Some(-8.0)));
+    s.change(|rows| rows.reverse());
+    // The list begins with 300 and then 999 now.
+    assert_eq!(s.at(700), Some(-8.0));
+}
+
+#[gpui::test]
+fn a_part_that_is_folded_above_the_view_moves_nothing_in_it(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    let down = 300.0 * 32.0 + 8.0;
+    s.page.scroll("table-rows", 0.0, down).click("row-0");
+    s.page.scroll("table-rows", 0.0, -down).press("left");
+    assert_eq!(s.cx.read(|cx| s.table.read(cx).rows().count()), 901);
+    assert_eq!(s.at(300), Some(-8.0));
+}
+
+#[gpui::test]
+fn a_view_at_the_top_shows_what_comes_first(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.page.scroll("table-rows", 0.0, 1e6);
+    s.change(|rows| rows.insert(0, 7_000));
+    assert_eq!(s.at(7_000), Some(0.0));
+}

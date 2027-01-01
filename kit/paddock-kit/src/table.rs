@@ -6,6 +6,7 @@ mod columns;
 mod mark;
 mod reach;
 mod scroll;
+mod stand;
 
 pub use choice::{Choice, Part};
 pub use columns::{Column, Order, PAD, Width, fit, side_by_side};
@@ -362,10 +363,13 @@ impl<R: Rows> Table<R> {
         &self.rows
     }
 
-    /// Changes the rows. A view that follows goes to the last one, any other stays where it is.
+    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there. Any other stays at the rows that are in it, also
+    /// when others come or go above them, unless they have another order now. When none of them is left, it goes to the nearest row. In a list that
+    /// isn't [whole](Rows::whole) that last step is the program's, with [`Table::go`]: only it knows which rows there are.
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
+        let stood = self.stood();
         let result = f(&mut self.rows);
-        self.settle();
+        self.stand(&stood);
         cx.notify();
         result
     }
@@ -632,8 +636,9 @@ impl<R: Rows> Table<R> {
     }
 
     fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
+        let stood = self.stood();
         self.rows.toggle(place, cx);
-        self.settle();
+        self.stand(&stood);
         cx.notify();
         cx.stop_propagation();
     }
