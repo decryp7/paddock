@@ -14,8 +14,15 @@
 //!   (a longer path, a `file.rs:12` suffix and a glob are told apart by the token's own boundaries), because the registers are
 //!   TOML, JSON, plain lists and prose notes with one thing in common: a line that names a path.
 //!
-//! Each finding names the register file and line, and "moved to <new path>" or "deleted". Not read: a folder named by a register
-//! after all its files moved (git reports files, not folders), workflows and scripts (code that fails when it runs, not a register),
+//! Each finding names the register file and line, and "moved to <new path>" or "deleted". Two more things are asked since the apps' packages
+//! move from `app/src-tauri` to `app` (roadmap 2077):
+//! - **a pattern that a move emptied:** it matched a file that this change moved or deleted, and it matches no file now. One that never matched is
+//!   no finding (`*.swift` waits for a first file), and neither is one without a folder in it. Ignore files name files that are not tracked and
+//!   `.gitleaks.toml` holds regular expressions, so their patterns are not judged;
+//! - **the retired folder:** as soon as one app has its package in `app/`, no file may lie in `apps/<app>/app/src-tauri/` and no register line may
+//!   name it. The apps move together, so before that day the same rule finds nothing.
+//!
+//! Not read: another folder named without a pattern after all its files moved (git reports files, not folders), workflows and scripts (code that fails when it runs, not a register),
 //! a path git renamed with so many edits that it reports a deletion and an addition (the finding says "deleted"), and sources:
 //! there is no source marker that names a repo path (`ci-runs-reader:` names a reason and travels with its file).
 //!
@@ -31,6 +38,7 @@ use super::finding::Finding;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::git::Moved;
+use crate::repo_model::test_reads::matches;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The rule field: rule 40, a recurring class is a missing design rule.
@@ -51,7 +59,7 @@ pub enum Match {
 }
 
 /// The path registers, declared once. A register is a file a tool or a person keeps by hand with repo-relative paths in it.
-pub const REGISTERS: [Match; 14] = [
+pub const REGISTERS: [Match; 17] = [
     // Ownership and plan inputs.
     Match::Exact("CODEOWNERS"),
     Match::Exact("docs/repo-graph.toml"),
@@ -73,7 +81,38 @@ pub const REGISTERS: [Match; 14] = [
     // Files that name where a thing is defined or owned: shared enums (`definedIn`), the temp-folder owners of the disk audit.
     Match::Exact("conformance/shared-enums.json"),
     Match::Exact("tools/paddock-dev/src/disk/temp-prefixes.toml"),
+    // Line endings, what git ignores, and where the secret scan does not look.
+    Match::Exact(".gitattributes"),
+    Match::Name(".gitignore"),
+    Match::Exact(".gitleaks.toml"),
 ];
+
+/// Whether the patterns of a register name tracked files. An ignore file's don't, and `.gitleaks.toml` holds regular expressions.
+fn patterns_are_judged(register: &str) -> bool {
+    !register.ends_with(".gitignore") && register != ".gitleaks.toml"
+}
+
+/// The retired folder of an app's package, below `apps/<app>/`: the package stands in `app/` itself (roadmap 2077).
+const RETIRED: &str = "app/src-tauri";
+
+/// Whether `file` lies in the retired folder of an app.
+fn in_retired_folder(file: &str) -> bool {
+    let inside = file.strip_prefix("apps/").and_then(|f| f.split_once('/'));
+    inside.is_some_and(|(_, rest)| rest.strip_prefix(RETIRED).is_some_and(|r| r.starts_with('/')))
+}
+
+/// Whether the apps have moved: one of them has its package in `app/`.
+fn apps_have_moved(files: &[String]) -> bool {
+    files.iter().any(|f| {
+        let inside = f.strip_prefix("apps/").and_then(|f| f.split_once('/'));
+        inside.is_some_and(|(_, rest)| rest == "app/Cargo.toml")
+    })
+}
+
+/// Whether a path names the retired folder, whole: a contract or an ignore file writes it without `apps/<app>/`.
+fn names_retired(path: &str) -> bool {
+    format!("/{path}/").contains(&format!("/{RETIRED}/"))
+}
 
 /// Folders a [`Match::Name`] never reads: test inputs and vendored trees hold paths of their own.
 const SKIP_FOLDERS: [&str; 4] = ["/tests/", "/fixtures/", "/node_modules/", "/target/"];
@@ -121,6 +160,13 @@ pub fn path_tokens(line: &str) -> Vec<&str> {
                 .trim_end_matches('.')
         })
         .filter(|t| t.contains('.') || t.contains('/'))
+        .collect()
+}
+
+/// The patterns of a line that name a folder: runs of path characters with a `*` and a `/` in them.
+pub fn folder_patterns(line: &str) -> Vec<&str> {
+    line.split(|c: char| !is_path_char(c) && c != '*')
+        .filter(|t| t.contains('*') && t.contains('/'))
         .collect()
 }
 
@@ -211,6 +257,15 @@ impl Check for C183 {
         // file that is no register.
         Control {
             files: vec![
+                // A pattern that the move emptied (line 1), one that never matched, and one that still has a file.
+                (
+                    "docs/repo-graph.toml",
+                    "a = [\"tools/x/old/**\"]\nb = [\"tools/y/**\"]\nc = [\"tools/x/*.rs\"]\n",
+                ),
+                // The retired folder: a file in it, and a register that names it. The app beside it has moved.
+                ("apps/b/app/Cargo.toml", "[package]\n"),
+                ("apps/c/app/src-tauri/a.rs", "fn main() {}\n"),
+                ("apps/c/.gitignore", "app/dist/\napp/src-tauri/gen/\n"),
                 (
                     "CODEOWNERS",
                     "# owners\n/tools/x/old/moved.rs @owner\n/tools/x/new/moved.rs @owner\ntools/x/old/moved.rs.bak tools/x/old/moved.rsx\n",
@@ -223,13 +278,16 @@ impl Check for C183 {
                 ("conformance/ci/checkout-profiles.txt", "mention tools/x/old/moved.rs the writer\n"),
                 ("tools/x/recreated.rs", "fn main() {}\n"),
                 ("apps/a/tests/fixtures/paddock.ci.json", "tools/x/old/moved.rs\n"),
-                ("docs/notes.md", "tools/x/old/moved.rs is not a register\n"),
+                ("docs/notes.md", "tools/x/old/moved.rs in app/src-tauri is not a register\n"),
             ],
             expect: vec![
                 ("CODEOWNERS", 2),
                 ("apps/a/paddock.ci.json", 1),
+                ("apps/c/.gitignore", 2),
+                ("apps/c/app/src-tauri/a.rs", 1),
                 ("conformance/ci/checkout-profiles.txt", 1),
                 ("docs/known-copies.toml", 2),
+                ("docs/repo-graph.toml", 1),
             ],
         }
     }
@@ -283,6 +341,20 @@ impl Check for C183 {
         };
         // A path that exists again is no move (a swap, a re-created file).
         let gone: HashMap<&str, &Moved> = moves.iter().filter(|m| !ctx.exists(m.old())).map(|m| (m.old(), m)).collect();
+        let have_moved = apps_have_moved(&tree_files);
+        for file in tree_files.iter().filter(|f| have_moved && in_retired_folder(f)) {
+            findings.push(Finding::error(
+                "C183",
+                RULE,
+                file,
+                1,
+                format!("`{file}` lies in `{RETIRED}`, a folder that apps no longer have"),
+                format!(
+                    "Move it to the same place below `app/`: git mv {file} {}",
+                    file.replacen(RETIRED, "app", 1)
+                ),
+            ));
+        }
         let mut probes = 0;
         for file in registers.keys() {
             let Some(text) = ctx.read(file) else { continue };
@@ -297,6 +369,41 @@ impl Check for C183 {
                     message(&s.old, how),
                     fix(file, s.line, how),
                 ));
+            }
+            for (i, line) in text.lines().enumerate() {
+                let emptied = folder_patterns(line)
+                    .into_iter()
+                    .filter(|_| patterns_are_judged(file))
+                    .find_map(|p| {
+                        let old = gone.values().filter(|m| matches(p, m.old())).min_by_key(|m| m.old())?;
+                        (!tree_files.iter().any(|f| matches(p, f))).then_some((p, *old))
+                    });
+                if let Some((pattern, how)) = emptied {
+                    let went = match how {
+                        Moved::Renamed { from, to } => format!("`{from}` moved to `{to}`"),
+                        Moved::Deleted(old) => format!("`{old}` was deleted"),
+                    };
+                    findings.push(Finding::error(
+                        "C183",
+                        RULE,
+                        file,
+                        i + 1,
+                        format!("the pattern `{pattern}` matches no file any more: {went}"),
+                        format!(
+                            "Edit {file}:{} so that the pattern names where the files are now, or drop it.",
+                            i + 1
+                        ),
+                    ));
+                } else if have_moved && path_tokens(line).into_iter().any(names_retired) {
+                    findings.push(Finding::error(
+                        "C183",
+                        RULE,
+                        file,
+                        i + 1,
+                        format!("this line names `{RETIRED}`, a folder that apps no longer have"),
+                        format!("Edit {file}:{}: an app's package stands in `app/` itself.", i + 1),
+                    ));
+                }
             }
         }
         CheckOutput {
@@ -340,6 +447,24 @@ mod tests {
             .collect();
         // A longer path and a longer name are no hit; a root-anchored `/a/b.rs` is, and a path twice on a line counts once.
         assert_eq!(hits, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn a_pattern_of_a_line_has_a_folder_in_it() {
+        assert_eq!(
+            folder_patterns("/apps/*/app/linux/** text eol=lf # [\"a/*.rs\", '**/b', \"*.swift\", \"a/b.rs\"]"),
+            vec!["/apps/*/app/linux/**", "a/*.rs", "**/b"]
+        );
+    }
+
+    #[test]
+    fn the_retired_folder_is_told_from_its_lookalikes() {
+        assert!(names_retired("app/src-tauri") && names_retired("apps/x/app/src-tauri/a.rs") && names_retired("app/src-tauri/"));
+        assert!(!names_retired("my-app/src-tauri") && !names_retired("app/src-tauri2") && !names_retired("src-tauri/a.rs"));
+        assert!(in_retired_folder("apps/x/app/src-tauri/a.rs"));
+        assert!(!in_retired_folder("apps/x/app/src/a.rs") && !in_retired_folder("tools/x/app/src-tauri/a.rs"));
+        let moved = |f: &str| apps_have_moved(&[f.to_string()]);
+        assert!(moved("apps/x/app/Cargo.toml") && !moved("apps/x/app/src-tauri/Cargo.toml") && !moved("apps/x/Cargo.toml"));
     }
 
     #[test]

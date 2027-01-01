@@ -205,6 +205,55 @@ fn c183_ignores_a_recreated_path_and_longer_lookalikes() {
     assert_eq!(findings(d.path()), vec![]);
 }
 
+/// A pattern whose only files moved away matches nothing any more, and nobody else would say so. One that never matched is left alone, and so
+/// are one that still has a file and the ignore files, whose patterns name files that are not tracked.
+#[test]
+fn c183_names_a_pattern_that_a_move_emptied() {
+    let d = repo();
+    mv(d.path());
+    put(
+        d.path(),
+        "docs/repo-graph.toml",
+        "[[input]]\npatterns = [\"tools/x/old/**\"]\npatterns = [\"tools/y/**\"]\npatterns = [\"/tools/x/*/moved.rs\"]\nnote = \"*.rs\"\n",
+    );
+    put(d.path(), ".gitignore", "tools/x/old/*\n");
+    for rel in [
+        "CODEOWNERS",
+        "docs/known-copies.toml",
+        "conformance/ci/checkout-profiles.txt",
+        "apps/a/paddock.ci.json",
+    ] {
+        put(d.path(), rel, "nothing here\n");
+    }
+    commit(d.path());
+    let got = findings(d.path());
+    let at: Vec<(&str, usize)> = got.iter().map(|f| (f.0.as_str(), f.1)).collect();
+    assert_eq!(at, vec![("docs/repo-graph.toml", 2)], "{got:?}");
+    assert!(got[0].2.contains("`tools/x/old/**`") && got[0].2.contains(NEW), "{got:?}");
+}
+
+/// Once an app has its package in `app/`, `app/src-tauri` is gone for good: no file lies there and no register names it. Before the move the same
+/// tree is clean.
+#[test]
+fn c183_keeps_the_retired_folder_away() {
+    let d = repo();
+    put(d.path(), "apps/b/app/src-tauri/a.rs", "pub fn a() {}\n");
+    put(d.path(), "apps/b/.gitignore", "app/dist/\napp/src-tauri/gen/\nmy-app/src-tauri/\n");
+    put(d.path(), ".gitleaks.toml", "paths = ['^apps/b/app/src-tauri/a\\.rs$']\n");
+    put(d.path(), "docs/notes.md", "it was app/src-tauri\n");
+    commit(d.path());
+    assert_eq!(findings(d.path()), vec![], "before the move");
+    put(d.path(), "apps/a/app/Cargo.toml", "[package]\n");
+    commit(d.path());
+    let got = findings(d.path());
+    let at: Vec<(&str, usize)> = got.iter().map(|f| (f.0.as_str(), f.1)).collect();
+    assert_eq!(
+        at,
+        vec![("apps/b/app/src-tauri/a.rs", 1), (".gitleaks.toml", 1), ("apps/b/.gitignore", 2)],
+        "{got:?}"
+    );
+}
+
 /// The positive control (ER-33): the host ran the check over its own planted tree and it saw the stale lines.
 #[test]
 fn c183_control_sees_a_stale_line() {
