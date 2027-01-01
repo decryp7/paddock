@@ -397,13 +397,8 @@ pub(crate) fn watch(cx: &mut App) {
     if cfg!(not(target_os = "macos")) {
         // GPUI ends the program with its last window, and would ask nobody.
         cx.set_quit_mode(QuitMode::Explicit);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() && !crate::tray::is_there(cx) {
-                quit(cx);
-            }
-        })
-        .detach();
     }
+    crate::last_window::watch(cx);
     cx.on_app_quit(|cx| {
         by_the_system(cx);
         async {}

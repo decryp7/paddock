@@ -8,6 +8,8 @@ use crate::ending::Ending;
 pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, before_end, end, quit};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::ending::{not_stored, pretend_stuck};
+use crate::last_window;
+pub use crate::last_window::{OnClose, main, on_last_close};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -211,7 +213,7 @@ pub(crate) fn ask_before_close(
     cx: &mut App,
     may: impl Fn(&Agreed, &mut Window, &mut App) -> Option<Task<bool>> + 'static,
 ) -> u64 {
-    window.on_window_should_close(cx, closes_now);
+    watch_close(window, cx);
     let windows = cx.default_global::<Windows>();
     windows.next += 1;
     let serial = windows.next;
@@ -221,6 +223,11 @@ pub(crate) fn ask_before_close(
     serial
 }
 
+/// What the button of this window does comes through here.
+pub(crate) fn watch_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, closes_now);
+}
+
 /// The part with this number has gone.
 pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
     if let Some(asks) = cx.default_global::<Windows>().asks.get_mut(&window.window_id()) {
@@ -228,8 +235,13 @@ pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
     }
 }
 
-/// Whether the window closes at once. If not, it does so by itself as soon as it may.
+/// Whether the window closes at once. If not, it does so by itself as soon as it may, or the program ends with it.
 fn closes_now(window: &mut Window, cx: &mut App) -> bool {
+    last_window::may_close(window, cx) && closes_itself(window, cx)
+}
+
+/// As [`closes_now`], without a look at what it means for the program.
+fn closes_itself(window: &mut Window, cx: &mut App) -> bool {
     let agreed = Agreed::default();
     let Some(mut asked) = asked(window, &agreed, cx) else { return true };
     let handle = window.window_handle();
@@ -288,10 +300,19 @@ fn asked(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool
 
 /// Closes a window as its button does: it may refuse ([`before_close`]).
 pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
+    close_if(closes_now, window, cx);
+}
+
+/// As [`ask_to_close`], when it is decided already what that means for the program.
+pub(crate) fn ask_only_itself(window: AnyWindowHandle, cx: &mut App) {
+    close_if(closes_itself, window, cx);
+}
+
+fn close_if(closes: fn(&mut Window, &mut App) -> bool, window: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
         gpui::if_there(window.update(cx, |_, w, cx| {
-            if closes_now(w, cx) {
+            if closes(w, cx) {
                 w.remove_window();
             }
         }));

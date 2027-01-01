@@ -15,6 +15,7 @@ mod frame;
 mod health;
 mod jobs;
 mod keeping;
+mod last_window;
 mod layout;
 mod logging;
 mod login;
