@@ -19,7 +19,7 @@ use std::num::NonZeroU64;
 
 /// Reads a field whose `null` has a meaning of its own ("it did not stop", "everything was sent"). Serde would take a field
 /// that is missing for `null`; here it is an error.
-pub(super) fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(d)
 }
 

@@ -36,7 +36,7 @@ pub struct AnalysisRun<T> {
 }
 
 /// The two lists of the traces.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct TracesReply {

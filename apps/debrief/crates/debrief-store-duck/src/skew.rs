@@ -10,6 +10,7 @@
 //! their blocks' documents deleted, still under the write lock: the indexer adds them again with the new times.
 
 use crate::compact::delete_or_trash;
+use crate::read::minutes;
 use crate::schema::{parquet_from, READY};
 use crate::segments::{Segment, SegmentWriter, SEGMENTS_DIR};
 use crate::sql::ident;
@@ -150,7 +151,8 @@ impl DuckStore {
             let list = shifts.keys().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
             let mut stmt = conn
                 .prepare(&format!(
-                    "SELECT file, first_id, end_id, indexed FROM segments WHERE file IN (SELECT DISTINCT file FROM histogram WHERE source IN ({list})) ORDER BY first_id"
+                    "SELECT file, first_id, end_id, indexed FROM segments WHERE file IN ({}) ORDER BY first_id",
+                    minutes::sql(&minutes::Ask::FilesOf { sources: &list })
                 ))
                 .map_err(engine)?;
             affected = stmt

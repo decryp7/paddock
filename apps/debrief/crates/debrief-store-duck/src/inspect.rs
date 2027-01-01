@@ -3,6 +3,7 @@
 //! [`Maintain::maintain`] changes anything.
 
 use crate::promote::{PType, Promotion};
+use crate::read::minutes;
 use crate::writer::meta_u64;
 use crate::{engine, lock, read_lock, DuckStore, FORMAT_VERSION};
 use debrief_core::batch::ColumnType;
@@ -191,11 +192,10 @@ impl Inspect for DuckStore {
         }
         let files: Vec<String> = listed.iter().map(|l| l.0.clone()).collect();
         // Time range (to the minute) and sources, from the histogram the writer kept.
-        let sql = format!(
-            "SELECT file, min(minute), max(minute), count(DISTINCT source), list(DISTINCT source ORDER BY source)[1:{SEGMENT_SOURCES}] \
-             FROM histogram WHERE file IN ({}) GROUP BY file",
-            quoted(&files)
-        );
+        let sql = minutes::sql(&minutes::Ask::PerFile {
+            files: &quoted(&files),
+            most: SEGMENT_SOURCES,
+        });
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         type Hist = (Option<i64>, Option<i64>, u64, Vec<u32>);
         let mut hist: HashMap<String, Hist> = HashMap::new();
