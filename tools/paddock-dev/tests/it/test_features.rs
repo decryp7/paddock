@@ -80,3 +80,49 @@ fn testing_enabled_only_from_dev_dependencies_is_not_a_release_build() {
     assert_eq!(o.shipped.len(), 2);
     assert!(o.findings.is_empty(), "{:?}", o.findings);
 }
+
+/// A workspace with one program `name` and a library whose feature `test-support` the program's `section` turns on.
+fn program(root: &Path, workspace: &str, name: &str, section: &str) {
+    let at = |rel: &str| format!("{workspace}/{rel}");
+    write(
+        root,
+        &at("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"program\", \"hooked\"]\n",
+    );
+    write(
+        root,
+        &at("program/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[{section}]\n\
+             hooked = {{ path = \"../hooked\", features = [\"test-support\"] }}\n"
+        ),
+    );
+    write(root, &at("program/src/main.rs"), "fn main() {}\n");
+    write(
+        root,
+        &at("hooked/Cargo.toml"),
+        "[package]\nname = \"hooked\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\ntest-support = []\n",
+    );
+    write(root, &at("hooked/src/lib.rs"), "");
+    let out = TestCommand::new(env!("CARGO"))
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(root.join(workspace))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The programs that no app names are looked at too: the installers' own one, and the developer tool.
+#[test]
+fn the_setup_program_and_the_developer_tool_are_looked_at_in_a_whole_run() {
+    for (section, expected) in [("dependencies", vec!["paddock-setup", "paddock-dev"]), ("dev-dependencies", vec![])] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("apps")).unwrap();
+        program(d.path(), "crates", "paddock-setup", section);
+        program(d.path(), "tools/paddock-dev", "paddock-dev", section);
+        let o = check(d.path(), None, &RealCargo).unwrap();
+        assert_eq!(o.shipped.len(), 2, "{section}: {:?}", o.shipped);
+        let got: Vec<&str> = o.findings.iter().map(|f| f.shipped.package.as_str()).collect();
+        assert_eq!(got, expected, "{section}");
+    }
+}
