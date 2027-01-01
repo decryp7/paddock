@@ -1161,8 +1161,12 @@ fn a_change_that_failed_is_said_and_not_shown_as_done(cx: &mut TestAppContext) {
     main.click("notifications");
     stage.until("it says why", || main.shows("settings-problem"));
     stage.next_agent();
-    assert_eq!(settings(&stage).custom_alerts, [own()]);
-    assert!(settings(&stage).notifications && main.shows("edit-rule-busy"));
+    let now = settings(&stage);
+    assert_eq!((now.custom_alerts, now.notifications), (vec![own()], true));
+    // The tab is made of two answers. Between the first one and the second one of another agent it shows neither.
+    stage.until("the tab is of the next agent", || {
+        main.shows("edit-rule-busy") && !main.shows("alarm-rules-above")
+    });
 }
 
 #[gpui::test]
