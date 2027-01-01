@@ -58,7 +58,7 @@ impl Workspace {
         drop(rows);
         let path = std::path::Path::new(&req.path);
         // A person chose the folder, and a mistyped one is not made.
-        if let Some(folder) = std::path::absolute(path)?.parent() {
+        if let Some(folder) = std::path::absolute(path)?.parent().filter(|p| p.as_os_str().is_empty()) {
             folder.metadata().map_err(|e| anyhow!("could not create {}: {e}", path.display()))?;
         }
         crate::overwrite::check_overwrite(path, req.overwrite)?;

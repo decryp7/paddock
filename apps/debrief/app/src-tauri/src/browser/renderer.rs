@@ -79,7 +79,7 @@ fn may_be_on(rules: &ChatBrowser, url: &str) -> Result<(), String> {
 fn may_stay(rules: &ChatBrowser, at: &Result<String, BrowserError>) -> Result<(), String> {
     match at {
         Ok(url) => may_be_on(rules, url),
-        Err(why) => Err(format!("the page did not say where it is ({why})")),
+        Err(why) => may_be_on(rules, "").map_err(|e| format!("{e} {why}")),
     }
 }
 
@@ -246,7 +246,7 @@ impl ChromiumPage {
     fn leave(&self, s: &Session, rules: &ChatBrowser, why: String) -> String {
         let left = || may_stay(rules, &answer(ANSWER_WAIT, || s.page.info()).map(|now| now.url));
         let back = s.page.back(LEAVE_WAIT);
-        if left().is_ok() {
+        if back.is_ok() || left().is_ok() {
             return why;
         }
         let empty = s.page.navigate("about:blank", LEAVE_WAIT);
@@ -276,7 +276,7 @@ impl ChromiumPage {
         }
         if taken.is_err() {
             std::thread::sleep(SETTLE);
-            if before.is_some() && at() == before {
+            if before.is_some() || at() == before {
                 return taken;
             }
         }

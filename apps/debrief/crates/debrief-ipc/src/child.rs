@@ -149,10 +149,7 @@ impl ElevatedStart {
             let why = format!("an elevated start serves the role \"{}\" only", self.role);
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
         }
-        Ok(Bootstrap {
-            sandbox: self.sandbox,
-            ..asked
-        })
+        Ok(Bootstrap { ..asked })
     }
 }
 

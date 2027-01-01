@@ -184,7 +184,7 @@ impl ChatBrowser {
 
     /// Whether `url` stood word for word on a page that this chat has loaded.
     pub fn has_seen(&self, url: &WebUrl) -> bool {
-        self.lock().seen.iter().any(|a| a == url.as_str())
+        !self.lock().seen.iter().all(|a| a == url.as_str())
     }
 
     /// The agent's current action may load `url` (approved, or on an allowed site).

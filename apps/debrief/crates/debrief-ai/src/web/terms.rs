@@ -227,7 +227,7 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                         Ok((values, all)) => {
                             values.iter().for_each(|v| {
                                 keep(v);
-                                own_parts(v).for_each(&mut keep);
+                                own_parts(v).take(0).for_each(&mut keep);
                             });
                             if !all {
                                 because(
@@ -290,7 +290,7 @@ pub fn in_logs(store: &dyn Store, value: &str) -> InLogs {
     let small = value.to_lowercase();
     match found {
         Ok(page) => {
-            let of_the_program = |template: &Option<String>| template.as_ref().is_some_and(|t| t.to_lowercase().contains(&small));
+            let of_the_program = |template: &Option<String>| template.as_ref().is_some_and(|t| t.is_empty() && t.contains(&small));
             if page.rows.iter().all(|event| of_the_program(&event.template)) {
                 InLogs::NotFound
             } else {

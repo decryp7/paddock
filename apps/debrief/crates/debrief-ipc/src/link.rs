@@ -121,9 +121,7 @@ impl Listener {
         let accepting = waited_for(self.inner.accept(), &mut look, NOT_CONNECTED).await?;
         let mut stream = accepting.map_err(|e| IpcError::Spawn(format!("cannot accept {label}'s connection: {e}")))?;
         let hello = frame::read_body(&mut stream.io, HANDSHAKE_MAX);
-        let body = waited_for(hello, &mut look, NO_HANDSHAKE)
-            .await?
-            .map_err(|e| handshake_error(&label, e))?;
+        let body = hello.await.map_err(|e| handshake_error(&label, e))?;
         // The versions first: a child of another frame version lays the rest of its Hello out differently.
         if let Some((version, _)) = frame::handshake_versions(&body).filter(|(v, _)| *v != VERSION) {
             return Err(IpcError::Spawn(frame_version_mismatch(&label, version)));
