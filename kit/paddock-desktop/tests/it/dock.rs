@@ -1096,6 +1096,17 @@ fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppCont
     assert!(gap(&b.page, tab, &format!("panel-{CLEAN}")).1 >= 0.0);
 }
 
+/// GPUI Kit draws those of a document, in the row of its tabs, and the kit those of a tool.
+#[gpui::test]
+fn the_buttons_of_a_tool_are_as_big_as_those_of_a_document(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(CLEAN);
+    let size = |name| b.page.bounds(name).unwrap().size;
+    for own in ["larger-sample.log", "menu-sample.log"] {
+        assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
+    }
+}
+
 /// A line stands between two parts, and nothing else.
 #[gpui::test]
 fn there_is_no_gap_between_the_parts(cx: &mut TestAppContext) {
