@@ -29,6 +29,8 @@ pub struct Settings<'a> {
     pub disk_mib: u32,
     /// The drive spins (random patterns measure for a shorter time).
     pub rotational: bool,
+    /// How many processors the computer has, or why that is not known.
+    pub cores: Result<usize, String>,
     /// Memory available at the start, bytes (the agent reads it; the runner never guesses).
     pub available_memory: Option<u64>,
     /// MiB of sustained write after the disk patterns (zero: none).
@@ -37,6 +39,21 @@ pub struct Settings<'a> {
     pub sustained_secs: Option<u32>,
     /// The free space to keep on the drive beyond the test file, MiB (`None`: the default margin).
     pub free_margin_mib: Option<u32>,
+}
+
+/// The most threads a benchmark starts.
+const MOST_THREADS: usize = 256;
+
+impl Settings<'_> {
+    /// One thread per processor. Without their number a result "on all cores" would be one of some other number of them.
+    fn all_cores(&self) -> Result<usize, Outcome> {
+        match &self.cores {
+            Ok(cores) => Ok((*cores).min(MOST_THREADS)),
+            Err(why) => Err(Outcome::Unavailable(format!(
+                "{why} This benchmark runs on all of them, so it was not run. Try again; if it stays so, restart the computer."
+            ))),
+        }
+    }
 }
 
 /// Why a benchmark didn't produce numbers.
@@ -52,20 +69,33 @@ pub enum Outcome {
 pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result<Vec<BenchMetric>, Outcome> {
     match kind {
         BenchKind::Cpu if s.sustained_secs.is_some() => {
-            let metrics = cpu::sustained::run(s.sustained_secs.unwrap_or(0), &SystemClock::new(), &SleepPace, progress);
+            let metrics = cpu::sustained::run(
+                s.all_cores()?,
+                s.sustained_secs.unwrap_or(0),
+                &SystemClock::new(),
+                &SleepPace,
+                progress,
+            );
             if metrics.is_empty() {
                 Err(Outcome::Failed("The sustained run was too short to judge.".into()))
             } else {
                 Ok(metrics)
             }
         }
-        BenchKind::Cpu => Ok(cpu::run(s.budget, s.repeats, &SystemClock::new(), &SleepPace, progress)),
+        BenchKind::Cpu => Ok(cpu::run(
+            s.all_cores()?,
+            s.budget,
+            s.repeats,
+            &SystemClock::new(),
+            &SleepPace,
+            progress,
+        )),
         BenchKind::Memory => {
             let m = memory::Memory {
                 caches: memory::cache::total(),
                 available: s.available_memory,
             };
-            memory::run(m, s.budget, s.repeats, &SystemClock::new(), &SleepPace, progress).map_err(Outcome::Unavailable)
+            memory::run(m, s.all_cores()?, s.budget, s.repeats, &SystemClock::new(), &SleepPace, progress).map_err(Outcome::Unavailable)
         }
         BenchKind::Disk if !dyno_core::bench::DISK_TEST_ENABLED => Err(Outcome::Unavailable(dyno_core::bench::DISK_TEST_OFF.into())),
         BenchKind::Disk => {
@@ -106,5 +136,40 @@ pub fn run(kind: BenchKind, s: &Settings<'_>, progress: &dyn Progress) -> Result
         BenchKind::Gpu => Err(Outcome::Unavailable(
             "Graphics tests are run by dyno-bench-gpu, not by this program.".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// They would run on one processor and be kept as a result of all.
+    // clock: data — how long a test would measure; none runs
+    #[test]
+    fn without_the_number_of_processors_no_test_of_all_of_them_runs() {
+        let kinds = [(BenchKind::Cpu, None), (BenchKind::Cpu, Some(1)), (BenchKind::Memory, None)];
+        let answers = kinds.map(|(kind, sustained_secs)| {
+            let settings = Settings {
+                budget: Duration::from_millis(1),
+                repeats: Repeats {
+                    warmup: Duration::ZERO,
+                    reps: 1,
+                    gap: Duration::ZERO,
+                },
+                dir: None,
+                disk_mib: 0,
+                rotational: false,
+                cores: Err("The system does not say how many.".into()),
+                available_memory: Some(16 << 30),
+                sustained_write_mib: 0,
+                sustained_secs,
+                free_margin_mib: None,
+            };
+            match run(kind, &settings, &emit::NoProgress) {
+                Err(Outcome::Unavailable(why)) => why.starts_with("The system does not say how many.") && why.contains("not run"),
+                _ => false,
+            }
+        });
+        assert_eq!(answers, [true; 3], "whether each says that it was not run: {kinds:?}");
     }
 }

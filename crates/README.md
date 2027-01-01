@@ -84,7 +84,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-bench` | benchmark harness with stored budgets (rule 16): `Recorder` with an injected clock (startup, throughput, first event, query latency, memory), a results file per app, `budgets.toml` with tolerance and regression limit, `check`, and the `paddock-bench` command for the nightly workflow (plan X26) | yes (every app's benchmarks); built |
 | `paddock-cli` | command-line conventions: stable exit codes, errors with a next step, `--json` as one object (errors too), tables as text/CSV/JSON, throttled progress on stderr, `--help`/`--version` style, time and size arguments, the Ctrl+C flag (plan X25) | yes (Pitwall, Dyno, Debrief CLIs; agent and service programs); built |
 | `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `new_folder` and `new_private_folder`, a folder that nobody else has: use them instead of a name from the clock with `create_dir_all`, which two users can get; `vars`, the environment as text that never panics on a non-UTF-8 variable; `program_file::place`, the one way to put a program file in place to run it (a copy on macOS, else a hard link; rule 112) | yes (all apps); built |
-| `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
+| `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses in the browser, with an error when none opened (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
 | `paddock-git` | one batched reader of a repository's objects (blobs, trees, existence): in process with gix, else through one long-lived `git cat-file --batch-command` process, with a count of the git processes it started (ADR 0108 G2) | paddock-dev (the merge check); scaffold |
 | `paddock-storage` | what an app keeps on disk and clearing it safely: declared categories (cache the app can rebuild, the user's data), a bounded size walk (entries, time on an injected clock, depth, no links, one volume), a preview that is measured first, a re-check before every delete, confirmation for data, nothing outside the app's own folders, as jobs with progress and Cancel (plan X32; from Debrief `storage/`, Dyno `cleanup/{walk,guard}.rs`, Pitwall `leftovers.rs`, Pitcrew cache clean) | yes (all apps); built |
 | `paddock-live` | the live feed (plan X29): `Hub<S: LiveState>` holds the state and a sequence number, queues `Frame`s (snapshot, delta `from..=seq`, link) for bounded `Subscription`s (latest-wins merging, a slow consumer is given a snapshot), `run` keeps a `Source` connected with `Backoff` on the shared `Clock` and announces the `Link` | yes (Pitwall, Dyno, Pitcrew, Spotter, Debrief); built |
@@ -101,7 +101,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
-| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux built, the AppImage not packed yet |
+| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux |
 | `paddock-codesign` | the seal of an app for macOS: seals from the inside out with Apple's `codesign`, reads what a seal says (roadmap 1928) | yes (every GPUI app); without an identity so far |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
@@ -1014,7 +1014,7 @@ files.opened("files", &granted, None);                          // recorded only
   `Files::regrant` grants an entry again on use.
 - **Open** (`open`): reveal, open with the default program and the browser as command lines that are pure functions of the OS
   (`Os`), started by a `Launcher` (a detached child with a reaper and a timeout). Files that would run (`runs_on_open`: scripts,
-  programs, installers) are refused; web addresses must be http, https or mailto.
+  programs, installers) are refused; `browser::open` opens web addresses, http and https only, and says when none opened.
 - **In the editor and the app's folders**: `Files::open_at_line` opens a granted file in VS Code at a line (1 to ten million; the file is an
   argument of the editor, never run; the editor is found per OS and a missing one says what to install); `Files::open_app_folder` shows data, config,
   cache or logs by name (a window never supplies the path). Recent entries remember whether they were a folder.
@@ -1369,7 +1369,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   starts the new one); `supervised::supervised_path` merges the login shell's `PATH` (`paddock_proc::login_path`, R05);
   `Verb` is the shared first argument (`install`, `uninstall`, `status`, `stop`, `print-unit`, `print-plist`, `--service`).
 - **Launch at login.** `login::launch_at_login_section` (`pd.login`, one switch, off by default) and
-  `apply_launch_at_login` / `apply_launch_at_login_with` (the app's own `Autostart` and a `LoginService` together, each tried, one message; a place that will not exist after the next login registers neither: `launch::refuse_unstable_location`), `login::MainAppItem` (`SMAppService.mainApp`), `login::AppItem::for_this_os` (the app's own item on every OS: `MainAppItem`, the per-user `UserRunEntry`, an `XdgAutostart` file), `login::apply_first_run_with` (a default-on switch registers once, behind a `FirstRunMarker`), `login::LegacyLaunchAgent` (deletes only the plist `tauri-plugin-autostart` wrote and registers the new item), and the start reason (`launch::launch_reason`, `apple_event::open_event`).
+  `apply_launch_at_login` / `apply_launch_at_login_with` (the app's own `Autostart` and a `LoginService` together, each tried, one message; a place that will not exist after the next login registers neither: `launch::refuse_unstable_location`), `login::MainAppItem` (`SMAppService.mainApp`), `login::AppItem::for_this_os` (the app's own item on every OS: `MainAppItem`, the per-user `UserRunEntry`, an `XdgAutostart` file), `login::apply_first_run_with` (a default-on switch registers once, behind a `FirstRunMarker`), and the start reason (`launch::launch_reason`, `apple_event::open_event`).
 - **After a stop on request.** `Manager::resume` (a light register of an enabled item of this version, otherwise the full repair; never touches an item switched off in Login Items, one the OS has no record of, or one whose switch list could not be read; never opens System Settings), `Manager::supervises`, `Manager::installed` and `Manager::stop_mechanism` (the launchd job while it is held; `stop::stop` judges it by read-back). The raw readings behind them are `Inspection::login_item` (`LoginItemFacts`).
 - **The Windows service host (X4b).** `scm_host::supervise` is the `--service` supervisor over a `Sessions` port: the
   logged-on user's session (connected before disconnected, console first, never session 0; Remote Desktop users are
@@ -1854,6 +1854,10 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 [paddock-bundle/src/manifest.rs](paddock-bundle/src/manifest.rs); an unknown one is refused.
 [kit/sample/bundle.toml](../kit/sample/bundle.toml) is the example.
 
+The app's workspace also needs the profile that its packages are built with: the table `[profile.dist]` of
+[templates/repo/Cargo.profiles.toml](../templates/repo/Cargo.profiles.toml), copied into its `Cargo.toml`. Without it Cargo stops before it compiles
+anything: "profile `dist` is not defined". Packages are never built incrementally, so CI and a build by hand make them the same way.
+
 - `Source::open` reads it, `macos::items` says which files the app consists of, `stage::write` writes them into a new folder, `macos::seal`
   seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
@@ -1861,8 +1865,20 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - Every check asks the finished programs for their updates: the main program in its `--self-test` for its key, its address and its id (the kit prints
   them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
   built for another app or that has the feature `test-seams`.
-- A package to try without a key: `updates = false` in `bundle.toml`. Its file is then called `Paddock Sample (no updates)_...`, and it is refused as
-  a release.
+- A package is made for a release or to try (`Purpose`). One to try never has the key for updates, also when the job has one, and its file is called
+  `Paddock Sample.dev_...`. A release without the key in `PADDOCK_UPDATE_PUBKEY`, or without its commit in
+  `PADDOCK_BUILD_COMMIT`, isn't built.
+- The compiler writes the names of the build's folders into a program. Every package is built with other names for them (`/cargo`, `/rust`, `/paddock`, `/paddock-target`), and a program that
+  still holds the name of a person's folder on the building computer goes into no package.
+- Windows opens a console window for some programs. `windows.console` in `bundle.toml` names those side programs; any other one that opens one is a fault, and so is a
+  named one that has none.
+- A release for macOS is sealed with our certificate, else it is refused: macOS knows an app by its name and its certificate, so an updated one keeps the
+  rights that a person gave the last one. The certificate lies on the Mac runner; `tools/mac-ci-signing.sh unlock` names it to the bundler.
+- `macos.helper` names the side program that an administrator's right installs. On a Mac it is built and sealed before everything else, and every other
+  program is built with its SHA-256 as `PADDOCK_HELPER_SHA256`. Whoever installs it compares: an exchanged helper is refused, and so is a build
+  without the number. A package in which no program knows its helper is a fault. The last step seals the app and leaves the helper as it is.
+- An app for macOS comes with two packages: the image for a first install and the `.app.tar.gz` from which an installed copy updates itself. Both are opened
+  again and compared with the app that was checked.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
 - For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13, whose licences go in as `nsis.txt`. `paddock-setup` comes into the installer
   and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.
@@ -1872,11 +1888,11 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `appimage::Tools` takes appimagetool, the runtime and the runtime's sources from a folder and refuses every other file by its SHA-256. Whoever gives an AppImage
   to others gives the two source archives beside it too (LGPL-2.1).
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
-- `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
+- `paddock-codesign` seals as a `Signer`. `Signer::Nobody` opens no keychain. `Signer::Identity` needs one that is unlocked; the crate reads no password.
 - `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
   and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
   A package lies directly in the new folder only when it was compared and nothing is wrong with it. The folders beside it are work folders; a
-  faulty package stays in one of them. None is signed with a key, so they are to try, not to give to others.
+  faulty package stays in one of them. They are to try; with `--release` they are for everybody, and the release signs them in a job of its own.
 - `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
   ([packing-tools.toml](paddock-bundle/packing-tools.toml)). The packer compares each file that it starts once more, so another version of NSIS is refused.
 - The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.

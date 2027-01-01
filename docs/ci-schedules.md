@@ -57,7 +57,7 @@ everything. The nightly (`os_full`), a tag, a release's gates and an app's own g
 (`plan_ci::full_os`), so the nightly is the full every-OS run of the ADR 0080 amendment (docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22). The planner writes the packages and filtersets
 into each leg (`host_packages`, `host_filter`, `test_packages`, `test_filter`).
 
-**Member runs test only the reached packages (2026-11-21).** A dispatch with a `base` and no `since_run` (a member or a fix round)
+**Member runs test only the reached packages (2026-11-21).** A dispatch with a `base` and no `since_run` (a trial)
 passes `./dev plan --ci` the event, and the plan narrows nextest to the packages the change reaches: the app legs' `filter`, and
 `crates_filter` and `paddock_dev_filter` for the host legs of `crate` and the tests of `paddock-dev`. The Linux crate tests run
 whole (plain nextest in the `crate` job's Linux leg, cacheable by ADR 0116; the nightly, a release's gates and a tag also run them under coverage in `crates`: user decision 2026-11-26, `plan_ci::coverage_run`; under the same condition `crates` builds every crate from its package, as a `v*` tag publishes it). A push to main, a tag, the nightly, a manual run with no base and an app's own gates are never
@@ -104,8 +104,8 @@ CI (ci.yml, debrief.yml and the release workflows' plans) run the foundation, th
 paddock-dev, conformance, icons, eslint and the workflow and gates checks, plus only the apps named in `docs/ci-active-apps.toml`:
 
 ```toml
-active = []                                       # foundation only; later e.g. ["dyno"]
-next = ["dyno", "pitwall", "debrief", "pitcrew"]  # the planned order, for people
+active = ["<app>"]             # the apps that CI tests; [] is the foundation only
+next = ["<app>", "<app>"]      # the planned order of the others, for people
 ```
 
 The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).

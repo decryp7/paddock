@@ -9,9 +9,10 @@
 use crate::parse::btm::{BtmItem, BtmKind};
 use crate::parse::launchd::{parse_launch_agent, parse_print_disabled, LaunchAgent};
 use dyno_core::btm::LoginItemsLink;
-use dyno_core::ports::{PlatformError, StartupItems};
+use dyno_core::ports::{Missing, PlatformError, StartupItems, Unread};
 use dyno_core::read_via::ReadVia;
-use dyno_core::startup::{exe_of_command, ImpactRating, StartupEntry, StartupImpact, StartupLocation, StartupState};
+use dyno_core::startup::{exe_of_command, StartupEntry, StartupLocation, StartupState};
+use dyno_core::time::Timestamp;
 use paddock_jobs::time::{Clock, SystemClock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -164,7 +165,7 @@ pub struct LaunchAgents {
     /// The time source of the cache's age (a fake in tests: no test waits).
     clock: Arc<dyn Clock>,
     /// What the last `list` could not read.
-    unavailable: Vec<String>,
+    unavailable: Vec<Unread>,
 }
 
 /// How long a good read of the BTM database is reused.
@@ -173,6 +174,8 @@ const BTM_FRESH: Duration = Duration::from_secs(300);
 struct BtmCache {
     /// The clock's monotonic reading when the answer was read.
     at: Duration,
+    /// The same on the calendar, for the page.
+    read_at: Timestamp,
     result: Result<Vec<BtmItem>, PlatformError>,
 }
 
@@ -193,8 +196,10 @@ impl BtmCache {
 struct Folder {
     /// Plist files looked at.
     files: usize,
-    /// Files that were not readable or not a launch agent.
-    skipped: usize,
+    /// Files that are no launch agent. They start nothing, so nothing is missing in the list.
+    others: usize,
+    /// Files that may be launch agents and could not be read, and why.
+    unread: Vec<(PathBuf, String)>,
     /// Why the folder itself could not be listed (not set when it does not exist).
     unreadable: Option<String>,
 }
@@ -235,7 +240,7 @@ impl LaunchAgents {
         }
     }
 
-    fn read_dir(dir: &Path, location: StartupLocation, disabled: &[(String, bool)], out: &mut Vec<StartupEntry>) -> Folder {
+    fn read_dir(dir: &Path, location: StartupLocation, disabled: Option<&[(String, bool)]>, out: &mut Vec<StartupEntry>) -> Folder {
         let mut folder = Folder::default();
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
@@ -245,24 +250,30 @@ impl LaunchAgents {
                 return folder;
             }
         };
-        for e in rd.flatten().take(MAX_AGENTS) {
-            let path = e.path();
+        for e in rd.take(MAX_AGENTS) {
+            let path = match e {
+                Ok(e) => e.path(),
+                Err(e) => {
+                    folder.unreadable = Some(e.to_string());
+                    break;
+                }
+            };
             if path.extension().and_then(|x| x.to_str()) != Some("plist") {
                 continue;
             }
             folder.files += 1;
-            let Ok(bytes) = std::fs::read(&path) else {
-                folder.skipped += 1;
-                continue;
+            let read = match std::fs::read(&path) {
+                Ok(bytes) => parse_launch_agent(&bytes),
+                // A link that leads nowhere, for example after its program was removed. Nothing starts from it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
             };
-            let Some(agent) = parse_launch_agent(&bytes) else {
-                folder.skipped += 1;
-                continue;
-            };
-            if !agent.starts_at_login() {
-                continue;
+            match read {
+                Ok(Some(agent)) if agent.starts_at_login() => out.push(entry_of(&agent, location.clone(), disabled)),
+                Ok(Some(_)) => {}
+                Ok(None) => folder.others += 1,
+                Err(why) => folder.unread.push((path, why)),
             }
-            out.push(entry_of(&agent, location.clone(), disabled));
         }
         folder
     }
@@ -285,18 +296,17 @@ fn btm_entry(item: &BtmItem) -> StartupEntry {
         } else {
             StartupState::Disabled
         },
-        publisher: None,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
     }
 }
 
-fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String, bool)]) -> StartupEntry {
-    let override_state = disabled.iter().find(|(l, _)| *l == agent.label).map(|(_, d)| *d);
-    let is_disabled = override_state.unwrap_or(agent.disabled);
+fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: Option<&[(String, bool)]>) -> StartupEntry {
+    let state = match disabled {
+        None => StartupState::NotKnown,
+        Some(all) => match all.iter().find(|(l, _)| *l == agent.label).map_or(agent.disabled, |(_, d)| *d) {
+            true => StartupState::Disabled,
+            false => StartupState::Enabled,
+        },
+    };
     let command = agent.command();
     let prefix = if location == StartupLocation::UserLaunchAgent {
         "user"
@@ -309,29 +319,25 @@ fn entry_of(agent: &LaunchAgent, location: StartupLocation, disabled: &[(String,
         exe: agent.executable().map(str::to_string).or_else(|| exe_of_command(&command)),
         command,
         location,
-        state: if is_disabled {
-            StartupState::Disabled
-        } else {
-            StartupState::Enabled
-        },
-        publisher: None,
-        impact: StartupImpact {
-            cpu_secs: 0.0,
-            disk_bytes: 0,
-            rating: ImpactRating::NotMeasured,
-        },
+        state,
     }
 }
 
 impl StartupItems for LaunchAgents {
     fn list(&mut self) -> Result<Vec<StartupEntry>, PlatformError> {
         let started = self.clock.monotonic();
-        // Without launchctl's answer, the plist's own Disabled key is all we know.
-        let disabled = match self.launchctl.print_disabled() {
-            Ok(t) => parse_print_disabled(&t),
+        // launchctl's answer goes before a plist's own Disabled key: without it nobody knows.
+        let mut unavailable = Vec::new();
+        let asked = self.launchctl.print_disabled();
+        let disabled = match asked.and_then(|t| parse_print_disabled(&t).map_err(PlatformError::Failed)) {
+            Ok(disabled) => Some(disabled),
             Err(e) => {
-                log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; the plists' own Disabled keys are used");
-                Vec::new()
+                log::warn!(Error = e.to_string().as_str(); "Startup items: launchctl print-disabled failed; which launch agents are on is not known");
+                unavailable.push(Unread {
+                    missing: Missing::OnOff,
+                    why: format!("macOS did not tell which launch agents are on: {e}"),
+                });
+                None
             }
         };
         let mut out = Vec::new();
@@ -342,14 +348,20 @@ impl StartupItems for LaunchAgents {
         ] {
             let Some(d) = dir else { continue };
             let before = out.len();
-            let f = Self::read_dir(d, location, &disabled, &mut out);
-            log::info!(Source = what, Files = f.files, Skipped = f.skipped, Listed = out.len() - before; "Startup items: launch agent folder read");
+            let f = Self::read_dir(d, location, disabled.as_deref(), &mut out);
+            log::info!(Source = what, Files = f.files, NoAgents = f.others, Unread = f.unread.len(), Listed = out.len() - before; "Startup items: launch agent folder read");
             if let Some(why) = f.unreadable {
                 log::warn!(Source = what, Error = why.as_str(); "Startup items: a launch agent folder could not be read");
-                problems.push(PlatformError::Failed(format!("The {what} folder could not be read: {why}")));
+                let why = format!("The {what} folder could not be read: {why}");
+                unavailable.push(Unread::items(what, why.as_str()));
+                problems.push(PlatformError::Failed(why));
             }
-            if f.skipped > 0 {
-                log::warn!(Source = what, Skipped = f.skipped; "Startup items: some plist files were unreadable or not launch agents");
+            for (file, why) in f.unread {
+                log::warn!(Source = what, Error = why.as_str(); "Startup items: a file of a launch agent folder could not be read; the page names it");
+                let why = format!("{} could not be read: {why}.", file.display());
+                // A part of its own, so that the rest of the folder is still compared with the last time.
+                unavailable.push(Unread::items(file.to_string_lossy(), why.as_str()));
+                problems.push(PlatformError::Failed(why));
             }
         }
         let before = out.len();
@@ -361,12 +373,12 @@ impl StartupItems for LaunchAgents {
             self.btm_cache = None;
         }
         if !self.btm_cache.as_ref().is_some_and(|c| c.usable(now)) {
+            let read_at = Timestamp(self.clock.wall_ms());
             let result = self.btm.items();
-            self.btm_cache = Some(BtmCache { at: now, result });
+            self.btm_cache = Some(BtmCache { at: now, read_at, result });
         } else {
             log::debug!("Startup items: login items taken from the cached read");
         }
-        let mut unavailable = Vec::new();
         match self.btm_cache.as_ref().map(|c| &c.result) {
             Some(Ok(items)) => {
                 out.extend(items.iter().map(btm_entry));
@@ -374,7 +386,7 @@ impl StartupItems for LaunchAgents {
             }
             Some(Err(e)) => {
                 log::warn!(Error = e.to_string().as_str(); "Startup items: login items could not be read from the Background Task Management database");
-                unavailable.push(e.to_string());
+                unavailable.push(Unread::items("login items", e.to_string()));
                 problems.push(e.clone());
             }
             None => {}
@@ -405,7 +417,11 @@ impl StartupItems for LaunchAgents {
         self.btm.via()
     }
 
-    fn unavailable(&self) -> Vec<String> {
+    fn btm_at(&self) -> Option<Timestamp> {
+        self.btm_cache.as_ref().map(|kept| kept.read_at)
+    }
+
+    fn unavailable(&self) -> Vec<Unread> {
         self.unavailable.clone()
     }
 }
@@ -414,9 +430,16 @@ impl StartupItems for LaunchAgents {
 mod tests {
     use super::*;
 
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     struct Fake {
         disabled_text: String,
+    }
+    impl Default for Fake {
+        fn default() -> Fake {
+            Fake {
+                disabled_text: "disabled services = {\n}".into(),
+            }
+        }
     }
     impl Launchctl for Fake {
         fn print_disabled(&mut self) -> Result<String, PlatformError> {
@@ -507,6 +530,23 @@ mod tests {
     }
 
     #[test]
+    fn without_launchctl_nobody_knows_which_agents_are_on() {
+        let (_d, mut la) = setup();
+        la.launchctl = Box::new(Fake {
+            disabled_text: "launchctl: unknown".into(),
+        });
+        let list = la.list().unwrap();
+        let states: Vec<_> = list.iter().map(|e| e.state).collect();
+        let unknown = StartupState::NotKnown;
+        assert_eq!(
+            states,
+            [unknown, unknown, unknown, StartupState::Enabled],
+            "the login item has its own answer"
+        );
+        assert!(la.unavailable().iter().any(|u| u.missing == Missing::OnOff));
+    }
+
+    #[test]
     fn missing_folders_and_no_login_items_are_a_genuinely_empty_list() {
         let none = "Records for UID 501 : A\n Items:\n".to_string();
         let mut la = agents(None, Some(PathBuf::from("/dyno/none")), Ok(none));
@@ -576,12 +616,15 @@ mod tests {
         la.btm = Box::new(CountingBtm(calls.clone(), Ok(DUMP.into())));
         let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
         la.list().unwrap();
+        let first = la.btm_at().expect("they are kept");
         clock.advance(Duration::from_secs(299));
         la.list().unwrap();
         assert_eq!(n(), 1, "still fresh");
+        assert_eq!(la.btm_at(), Some(first), "a kept answer keeps the time it was read");
         clock.advance(Duration::from_secs(2));
         la.list().unwrap();
         assert_eq!(n(), 2, "older than five minutes: read again");
+        assert_eq!(la.btm_at(), Some(Timestamp(first.0 + 301_000)));
     }
 
     #[test]
@@ -600,6 +643,53 @@ mod tests {
         drop(d);
     }
 
+    /// 1170: a folder that can't be read is a hole in the list, and the rest is still there. A file where the folder should be can't be listed, by
+    /// an administrator either.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_said() {
+        let (d, mut la) = setup();
+        la.system_dir = Some(d.path().join("user").join("readme.txt"));
+        assert_eq!(la.list().unwrap().len(), 3, "two agents and a login item");
+        assert_eq!(Unread::parts(&la.unavailable()), ["system launch agents".to_string()].into());
+    }
+
+    /// Side 2 of the old faults: one file that can't be read was only in the log, and the list looked whole. A folder with a file's name can't
+    /// be read as a file, by an administrator either. `junk.plist` is no launch agent and starts nothing, so nobody misses it.
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_and_one_that_is_no_agent_is_not() {
+        let (d, mut la) = setup();
+        let user = d.path().join("user");
+        std::fs::create_dir(user.join("shut.plist")).unwrap();
+        std::os::unix::fs::symlink(user.join("gone"), user.join("leads-nowhere.plist")).unwrap();
+        let odd = plist("com.example.odd", true).replace("<true/>", "<string>yes</string>");
+        std::fs::write(user.join("odd.plist"), odd).unwrap();
+        assert_eq!(la.list().unwrap().len(), 4, "the others are still there");
+        let mut unread = la.unavailable();
+        unread.sort_by(|a, b| a.why.cmp(&b.why));
+        let parts = ["odd.plist", "shut.plist"].map(|file| user.join(file).to_string_lossy().into_owned());
+        assert_eq!(Unread::parts(&unread), parts.into());
+        for (unread, file, why) in [
+            (&unread[0], "odd.plist", "its settings are not understood"),
+            (&unread[1], "shut.plist", "Is a directory"),
+        ] {
+            let begins = format!("{} could not be read: {why}", user.join(file).display());
+            assert!(unread.why.starts_with(&begins), "{}", unread.why);
+        }
+    }
+
+    /// With nothing else to show, the file that could not be read is the answer, never "nothing starts".
+    #[test]
+    fn a_list_of_one_unread_file_is_not_empty() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        std::fs::create_dir(d.path().join("shut.plist")).unwrap();
+        let none = "Records for UID 501 : A\n Items:\n".to_string();
+        let mut la = agents(Some(d.path().into()), None, Ok(none));
+        match la.list() {
+            Err(PlatformError::Failed(why)) => assert!(why.contains("shut.plist could not be read"), "{why}"),
+            other => panic!("expected the reason, got {other:?}"),
+        }
+    }
+
     /// The page must say that login items are missing, not present a partial list as everything.
     #[test]
     fn a_partial_list_says_what_is_not_shown() {
@@ -611,7 +701,8 @@ mod tests {
         ))));
         la.refresh();
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec!["Login items need administrator rights".to_string()]);
+        let why = "Login items need administrator rights";
+        assert_eq!(la.unavailable(), [Unread::items("login items", why)]);
     }
 
     /// The real source runs nothing: `sfltool dumpbtm` asks for an administrator password (measured in a VM).
@@ -722,7 +813,7 @@ mod tests {
             via: via.clone(),
         }));
         assert_eq!(la.list().unwrap().len(), 3);
-        assert_eq!(la.unavailable(), vec![reason.to_string()]);
+        assert_eq!(la.unavailable(), [Unread::items("login items", reason)]);
         assert!(matches!(la.btm_via(), ReadVia::NeedsHelper { .. }));
         // The person turns the helper on: no refresh is asked for, only the epoch moves.
         *answer.lock().unwrap() = Ok(one_login_item());

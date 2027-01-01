@@ -5,11 +5,10 @@
 //! both its name and its InvocationID match what the agent recorded (rule 53: never by a name alone, a reused name could be
 //! someone else's unit).
 
+use crate::names::BENCHMARK_UNIT;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Every benchmark unit's name starts with this.
-pub const UNIT_PREFIX: &str = "dyno-bench-";
 /// What a run records when there is no user manager and the child runs inside the agent's cgroup.
 pub const LIMITED_NOTE: &str = "This computer has no systemd user session, so the test ran at a lower priority with a 256 MiB memory cap and its numbers are less certain. Sign in to a normal desktop session, or turn on systemd user services, and run again for full-confidence numbers.";
 /// The longest run id used in a unit name.
@@ -47,7 +46,7 @@ pub fn unit_name(run_id: &str) -> String {
         })
         .take(MAX_ID)
         .collect();
-    format!("{UNIT_PREFIX}{id}")
+    format!("{BENCHMARK_UNIT}{id}")
 }
 
 fn service(unit: &str) -> String {
@@ -108,7 +107,7 @@ pub fn list_command() -> UnitCommand {
             "--plain".into(),
             "--no-legend".into(),
             "--no-pager".into(),
-            format!("{UNIT_PREFIX}*.service"),
+            format!("{BENCHMARK_UNIT}*.service"),
         ],
     }
 }
@@ -122,6 +121,8 @@ pub fn manager_state_command() -> UnitCommand {
 }
 
 /// Whether `is-system-running`'s answer means a usable user manager (`running`, or `degraded`: running with a failed unit).
+///
+/// Empty is an answer: no other word promises that a unit can be started, and without one a benchmark runs without a unit.
 pub fn manager_usable(output: &str) -> bool {
     matches!(output.trim(), "running" | "degraded")
 }
@@ -132,15 +133,20 @@ pub fn parse_invocation_id(output: &str) -> Option<String> {
     (id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
 }
 
-/// The benchmark unit names in `list-units` output (the first column of each line); anything else is ignored.
-pub fn parse_unit_list(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter_map(|u| u.strip_suffix(".service"))
-        .filter(|u| u.starts_with(UNIT_PREFIX) && u.len() > UNIT_PREFIX.len())
-        .map(str::to_string)
-        .collect()
+/// The benchmark unit names in `list-units` output. A mark can stand before the name of a unit that failed.
+///
+/// # Errors
+/// A line names no service: a unit that is still there could be the one that is missing.
+pub fn parse_unit_list(output: &str) -> Result<Vec<String>, String> {
+    let mut units = Vec::new();
+    for line in output.lines().filter(|l| !l.trim().is_empty()) {
+        let name = line.split_whitespace().take(2).find_map(|word| word.strip_suffix(".service"));
+        let name = name.ok_or_else(|| crate::metrics::not_understood("systemctl"))?;
+        if name.starts_with(BENCHMARK_UNIT) && name.len() > BENCHMARK_UNIT.len() {
+            units.push(name.to_string());
+        }
+    }
+    Ok(units)
 }
 
 /// What the agent wrote down before it began to measure.
@@ -199,7 +205,7 @@ mod tests {
     fn the_unit_name_is_the_prefix_and_a_safe_run_id() {
         assert_eq!(unit_name("1762190000000-1"), "dyno-bench-1762190000000-1");
         assert_eq!(unit_name("a b/c.d"), "dyno-bench-a-b-c-d");
-        assert_eq!(unit_name(&"x".repeat(500)).len(), UNIT_PREFIX.len() + 64);
+        assert_eq!(unit_name(&"x".repeat(500)).len(), BENCHMARK_UNIT.len() + 64);
         assert_eq!(unit_name(""), "dyno-bench-");
     }
 
@@ -207,6 +213,7 @@ mod tests {
     fn the_run_command_is_the_documented_one() {
         let c = run_command(
             "dyno-bench-7",
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
             Path::new("/opt/dyno/dyno-bench"),
             &["cpu".into(), "--reps".into(), "5".into()],
         );
@@ -237,8 +244,15 @@ mod tests {
         assert_eq!(parse_invocation_id("0123"), None);
         assert_eq!(parse_invocation_id(&"g".repeat(32)), None);
         assert_eq!(parse_invocation_id(""), None);
-        let list = "dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\ndyno-bench-.service x\ndyno-bench-9.service not-found inactive dead\n";
-        assert_eq!(parse_unit_list(list), vec!["dyno-bench-7", "dyno-bench-9"]);
+        let list = "dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\ndyno-bench-.service x\nother-dyno-bench-8.service loaded active running X\ndyno-bench-9.service not-found inactive dead\n";
+        let names = |list: &str| parse_unit_list(list);
+        assert_eq!(names(list), Ok(vec!["dyno-bench-7".into(), "dyno-bench-9".into()]));
+        assert_eq!(
+            names("\u{25cf} dyno-bench-8.service not-found failed failed x\n"),
+            Ok(vec!["dyno-bench-8".into()])
+        );
+        assert_eq!(names("\n"), Ok(vec![]));
+        assert!(names("Failed to list units\n").is_err());
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //! It is defined here, below every crate's tests, so that a crate the test kit itself depends on (`paddock-jobs`) has the same value
 //! as the rest; `paddock_testkit::HANG_GUARD` is this constant. No test has a wait clock of its own (conformance C71, "one wait
 //! value"). The machine's settings reader is to give the value later (user decision 746); until then this constant is the value.
+//!
+//! One wait ends later, just before nextest ends the test: the one for another test that builds a git fixture
+//! (`paddock_testkit::git_fixture`, `LONGEST_WAIT`). That work may be slow and still be right.
 
 use std::time::Duration;
 

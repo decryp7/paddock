@@ -13,6 +13,8 @@ pub trait ActionPorts {
     fn refresh(&self);
     /// Restarts the agent through the app's own supervisor, never through the agent.
     fn restart_agent(&self);
+    /// Makes a new connection to an agent that is connected and silent.
+    fn reconnect(&self);
 }
 
 /// Runs `effect`.
@@ -25,6 +27,10 @@ pub fn run(effect: Effect, ports: &dyn ActionPorts) -> Result<(), CommandError> 
         }
         Effect::RestartAgent => {
             ports.restart_agent();
+            Ok(())
+        }
+        Effect::Reconnect => {
+            ports.reconnect();
             Ok(())
         }
     }
@@ -60,6 +66,9 @@ mod tests {
         fn restart_agent(&self) {
             self.log("restart");
         }
+        fn reconnect(&self) {
+            self.log("reconnect");
+        }
     }
 
     fn run_action(a: WidgetActionId) -> Vec<String> {
@@ -77,5 +86,6 @@ mod tests {
             ["refresh"]
         );
         assert_eq!(run_action(WidgetActionId::RestartAgent), ["restart"]);
+        assert_eq!(run_action(WidgetActionId::Reconnect), ["reconnect"]);
     }
 }

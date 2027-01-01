@@ -153,7 +153,8 @@ paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checko
 
 Inside Paddock, `./dev conformance sync --blocks-only [--write]` does the doc blocks of every app at once, without Node.
 
-Shows what differs from Paddock's `templates/repo` (the retired check C28's baseline) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
+Shows what differs from Paddock's `docs/blocks` (C23); `--write` repairs it. Nothing compares the files of `templates/repo` with an app in this
+repository; a new app copies them once. A doc block sits
 between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the
 same heading is replaced the first time, text outside the markers is never touched. The `rules` block is derived from
 `docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its

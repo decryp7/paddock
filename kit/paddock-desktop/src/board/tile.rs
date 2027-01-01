@@ -8,6 +8,7 @@ use gpui::component::{Icon, IconName};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
+use gpui::tip::whole;
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
     SharedString, Size, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, px,
@@ -64,7 +65,17 @@ impl<T: Tiles> Board<T> {
             .text_size(theme.text.label.size)
             .text_color(c.text_muted)
             .child(Icon::new(self.tiles.icon(widget.kind())).size(px(14.0)))
-            .child(div().flex_1().min_w(px(0.0)).truncate().child(title.clone()))
+            .child(
+                div()
+                    .id(name("title"))
+                    .debug_selector(|| name("title").to_string())
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    // Always, not only when it is cut off: its room depends on what stands beside it, and only the layout knows that.
+                    .tooltip(whole(title.clone()))
+                    .child(title.clone()),
+            )
             .children(self.old(id, state.as_ref(), cx))
             // The button of the menu stands over this place.
             .when(self.editing, |d| d.child(div().w(px(24.0))));

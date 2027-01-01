@@ -8,7 +8,7 @@
 //! ```
 
 use super::mac::{Mac, SecureOn};
-use super::neighbours::{Neighbour, NeighbourState};
+use super::neighbours::{Neighbour, NeighbourState, Neighbours};
 use super::packet::magic_packet;
 use super::plan::SendPlan;
 use crate::ports::PlatformError;
@@ -41,7 +41,7 @@ pub trait NeighbourSource: Send + Sync {
         std::any::type_name::<Self>()
     }
     /// Every entry with a usable hardware address; a refused or missing read is an error that says what would help.
-    fn neighbours(&self) -> Result<Vec<Neighbour>, PlatformError>;
+    fn neighbours(&self) -> Result<Neighbours, PlatformError>;
 }
 
 /// An unprivileged echo to one address.
@@ -149,6 +149,9 @@ pub struct WolOutcome {
     pub timed_out: bool,
     /// Cancel ended it.
     pub cancelled: bool,
+    /// Why no look could see whether it answers. `None`: at least one could, or nobody looked.
+    #[serde(default)]
+    pub unseen: Option<String>,
     /// The result in words.
     pub message: String,
 }
@@ -189,6 +192,8 @@ pub struct Observation {
     pub ping_ok: bool,
     /// The address it appears under in the table, for a changed address.
     pub seen_ip: Option<String>,
+    /// Neither the table nor the echo said anything, and why.
+    pub blind: Option<String>,
 }
 
 /// The verdict on a look.
@@ -226,21 +231,26 @@ pub fn judge(elapsed: u32, timeout: u32, obs: &Observation, last_ip: Option<&str
     }
 }
 
+/// A reason as a part of another sentence: some are whole sentences themselves.
+fn clause(why: &str) -> &str {
+    why.trim_end_matches('.')
+}
+
 /// One look: the table first (it also gives a moved address), then an echo to the best address known.
 fn observe(ports: &WakePorts<'_>, req: &WakeRequest) -> Observation {
     let mut obs = Observation::default();
-    // A refused table is no evidence either way: the echo below still looks.
-    if let Ok(all) = ports.neighbours.neighbours() {
-        let mine: Vec<&Neighbour> = all.iter().filter(|n| n.mac == req.mac).collect();
+    // One of the two is enough: a refused table is no evidence either way, and without an echo the table decides.
+    let table = ports.neighbours.neighbours().map(|all| {
+        let mine: Vec<&Neighbour> = all.entries.iter().filter(|n| n.mac == req.mac).collect();
         obs.reachable_ip = mine.iter().find(|n| n.state == NeighbourState::Reachable).map(|n| n.ip.clone());
         obs.seen_ip = mine.first().map(|n| n.ip.clone());
-    }
-    let target = req.last_ip.clone().or_else(|| obs.seen_ip.clone());
-    if let Some(ip) = target {
-        // No echo available (an error): the table alone decides.
-        if let Ok(ok) = ports.prober.ping(&ip) {
-            obs.ping_ok = ok;
-        }
+    });
+    let echo = match req.last_ip.as_ref().or(obs.seen_ip.as_ref()) {
+        Some(ip) => ports.prober.ping(ip).map(|answered| obs.ping_ok = answered),
+        None => Err("its address is not known".into()),
+    };
+    if let (Err(table), Err(echo)) = (table, echo) {
+        obs.blind = Some(format!("{}; {}", clause(&table.to_string()), clause(&echo.to_string())));
     }
     obs
 }
@@ -256,6 +266,7 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
             elapsed_secs,
             timed_out,
             cancelled,
+            unseen: None,
             message: String::new(),
         };
         o.message = outcome_message(&o);
@@ -310,7 +321,13 @@ pub fn run_wake(req: &WakeRequest, ports: &WakePorts<'_>, pacer: &mut dyn Pacer)
         let obs = observe(ports, req);
         match judge(waited, timeout, &obs, req.last_ip.as_deref()) {
             Verdict::Answered(a) => return finish(results, Some(a), false, false, pacer),
-            Verdict::TimedOut => return finish(results, None, true, false, pacer),
+            Verdict::TimedOut => {
+                let mut o = finish(results, None, true, false, pacer);
+                // The last look decides: the computer had its whole time by then.
+                o.unseen = obs.blind;
+                o.message = outcome_message(&o);
+                return o;
+            }
             Verdict::Waiting => {}
         }
         if !pacer.pause(PROBE_EVERY_SECS) {
@@ -342,9 +359,15 @@ pub fn outcome_message(o: &WolOutcome) -> String {
     let sent: u32 = o.sent.iter().map(|r| u32::from(r.sent)).sum();
     if sent == 0 {
         return match o.sent.first().and_then(|r| r.error.as_deref()) {
-            Some(e) => format!("Nothing was sent: {e}. Check that this computer is on the same network, then try again."),
+            Some(e) => format!(
+                "Nothing was sent: {}. Check that this computer is on the same network, then try again.",
+                clause(e)
+            ),
             None => "Nothing was sent: no network card is connected. Connect to the network, then try again.".into(),
         };
+    }
+    if let Some(why) = &o.unseen {
+        return format!("Sent, but Dyno could not look whether it answers: {why}.");
     }
     if o.timed_out {
         return format!(
@@ -367,6 +390,7 @@ pub fn outcome_message(o: &WolOutcome) -> String {
 mod tests {
     use super::super::fake::*;
     use super::*;
+    use crate::metrics::Reading;
 
     const MAC: Mac = Mac([2, 0, 0x5e, 0x10, 0, 1]);
 
@@ -398,7 +422,7 @@ mod tests {
 
     fn neighbour(state: NeighbourState, ip: &str) -> Neighbour {
         Neighbour {
-            name: None,
+            name: Reading::Available(None),
             mac: MAC,
             ip: ip.into(),
             interface: "en0".into(),
@@ -609,6 +633,7 @@ mod tests {
             reachable_ip: Some("192.0.2.40".into()),
             ping_ok: true,
             seen_ip: None,
+            blind: None,
         };
         assert_eq!(
             judge(5, 60, &obs, Some("192.0.2.40")),
@@ -637,5 +662,63 @@ mod tests {
             &mut ManualPacer::default(),
         );
         assert!(o.timed_out);
+        assert_eq!(
+            o.message,
+            "Sent, but Dyno could not look whether it answers: the fake table is unreadable; ping is not available."
+        );
+        // One of the two could look, so "No answer" is true.
+        for (nb, pr) in [
+            (FakeNeighbours::default(), FakeProber::erroring()),
+            (FakeNeighbours::failing(), FakeProber::default()),
+        ] {
+            let ports = WakePorts {
+                udp: &udp,
+                neighbours: &nb,
+                prober: &pr,
+            };
+            let o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+            assert!(o.unseen.is_none() && o.message.starts_with("No answer in 10 s"), "{}", o.message);
+        }
+    }
+
+    /// Right after the sending no computer can be awake yet, so a look at that time is no answer for the end.
+    #[test]
+    fn the_last_look_says_whether_dyno_could_look() {
+        let udp = FakeUdp::default();
+        // Before the sending, right after it, then never again.
+        let nb = FakeNeighbours::failing_from(2);
+        let pr = FakeProber::erroring();
+        let ports = WakePorts {
+            udp: &udp,
+            neighbours: &nb,
+            prober: &pr,
+        };
+        let o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+        assert!(
+            o.timed_out && o.message.starts_with("Sent, but Dyno could not look"),
+            "{}",
+            o.message
+        );
+    }
+
+    #[test]
+    fn a_reason_that_is_a_sentence_itself_ends_once() {
+        let udp = FakeUdp::default();
+        let nb = FakeNeighbours::failing();
+        let pr = FakeProber::erroring_with("The system's program took too long.");
+        let ports = WakePorts {
+            udp: &udp,
+            neighbours: &nb,
+            prober: &pr,
+        };
+        let mut o = run_wake(&req(Some(10)), &ports, &mut ManualPacer::default());
+        assert!(o.message.ends_with("The system's program took too long."), "{}", o.message);
+        assert!(!o.message.contains(".."), "{}", o.message);
+        for r in &mut o.sent {
+            r.sent = 0;
+            r.error = Some("No route.".into());
+        }
+        let message = outcome_message(&o);
+        assert!(message.starts_with("Nothing was sent: No route. Check"), "{message}");
     }
 }

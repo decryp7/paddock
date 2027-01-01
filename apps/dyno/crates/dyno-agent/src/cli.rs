@@ -8,7 +8,10 @@ use crate::discovery::Discovery;
 use crate::paths::Dirs;
 use crate::wire;
 use crate::{Running, StartError};
+use dyno_core::limits::at_most;
+use dyno_core::names;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
+use dyno_core::read_at::Wants;
 use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,7 +39,8 @@ enum OnSignal {
     EndAnyway,
 }
 
-fn on_signal_decision(running: bool, stopped: bool, waited_too_long: bool) -> OnSignal {
+fn on_signal_decision(running: bool, stopped: bool, waited: Duration, grace: Duration) -> OnSignal {
+    let waited_too_long = waited >= grace;
     match (running, stopped) {
         (_, true) => OnSignal::WaitForStop,
         (false, false) if waited_too_long => OnSignal::EndNow,
@@ -59,34 +63,40 @@ fn end_process(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// The forced end after a signal, the one way to it: what only reads for Dyno ends too.
+fn end_by_force() -> ! {
+    dyno_platform::running_tools::end_readers_now();
+    end_process(143)
+}
+
 /// Watches for a signal on a thread of its own, so that TERM ends a start that hangs too (the main thread only looks at the flag
 /// once the agent runs). Once the agent runs, the main loop stops it cleanly (store closed, lock released, discovery file removed);
-/// this thread only makes sure the process ends if the start and that stop take longer than [`SIGNAL_STOP_GRACE`].
-fn spawn_signal_watch() {
-    let spawned = std::thread::Builder::new().name("dyno-signal".into()).spawn(|| {
+/// this thread only makes sure the process ends if the start and that stop take longer than `grace`.
+fn spawn_signal_watch(grace: Duration) {
+    let spawned = std::thread::Builder::new().name("dyno-signal".into()).spawn(move || {
         while !SIGNALLED.load(Ordering::SeqCst) {
             // pace: how often the flag is looked at (a signal handler cannot wake a thread).
             std::thread::sleep(Duration::from_millis(100));
         }
         let signalled_at = Instant::now();
         loop {
-            let late = signalled_at.elapsed() >= SIGNAL_STOP_GRACE;
-            match on_signal_decision(RUNNING.load(Ordering::SeqCst), STOPPED.load(Ordering::SeqCst), late) {
+            let (running, stopped) = (RUNNING.load(Ordering::SeqCst), STOPPED.load(Ordering::SeqCst));
+            match on_signal_decision(running, stopped, signalled_at.elapsed(), grace) {
                 OnSignal::EndNow => {
                     eprintln!("dyno-agent: ended by a signal; the start did not finish in time");
-                    log::error!(GraceMs = SIGNAL_STOP_GRACE.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
-                    end_process(143);
+                    log::error!(GraceMs = grace.as_millis() as u64; "Agent ended by a signal: the start did not finish in time");
+                    end_by_force();
                 }
                 OnSignal::EndAnyway => {
                     // Rule 56 (ER-27): which part of the stop was still running, so a forced end can be explained from the log.
                     let waiting_on = crate::stop_waiting_on();
                     eprintln!("dyno-agent: ended by a signal; the stop did not finish in time (waiting on {waiting_on})");
                     log::error!(
-                        GraceMs = SIGNAL_STOP_GRACE.as_millis() as u64,
+                        GraceMs = grace.as_millis() as u64,
                         WaitingOn = waiting_on.as_str();
                         "Agent ended by a signal: the stop did not finish in time"
                     );
-                    end_process(143);
+                    end_by_force();
                 }
                 OnSignal::WaitForStop if STOPPED.load(Ordering::SeqCst) => return,
                 OnSignal::WaitForStop => std::thread::sleep(Duration::from_millis(100)),
@@ -98,11 +108,21 @@ fn spawn_signal_watch() {
     }
 }
 
-const USAGE: &str = "dyno-agent — measures your computer and keeps its history\n\n\
-usage:\n  dyno-agent run                 run in the foreground (what the service starts)\n  dyno-agent status              is an agent running?\n  \
-dyno-agent stop                ask the running agent to exit\n  dyno-agent once                print one measurement as JSON (changes nothing)\n  \
-dyno-agent bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
-dyno-agent service install|uninstall|status|ensure   register it to start at login\n";
+/// The help text.
+fn usage() -> String {
+    let agent = names::AGENT;
+    format!(
+        "{agent} — measures your computer and keeps its history\n\n\
+usage:\n  {agent} run                 run in the foreground; with {WAIT} (what the service starts) it waits while another one runs\n  {agent} status              is an agent running?\n  \
+{agent} stop                ask the running agent to exit\n  {agent} once                print one measurement as JSON (changes nothing)\n  \
+{agent} bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
+{agent} service install|uninstall|status|ensure   register it to start at login\n"
+    )
+}
+
+/// The word behind `run` in the login service's definition: while another agent holds the data folder this one waits for its turn.
+/// Without it the service manager would start one after another, each ending with [`EXIT_ALREADY_RUNNING`], for as long as the other runs.
+pub const WAIT: &str = "--wait";
 
 /// The exit code of `run` when another agent already runs for the data folder: this one started nothing and changed
 /// nothing (the app then connects to the running one).
@@ -113,11 +133,21 @@ pub const EXIT_ALREADY_RUNNING: i32 = 3;
 /// `Dirs::current` already uses for "no usable data folder" (`EX_CONFIG`).
 pub const EXIT_DATA_FOLDER_REFUSED: i32 = 78;
 
+/// The agent's whole program. It ends the process.
+pub fn program() -> ! {
+    // Redirected output (the app, CI, `Start-Process -RedirectStandardOutput`) works as is; a terminal's console is attached.
+    paddock_proc::console::attach_parent_console();
+    let code = paddock_proc::self_test::handle(names::AGENT, env!("CARGO_PKG_VERSION"), &[])
+        .unwrap_or_else(|| main(std::env::args().skip(1).collect()));
+    std::process::exit(code)
+}
+
 /// Runs the command line; returns the exit code.
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match args.as_slice() {
-        ["run"] => return run_exit_code(run()),
+        ["run"] => return run_exit_code(run(Taken::Refuses)),
+        ["run", WAIT] => return run_exit_code(run(Taken::Waits)),
         ["status"] => status(),
         ["stop"] => stop(),
         ["once"] => once(),
@@ -137,14 +167,14 @@ pub fn main(args: Vec<String>) -> i32 {
             Ok(())
         }
         _ => {
-            eprint!("{USAGE}");
+            eprint!("{}", usage());
             return 2;
         }
     };
     match out {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             1
         }
     }
@@ -153,9 +183,10 @@ pub fn main(args: Vec<String>) -> i32 {
 /// `dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
 /// bug report names the exact build; without a commit (a local build) only the version.
 pub fn version_line(version: &str, commit: Option<&str>) -> String {
+    let agent = names::AGENT;
     match commit.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => format!("dyno-agent {version} (build {c})"),
-        None => format!("dyno-agent {version}"),
+        Some(c) => format!("{agent} {version} (build {c})"),
+        None => format!("{agent} {version}"),
     }
 }
 
@@ -169,14 +200,28 @@ pub fn connect(dirs: &Dirs) -> Result<(BodyPeer<Message>, Discovery), String> {
     Ok((peer, d))
 }
 
+/// So long an ordinary answer may take.
+const ASK: Duration = Duration::from_secs(15);
+
 /// Sends one request and unwraps the reply.
 pub fn ask(peer: &BodyPeer<Message>, request: Request) -> Result<Reply, String> {
-    ask_within(peer, request, Duration::from_secs(15))
+    ask_within(peer, request, at_most(ASK))
 }
 
 /// Like [`ask`] with an explicit deadline, for requests that read slow system sources (hardware inventory, diagnostics).
 pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) -> Result<Reply, String> {
-    match peer.call(Message::Request(Box::new(request)), within) {
+    ask_as(peer, request, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn ask_as(peer: &BodyPeer<Message>, request: Request, wants: Wants, within: Duration) -> Result<Reply, String> {
+    match peer.call(
+        Message::Request {
+            request: Box::new(request),
+            wants,
+        },
+        within,
+    ) {
         Ok(Message::Reply(r)) => (*r).map_err(|e| e.message),
         Ok(_) => Err("The agent sent something unexpected.".into()),
         Err(e) => Err(e.to_string()),
@@ -186,13 +231,25 @@ pub fn ask_within(peer: &BodyPeer<Message>, request: Request, within: Duration) 
 /// Starts the job `spec`, waits until it ends and returns what it produced, or the message it ended with. For callers that
 /// want the answer and have nothing to show meanwhile (the CLI, the tests); the app shows the progress instead.
 pub fn run_job(peer: &BodyPeer<Message>, spec: dyno_core::jobs::JobSpec, within: Duration) -> Result<dyno_core::jobs::JobOutput, String> {
+    run_job_as(peer, spec, Wants::WhatIsKept, within)
+}
+
+/// The same for somebody who may want it read anew.
+pub fn run_job_as(
+    peer: &BodyPeer<Message>,
+    spec: dyno_core::jobs::JobSpec,
+    wants: Wants,
+    within: Duration,
+) -> Result<dyno_core::jobs::JobOutput, String> {
     use paddock_jobs::wire::WireState;
     let started = std::time::Instant::now();
-    let Reply::Job(job) = ask(peer, Request::StartJob { spec })? else {
+    // Each question has what is left of the caller's time, and never less than an ordinary answer may take.
+    let left = || within.saturating_sub(started.elapsed()).max(at_most(ASK));
+    let Reply::Job(job) = ask_as(peer, Request::StartJob { spec }, wants, left())? else {
         return Err("The agent sent something unexpected.".into());
     };
     loop {
-        let Reply::Jobs(all) = ask(peer, Request::Jobs)? else {
+        let Reply::Jobs(all) = ask_within(peer, Request::Jobs, left())? else {
             return Err("The agent sent something unexpected.".into());
         };
         match all.iter().find(|s| s.id == job.id).map(|s| &s.state) {
@@ -207,7 +264,7 @@ pub fn run_job(peer: &BodyPeer<Message>, spec: dyno_core::jobs::JobSpec, within:
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    match ask(peer, Request::JobResult { id: job.id })? {
+    match ask_within(peer, Request::JobResult { id: job.id }, left())? {
         Reply::JobOutput(o) => Ok(*o),
         _ => Err("The agent sent something unexpected.".into()),
     }
@@ -248,22 +305,56 @@ fn run_exit_code(out: Result<(), StartError>) -> i32 {
     match out {
         Ok(()) => 0,
         Err(e @ StartError::AlreadyRunning(_)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_ALREADY_RUNNING
         }
         Err(StartError::DataFolderRefused(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_DATA_FOLDER_REFUSED
         }
         Err(StartError::Failed(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             log::error!(ErrorCode = "StartFailed", ErrorChain = e.as_str(); "Agent could not start");
             1
         }
     }
 }
 
-fn run() -> Result<(), StartError> {
+/// What `run` does while another agent holds the data folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Refuses,
+    Waits,
+}
+
+/// Waits until nobody holds the data folder. `false`: a signal came first, or the program's file was replaced, and the service manager starts
+/// the new one. It has no other end: the service manager ends it when it isn't wanted any more.
+fn waits_its_turn(dirs: &Dirs) -> bool {
+    let held = || crate::instance::is_held_now(dirs);
+    if !held() {
+        return true;
+    }
+    let holder = Discovery::read(&dirs.discovery()).map_or(0, |d| d.pid);
+    log::info!(HolderPid = holder, ElapsedMs = crate::logging::elapsed_ms(); "Agent waits: another agent holds the data folder");
+    let is_old = || crate::build_id::own_file().is_some_and(crate::build_id::OwnFile::has_changed);
+    // Asked once more when the other one has ended: it often ends because the files were replaced.
+    while held() || is_old() {
+        if is_old() {
+            log::info!(Reason = "the program's file was replaced", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        if SIGNALLED.load(Ordering::SeqCst) {
+            log::info!(Reason = "signal", ElapsedMs = crate::logging::elapsed_ms(); "Agent stopped waiting");
+            return false;
+        }
+        // pace: how soon it takes over once the other one has ended.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log::info!(ElapsedMs = crate::logging::elapsed_ms(); "Agent's turn: the data folder is free");
+    true
+}
+
+fn run(taken: Taken) -> Result<(), StartError> {
     let dirs = Dirs::current();
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
@@ -271,9 +362,8 @@ fn run() -> Result<(), StartError> {
         crate::logging::log_refusal(&dirs);
         return Err(StartError::DataFolderRefused(text));
     }
-    let dirs = dirs.clone().with_log_folder(crate::logging::log_dir(&dirs));
     // First: the agent's own dated log (and its panic hook), so every step below is in a file even under launchd.
-    let _log = crate::logging::install(&dirs);
+    let log = crate::logging::install(&dirs);
     log::info!(
         ParentPid = crate::logging::parent_pid(),
         ParentName = crate::logging::parent_name(),
@@ -282,16 +372,36 @@ fn run() -> Result<(), StartError> {
         Version = env!("CARGO_PKG_VERSION");
         "Agent starting"
     );
+    crate::build_id::own_file();
     install_signal_handlers();
-    spawn_signal_watch();
-    let (platform, details) = platforms(&dirs);
-    // Takes the data folder's agent lock first: a second agent exits here, before it opens or writes anything.
+    spawn_signal_watch(at_most(SIGNAL_STOP_GRACE));
     let root = dirs.root().to_path_buf();
-    let running = Running::start_os(dirs, platform, details, reveal())?;
+    let running = loop {
+        if taken == Taken::Waits && !waits_its_turn(&dirs) {
+            STOPPED.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        // The person may have changed it since this agent was started, which can be days ago.
+        if let Some(log) = log.as_ref().filter(|_| taken == Taken::Waits) {
+            crate::logging::take_level(log, &dirs);
+        }
+        let (platform, details) = platforms(&dirs);
+        // Takes the data folder's agent lock first: a second agent ends here, before it opens or writes anything.
+        match Running::start_os(dirs.clone(), platform, details, reveal()) {
+            // Another one was quicker.
+            Err(StartError::AlreadyRunning(_)) if taken == Taken::Waits => {}
+            started => break started?,
+        }
+    };
     // The lock is held, so this is the one agent: say whether the last one died, and leave this run's marker.
     let (run_marker, _previous) =
         paddock_startup::run_marker::begin(&root, "agent", std::process::id(), &paddock_startup::lifecycle::os_probe);
-    eprintln!("dyno-agent {} running (pid {})", env!("CARGO_PKG_VERSION"), running.discovery.pid);
+    eprintln!(
+        "{} {} running (pid {})",
+        names::AGENT,
+        env!("CARGO_PKG_VERSION"),
+        running.discovery.pid
+    );
     log::info!(ElapsedMs = crate::logging::elapsed_ms(), Pid = running.discovery.pid; "Agent running");
     log_socket_view();
     RUNNING.store(true, Ordering::SeqCst);
@@ -374,9 +484,9 @@ fn view() -> Result<(), String> {
 fn once() -> Result<(), String> {
     let mut p = dyno_platform::platform(&std::env::temp_dir());
     let t = crate::agent::now();
-    p.sensors.sample(t);
+    p.sensors.sample(t).map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(1_000));
-    let sample = p.sensors.sample(crate::agent::now());
+    let sample = p.sensors.sample(crate::agent::now()).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&sample).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -404,7 +514,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     let (platform, details) = platforms(&dirs);
     let running = Running::start_os(dirs.clone(), platform, details, Box::new(|_| Ok(())))?;
     let (peer, _) = connect(&dirs)?;
-    let seen = Arc::new(Mutex::new((0u64, 0f32, 0u64)));
+    let seen = Arc::new(Mutex::new((0u64, None::<dyno_core::protocol::Overhead>)));
     let s = seen.clone();
     let listener = {
         let (conn_peer, _) = connect(&dirs)?;
@@ -417,8 +527,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
                 if let Message::Live(l) = m {
                     let mut g = crate::agent::lock(&s);
                     g.0 += 1;
-                    g.1 = l.overhead.agent_cpu;
-                    g.2 = l.overhead.agent_memory;
+                    g.1 = Some(l.overhead);
                 }
             }),
         )
@@ -435,19 +544,20 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(seconds.max(5)));
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, kind);
     let (cpu, rss) = sys.process(me).map(|p| (p.cpu_usage(), p.memory())).unwrap_or((0.0, 0));
-    let (updates, reported_cpu, reported_mem) = *crate::agent::lock(&seen);
+    let (updates, reported) = *crate::agent::lock(&seen);
     drop((peer, listener));
     running.stop();
     paddock_proc::cleanup::remove_dir_all_warn(&tmp);
+    let cores = dyno_core::threads::logical_cores().inspect_err(|why| eprintln!("{why}")).ok();
     let report = serde_json::json!({
         "subscriber": who,
         "seconds": started.elapsed().as_secs_f32(),
         "liveUpdates": updates,
         "cpuPercentOfOneCore": cpu,
         "residentMegabytes": rss as f64 / 1_048_576.0,
-        "agentReportedCpuPercentOfOneCore": reported_cpu,
-        "agentReportedMegabytes": reported_mem as f64 / 1_048_576.0,
-        "logicalCores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        "agentReportedCpuPercentOfOneCore": reported.and_then(|own| own.agent_cpu()),
+        "agentReportedMegabytes": reported.and_then(|own| own.agent_memory()).map(|bytes| bytes as f64 / 1_048_576.0),
+        "logicalCores": cores,
         "note": "in-process agent + one subscriber asking for the full process list; the sampling loop adapts to the load",
     });
     println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
@@ -491,6 +601,73 @@ mod tests {
             self.0.lock().unwrap().push((r.args().to_string(), ports));
         }
         fn flush(&self) {}
+    }
+
+    /// A stand-in of the system that prints a line and then runs for 10 minutes, read as the logs of the system are.
+    fn read_slowly(began: std::sync::mpsc::Sender<()>) {
+        struct Never;
+        impl dyno_core::issues::ReadControl for Never {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn parsed(&self, _: u64) {}
+            fn on_cancel(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send> {
+                Box::new(())
+            }
+        }
+        let (program, args) = if cfg!(windows) {
+            ("ping", vec!["-n".to_string(), "601".into(), "127.0.0.1".into()])
+        } else {
+            ("/bin/sh", vec!["-c".to_string(), "echo begun; sleep 600; true".into()])
+        };
+        use dyno_platform::runner::ToolRunner;
+        // clock: data — longer than any wait here
+        let limit = Duration::from_secs(3600);
+        let ended = dyno_platform::runner::SystemRunner.run_lines(program, &args, limit, &Never, &mut |_| began.send(()).unwrap());
+        eprintln!("the slow read ended: {ended:?}");
+    }
+
+    /// The forced end after a signal, in a process of its own (this test again, with the variable set): during the start and during the stop.
+    #[test]
+    fn a_forced_end_leaves_no_program_that_reads_behind() {
+        use std::io::{BufRead, Write};
+        const ME: &str = "cli::tests::a_forced_end_leaves_no_program_that_reads_behind";
+        const WHEN: &str = "DYNO_TEST_FORCED_END";
+        if let Ok(when) = std::env::var(WHEN) {
+            let (began, begins) = std::sync::mpsc::channel();
+            std::thread::spawn(move || read_slowly(began));
+            begins.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
+            println!("STARTED");
+            // The test has noted who they are when it answers.
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            RUNNING.store(when == "stop", Ordering::SeqCst);
+            SIGNALLED.store(true, Ordering::SeqCst);
+            spawn_signal_watch(Duration::ZERO);
+            let (_never, forced) = std::sync::mpsc::channel::<()>();
+            panic!(
+                "the forced end did not come: {:?}",
+                forced.recv_timeout(paddock_testkit::HANG_GUARD)
+            );
+        }
+        for when in ["start", "stop"] {
+            let mut ends = dyno_platform::process::command(std::env::current_exe().unwrap())
+                .args(["--exact", ME, "--nocapture"])
+                .env(WHEN, when)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut says = std::io::BufReader::new(ends.stdout.take().unwrap()).lines();
+            assert!(says.any(|line| line.unwrap().contains("STARTED")), "it says when its program runs");
+            let started = paddock_proc::descendants_of(paddock_proc::ProcessId::of(ends.id()).unwrap()).unwrap();
+            assert!(!started.is_empty());
+            ends.stdin.take().unwrap().write_all(b"go\n").unwrap();
+            assert_eq!(ends.wait().unwrap().code(), Some(143), "{when}");
+            // By themselves they would end long after this wait.
+            paddock_testkit::wait_until(&format!("{when}: the programs that only read to end"), || {
+                started.iter().all(|p| p.has_ended())
+            });
+        }
     }
 
     /// Reads the line `platforms()` logs, the one function `run()` builds its platform with. It does not start the agent: `run()` also installs the
@@ -541,18 +718,20 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_lets_a_start_finish_stops_cleanly_and_ends_only_after_the_grace() {
+    fn a_signal_lets_a_start_finish_stops_cleanly_and_ends_only_after_10_seconds() {
         use super::{on_signal_decision, OnSignal};
         // Still starting: the start may already have opened the store and written the discovery file, so the watch lets it
         // finish (the main loop then stops it cleanly, CI job 33005)...
-        assert_eq!(on_signal_decision(false, false, false), OnSignal::WaitForStop);
-        // ...and ends the process only if the start and its stop take longer than the grace.
-        assert_eq!(on_signal_decision(false, false, true), OnSignal::EndNow);
+        let (early, late) = (Duration::from_millis(9_999), Duration::from_secs(10));
+        let decides = |running, stopped, waited| on_signal_decision(running, stopped, waited, SIGNAL_STOP_GRACE);
+        assert_eq!(decides(false, false, early), OnSignal::WaitForStop);
+        // ...and ends the process only if the start and its stop take 10 s.
+        assert_eq!(decides(false, false, late), OnSignal::EndNow);
         // Running: the main loop stops it cleanly; the watch only waits...
-        assert_eq!(on_signal_decision(true, false, false), OnSignal::WaitForStop);
+        assert_eq!(decides(true, false, early), OnSignal::WaitForStop);
         // ...and ends the process if that stop hangs.
-        assert_eq!(on_signal_decision(true, false, true), OnSignal::EndAnyway);
+        assert_eq!(decides(true, false, late), OnSignal::EndAnyway);
         // Stopped: nothing left to do, however late.
-        assert_eq!(on_signal_decision(true, true, true), OnSignal::WaitForStop);
+        assert_eq!(decides(true, true, late), OnSignal::WaitForStop);
     }
 }

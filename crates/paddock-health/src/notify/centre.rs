@@ -4,6 +4,7 @@
 //!
 
 use super::Words;
+use super::os::OsLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -215,6 +216,10 @@ pub struct NewNotice {
     pub once: bool,
     /// Listed without a toast (a warning that needs no action yet).
     pub quiet: bool,
+    /// The toast stays until the cause is over, as that of an error does: something is still going on.
+    pub until_over: bool,
+    /// Which severities the system shows, for this message alone, where the program decides it and not the settings of all messages.
+    pub system: Option<OsLevel>,
 }
 
 impl NewNotice {
@@ -240,7 +245,23 @@ impl NewNotice {
             scope,
             once: false,
             quiet: false,
+            until_over: false,
+            system: None,
         }
+    }
+
+    /// The system shows it at this level, whatever the settings of all messages say.
+    #[must_use]
+    pub fn system(mut self, level: OsLevel) -> NewNotice {
+        self.system = Some(level);
+        self
+    }
+
+    /// The toast stays until the cause is over.
+    #[must_use]
+    pub fn until_over(mut self) -> NewNotice {
+        self.until_over = true;
+        self
     }
 
     /// Listed in the centre without a toast.
@@ -495,12 +516,28 @@ impl Centre {
         before - self.notices.len()
     }
 
-    /// Removes every message whose id is at or below `up_to` (the newest one the user saw); returns how many went. A
-    /// message that arrived later has a higher id and stays.
-    pub fn clear_up_to(&mut self, up_to: NoticeId) -> usize {
+    /// Removes every message whose id is at or below `up_to` (the newest one the user saw); returns them. A message that
+    /// arrived later has a higher id and stays.
+    pub fn clear_up_to(&mut self, up_to: NoticeId) -> Vec<Notice> {
+        let (gone, stay) = std::mem::take(&mut self.notices)
+            .into_iter()
+            .partition(|n| n.id <= up_to);
+        self.notices = stay;
+        gone
+    }
+
+    /// Takes removed messages back, as they were; returns how many. One whose cause has a message again stays away: that
+    /// one is newer.
+    pub fn put_back(&mut self, gone: Vec<Notice>) -> usize {
         let before = self.notices.len();
-        self.notices.retain(|n| n.id > up_to);
-        before - self.notices.len()
+        for n in gone {
+            if self.notices.iter().all(|there| there.cause != n.cause) {
+                self.notices.push(n);
+            }
+        }
+        self.notices.sort_by_key(|n| n.at);
+        self.trim();
+        self.notices.len().saturating_sub(before)
     }
 
     /// How many are unread.
@@ -554,9 +591,13 @@ mod tests {
             "unknown and repeated ids are ignored"
         );
         assert_eq!(c.notices().len(), 2);
-        assert_eq!(c.clear_up_to(NoticeId(2)), 1, "the newer message stays");
-        assert_eq!(c.clear_up_to(NoticeId(9)), 1);
-        assert_eq!(c.clear_up_to(NoticeId(9)), 0);
+        assert_eq!(
+            c.clear_up_to(NoticeId(2)).len(),
+            1,
+            "the newer message stays"
+        );
+        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 1);
+        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 0);
         assert!(c.notices().is_empty());
     }
 

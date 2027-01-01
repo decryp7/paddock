@@ -1,59 +1,85 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0] - 2027-01-01
 
-### Removed
+Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
 
-- The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.
+### Before you install
 
-### Fixed
+- **Uninstall Dyno 1.1.0 first.** Both have the same name and the same folder for the program. Before you uninstall it, turn off "Administrator readings" and "Start Dyno at login" in it and choose "Quit and stop measuring". The user guide has the steps for each system, under "Coming from Dyno 1.1.0".
+- **Dyno begins anew.** It takes over nothing from Dyno 1.1.0: no measurements, settings, alarm rules, lists, planned wakes, passwords or keys.
+- Scripts need a look. `dyno-agent status` is now `dyno agent status`, and so are the others. `dyno idle --json` answers `{"idle": ..., "timed": ...}`. `dyno status --json` says `null` for `dynoCpuPercent`, `uptimeSecs`, `networkDownBps` and `networkUpBps` when Dyno doesn't know them. `dyno counters list` and `dyno counters search` with `--json` put the answer into `value`, beside the time when it was read. AI programs get that time as `readAtMs`. In `dyno snapshot` some values now say whether they could be read.
 
-- Benchmarks: when the program of a disk test could not be ended, its test folder is no longer deleted while the program may still write to it. Dyno removes the folder at the agent's next start, or at a later one when it can't be removed yet. On Linux with a user session this does not hold yet.
-- An administrator helper that you switched off in the system's settings stays off when Dyno updates or repairs it. Only "Turn on" switches it on again. A helper that is switched off, or whose service is gone, now shows as "Off" with "Turn on" on every system; before, Windows and macOS said "Not running".
-- When Windows refuses a step of the administrator helper, the message says where the reason stands: Event Viewer > Windows Logs > Application, source DynoHelper. The helper writes it there, without the names of accounts.
-- A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.
-- Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
-- Health: a click on "Hide system entries" or "Hide signed apps" while the page was still loading could be lost, because the health score appeared above them and pushed them down. They can now be used once the score is there.
+### New
 
-### Security
-
-- Any account on the computer could stop the administrator helper by connecting to it and leaving at once, about fifty times in a row (Windows). The helper no longer counts such a client as its own failure.
-- A damaged or crafted location database could make Dyno use very large amounts of memory and processor time while it opened the file or looked up an address (RUSTSEC-2026-0712, in the maxminddb library). The library is updated to 0.33.0, which puts limits on what one read may expand; a file over them is refused or answers nothing.
-
-## [1.2.0] - 2026-11-21
-
-**The Dyno app and its agent must be the same version.** Dyno 1.2.0 talks a new protocol (version 8) between the app and the agent. At the next start an older app or agent is replaced, never read wrongly. The administrator helper of 1.1.0 keeps working; Settings offers the newer one.
+- The window is drawn by Dyno itself and has no web page inside any more.
+- The page Past messages holds what Dyno told you, also in earlier runs, with the buttons of each message.
+- When Dyno is about to put the computer to sleep or shut it down, its window says so too, with a button that stops it.
+- Settings > Logging says how much Dyno writes to its log and how many days it keeps.
+- Settings > AI access shows settings for the `dyno` command that you can copy into another program.
+- The app menu has "Restart in safe mode".
+- On macOS, and with the AppImage, the settings have "Remove Dyno". It takes away what Dyno set up in the system and names what is still there. Your data stays.
 
 ### Changed
 
-- Dyno starts fewer programs while it watches your computer. The helper reads fans and CPU power with one powermetrics run per reading (it took two on an Intel Mac and four on Apple silicon), and a long Processes list is read from one look at the process table instead of one per page, with the account list kept between looks. New programs are checked for a signature together, and each file is checked once until it changes; the check no longer holds up the details of a process you open. Each round of history is saved in one write.
-- Memory modules on Windows and macOS are now read by the agent itself, so their source shows Local instead of the helper.
-- On Linux the helper's card now lists disk health (SMART), which it already read for the wear forecast.
-- Health no longer says "Nothing needs your attention" when it could not read a fact the score looks at (disk health, a pending restart, pending updates). It says "Nothing found in what Dyno could check" and lists what was not checked; facts Dyno never reads on this OS are listed once as coverage. The score is unchanged.
-- A job that a limit stopped now says which limit it was.
-- Report a problem: the report now keeps private network addresses and this computer's own address, because they show how the network is set up and say nothing about who you are. Public addresses are still replaced.
+- Dyno looks for a newer version by itself, a minute after it starts and then once a day. It says nothing about you and downloads nothing without asking. Turn it off in the settings, under "Updates".
+- Without "Start at login", and always on Windows and with the AppImage, Quit ends the measuring too. A planned sleep then doesn't come until you open Dyno again.
+- With the AppImage, "Start at login" opens Dyno itself. After you moved or replaced the file, open Dyno once, so that the next login finds it.
+- Critical alarms are heard in quiet hours too. The switch for that is gone. A rule that you muted or shelved stays silent.
+- Dyno shuts the computer down only after a warning in its own window. It opens the window for that, and it goes ahead also when the screen is off or locked. When Dyno isn't running or can't open a window, it doesn't shut down and says so.
+- What Dyno could not read says "not known" with the reason, in the window, the command line and the answers to AI programs. Before, some of it looked like "none", 0 or "off". A gap in the measurements is a gap in the chart, and no alarm rule counts it as 0.
+- Values that Dyno keeps for a while say when they were read, and "Read again" really asks the system again.
+- The first value of the network, the disks and each program is "not known", because a speed needs two readings. Before, a drive that you plugged in could show one huge value.
+- The dashboard's widget "Issues" is now called "Unusual behaviour". It looks for memory that only grows, spikes that come back and apps that restart. Crashes and errors are on the page Issues.
+- On the page Processes, the bar behind the memory compares each row with the largest in the list. Before, it was full from 2 GB on.
+- The Health card of the Dashboard no longer says "Nothing needs your attention" when Dyno could not check something. It says "Nothing found in what Dyno could check."
+- "Report a problem" keeps private network addresses, because they say nothing about who you are. Public addresses are still replaced.
+- Each icon in the menu bar or on the taskbar has a style that you can change. On Windows, Dyno says how to keep a new icon on the taskbar.
+- The order of the icons and of the popup is changed with "Move up" and "Move down", no longer by dragging.
 
 ### Fixed
 
-- A tray item whose metric an alarm covers is now marked only while that alarm's condition holds. An alarm that has cleared but is not acknowledged stays in the alarm list as before, and no longer keeps the tray item marked.
-- Dyno no longer shows or applies a state that was already out of date when two things happened at once. Saving the Settings window now refuses a copy that was taken before something else changed the settings (another window, an alert rule), reloads the settings and says so, instead of silently putting the old values back. An edit of an IP list made while the match index is being rebuilt is now in the index when the rebuild ends (a list you switched off stops matching). Switching saved maps off right as a save is queued no longer leaves a saved map on disk. Alarm changes, the keep-awake and idle state, the Wake-on-LAN list and the scheduled-wake list reach the app in the order they happened, so the tray and the pages end in the current state. Forgetting the "unusual programs" baseline while a look is running leaves no rows of the old baseline. The firewall page answers within its bound while a read is running, a keep-awake "while a program runs" hold is not ended by a reading taken for another program, and a wear re-read asked for while one runs is done again after it. The alert-rule editor's save now reloads the settings when it is refused as stale, like the Settings page, and the Settings page keeps your unsaved edits on the reloaded settings. Two quick saves from one window no longer refuse each other. A rebuild of the IP-list index that is just ending no longer swallows an edit made at that moment.
-- An alarm whose condition went away (it was not seen again before its time ran out) was reported as gone again at every check, every 30 seconds, and each time added a line to its history. It is now reported once.
-- Dyno's data folder, its AI access folder, its caches (saved maps, location databases, lists), its Wake-on-LAN password folder and its battery-report folder are now made owner-only in the call that creates them, instead of being narrowed afterwards. The default per-user folders are used as they are (the system keeps other accounts out of your profile), including a folder made by an administrator on Windows. On Windows a new default folder gets the access list it inherits from your profile folder (you, administrators and the system); on macOS and Linux it is created 0700. A folder you name yourself (with the data-folder setting of the environment, or portable mode for the AI access folder) that other accounts can write is refused: Dyno does not start, the app shows why and what to do (fix the folder's permissions or name another), and nothing is written there. A saved-maps file that is open to others is used as it is. On Windows, the app now checks that the process serving its pipe runs as your account before it sends anything.
-- An administrator helper from an older Dyno that Dyno still accepts is now offered the newer helper that ships with the app: Settings shows "Update available" and "Update the helper", and the helper's readings keep working until you choose to update. A helper of the same version and build, or a newer one, is left alone; a newer one is never replaced by an older one. The agent's checks of its own program file now end on time even on a busy computer.
-- A helper version with a pre-release suffix (for example 1.1.0-beta.1) now counts as below the release it precedes, as SemVer says, so a pre-release helper is no longer accepted where 1.1.0 is the minimum. Settings now says "Update needed" for a helper that must be updated before Dyno can use it.
-- The dyno mcp command and other AI clients now say "Dyno isn't open" within a second when the Dyno app was killed, instead of waiting about ten seconds for an answer that cannot come. An app that is merely slow to answer is still waited for.
-- When Dyno cannot find your home folder, it no longer falls back to a shared folder in the temporary folder, where another user on the same computer could have put a file for Dyno to trust. It now uses a private folder made for your account only and refuses a folder that belongs to someone else or is a link. If no safe folder exists, the command stops and says what to set. The file that tells the app where the agent is runs is also ignored when its folder is a link or belongs to another user.
-- Scheduled wake: when the agent stops just as a wake is due, it now either runs the wake's actions and records that they ran, or does neither and handles the wake at its next start. No keep-awake or job starts after the agent has begun to stop. The computer's next wake is now set before Dyno records it, so a stop in between never leaves a wake that Dyno shows but the system does not have.
-- When the agent stops (at logout, at shutdown or when the app quits), it no longer waits for a temperature and energy reading or a scheduled-wake change that the administrator helper is still working on. Waiting for one could take longer than the system allows, and the agent was then ended without closing its history cleanly. A stop request that arrives while the agent is still starting now lets the start finish before the agent stops.
-- Report a problem: a Windows user folder name made of several words, such as a first and last name, is now removed completely, also when it comes last in a line or is followed by more text. Up to 20 characters of the name are removed, so a word or two after it may go too. On macOS and Linux the first word of the account folder is removed.
-- Windows: the installer's helper program is built to be identical from one Dyno release to the next, with a full version description and a manifest that asks for no extra rights, so a Windows Security verdict on it carries over to later releases. It now has its own version (1.2.0; it showed 1.1.0, Dyno's, before) and no longer carries the build machine's folder names.
-- Menu-bar and tray items: each item has a Style select. Changing the style keeps the same tray icon: Dyno repaints it and no longer removes it and adds a new one. Before, the only way was to add another item, which Windows put in the overflow. On a Mac a number's format is one of its styles there ("Number" or "Number, one line").
-- On Windows, adding an item says that Windows puts the new icon in the overflow and how to keep it on the taskbar (Settings > Personalization > Taskbar > Other system tray icons). Hide note closes it.
-- Every style draws its own picture. On Windows and Linux, Bars is a vertical column (it drew the meter) and Graph and number is the number above a small graph (it drew the graph), at every icon size. On a Mac the Ring is a full ring (it drew the meter).
-- A Line graph over its limit shows the alert (a corner notch and the danger colour) on Windows and Linux; it showed nothing.
-- An item with no reading (or while the agent is away) shows a dash on its bar, meter, ring or graph, so it no longer looks like 0 %.
-- Network and temperature items are named by their metric ("Download", "Temperature") and say what they draw in place of a style.
-- A graph you add, or change an item to, starts with the recent values instead of one column, and a graph keeps its history when another item changes.
+- A planned sleep or shutdown never comes late. If its time passed while the computer slept or was off, Dyno leaves it out and says so. When Dyno runs and is only busy, it may begin up to 10 minutes late. "Once at 06:00", set in the afternoon, means the next morning.
+- Switching off or removing a planned action stops its countdown at once.
+- When Dyno is closed or updated during the warning, it says afterwards that nothing was carried out. Before, a planned shutdown was gone without a word, or came although nobody could stop it any more.
+- After a journey to another time zone, a planned wake comes at the hour that you chose, in the new place.
+- An alarm that you shelved until the next restart comes back after it. Before, it never did.
+- An alarm that is over is reported once. Before, it could be reported again every 30 seconds.
+- An icon also marks an alarm that began before Dyno's window did, and no longer an alarm that is over.
+- The popup no longer says "All clear" when some alarms could not be read.
+- On a Mac, the speed of the internal drive is right. Before, Dyno counted that drive twice and showed about double.
+- A laptop with two batteries shows the charge of both together, and alarms use it too. Before, Dyno read only the first one.
+- A folder that a disk test left behind is removed later, also when the drive was pulled out during the test. Before, Dyno could forget it, with gigabytes in it.
+- When the system doesn't say how many processors there are, the benchmarks of the processor and the memory are not run and say why. Before, the result of one processor was kept as that of all.
+- The weekly report no longer makes up what it does not know, such as "no change" for a week without a score to compare with.
+- The weekly report counts every alarm of the week and lists the newest 20, also those of your own rules and of the system's logs, such as an unexpected shutdown. Before, it knew only Dyno's own limits, and could say "Nothing needed attention this week." A week that is more than 30 days ago says that Dyno no longer has all of its alarms.
+- "Why slow" says that something has room to spare only when it was measured. It lists what could not be measured, with the reason, and is less sure then. Before, it could say with full confidence that the disk has room to spare when nobody had measured it.
+- When the processor is full and no single app causes it, "Why slow" says so. Before, it said "Found nothing that slows your computer down".
+- "Why slow" says "CPU (last minute)" only when its readings cover about a minute. Before, it said so of a single reading too, and of several minutes.
+- Settings > AI access describes in plain words what each tool gives. Before, it showed the text that is meant for programs.
+- Throttling no longer says "No throttling" on a computer on which Dyno could not notice any.
+- "Remove duplicates" of an IP list keeps your comments. A list that can't be saved says so, and a damaged file with the lists is kept.
+- When no browser opens, Dyno shows the address to copy.
+- With "Start at login" on, macOS and Linux no longer start an agent again and again while Dyno's own runs.
+- Quit no longer waits for a search through the system's logs, and no program that was reading for Dyno runs on afterwards.
+- A program that starts at login shows "not known" when the system doesn't tell whether it is on. Before, one that was turned off could show as on.
+- On macOS, Health names each file of a start-up item that could not be read, with the reason. Before, such an item was missing from the list without a word.
+- An administrator helper that you switched off in the system's settings stays off when Dyno updates. When Windows refuses a step of the helper, the message says where the reason stands.
+- On Linux in another language than English, Dyno understands the system's tools.
+- "Report a problem" removes a Windows user folder's name completely, also when it has several words.
+
+### Removed
+
+- The page Diagnostics. Choose Help > Report a problem... instead.
+- "Hide signed apps" for start-up programs, and their publisher: no system ever filled it in. The columns for what each start costs are gone too, because Dyno never measured that.
+- The search for project folders in your home folder. Nothing in Dyno used what it found.
+
+### Security
+
+- Any account on a Windows computer could stop the administrator helper by connecting to it and leaving at once, about fifty times in a row. That no longer works.
+- A damaged location database could make Dyno use very much memory and processor time (RUSTSEC-2026-0712, in the maxminddb library). The library is updated and sets limits.
+- A data folder that you name yourself is refused when other accounts can write to it. Dyno says why and what to do.
+- Dyno's programs no longer hold the account name of the person on whose computer they were built.
 
 ## [1.1.0] - 2026-11-06
 

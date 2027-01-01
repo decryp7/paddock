@@ -92,6 +92,7 @@ fn tool(program: &str) -> Tool {
         program: program.into(),
         args: vec!["--scan-open".into()],
         env: vec![],
+        at_stop: Default::default(),
     }
 }
 
@@ -105,7 +106,10 @@ fn a_tools_folder_that_others_can_write_is_refused_before_smartctl_runs() {
     let (g, _m) = guard(windows_machine(|_| inherited_from_program_data()), HelperHost::Windows, None);
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("not a protected place") && e.contains("Repair the helper"), "{e}");
     assert!(runs.0.lock().unwrap().is_empty(), "nothing is run from an unprotected folder");
 }
@@ -115,7 +119,7 @@ fn a_protected_tools_folder_runs_the_held_program_by_its_checked_path() {
     let (g, _m) = guard(windows_machine(|_| locked()), HelperHost::Windows, None);
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap();
+    runner.run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD).unwrap();
     assert_eq!(*runs.0.lock().unwrap(), vec![SMARTCTL.to_string()]);
 }
 
@@ -148,7 +152,10 @@ fn a_junction_in_the_requested_path_is_refused_and_nothing_is_run() {
     let (g, _m) = guard(windows_machine(|_| locked()), HelperHost::Windows, Some(elsewhere));
     let runs = Runs::default();
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(runs.clone()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("leads somewhere else") && e.contains("Repair the helper"), "{e}");
     assert!(runs.0.lock().unwrap().is_empty());
 }
@@ -163,7 +170,10 @@ fn a_planted_program_owned_by_a_user_is_refused_even_in_a_locked_folder() {
     m.put(SMARTCTL, planted);
     let (g, _m) = guard(m, HelperHost::Windows, None);
     let runner = GuardedRunner::new(g, Some(TOOLS.into()), Box::new(Runs::default()));
-    let e = runner.run_tool(&tool(SMARTCTL), Duration::from_secs(1)).unwrap_err().to_string();
+    let e = runner
+        .run_tool(&tool(SMARTCTL), paddock_testkit::HANG_GUARD)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("owner"), "{e}");
 }
 
@@ -321,6 +331,30 @@ fn a_foreign_entry_in_the_vendor_folder_is_refused_at_start_and_moved_aside_by_a
     // The moved-aside folder is made the trusted set's alone, so that a later sweep may remove it.
     assert!(c.contains(&"lock_dir c:\\programdata\\dyno\\evil.untrusted-1".to_string()), "{c:?}");
     assert!(c.contains(&"sweep_aside c:\\programdata\\dyno evil 2".to_string()), "{c:?}");
+}
+
+/// The pretended machine of the other tests has a folder of its own. This one holds that the folder of the real layout is checked.
+#[test]
+fn a_foreign_entry_in_the_folder_that_the_helper_really_uses_is_refused() {
+    let roots = dyno_core::helper_paths::WindowsRoots {
+        program_files: "C:\\Program Files".into(),
+        program_data: "C:\\ProgramData".into(),
+        system_root: "C:\\Windows".into(),
+    };
+    let data = dyno_core::helper_paths::HelperPaths::for_host(HelperHost::Windows, &roots).data_dir;
+    let mut m = windows_machine(|_| locked());
+    let mut evil = locked();
+    if let Security::Windows(d) = &mut evil.security {
+        d.owner = "S-1-5-21-111-222-333-1001".into();
+    }
+    m.put("C:\\ProgramData\\Dyno", inherited_from_program_data());
+    m.put("C:\\ProgramData\\Dyno\\Evil", evil);
+    let (g, machine) = guard(m, HelperHost::Windows, None);
+    let e = g.ensure_root(&data, OnUntrusted::Refuse).unwrap_err().to_string();
+    assert!(e.to_lowercase().contains("evil") && e.contains("owner"), "{e}");
+    assert!(calls(&machine).is_empty(), "{:?}", calls(&machine));
+    g.ensure_root(&data, OnUntrusted::Purge).unwrap();
+    assert!(calls(&machine).contains(&"lock_dir C:\\ProgramData\\Dyno".to_string()));
 }
 
 #[test]
@@ -612,7 +646,11 @@ fn on_unix_a_program_behind_a_link_is_refused_except_the_os_s_own() {
         Some("/private/var/lib/dyno-helper/tools/smartctl"),
     );
     let e = g
-        .open_checked("/var/lib/dyno-helper/tools/smartctl", Some(Path::new("/var/lib/dyno-helper/tools")))
+        .open_checked(
+            "/var/lib/dyno-helper/tools/smartctl",
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Some(Path::new("/var/lib/dyno-helper/tools")),
+        )
         .err()
         .unwrap();
     assert!(e.to_string().contains("leads somewhere else"), "{e}");

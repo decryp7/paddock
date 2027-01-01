@@ -5,6 +5,9 @@
 //! Every wait in a test is bounded by the one value [`HANG_GUARD`] (user decision 711): a test has no wait clock of its own (conformance
 //! C71, "one wait value"). Two chained waits that both hang still end before nextest's 15-minute stop, each with its own message.
 //!
+//! One wait is no part of that: whoever waits for another test to build a git fixture ([`crate::git_fixture`], `LONGEST_WAIT`) waits for
+//! work that may be slow and still be right, so it ends just before nextest would end it.
+//!
 //! This crate owns real time for tests (conformance C71 skips it); a test calls these instead of `thread::sleep`.
 
 use std::time::{Duration, Instant};

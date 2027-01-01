@@ -10,9 +10,9 @@
 # here; the run of that commit plans it in full (its first full run), and a release tag of the app still needs the app's own full run on the
 # exact commit.
 
-decided = "2026-11-24"
+decided = "2026-12-31"
 by = "user"
-reason = "Foundation first, then the apps one at a time (user, 2026-11-24: \"Focus on foundation first then slowly turn the products on one by one\")."
-active = []
+reason = "Dyno comes back with its landing (2026-12-31), the first app after the foundation. Before that, since 2026-11-24: foundation first, then the apps one at a time (user, 2026-11-24: \"Focus on foundation first then slowly turn the products on one by one\")."
+active = ["dyno"]
 # The planned order (for people; the planner reads only `active`).
-next = ["dyno", "pitwall", "debrief", "pitcrew"]
+next = ["pitwall", "debrief", "pitcrew"]

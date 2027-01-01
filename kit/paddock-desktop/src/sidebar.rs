@@ -9,6 +9,7 @@ use gpui::button::{IconButton, focus_ring};
 use gpui::component::{Icon, IconName};
 use gpui::focus::{self, Held};
 use gpui::prelude::FluentBuilder;
+use gpui::press::Clicks;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::tip::tip;
@@ -254,6 +255,10 @@ impl Sidebar {
         };
         let icon = entry.icon.clone().size(px(20.0)).flex_none();
         let icon = icon.when(chosen, |icon| icon.text_color(look.accent.text));
+        let goes = cx.listener(move |bar: &mut Self, _: &gpui::ClickEvent, window, cx| {
+            bar.close(window, cx);
+            bar.go(id, cx);
+        });
         base::Button::new(id)
             .accessibility_label(entry.name.clone())
             .relative()
@@ -291,10 +296,7 @@ impl Sidebar {
             })
             .children(focus_ring(focus, px(-2.0), window, cx))
             .when_some(says, |b, says| b.tooltip(tip(says)))
-            .on_click(cx.listener(move |bar, _, window, cx| {
-                bar.close(window, cx);
-                bar.go(id, cx);
-            }))
+            .clicks(entry.name.clone(), goes)
             .into_any_element()
     }
 
@@ -392,7 +394,7 @@ pub(crate) fn draw(bar: &Entity<Sidebar>, window: &Window, cx: &mut App) -> Draw
                 .inset_0()
                 .occlude()
                 .bg(Theme::get(cx).colors.scrim)
-                .on_click(cx.listener(|bar, _, window, cx| bar.close(window, cx)));
+                .clicks("close", cx.listener(|bar, _, window, cx| bar.close(window, cx)));
             let place = div().absolute().inset_0().child(scrim);
             place
                 .child(div().absolute().top_0().bottom_0().left_0().child(words))

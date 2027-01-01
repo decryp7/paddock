@@ -7,7 +7,7 @@ use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A measurement that a platform may not provide.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reading<T> {
     /// The value.
@@ -38,6 +38,22 @@ impl<T> Reading<T> {
         Reading::Unavailable(reason.into())
     }
 
+    /// The value, or `Unavailable` with the error in words: for a reader whose failure must not become a default.
+    pub fn from_result<E: std::fmt::Display>(read: Result<T, E>) -> Self {
+        match read {
+            Ok(v) => Reading::Available(v),
+            Err(e) => Reading::Unavailable(e.to_string()),
+        }
+    }
+
+    /// What `f` reads from the value.
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Reading<U>) -> Reading<U> {
+        match self {
+            Reading::Available(v) => f(v),
+            Reading::Unavailable(why) => Reading::Unavailable(why),
+        }
+    }
+
     /// Maps the value.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Reading<U> {
         match self {
@@ -60,7 +76,7 @@ pub struct CpuSample {
     /// Base (nominal) frequency in MHz, 0 when unknown. A current frequency far below it under load hints at
     /// thermal or power throttling.
     pub base_frequency_mhz: u32,
-    /// Kind of each logical core, same length as `per_core` (or empty when the OS exposes no topology).
+    /// Kind of each logical core, same length as `per_core` . Empty: all cores are alike, or the system did not say.
     #[serde(default)]
     pub core_kinds: Vec<CoreKind>,
     /// Current frequency of each logical core in MHz, same length as `per_core` (or empty when unknown).
@@ -153,16 +169,33 @@ pub struct DiskSample {
     pub free: u64,
     /// Whether the volume is removable.
     pub removable: bool,
+    /// When `total` and `free` were read: up to a minute before the sample, longer when the system doesn't answer.
+    pub read_at: Timestamp,
+}
+
+/// What all physical disks together read and write.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskRates {
+    /// Bytes read per second.
+    pub read_bps: f64,
+    /// Bytes written per second.
+    pub write_bps: f64,
+}
+
+impl DiskRates {
+    /// Both together.
+    pub fn both(self) -> f64 {
+        self.read_bps + self.write_bps
+    }
 }
 
 /// Disk activity over all physical disks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskIo {
-    /// Bytes read per second.
-    pub read_bps: f64,
-    /// Bytes written per second.
-    pub write_bps: f64,
+    /// How much is read and written.
+    pub rates: Reading<DiskRates>,
     /// Average queue length (Windows performance counters); unavailable elsewhere.
     pub queue: Reading<f32>,
     /// Percentage of time the disks were busy, 0–100.
@@ -195,6 +228,11 @@ pub struct GpuSample {
     pub memory_total: u64,
 }
 
+/// Why there is no value when a program of the system said something that Dyno can't read. That is not "nothing there".
+pub fn not_understood(tool: &str) -> String {
+    format!("Dyno does not understand what {tool} says.")
+}
+
 /// Whether the machine runs on battery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +241,8 @@ pub enum PowerSource {
     Ac,
     /// On battery.
     Battery,
+    /// The battery doesn't say whether it is used.
+    NotKnown,
 }
 
 /// The battery's charge and wear.
@@ -219,6 +259,9 @@ pub struct BatterySample {
     pub cycles: Option<u32>,
     /// Seconds to empty while discharging, when estimated.
     pub seconds_to_empty: Option<u64>,
+    /// Why this is not all of it: one of several batteries could not be read, and the numbers are those of the others.
+    #[serde(default)]
+    pub missing: Option<String>,
 }
 
 /// One temperature sensor.
@@ -258,28 +301,53 @@ pub struct SystemSample {
     /// Disk throughput and queue.
     pub disk_io: DiskIo,
     /// Network interfaces with traffic.
-    pub network: Vec<NetworkSample>,
+    pub network: Reading<Vec<NetworkSample>>,
     /// GPU.
     pub gpu: Reading<GpuSample>,
-    /// Battery (unavailable on desktops: "No battery").
-    pub battery: Reading<BatterySample>,
+    /// The battery. `None`: this computer has none.
+    pub battery: Reading<Option<BatterySample>>,
     /// Temperatures.
     pub temperatures: Reading<Vec<Temperature>>,
     /// Fans.
     pub fans: Reading<Vec<Fan>>,
     /// Seconds since boot.
-    pub uptime_secs: u64,
+    pub uptime_secs: Reading<u64>,
 }
 
 impl SystemSample {
+    /// The battery, or why there is nothing to show: there is none, or it could not be read.
+    pub fn battery(&self) -> Result<&BatterySample, &str> {
+        match &self.battery {
+            Reading::Available(battery) => battery.as_ref().ok_or(crate::hardware::NO_BATTERY),
+            Reading::Unavailable(why) => Err(why),
+        }
+    }
+
+    /// Whether it runs on battery. A computer without one is plugged in.
+    pub fn on_battery(&self) -> Reading<bool> {
+        match &self.battery {
+            Reading::Unavailable(why) => Reading::Unavailable(why.clone()),
+            Reading::Available(None) => Reading::Available(false),
+            Reading::Available(Some(battery)) => match battery.source {
+                PowerSource::Ac => Reading::Available(false),
+                PowerSource::Battery => Reading::Available(true),
+                PowerSource::NotKnown => Reading::unavailable("the battery does not say whether it is used"),
+            },
+        }
+    }
+
     /// Memory in use as a percentage of the total (0 when the total is unknown).
     pub fn memory_percent(&self) -> f32 {
         percent(self.memory.used, self.memory.total)
     }
 
     /// Total network traffic in bytes per second (received, sent).
-    pub fn network_totals(&self) -> (f64, f64) {
-        self.network.iter().fold((0.0, 0.0), |(rx, tx), n| (rx + n.rx_bps, tx + n.tx_bps))
+    pub fn network_totals(&self) -> Reading<(f64, f64)> {
+        let total = |all: &Vec<NetworkSample>| all.iter().fold((0.0, 0.0), |(rx, tx), n| (rx + n.rx_bps, tx + n.tx_bps));
+        match &self.network {
+            Reading::Available(all) => Reading::Available(total(all)),
+            Reading::Unavailable(why) => Reading::unavailable(why.clone()),
+        }
     }
 
     /// The hottest temperature, if any.
@@ -344,23 +412,26 @@ pub(crate) mod fixtures {
                 total: 500 << 30,
                 free: 200 << 30,
                 removable: false,
+                read_at: crate::time::Timestamp(0),
             }],
             disk_io: DiskIo {
-                read_bps: 1e6,
-                write_bps: 1e6,
+                rates: Reading::Available(DiskRates {
+                    read_bps: 1e6,
+                    write_bps: 1e6,
+                }),
                 queue: Reading::Available(0.1),
                 busy: Reading::Available(3.0),
             },
-            network: vec![NetworkSample {
+            network: Reading::Available(vec![NetworkSample {
                 name: "Ethernet".into(),
                 rx_bps: 1e5,
                 tx_bps: 2e4,
-            }],
+            }]),
             gpu: Reading::unavailable("No GPU counters"),
-            battery: Reading::unavailable("No battery"),
+            battery: Reading::Available(None),
             temperatures: Reading::unavailable("Needs a vendor driver"),
             fans: Reading::unavailable("Needs a vendor driver"),
-            uptime_secs: 3_600,
+            uptime_secs: Reading::Available(3_600),
         }
     }
 }
@@ -396,7 +467,7 @@ mod tests {
     fn derived_values() {
         let mut s = sample(0);
         assert_eq!(s.memory_percent(), 50.0);
-        assert_eq!(s.network_totals(), (1e5, 2e4));
+        assert_eq!(s.network_totals(), Reading::Available((1e5, 2e4)));
         assert!(s.hottest().is_none());
         s.temperatures = Reading::Available(vec![
             Temperature {

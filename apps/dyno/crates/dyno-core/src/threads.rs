@@ -32,9 +32,32 @@ impl Threads {
     }
 }
 
+/// How many processors the system counts for this program: the one place that asks. Whoever needs the number to work anything out says "not
+/// known" without it; only a choice of how many threads to start may go on with one.
+///
+/// # Errors
+/// The system doesn't say, in words for a person.
+#[expect(clippy::disallowed_methods, reason = "this is the one place")]
+pub fn logical_cores() -> Result<usize, String> {
+    said(std::thread::available_parallelism())
+}
+
+fn said(answer: std::io::Result<std::num::NonZeroUsize>) -> Result<usize, String> {
+    answer
+        .map(std::num::NonZeroUsize::get)
+        .map_err(|e| format!("The system does not say how many processors this computer has ({e})."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_number_of_processors_is_the_systems_or_not_known() {
+        assert!(logical_cores().unwrap() >= 1);
+        let why = said(Err(std::io::Error::other("no list"))).unwrap_err();
+        assert!(why.contains("how many processors") && why.contains("no list"), "{why}");
+    }
 
     #[test]
     fn auto_uses_the_engines_number_and_a_fixed_count_is_clamped() {

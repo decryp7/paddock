@@ -10,11 +10,10 @@
 //! claim.
 
 use crate::logging;
+use dyno_core::names;
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use std::path::{Path, PathBuf};
 
-/// The programs whose reports are listed (a report's file name starts with the program's name).
-pub const PROGRAMS: [&str; 4] = ["dyno-app", "dyno-agent", "dyno-helper", "Dyno"];
 /// File extensions of crash reports (`.diag` is a resource report, not a crash, and holds the host name).
 const EXTENSIONS: [&str; 3] = ["ips", "crash", "dmp"];
 /// At most this many reports are listed per folder, newest first, and at most this many folder entries are looked at.
@@ -41,6 +40,10 @@ pub struct Folder {
     pub path: PathBuf,
 }
 
+/// How many characters of a program's name Windows puts into the name of a report's folder. Microsoft doesn't say so; read from
+/// published folder names such as `AppCrash_testDeliberateCr_…` (31 December 2026).
+const WER_NAME: usize = 16;
+
 /// Whether `name` is worth a `stat`: decided on the name alone, before any file system call (ER-17).
 pub fn is_candidate(name: &str) -> bool {
     describe(name, 0).is_some()
@@ -54,16 +57,19 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     if let Some(rest) = name.strip_prefix("AppCrash_") {
         let program = rest.split('_').next().unwrap_or("");
         let base = program.strip_suffix(".exe").unwrap_or(program);
-        return PROGRAMS
-            .iter()
-            .any(|p| base.eq_ignore_ascii_case(p))
+        // Windows cuts the program's name there, `.exe` with it. The label names a file on macOS only; cut, it would fit the whole family.
+        return names::programs()
+            .filter(|p| *p != names::HELPER.label)
+            .any(|p| base.eq_ignore_ascii_case(p) || names::is_cut(&names::file_name_on_windows(p), program, WER_NAME))
             .then(|| (format!("AppCrash_{program}"), stamp_of(modified)));
     }
     let (stem, ext) = name.rsplit_once('.')?;
     if !EXTENSIONS.contains(&ext) {
         return None;
     }
-    let program = PROGRAMS.iter().find(|p| stem.starts_with(**p) && boundary_after(stem, p.len()))?;
+    let program = names::programs()
+        .chain([names::NAME])
+        .find(|p| stem.starts_with(*p) && ends_after(stem, p.len()))?;
     let after = &stem[program.len()..];
     // `<program>-<YYYY-MM-DD-HHMMSS>` (.ips) or `<program>_<YYYY-MM-DD-HHMMSS>_<host>` (.crash): keep the timestamp, drop the rest.
     let stamp = after
@@ -75,14 +81,20 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     let shown = if ext == "dmp" && after.starts_with(".exe") {
         format!("{program}.exe")
     } else {
-        (*program).to_string()
+        program.to_string()
     };
     Some((shown, stamp))
 }
 
-/// The character after a program name is a separator (`-`, `_`, `.`) or the end: `dyno-appx` is not `dyno-app`.
-fn boundary_after(stem: &str, at: usize) -> bool {
-    stem[at..].chars().next().is_none_or(|c| matches!(c, '-' | '_' | '.'))
+/// Whether the program's name ends at `at`: what follows is nothing, a `.`, or `-` or `_` with the date. So a report of
+/// `dyno-agent` is not one of `dyno`.
+fn ends_after(stem: &str, at: usize) -> bool {
+    let mut rest = stem[at..].chars();
+    match rest.next() {
+        None | Some('.') => true,
+        Some('-' | '_') => rest.next().is_some_and(|c| c.is_ascii_digit()),
+        Some(_) => false,
+    }
 }
 
 /// `YYYY-MM-DD-HHMMSS`.
@@ -211,7 +223,7 @@ pub struct CrashReports {
 }
 
 impl CrashReports {
-    /// The section over `folders` (none: the platform has no such folder).
+    /// The section about Dyno's programs over `folders` (none: the platform has no such folder).
     pub fn new(folders: Vec<Folder>) -> Self {
         CrashReports { folders }
     }
@@ -302,6 +314,7 @@ mod tests {
             e("Dyno_2026-11-04-090000_Janes-MacBook-Pro.crash", 50),
             e("Dyno_2026-11-04-090000_Janes-MacBook-Pro.cpu_resource.diag", 60),
             e("dyno-helper-2026-11-03-010203.ips", 10),
+            e("net.decryptology.dyno.helper-2026-11-02-010203.ips", 5),
         ]);
         let shown: Vec<(&str, &str)> = list.iter().map(|r| (r.program.as_str(), r.stamp.as_str())).collect();
         assert_eq!(
@@ -311,6 +324,7 @@ mod tests {
                 ("dyno-app", "2026-11-05-101500"),
                 ("Dyno", "2026-11-04-090000"),
                 ("dyno-helper", "2026-11-03-010203"),
+                ("net.decryptology.dyno.helper", "2026-11-02-010203"),
             ]
         );
         let text = render("f", &list, 1_000_000);
@@ -334,10 +348,21 @@ mod tests {
         );
         assert_eq!(describe("Dyno_2026-11-05-101500_example-host.cpu_resource.diag", 0), None);
         assert_eq!(
-            describe("dyno-appx-2026-11-05-101500.ips", 0),
+            describe("dynox-2026-11-05-101500.ips", 0),
             None,
             "a program that merely starts alike"
         );
+    }
+
+    #[test]
+    fn a_report_is_of_the_one_program_whose_whole_name_it_carries() {
+        let of = |name: &str| describe(name, 0).map(|(program, _)| program);
+        let agent = "dyno-agent-2026-11-05-101500.ips";
+        assert_eq!(of(agent).as_deref(), Some("dyno-agent"));
+        // Programs that only begin alike.
+        for other in ["dyno-apps", "Dynox", "dyno-trial"] {
+            assert_eq!(of(&format!("{other}-2026-11-05-101500.ips")), None, "{other}");
+        }
     }
 
     #[test]
@@ -346,7 +371,13 @@ mod tests {
         assert_eq!((program.as_str(), stamp.as_str()), ("AppCrash_dyno-app.exe", "2026-11-04-234640"));
         let (program, stamp) = describe("dyno-app.exe.4242.dmp", 1_793_836_000).unwrap();
         assert_eq!((program.as_str(), stamp.as_str()), ("dyno-app.exe", "2026-11-04-234640"));
-        assert_eq!(describe("AppCrash_other.exe_1_2", 1), None);
+        // Longer names are cut after 16 characters.
+        let cut = "AppCrash_dyno-bench-gpu.e";
+        assert_eq!(describe(&format!("{cut}_8f3a2b1c_cab_0a1b2c3d"), 0).unwrap().0, cut);
+        // `dyno-trial.exe`, and a name that is shorter than a cut one.
+        for other in ["other.exe", "net.decryptology", "dyno-trial.exe", "dyno-bench-gpu."] {
+            assert_eq!(describe(&format!("AppCrash_{other}_1_2"), 1), None, "{other}");
+        }
     }
 
     #[test]

@@ -142,6 +142,7 @@ mod tests {
 
     #[test]
     fn the_file_is_read_by_handle_and_must_be_protected() {
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         let path = Path::new("/etc/dyno/helper.toml");
         let mut disk = FakeFiles::new();
         assert_eq!(

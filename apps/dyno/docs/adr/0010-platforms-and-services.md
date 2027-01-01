@@ -1,6 +1,6 @@
 # 10. Platforms and services: a per-user agent on every OS, registered the OS's own way
 
-- Status: accepted (2026-10-22); its web window is gone, see the amendment of 2026-12-30 at the end
+- Status: accepted (2026-10-22); amended at the end on 2026-12-30 (no web window) and 2026-12-31 (the old entries stay)
 - Related: ADR 0001, 0002, 0006, `dyno_agent::service` (`spec.rs`), `dyno_platform`, docs/macos.md, docs/linux.md;
   docs/suite-lessons.md (the pitfalls behind several rules below)
 
@@ -133,7 +133,7 @@ The services of this record are unchanged. What section 12
 says about the start of the app needs a new place:
 
 - **Still holds, and is in code:** the registrations (`login.rs`, `paddock_service`), the refusal for a translocated app or one under
-  `/Volumes/`, the one-time removal of the old `Dyno.plist`, the repair after an update, and one agent per data folder (section 11). The
+  `/Volumes/`, the repair after an update, and one agent per data folder (section 11). The
   service that "Quit and stop measuring" stopped comes back, and a first run registers, **before** the link may start an agent of its own
   (`agent_start::start`).
 - **Gone with Tauri:** the moment in which the app decides between a window and only the tray. It was the run loop's `Ready` event, and the
@@ -142,3 +142,69 @@ says about the start of the app needs a new place:
   is handled (`applicationDidFinishLaunching`). Ask `paddock_service::apple_event::open_event` there and give the answer to
   `paddock_service::launch::launch_reason`. On Windows and Linux `--hidden` says it. In doubt show the window. Without a tray never start
   hidden. A second start shows the window of the running copy and starts nothing.
+
+## Amendment: the new Dyno leaves the old one's entries alone (2026-12-31, roadmap 937)
+
+The GPUI version is an app of its own beside the installed Dyno (decision 1694). So it changes nothing that the old one registered: the
+one-time removal of `Dyno.plist` (section 12; `paddock-service` no longer has it either), the repair of the start entry of version 1.0.0 on Windows and the removal of its file
+`service-registered-version` are gone from the code. The old Dyno's entries stay its own matter: on
+Windows and Linux its uninstaller takes them away. macOS has no uninstaller; there the old Dyno takes its own entries back when
+"Launch at login" is turned off in it, and Dyno 1.1.0 removes the leftover of 1.0 when it starts.
+
+**Start at login is off** in the new Dyno (decided 2026-12-31), also when there is no settings file and
+after the takeover of the old Dyno's settings, whatever it was there. The person turns it on. Two Dynos that start at login would both
+measure.
+
+**The names** stand in one place, `crates/dyno-core/src/names.rs`. A test there compares them with those of the Dyno that is installed
+today:
+
+| | Installed today | New Dyno |
+|---|---|---|
+| Name, folder on macOS and Windows | `Dyno` | `Paddock Dyno` |
+| Id | `net.decryptology.dyno` | `net.decryptology.paddock.dyno` |
+| Folder on Linux | `dyno` | `paddock-dyno` |
+| Window's program | `dyno-app` | `paddock-dyno` |
+| Agent's program | `dyno-agent` | `paddock-dyno-agent` |
+| Variable for the agent's folder | `DYNO_DATA_DIR` | `PADDOCK_DYNO_DATA_DIR` |
+| Helper | `dyno-helper` | `paddock-dyno-helper` |
+| Update address | `dyno-latest` | `paddock-dyno-latest` |
+| Command | `dyno` | `dyno` |
+
+The agent writes in a folder `agent` below the app's own, so that it and the window never write one file. Until somebody takes the old Dyno
+off the computer, both may run at the same time on macOS and Windows, each with its helper (on Debian and Ubuntu they can't both be installed, see below): neither cancels a wake, a start entry or a service of the other, and
+"keep awake" of the old one keeps the new one's idle rules from putting the computer to sleep. Older records name today's Dyno.
+The command is the one name that both have (decided by the user, 31 December 2026). On Debian and Ubuntu both packages hold `/usr/bin/dyno`,
+so the earlier Dyno has to be removed there first (`sudo apt remove dyno`); measurements and settings stay.
+
+## Amendment, proposed: Dyno keeps the names of Dyno 1.1.0 (2027-01-01, roadmap 1694)
+
+It replaces the amendment above, after decision 1694 of 1 January 2027: "retain dyno name instead of paddock dyno". Dyno 1.1.0 is uninstalled
+before this version is installed, so the two never stand on one computer, and nothing of Dyno 1.1.0 is taken over.
+
+- **The names are those of the column "Installed today":** `Dyno`, `net.decryptology.dyno`, `dyno`, `dyno-app`, `dyno-agent`, `dyno-helper`,
+  `DYNO_DATA_DIR`. They still stand in one place, `crates/dyno-core/src/names.rs`. One constant can be the shown name, the folder's name and
+  the name that passwords are kept under, because there is no second Dyno to keep apart.
+- **Only the update address stays `paddock-dyno-latest`.** Dyno 1.1.0 reads `dyno-latest` and can't install this version.
+- **The `.deb` has no `Conflicts` any more:** it has the name of the earlier package. The installers don't look for Dyno 1.1.0; the user guide
+  says how to remove it.
+- **Start at login stays off** until the person turns it on, and the agent keeps its own folder `agent` below the app's.
+- **A development build refuses the real places.** With the real names, a program from a test or from the source could meet the installed Dyno.
+  `dyno_core::places` gives the folders, and refuses a development build that names none of its own (`DYNO_HOME`, or `DYNO_DATA_DIR` for the
+  agent); `places::installed_only` refuses it the login entry, the agent's service and the helper. Checked by the tests in `places.rs` and by
+  `dyno-agent/tests/no_real_machine.rs`.
+
+## Amendment: the service's agent waits for its turn (2026-12-31, roadmap 1951)
+
+It changes point 11. In use, launchd started an agent every 11 s for days: each found `agent.lock` held by the app's own agent and ended with
+code 3, and `KeepAlive` started the next one. The hand-over covers only an agent that this run of the app started, so nothing ended it.
+
+- The login service's definition (the bundled plist, the plist that `service install` writes, the systemd unit) starts `run --wait`. While another
+  agent holds the data folder this one waits, looks at the lock twice a second and opens nothing. It takes over when the other one ends, without
+  waiting for `ThrottleInterval` or `RestartSec`. The service manager's TERM ends the wait.
+- It remembers its own file from before the wait. When an update replaces that file meanwhile, it ends with code 0 instead of taking over, and the
+  service manager starts the new program.
+- The app's own agent (`run`) is refused as before, with code 3, and the app then connects to the one that runs.
+- A Windows `Run` entry starts once at logon and never again, so it keeps `run`.
+
+Considered: `KeepAlive` only after a failure (`SuccessfulExit` false, `Restart=on-failure`), with code 0 for the refused one. It would stop the
+repeating, and then nobody would take over when the app's agent ends. Tests: `tests/term.rs`, the four about the service's agent.

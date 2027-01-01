@@ -93,10 +93,25 @@ fn a_service_whose_state_is_not_known_is_left_as_it_is() {
         assert_eq!(svc.status(), Status::NotKnown("only a part came".into()), "{asks}");
         let e = svc.ensure().unwrap_err();
         assert!(e.contains("only a part came") && e.contains("left as it is"), "{e}");
-        assert!(e.contains("dyno-agent service install"), "the next step: {e}");
+        assert!(e.contains("`dyno agent service install`"), "the next step: {e}");
         assert!(s.calls()[before..].iter().all(|c| c.contains(asks)), "{:?}", s.calls());
         assert_eq!(run_verb("status", &mut svc).unwrap(), "not known: only a part came");
     }
+}
+
+/// The plist is there and can't be read: "not installed" would be false, and `ensure` would say "nothing to do".
+#[test]
+fn a_plist_that_cant_be_read_is_not_known_and_never_not_installed() {
+    let dir = paddock_testkit::private_tempdir().unwrap();
+    let s = Script::default();
+    let mut svc = service(Os::Mac, dir.path(), &s);
+    // A folder in its place can't be read as a file, for an administrator either.
+    std::fs::create_dir_all(svc.plist_path()).unwrap();
+    let line = run_verb("status", &mut svc).unwrap();
+    assert!(line.starts_with("not known: ") && line.contains(".plist can't be read"), "{line}");
+    let e = run_verb("ensure", &mut svc).unwrap_err();
+    assert!(e.contains("left as it is") && e.contains("can't be read"), "{e}");
+    assert!(s.calls().is_empty(), "nothing was asked or changed: {:?}", s.calls());
 }
 
 #[test]
@@ -131,6 +146,12 @@ fn a_service_for_another_executable_is_registered_again_and_nothing_is_installed
     );
     let empty = paddock_testkit::private_tempdir().unwrap();
     assert!(!service(Os::Mac, empty.path(), &s).ensure().unwrap());
+}
+
+#[test]
+fn a_development_build_gets_no_service_of_this_computer() {
+    let made = Service::for_current_user("dyno-agent".into()).map(|_| ());
+    assert!(made.unwrap_err().contains("development build"));
 }
 
 #[test]
@@ -231,9 +252,14 @@ fn launchd_supervises_the_agent_and_a_windows_run_entry_does_not() {
 
 #[test]
 fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_manage_it() {
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
     let inside = Path::new("/Applications/Dyno.app/Contents/MacOS/dyno-agent");
     let m = refuse_inside_app_bundle(Os::Mac, inside).unwrap_err();
     assert!(m.contains("Login Items") && m.contains("same label"), "{m}");
+    assert!(
+        m.contains("Dyno's settings, Start at login"),
+        "the switch as the settings call it: {m}"
+    );
     // The same path on other systems, and a dyno-agent outside a bundle on a Mac, are not refused.
     assert!(refuse_inside_app_bundle(Os::Linux, inside).is_ok());
     // On Linux the unit is the shared manager's: `Service` writes nothing there.
@@ -243,8 +269,10 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
     assert_eq!(linux.status(), Status::NotInstalled);
     assert!(!linux.supervised());
     assert!(refuse_inside_app_bundle(Os::Windows, inside).is_ok());
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
     assert!(refuse_inside_app_bundle(Os::Mac, Path::new("/usr/local/bin/dyno-agent")).is_ok());
     assert!(
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         refuse_inside_app_bundle(Os::Mac, Path::new("/Users/a/.app/dyno-agent")).is_ok(),
         "a folder named just .app"
     );
@@ -260,7 +288,7 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
 
 #[test]
 fn the_agents_windows_entry_never_shares_the_apps_value_name() {
-    assert_ne!(spec::WINDOWS_AGENT_VALUE, spec::WINDOWS_APP_VALUE);
+    assert_ne!(dyno_core::names::LOGIN.agent_value, dyno_core::names::LOGIN.window_value);
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
     let mut svc = Service::with(
@@ -275,46 +303,9 @@ fn the_agents_windows_entry_never_shares_the_apps_value_name() {
     s.answer("/v Dyno", true, r#"Dyno REG_SZ C:\Dyno\dyno-app.exe --hidden"#);
     assert_eq!(svc.status(), Status::NotInstalled);
     assert!(!svc.ensure().unwrap());
-    assert_eq!(svc.clear_stale_run_entry(), Ok(false));
     assert!(
         s.calls().iter().all(|c| !c.contains("reg add") && !c.contains("reg delete")),
         "{:?}",
         s.calls()
     );
-    assert!(svc.app_is_logon_entry());
-}
-
-/// A start entry that nobody could look for is not known, never "none".
-#[test]
-fn an_entry_that_nobody_could_look_for_is_not_known() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = service(Os::Windows, dir.path(), &s);
-    s.no_answer("reg query", "only a part came");
-    let e = svc.clear_stale_run_entry().unwrap_err();
-    assert!(e.contains("only a part came"), "{e}");
-    assert!(s.calls().iter().all(|c| c.starts_with("reg query")), "{:?}", s.calls());
-}
-
-#[test]
-fn the_1_0_0_entry_that_replaced_the_apps_is_removed_and_reported() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = Service::with(
-        r"C:\Dyno\dyno-agent.exe".into(),
-        dir.path().to_path_buf(),
-        0,
-        Box::new(s.clone()),
-        Os::Windows,
-    );
-    s.answer("/v Dyno", true, r#"Dyno REG_SZ "C:\Dyno\dyno-agent.exe" run"#);
-    assert_eq!(svc.clear_stale_run_entry(), Ok(true));
-    assert!(s
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dyno /f")));
-    // Other systems have no such entry.
-    let mut mac = service(Os::Mac, dir.path(), &s);
-    assert_eq!(mac.clear_stale_run_entry(), Ok(false));
-    assert!(!mac.app_is_logon_entry());
 }

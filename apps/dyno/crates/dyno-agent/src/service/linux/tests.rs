@@ -54,10 +54,11 @@ impl Rig {
 #[test]
 fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
     let rig = Rig::new().installed();
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
     assert_eq!(rig.unit, PathBuf::from("/home/ana/.config/systemd/user/dyno-agent.service"));
     let text = rig.unit_text().unwrap();
     for line in [
-        "ExecStart=\"/opt/dyno/dyno-agent\" \"run\"",
+        "ExecStart=\"/opt/dyno/dyno-agent\" \"run\" \"--wait\"",
         "Restart=always",
         "RestartSec=5",
         "Nice=10",
@@ -78,6 +79,7 @@ fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
     let absolute = MapVars::new().with("HOME", HOME).with("XDG_CONFIG_HOME", "/home/ana/cfg");
     assert_eq!(
         unit_path(&absolute).unwrap(),
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         PathBuf::from("/home/ana/cfg/systemd/user/dyno-agent.service")
     );
     assert!(unit_path(&MapVars::new()).is_err(), "no home folder: nothing to register in");
@@ -88,12 +90,15 @@ fn a_program_path_with_a_space_is_quoted_in_the_unit() {
     let rig = Rig::new();
     let sys = rig.sys.clone();
     let factory: SystemFactory = Box::new(move || Box::new(sys.clone()));
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
     let exe = Path::new("/opt/Dyno App/dyno-agent");
     rig.sys.put_program(exe);
     let mut m = manager(exe, &rig.vars, rig.data.path(), "1.1.0", &factory, install_timings()).unwrap();
     install(&mut m, &AtomicBool::new(false)).unwrap();
     assert!(
-        rig.unit_text().unwrap().contains("ExecStart=\"/opt/Dyno App/dyno-agent\" \"run\""),
+        rig.unit_text()
+            .unwrap()
+            .contains("ExecStart=\"/opt/Dyno App/dyno-agent\" \"run\" \"--wait\""),
         "{:?}",
         rig.unit_text()
     );
@@ -134,6 +139,7 @@ fn install_over_a_unit_the_user_disabled_says_what_to_run_instead_of_switching_i
     rig.ctl.user_disables();
     let e = install(&mut rig.manager("1.1.0", install_timings()), &AtomicBool::new(false)).unwrap_err();
     assert!(e.contains("systemctl --user enable --now dyno-agent.service"), "{e}");
+    assert!(e.contains("`dyno agent service uninstall`") && e.contains("Start at login"), "{e}");
     assert!(!rig.ctl.enabled());
 }
 
@@ -165,7 +171,10 @@ fn ensure_registers_a_stale_unit_again_and_leaves_a_current_one_a_missing_one_an
         ensure(&mut rig.manager("1.1.0", install_timings()), false, &AtomicBool::new(false)),
         Ok(true)
     );
-    assert!(rig.unit_text().unwrap().contains("ExecStart=\"/opt/dyno/dyno-agent\" \"run\""));
+    assert!(rig
+        .unit_text()
+        .unwrap()
+        .contains("ExecStart=\"/opt/dyno/dyno-agent\" \"run\" \"--wait\""));
 
     // What the user disabled stays disabled.
     rig.ctl.user_disables();
@@ -239,7 +248,7 @@ fn ensure_result_names_what_an_unanswered_registration_means_with_and_without_th
 fn the_verbs_print_and_fail_as_they_always_did() {
     use crate::service::run_verb;
     let rig = Rig::new();
-    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()));
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), false);
     assert_eq!(run_verb("status", &mut unit).unwrap(), "not installed");
     assert_eq!(run_verb("ensure", &mut unit).unwrap(), "nothing to do");
     assert_eq!(run_verb("install", &mut unit).unwrap(), "installed and started");
@@ -257,4 +266,22 @@ fn the_verbs_print_and_fail_as_they_always_did() {
         run_verb("install", &mut unit).is_err(),
         "a failing verb is an error, which the command line turns into an exit code"
     );
+}
+
+/// `service install` says why, and `service ensure`, which a package calls, does nothing. What is there can still be removed.
+#[test]
+fn from_an_appimage_the_verbs_register_nothing() {
+    let rig = Rig::new();
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), true);
+    assert_eq!(unit.install().unwrap_err(), NOT_FROM_AN_APPIMAGE);
+    assert_eq!(unit.ensure(), Ok(false));
+    assert_eq!(rig.unit_text(), None);
+    let rig = rig.installed();
+    let theirs = "[Service]\nExecStart=/old/dyno-agent run\n";
+    rig.sys.put_file(&rig.unit, theirs);
+    let mut unit = Unit::new(rig.manager("1.1.0", install_timings()), true);
+    assert_eq!(unit.ensure(), Ok(false));
+    assert_eq!(rig.unit_text().as_deref(), Some(theirs));
+    unit.uninstall().unwrap();
+    assert_eq!(rig.unit_text(), None);
 }

@@ -135,6 +135,7 @@ mod tests {
         let v = verdicts(
             &mut f,
             &mut unix_port(),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
             Path::new("/p/dyno-helper"),
             Path::new("/d"),
             Path::new("/d/config.json"),
@@ -146,6 +147,7 @@ mod tests {
         let v = verdicts(
             &mut f,
             &mut unix_port(),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
             Path::new("/p/dyno-helper"),
             Path::new("/d"),
             Path::new("/d/config.json"),
@@ -181,6 +183,7 @@ mod tests {
             verdicts(
                 f,
                 &mut unix_port(),
+                // conformance: abs-path — a path of another system as text; nothing here asks this system about it
                 Path::new("/p/dyno-helper"),
                 Path::new("/d"),
                 Path::new("/d/config.json"),

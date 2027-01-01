@@ -866,7 +866,7 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh']) {
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
-    assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);
+    assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), app === 'dyno', `${app}: releases nothing until its GPUI version (roadmap 1706)`);
     // An app whose Tauri part is gone has no configuration, and with it no address, until its GPUI version (roadmap 1706).
     const file = join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json');
     if (!existsSync(file)) continue;

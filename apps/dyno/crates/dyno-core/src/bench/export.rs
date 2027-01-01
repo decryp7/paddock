@@ -172,6 +172,7 @@ mod tests {
                     trace: vec![],
                     details: vec![],
                     device: Some("Macintosh HD".into()),
+                    drive: None,
                 },
                 KindResult {
                     kind: BenchKind::Gpu,
@@ -184,6 +185,7 @@ mod tests {
                     trace: vec![],
                     details: vec![],
                     device: None,
+                    drive: None,
                 },
             ],
             old_way: false,

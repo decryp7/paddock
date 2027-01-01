@@ -17,8 +17,9 @@ test('the check itself finds change vocabulary in each kind of file and honours 
   writeFileSync(join(root, 'crates/dyno-core/src/a.rs'), 'const T: &str = "You can undo this";\n// undo in a comment is fine\n#[cfg(test)]\nmod t { const X: &str = "undo"; }\n');
   writeFileSync(join(root, 'app/src-tauri/src/tray_menu.rs'), 'const T: &str = "Tunes your PC";\n');
   writeFileSync(join(root, 'Cargo.toml'), 'description = "applies fixes"\n');
+  writeFileSync(join(root, 'app/src-tauri/bundle.toml'), 'name = "Paddock Dyno"\n');
   const hits = findOffences(root, []).map((o) => `${o.file}:${o.word.toLowerCase()}`).sort();
-  assert.deepEqual(hits, ['Cargo.toml:applies', 'app/src-tauri/src/tray_menu.rs:tunes', 'crates/dyno-core/src/a.rs:undo']);
+  assert.deepEqual(hits, ['Cargo.toml:applies', 'app/src-tauri/bundle.toml:paddock dyno', 'app/src-tauri/src/tray_menu.rs:tunes', 'crates/dyno-core/src/a.rs:undo']);
   const allowed = findOffences(root, [{ file: 'a.rs', text: 'You can undo this', reason: 'test' }]).map((o) => o.file);
   assert.ok(!allowed.includes('crates/dyno-core/src/a.rs'));
 });

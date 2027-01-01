@@ -1,19 +1,21 @@
 # The `dyno` command
 
 `dyno` talks to the running Dyno agent over the same local protocol as the app (ADR 0014): it reads `agent.json` in the data folder
-(`DYNO_DATA_DIR`, else `%LOCALAPPDATA%\Dyno`, `~/Library/Application Support/Dyno` or `~/.local/share/dyno`), connects with the
+(`DYNO_DATA_DIR`, else `%LOCALAPPDATA%\Dyno\agent`, `~/Library/Application Support/Dyno/agent` or `~/.local/share/dyno/agent`), connects with the
 per-launch token and asks the same requests. It never links the platform adapters, so it is small. The `awake`, `idle`, `wake` and `wake-schedule` commands ask the agent to act, and the agent validates each request ([ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)). The agent binary's own `dyno-agent stop` and `dyno-agent service install|uninstall` act too: they stop the agent or register it to start at login. Build it with `cargo build -p dyno-cli` (the binary is named `dyno`).
 
 ## Installing and putting it on your PATH
 
-The installers of 1.1.0 ship `dyno` next to the app, like `dyno-agent`; those of the GPUI version will too. Dyno never edits your PATH,
-your shell profile or system folders for you; here is how to do it yourself, once:
+The packages bring `dyno` next to the app. Dyno never edits your `PATH`, your shell profile or system folders for you. Here is how to do it
+yourself, once:
 
 | OS | Where it lands | Putting it on PATH |
 | --- | --- | --- |
 | Linux (`.deb`) | `/usr/bin/dyno` | Nothing to do: `/usr/bin` is already on PATH |
 | macOS | `Dyno.app/Contents/MacOS/dyno` | `sudo ln -s /Applications/Dyno.app/Contents/MacOS/dyno /usr/local/bin/dyno`, or add `export PATH="$PATH:/Applications/Dyno.app/Contents/MacOS"` to `~/.zshrc` |
 | Windows (installer) | `C:\Program Files\Dyno\dyno.exe` | Settings, System, About, Advanced system settings, Environment Variables: add that folder to your user `Path`; or run `dyno.exe` by its full path |
+
+The AppImage has `dyno` inside, but nothing puts it on your `PATH`.
 
 ## Commands
 

@@ -235,7 +235,8 @@ fn serve(
         .or(resp.stall_after)
         .unwrap_or(resp.body.len())
         .min(resp.body.len());
-    if limit == 0 {
+    // The client's first look asks for one byte and leaves once it has the head, so such an answer is over before the head goes out.
+    if limit <= 1 {
         counted.end();
     }
     if s.write_all(out.as_bytes()).is_err() {

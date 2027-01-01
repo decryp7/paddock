@@ -78,10 +78,16 @@ fn kernels() -> Vec<Kernel> {
 }
 
 /// The CPU metrics, each from every repetition: for each kernel one core and all cores, and the scaling of the float kernel
-/// between them. The warm-up runs every section for a share of its time and is not counted. "All cores" is one thread per
+/// between them, on `threads` threads. The warm-up runs every section for a share of its time and is not counted. "All cores" is one thread per
 /// logical CPU, each with its own data (the separate-task model: it shows what the silicon can do, not how an app scales).
-pub fn run(budget: Duration, repeats: Repeats, clock: &dyn Clock, pace: &dyn Pace, progress: &dyn Progress) -> Vec<BenchMetric> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(256);
+pub fn run(
+    threads: usize,
+    budget: Duration,
+    repeats: Repeats,
+    clock: &dyn Clock,
+    pace: &dyn Pace,
+    progress: &dyn Progress,
+) -> Vec<BenchMetric> {
     let ks = kernels();
     progress.note(&format!("Vector unit used: {}.", simd::width()));
     let all = |k: &Kernel, b: Duration| -> f64 {
@@ -159,6 +165,7 @@ mod tests {
         assert_ne!(mix(1), 1);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_short_run_reports_every_kernel_on_one_and_all_cores() {
         let repeats = Repeats {
@@ -167,6 +174,7 @@ mod tests {
             gap: Duration::ZERO,
         };
         let m = run(
+            2,
             Duration::from_millis(10),
             repeats,
             &paddock_bench::SystemClock::new(),

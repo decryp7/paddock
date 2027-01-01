@@ -5,7 +5,9 @@
 
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, WindowBounds, point, px, size};
 use paddock_dialogs::placement::{Monitor, Rect};
+use std::fmt::Display;
 use std::rc::Rc;
+use std::sync::Once;
 
 /// A display and the part of it that windows may use.
 #[derive(Debug, Clone, Copy)]
@@ -56,8 +58,17 @@ pub fn of_display(id: DisplayId, cx: &App) -> Option<Screen> {
 
 /// What to save to find a window's display again; `None` when the system doesn't say.
 pub fn uuid(window: &Window, cx: &App) -> Option<String> {
-    // conformance: dropped-error — a display whose name the system doesn't say is not found again, and the window opens on the main one
-    Some(window.display(cx)?.uuid().ok()?.to_string())
+    // It is asked at every move of a window, and said once.
+    static SAID: Once = Once::new();
+    let says = |why: &str| log::warn!("the system names no display, so the window's place is not kept: {why}");
+    named(window.display(cx)?.uuid(), &SAID, says)
+}
+
+/// The name, or `None` with the reason to `says`, only the first time.
+fn named(name: Result<impl Display, impl Display>, said: &Once, says: impl FnOnce(&str)) -> Option<String> {
+    let name = name.inspect_err(|e| said.call_once(|| says(&e.to_string())));
+    // conformance: dropped-error — `says` heard it; the place on this display is not kept, the one before stays
+    name.ok().map(|name| name.to_string())
 }
 
 /// Where a window goes that remembers its display.
@@ -82,5 +93,24 @@ pub fn saved(uuid: &str, cx: &App) -> Option<Saved> {
     match same {
         Some(display) => Some(Saved::Same(Screen::new(&display))),
         None => cx.primary_display().map(|d| Saved::Main(Screen::new(&d))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// It is asked at every move of a window. A display in memory always has a name, so the answer is made up.
+    #[test]
+    fn a_display_without_a_name_is_said_once() {
+        let (said, heard) = (Once::new(), RefCell::new(Vec::new()));
+        let asks = |name: Result<&str, &str>| named(name, &said, |why| heard.borrow_mut().push(why.to_owned()));
+        assert_eq!(asks(Ok("A")), Some("A".into()));
+        assert!(heard.borrow().is_empty());
+        assert_eq!(asks(Err("no answer")), None);
+        assert_eq!(asks(Err("no answer")), None);
+        assert_eq!(*heard.borrow(), ["no answer"]);
+        assert_eq!(asks(Ok("B")), Some("B".into()));
     }
 }

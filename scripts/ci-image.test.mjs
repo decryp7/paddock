@@ -99,12 +99,17 @@ describe('the workflow and ci.yml', () => {
 
   test('VERSION is a number', () => assert.match(version, /^[1-9]\d*$/));
 
-  // The kit needs GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for all again.
-  test('ci.yml runs every Linux job in the image named by VERSION, the job of the kit in version 4, and in no other', () => {
+  // The kit and Dyno need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
+  // all again.
+  test('ci.yml runs every Linux job in the image named by VERSION, the kit and Dyno in version 4, and nothing in another', () => {
     const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
-    const kit = ci.match(/^ {2}kit:\n(?: {4,}.*\n| {2}#.*\n|\n)*/m)?.[0] ?? '';
-    assert.deepEqual(found(kit), [image.replace(/\d+$/, '4')]);
-    const refs = found(ci.replace(kit, ''));
+    const job = (id) => ci.match(new RegExp(`^ {2}${id}:\\n(?: {4,}.*\\n| {2}#.*\\n|\\n)*`, 'm'))?.[0] ?? '';
+    const gpui = image.replace(/\d+$/, '4');
+    assert.deepEqual(found(job('kit')), [gpui]);
+    const app = job('app');
+    assert.deepEqual(found(app), [gpui, image]);
+    assert.ok(app.includes(`(matrix.app == 'dyno' && '${gpui}' || '${image}')`), 'only Dyno has version 4 among the apps');
+    const refs = found(ci.replace(job('kit'), '').replace(app, ''));
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);
   });

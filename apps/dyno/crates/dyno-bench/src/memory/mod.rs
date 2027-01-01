@@ -135,9 +135,10 @@ pub struct Memory {
     pub available: Option<u64>,
 }
 
-/// The memory metrics, each from every repetition. Refused with the reason when the machine has too little free memory.
+/// The memory metrics on one thread and on `threads`, each from every repetition. Refused with the reason when the machine has too little free memory.
 pub fn run(
     m: Memory,
+    threads: usize,
     budget: Duration,
     repeats: Repeats,
     clock: &dyn Clock,
@@ -146,7 +147,6 @@ pub fn run(
 ) -> Result<Vec<BenchMetric>, String> {
     let bytes = array_bytes(m.caches, m.available)?;
     let mut arrays = Arrays::new(bytes);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(256);
     // The latency chain's top size stays within the same eighth of the free memory.
     let top = m.available.map_or(256 * 1024 * 1024, |a| a / 8);
     let points: Vec<u64> = sweep().into_iter().filter(|p| *p <= top).collect();
@@ -263,6 +263,7 @@ mod tests {
         assert_eq!(&c[3..], &[0.0; 2]);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn threads_cover_the_arrays_in_contiguous_slices_and_count_stream_bytes() {
         let mut arrays = Arrays::new(MIB);
@@ -279,6 +280,7 @@ mod tests {
         assert!(a.c.iter().all(|x| *x == 1.0));
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn the_chain_is_one_cycle_through_every_line() {
         let bytes = 64 * 1024;
@@ -295,6 +297,7 @@ mod tests {
         assert!(walk_ns(&buf, Duration::from_millis(5)) > 0.0);
     }
 
+    // clock: data — how long it measures; any rate above zero is right
     #[test]
     fn a_run_reports_stream_and_the_sweep_with_a_headline_and_refuses_without_room() {
         struct Quiet;
@@ -312,6 +315,7 @@ mod tests {
         };
         let out = run(
             m,
+            2,
             Duration::from_millis(5),
             r,
             &paddock_bench::SystemClock::new(),
@@ -331,6 +335,7 @@ mod tests {
         };
         let e = run(
             tight,
+            2,
             Duration::from_millis(5),
             r,
             &paddock_bench::SystemClock::new(),
