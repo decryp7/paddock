@@ -134,7 +134,7 @@ pub(crate) mod test_support {
             }
         }
 
-        pub fn is_whole(self) {
+        pub fn assert_whole(self) {
             assert!(
                 std::fs::read(&self.beside).unwrap() == self.held,
                 "the new bytes went into the older file {}",

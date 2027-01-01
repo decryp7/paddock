@@ -388,7 +388,7 @@ mod tests {
         );
         let older = crate::test_support::Older::of(Path::new(&csv));
         assert_eq!(export(Some(true)).unwrap().rows, 2);
-        older.is_whole();
+        older.assert_whole();
         assert!(block(export_config_diff(
             main_window(&app),
             granted(&app),

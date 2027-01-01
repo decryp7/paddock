@@ -718,7 +718,7 @@ mod tests {
         );
         let older = crate::test_support::Older::of(Path::new(&png));
         assert_eq!(again(true).unwrap().bytes, 21);
-        older.is_whole();
+        older.assert_whole();
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         let svg = d.0.join("a.svg").to_string_lossy().into_owned();
@@ -906,7 +906,7 @@ mod tests {
         confirmed.overwrite = true;
         let replaced = block(export_report(app.handle().clone(), st(), OpId::default(), confirmed)).unwrap();
         job_done(&app, replaced);
-        older.is_whole();
+        older.assert_whole();
         assert!(block(export_report(
             app.handle().clone(),
             st(),

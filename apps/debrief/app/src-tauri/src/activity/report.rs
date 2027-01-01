@@ -891,7 +891,7 @@ pub(crate) mod tests {
         std::fs::write(&out, "the report of last week").unwrap();
         let older = crate::test_support::Older::of(&out);
         write(&inputs, "", &out).unwrap();
-        older.is_whole();
+        older.assert_whole();
         let zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         assert!(!zip.file_names().filter_map(Result::ok).any(|n| is_image(&n)));
         std::fs::remove_dir_all(d).unwrap();
