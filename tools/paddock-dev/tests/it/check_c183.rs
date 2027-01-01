@@ -217,18 +217,18 @@ fn c183_names_a_pattern_that_a_move_emptied() {
         "[[input]]\npatterns = [\"tools/x/old/**\"]\npatterns = [\"tools/y/**\"]\npatterns = [\"/tools/x/*/moved.rs\"]\nnote = \"*.rs\"\n",
     );
     put(d.path(), ".gitignore", "tools/x/old/*\n");
-    for rel in [
-        "CODEOWNERS",
-        "docs/known-copies.toml",
-        "conformance/ci/checkout-profiles.txt",
-        "apps/a/paddock.ci.json",
-    ] {
+    for rel in ["docs/known-copies.toml", "conformance/ci/checkout-profiles.txt"] {
         put(d.path(), rel, "nothing here\n");
     }
+    // A regular expression, no pattern of files, though this one would match as both.
+    put(d.path(), "CODEOWNERS", "tools/x/old/* @o\n");
+    // Written from the contract's own folder.
+    put(d.path(), "apps/a/paddock.ci.json", "{}\n");
+    put(d.path(), "tools/x/paddock.ci.json", "{\"tests\": [\"old/*.rs\"]}\n");
     commit(d.path());
     let got = findings(d.path());
     let at: Vec<(&str, usize)> = got.iter().map(|f| (f.0.as_str(), f.1)).collect();
-    assert_eq!(at, vec![("docs/repo-graph.toml", 2)], "{got:?}");
+    assert_eq!(at, vec![("docs/repo-graph.toml", 2), ("tools/x/paddock.ci.json", 1)], "{got:?}");
     assert!(got[0].2.contains("`tools/x/old/**`") && got[0].2.contains(NEW), "{got:?}");
 }
 

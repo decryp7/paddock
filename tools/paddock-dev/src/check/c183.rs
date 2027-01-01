@@ -17,12 +17,13 @@
 //! Each finding names the register file and line, and "moved to <new path>" or "deleted". Two more things are asked since the apps' packages
 //! move from `app/src-tauri` to `app` (roadmap 2077):
 //! - **a pattern that a move emptied:** it matched a file that this change moved or deleted, and it matches no file now. One that never matched is
-//!   no finding (`*.swift` waits for a first file), and neither is one without a folder in it. Ignore files name files that are not tracked and
-//!   `.gitleaks.toml` holds regular expressions, so their patterns are not judged;
+//!   no finding (`*.swift` waits for a first file), and neither is one without a folder in it. A contract writes a pattern from its own folder or
+//!   from the root, so both are tried, its own folder first. The run says how many patterns it judged;
 //! - **the retired folder:** as soon as one app has its package in `app/`, no file may lie in `apps/<app>/app/src-tauri/` and no register line may
 //!   name it. The apps move together, so before that day the same rule finds nothing.
 //!
-//! Not read: another folder named without a pattern after all its files moved (git reports files, not folders), workflows and scripts (code that fails when it runs, not a register),
+//! Not read: the patterns of `CODEOWNERS` and `.gitleaks.toml` (regular expressions: when `lint/` moves, nobody hears it from `lint/.*`) and of
+//! ignore files (they name files that are not tracked), another folder named without a pattern after all its files moved (git reports files, not folders), workflows and scripts (code that fails when it runs, not a register),
 //! a path git renamed with so many edits that it reports a deletion and an addition (the finding says "deleted"), and sources:
 //! there is no source marker that names a repo path (`ci-runs-reader:` names a reason and travels with its file).
 //!
@@ -87,9 +88,32 @@ pub const REGISTERS: [Match; 17] = [
     Match::Exact(".gitleaks.toml"),
 ];
 
-/// Whether the patterns of a register name tracked files. An ignore file's don't, and `.gitleaks.toml` holds regular expressions.
+/// Whether the patterns of a register name tracked files. An ignore file's don't, and two registers hold regular expressions.
 fn patterns_are_judged(register: &str) -> bool {
-    !register.ends_with(".gitignore") && register != ".gitleaks.toml"
+    !register.ends_with(".gitignore") && !["CODEOWNERS", ".gitleaks.toml"].contains(&register)
+}
+
+/// The pattern `written` in `register`, from the repository's root: what it may mean, the likelier first. A contract (`paddock.ci.json`) writes
+/// one from its own folder (its scripts) or from the root (what a test reads).
+fn from_root(register: &str, written: &str) -> Vec<String> {
+    let own = register.strip_suffix("paddock.ci.json").filter(|folder| !folder.is_empty());
+    own.map(|folder| format!("{folder}{written}"))
+        .into_iter()
+        .chain([written.to_string()])
+        .collect()
+}
+
+/// The file whose move emptied a pattern: the first meaning that names a file, gone or there, is the one that counts.
+fn emptied_by<'a>(meanings: &[String], gone: &HashMap<&str, &'a Moved>, files: &[String]) -> Option<&'a Moved> {
+    for p in meanings {
+        if files.iter().any(|f| matches(p, f)) {
+            return None;
+        }
+        if let Some(how) = gone.values().filter(|m| matches(p, m.old())).min_by_key(|m| m.old()) {
+            return Some(how);
+        }
+    }
+    None
 }
 
 /// The retired folder of an app's package, below `apps/<app>/`: the package stands in `app/` itself (roadmap 2077).
@@ -324,7 +348,7 @@ impl Check for C183 {
                     // What was not measured is said, never a pass: a warning locally, and in CI (where a shallow or `blob:none` clone is a
                     // fault of the checkout, not of the code) a not-measured error no waiver covers (ADR 0089), as the growth checks do.
                     let message = format!(
-                        "not measured: the files git sees renamed or deleted could not be read ({why}), so no register line was judged"
+                        "not measured: the files git sees renamed or deleted could not be read ({why}), so no moved path and no emptied pattern was looked for"
                     );
                     let fix = super::baseline::fetch_fix();
                     let finding = if ctx.must_see_its_target() {
@@ -356,6 +380,7 @@ impl Check for C183 {
             ));
         }
         let mut probes = 0;
+        let mut patterns = 0;
         for file in registers.keys() {
             let Some(text) = ctx.read(file) else { continue };
             probes += 1;
@@ -371,13 +396,15 @@ impl Check for C183 {
                 ));
             }
             for (i, line) in text.lines().enumerate() {
-                let emptied = folder_patterns(line)
+                let judged = if patterns_are_judged(file) {
+                    folder_patterns(line)
+                } else {
+                    Vec::new()
+                };
+                patterns += judged.len();
+                let emptied = judged
                     .into_iter()
-                    .filter(|_| patterns_are_judged(file))
-                    .find_map(|p| {
-                        let old = gone.values().filter(|m| matches(p, m.old())).min_by_key(|m| m.old())?;
-                        (!tree_files.iter().any(|f| matches(p, f))).then_some((p, *old))
-                    });
+                    .find_map(|p| emptied_by(&from_root(file, p), &gone, &tree_files).map(|how| (p, how)));
                 if let Some((pattern, how)) = emptied {
                     let went = match how {
                         Moved::Renamed { from, to } => format!("`{from}` moved to `{to}`"),
@@ -413,7 +440,7 @@ impl Check for C183 {
             precondition: Precondition {
                 met: probes > 0,
                 detail: format!(
-                    "{probes} path register files read against {} moved or deleted path(s), {} of {} declared registers matched no file",
+                    "{probes} path register files and {patterns} patterns in them read against {} moved or deleted path(s), {} of {} declared registers matched no file",
                     gone.len(),
                     unmatched.len(),
                     REGISTERS.len()
@@ -455,6 +482,37 @@ mod tests {
             folder_patterns("/apps/*/app/linux/** text eol=lf # [\"a/*.rs\", '**/b', \"*.swift\", \"a/b.rs\"]"),
             vec!["/apps/*/app/linux/**", "a/*.rs", "**/b"]
         );
+    }
+
+    #[test]
+    fn a_contract_writes_a_pattern_from_its_own_folder_or_from_the_root() {
+        let files = |f: &[&str]| f.iter().map(|f| (*f).to_string()).collect::<Vec<_>>();
+        let judge = |register: &str, old: &str, left: &[&str]| {
+            let moved = [Moved::Deleted(old.into())];
+            emptied_by(&from_root(register, "scripts/*.mjs"), &gone(&moved), &files(left)).is_some()
+        };
+        let contract = "apps/x/paddock.ci.json";
+        assert!(
+            judge(contract, "apps/x/scripts/a.mjs", &["scripts/b.mjs"]),
+            "its own folder is empty"
+        );
+        assert!(
+            !judge(contract, "scripts/a.mjs", &["apps/x/scripts/b.mjs"]),
+            "its own folder still has one"
+        );
+        assert!(judge(contract, "scripts/a.mjs", &["apps/y/scripts/b.mjs"]), "written from the root");
+        assert!(
+            !judge("docs/gates.toml", "docs/scripts/a.mjs", &[]),
+            "only a contract has a folder of its own"
+        );
+        assert!(judge("docs/gates.toml", "scripts/a.mjs", &[]));
+        // Regular expressions and names of files that are not tracked.
+        assert!(
+            !["CODEOWNERS", ".gitleaks.toml", ".gitignore", "apps/x/.gitignore"]
+                .iter()
+                .any(|r| patterns_are_judged(r))
+        );
+        assert!(patterns_are_judged(contract) && patterns_are_judged("docs/gates.toml"));
     }
 
     #[test]
