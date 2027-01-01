@@ -5,6 +5,7 @@
 
 use crate::counts::{Lost, MethodSum, PairSum};
 use crate::heap::{Alive, Chain, FollowedSum, Holding, Link, RootKind, Size, Summary};
+use crate::names::Name;
 use crate::who::{By, Class, ClassNumber, Method};
 use debrief_nettrace_writer::{utf16z, EventType, NetTraceWriter, TraceHeader};
 use std::fmt;
@@ -37,7 +38,7 @@ pub enum Record {
         /// Its number in this file.
         class: ClassNumber,
         /// Its name.
-        name: String,
+        name: Name,
     },
     /// New objects of a type, made in a method.
     Allocation {
@@ -90,9 +91,9 @@ pub struct MethodRecord {
     /// Its number in this file.
     pub method: Method,
     /// Its name with type and parameters.
-    pub name: String,
-    /// The file that holds it.
-    pub module: String,
+    pub name: Name,
+    /// The file that holds it. `None`: .NET didn't say.
+    pub module: Option<String>,
     /// The sums.
     pub sum: MethodSum,
     /// .NET melted it into others somewhere: every count is "at least".
@@ -154,8 +155,8 @@ pub struct NamedChain {
 /// One object of a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedLink {
-    /// Its type. `None`: it isn't known.
-    pub class: Option<String>,
+    /// Its type.
+    pub class: Name,
     /// The field or entry that holds the next one. `None`: it isn't known.
     pub field: Option<String>,
     /// Its size.
@@ -164,7 +165,7 @@ pub struct NamedLink {
 
 impl NamedChain {
     /// Puts names to a chain.
-    pub fn of(chain: &Chain, mut name: impl FnMut(&Link) -> (Option<String>, Option<String>)) -> NamedChain {
+    pub fn of(chain: &Chain, mut name: impl FnMut(&Link) -> (Name, Option<String>)) -> NamedChain {
         NamedChain {
             root: chain.root,
             links: chain
@@ -282,6 +283,19 @@ impl Fields {
             self.text(v);
         }
     }
+    fn name(&mut self, v: &Name) {
+        match v {
+            Name::Unknown => self.u8(0),
+            Name::Part(text) => {
+                self.u8(1);
+                self.text(text);
+            }
+            Name::Whole(text) => {
+                self.u8(2);
+                self.text(text);
+            }
+        }
+    }
     /// Which case it is, and its number where the case has one.
     fn by(&mut self, v: By) {
         match v {
@@ -354,6 +368,14 @@ impl Payload<'_> {
     }
     fn maybe(&mut self, field: &'static str) -> Result<Option<String>, ReportError> {
         self.flag(field)?.then(|| self.text(field)).transpose()
+    }
+    fn name(&mut self, field: &'static str) -> Result<Name, ReportError> {
+        Ok(match self.u8()? {
+            0 => Name::Unknown,
+            1 => Name::Part(self.text(field)?),
+            2 => Name::Whole(self.text(field)?),
+            _ => return Err(self.bad(field)),
+        })
     }
     fn method(&mut self) -> Result<Method, ReportError> {
         Method::new(self.u32()?).ok_or(self.bad("method"))
@@ -437,8 +459,8 @@ impl Record {
                 f.u8(u8::from(m.at_least));
                 let s = &m.sum;
                 f.numbers(&[s.entered, s.left, s.tail, s.unwound, s.open, s.total, s.own]);
-                f.text(&m.name);
-                f.text(&m.module);
+                f.name(&m.name);
+                f.maybe(m.module.as_ref());
             }
             Record::Caller { caller, method, calls } => {
                 f.by(*caller);
@@ -447,7 +469,7 @@ impl Record {
             }
             Record::Class { class, name } => {
                 f.u32(class.number());
-                f.text(name);
+                f.name(name);
             }
             Record::Allocation { by, class, sum } => {
                 f.by(*by);
@@ -494,7 +516,7 @@ impl Record {
                     for link in &c.links {
                         // No object has 0 bytes, so 0 is free for "not known".
                         f.u32(link.bytes.map_or(0, NonZeroU32::get));
-                        f.maybe(link.class.as_ref());
+                        f.name(&link.class);
                         f.maybe(link.field.as_ref());
                     }
                 }
@@ -508,6 +530,7 @@ impl Record {
                 l.methods,
                 l.methods_not_known,
                 l.sizes,
+                l.names,
             ]),
             Record::End(e) => {
                 f.u8(u8::from(e.last));
@@ -552,8 +575,8 @@ impl Record {
                         total,
                         own,
                     },
-                    name: p.text("name")?,
-                    module: p.text("module")?,
+                    name: p.name("name")?,
+                    module: p.maybe("module")?,
                 })
             }
             id::CALLER => Record::Caller {
@@ -563,7 +586,7 @@ impl Record {
             },
             id::CLASS => Record::Class {
                 class: p.class_number()?,
-                name: p.text("name")?,
+                name: p.name("name")?,
             },
             id::ALLOCATION => Record::Allocation {
                 by: p.by()?,
@@ -630,7 +653,7 @@ impl Record {
                 },
             },
             id::LOST => {
-                let [calls_without_table, calls_too_deep, callers, allocations, mismatches, methods, methods_not_known, sizes] =
+                let [calls_without_table, calls_too_deep, callers, allocations, mismatches, methods, methods_not_known, sizes, names] =
                     p.numbers()?;
                 Record::Lost(Lost {
                     calls_without_table,
@@ -641,6 +664,7 @@ impl Record {
                     methods,
                     methods_not_known,
                     sizes,
+                    names,
                 })
             }
             _ => {
@@ -682,7 +706,7 @@ fn chain(p: &mut Payload<'_>) -> Result<NamedChain, ReportError> {
     for _ in 0..count {
         links.push(NamedLink {
             bytes: NonZeroU32::new(p.u32()?),
-            class: p.maybe("type")?,
+            class: p.name("type")?,
             field: p.maybe("field")?,
         });
     }
@@ -724,8 +748,8 @@ mod tests {
             }),
             Record::Method(MethodRecord {
                 method: ONE,
-                name: "Shop.Orders.Save(System.Int32)".into(),
-                module: "Shop.dll".into(),
+                name: Name::Whole("Shop.Orders.Save(System.Int32)".into()),
+                module: Some("Shop.dll".into()),
                 sum: MethodSum {
                     entered: 1,
                     left: 2,
@@ -749,7 +773,7 @@ mod tests {
             },
             Record::Class {
                 class: THREE,
-                name: "Shop.Größe".into(),
+                name: Name::Whole("Shop.Größe".into()),
             },
             Record::Allocation {
                 by: By::Unknown,
@@ -806,12 +830,12 @@ mod tests {
                     root: RootKind::Handle,
                     links: vec![
                         NamedLink {
-                            class: Some("Shop.Cache".into()),
+                            class: Name::Part("Shop.Cache<?>".into()),
                             field: Some("_items".into()),
                             bytes: NonZeroU32::new(24),
                         },
                         NamedLink {
-                            class: None,
+                            class: Name::Unknown,
                             field: None,
                             bytes: None,
                         },
@@ -836,6 +860,7 @@ mod tests {
                 methods: 6,
                 methods_not_known: 7,
                 sizes: 8,
+                names: 9,
             }),
             Record::End(End {
                 last: true,
@@ -890,8 +915,13 @@ mod tests {
         let mut end = Record::End(End::default()).payload();
         end[0] = 2;
         assert_eq!(Record::read(id::END, VERSION, &end), bad(id::END, "mark"));
-        let half = [1, 0, 0, 0, 0x00, 0xd8, 0, 0];
+        let half = [1, 0, 0, 0, 2, 0x00, 0xd8, 0, 0];
         assert_eq!(Record::read(id::CLASS, VERSION, &half), bad(id::CLASS, "name"), "half a letter");
+        assert_eq!(
+            Record::read(id::CLASS, VERSION, &[1, 0, 0, 0, 3]),
+            bad(id::CLASS, "name"),
+            "no such case"
+        );
         let none = [1, 1, 0, 0, 0, 0];
         assert_eq!(
             Record::read(id::ALLOCATION, VERSION, &none),
@@ -899,7 +929,7 @@ mod tests {
             "no type has number 0"
         );
         assert_eq!(Record::read(id::ALLOCATION, VERSION, &[3]), bad(id::ALLOCATION, "maker or caller"));
-        let class = [vec![1, 0, 0, 0], [b'a', 0].repeat(2 * crate::limits::NAME + 1), vec![0, 0]].concat();
+        let class = [vec![1, 0, 0, 0, 1], [b'a', 0].repeat(2 * crate::limits::NAME + 1), vec![0, 0]].concat();
         assert_eq!(
             Record::read(id::CLASS, VERSION, &class),
             bad(id::CLASS, "name"),

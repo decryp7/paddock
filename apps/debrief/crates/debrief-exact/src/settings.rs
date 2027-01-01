@@ -2,6 +2,7 @@
 //!
 //! A value that we don't know is refused with its reason. Counting something else than the person chose would be worse than not counting.
 
+use crate::names::Name;
 use crate::small::SmallMethods;
 use std::ffi::OsString;
 use std::fmt;
@@ -96,6 +97,8 @@ pub enum Fault {
     NoTable,
     /// Nobody notices that code is unloaded.
     Unloads,
+    /// .NET says no type's name.
+    NoNames,
 }
 
 /// Everything that one start needs to know.
@@ -259,6 +262,7 @@ fn fault(name: &str) -> Option<Fault> {
         "ends" => Fault::Ends,
         "no-table" => Fault::NoTable,
         "unloads" => Fault::Unloads,
+        "no-names" => Fault::NoNames,
         _ => return None,
     })
 }
@@ -273,9 +277,10 @@ impl Settings {
         self.modules.contains(&file)
     }
 
-    /// Whether methods of this type are counted.
-    pub fn counts_type(&self, name: &str) -> bool {
-        self.types.is_empty() || self.types.iter().any(|t| name.starts_with(t.as_str()))
+    /// Whether methods of this type are counted. `None`: .NET didn't say its whole name, so nobody knows whether it was chosen.
+    pub fn counts_type(&self, name: &Name) -> Option<bool> {
+        let chosen = self.types.is_empty() || self.types.iter().any(|t| name.text().starts_with(t.as_str()));
+        (chosen || name.whole()).then_some(chosen)
     }
 }
 
@@ -373,14 +378,18 @@ mod tests {
     #[test]
     fn which_modules_and_types() {
         let all = with(&[]).unwrap();
-        assert!(all.counts_module("anything") && all.counts_type("anything"));
+        assert!(all.counts_module("anything") && all.counts_type(&Name::Unknown) == Some(true));
         let some = with(&[(MODULES, "Shop.dll"), (TYPES, "Shop.Orders")]).unwrap();
         assert!(some.counts_module("/app/shop.DLL"));
         assert!(some.counts_module(r"C:\app\Shop.dll"));
         assert!(some.counts_module("Shop.dll"));
         assert!(!some.counts_module("/Shop.dll/Other.dll"));
         assert!(!some.counts_module("/app/MyShop.dll"), "the whole file name, not a part of it");
-        assert!(some.counts_type("Shop.OrdersList") && !some.counts_type("Shop.Invoice"));
+        let whole = |name: &str| some.counts_type(&Name::Whole(name.to_string()));
+        assert_eq!((whole("Shop.OrdersList"), whole("Shop.Invoice")), (Some(true), Some(false)));
+        let part = |name: &str| some.counts_type(&Name::Part(name.to_string()));
+        assert_eq!((part("Shop.Orders<?>"), part("?<Shop.Orders>")), (Some(true), None));
+        assert_eq!(some.counts_type(&Name::Unknown), None, "not known is not \"not chosen\"");
     }
 
     #[cfg(feature = "red-proof")]

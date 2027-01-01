@@ -93,7 +93,11 @@ fn pictures(cell: &Cell, what: &str, n: u64, broken: &[(&str, &str)], count: usi
     if r.pictures.len() == count && refused == 0 {
         Ok(r)
     } else {
-        Err(format!("{} of {count} pictures, {refused} of them not whole", r.pictures.len()))
+        let unnamed: u64 = r.pictures.iter().map(|p| p.summary.of_unknown_type).sum();
+        let all = r.pictures.len();
+        Err(format!(
+            "{all} of {count} pictures, {refused} of them not whole; {unnamed} objects whose type has no whole name"
+        ))
     }
 }
 
@@ -251,6 +255,19 @@ fn fields(cell: &Cell) {
         .to_vec())
     };
     group("fields", 0, look, &[("nothing is held", 1, &[])]);
+    // .NET says no name: then nobody may say "none is alive". This needs one runtime only.
+    if cell.runtime == crate::runtimes::Runtime::Modern {
+        let all: Vec<_> = PICTURES.iter().copied().chain([(FAULT, "no-names")]).collect();
+        let r = cell.run("fields", 0, &all).whole().unwrap();
+        let unnamed = r.pictures[0].summary.of_unknown_type;
+        assert_eq!(r.holder("InField"), "not known");
+        assert_eq!((r.pictures[0].summary.alive(None), unnamed), (None, r.pictures[0].summary.objects));
+        assert!(
+            r.lost.names > 0 && r.lost.names == r.classes.len() as u64,
+            "{:?}",
+            r.lost.sentences()
+        );
+    }
 }
 
 fn followed_objects(cell: &Cell) {

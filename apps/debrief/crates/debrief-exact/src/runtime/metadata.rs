@@ -5,15 +5,16 @@
 
 use super::com::{Info, Tables};
 use crate::limits;
-use crate::{names, signature};
+use crate::names::{self, Name};
+use crate::signature;
 
 /// What is known of a method.
 #[derive(Debug, Clone)]
 pub struct MethodName {
     /// The type, with the types around it.
-    pub of: String,
-    /// The whole name.
-    pub name: String,
+    pub of: Name,
+    /// All of it, with type and parameters.
+    pub name: Name,
     /// The modules that its code rests on: its own and those of its type arguments. When one of them goes, so does the code.
     pub modules: Vec<usize>,
 }
@@ -38,32 +39,28 @@ fn named_type(tables: &Tables, token: u32) -> Option<String> {
     }
 }
 
-/// A class with its type arguments and array brackets. What .NET doesn't say is shown as `?`. The modules that it rests on go into `modules`.
-pub fn class_name(info: Info, class: usize, modules: &mut Vec<usize>) -> String {
-    names::clean(&class_name_at(info, class, 0, modules))
+/// A class with its type arguments and array brackets. The modules that it rests on go into `modules`.
+pub fn class_name(info: Info, class: usize, modules: &mut Vec<usize>) -> Name {
+    class_name_at(info, class, 0, modules)
 }
 
-fn class_name_at(info: Info, class: usize, depth: usize, modules: &mut Vec<usize>) -> String {
-    let unknown = || "?".to_string();
+fn class_name_at(info: Info, class: usize, depth: usize, modules: &mut Vec<usize>) -> Name {
     if class == 0 || depth > limits::NESTED_TYPES {
-        return unknown();
+        return Name::Unknown;
     }
     if let Some((code, element, rank)) = info.array(class) {
         let element = match element {
-            0 => u8::try_from(code)
-                .ok()
-                .and_then(signature::simple)
-                .map_or_else(unknown, str::to_string),
+            0 => u8::try_from(code).ok().and_then(signature::simple).map(str::to_string).into(),
             element => class_name_at(info, element, depth + 1, modules),
         };
-        return names::array(&element, rank);
+        return names::array_of(&element, rank);
     }
-    let Some(c) = info.class(class) else { return unknown() };
+    let Some(c) = info.class(class) else { return Name::Unknown };
     if !modules.contains(&c.module) {
         modules.push(c.module);
     }
-    let name = info.tables(c.module).and_then(|t| type_name(&t, c.token)).unwrap_or_else(unknown);
-    let arguments: Vec<String> = c.arguments.iter().map(|&a| class_name_at(info, a, depth + 1, modules)).collect();
+    let name = info.tables(c.module).and_then(|t| type_name(&t, c.token)).into();
+    let arguments: Vec<Name> = c.arguments.iter().map(|&a| class_name_at(info, a, depth + 1, modules)).collect();
     names::with_arguments(&name, &arguments)
 }
 
@@ -78,24 +75,25 @@ pub fn method_name(info: Info, function: &super::com::Function) -> MethodName {
     let mut modules = vec![function.module];
     let Some(tables) = info.tables(function.module) else {
         return MethodName {
-            of: String::new(),
-            name: "?".to_string(),
+            of: Name::Unknown,
+            name: Name::Unknown,
             modules,
         };
     };
     let Some((of, name, bytes)) = tables.method(function.token) else {
         return MethodName {
-            of: String::new(),
-            name: format!("?{:#x}", function.token),
+            of: Name::Unknown,
+            // Its number in the module tells it from others of that kind.
+            name: Name::Part(format!("?{:#x}", function.token)),
             modules,
         };
     };
     // With the class the name has its type arguments; for code that several types share .NET names no class.
     let of = match function.class {
-        0 => type_name(&tables, of).unwrap_or_default(),
+        0 => type_name(&tables, of).into(),
         class => class_name(info, class, &mut modules),
     };
-    let arguments: Vec<String> = function.arguments.iter().map(|&a| class_name(info, a, &mut modules)).collect();
+    let arguments: Vec<Name> = function.arguments.iter().map(|&a| class_name(info, a, &mut modules)).collect();
     let signature = signature::parse(&bytes).ok();
     let name = names::method(&of, &name, &arguments, signature.as_ref(), &|token| named_type(&tables, token));
     MethodName { of, name, modules }

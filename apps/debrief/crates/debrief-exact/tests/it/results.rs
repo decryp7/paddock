@@ -4,6 +4,7 @@ use crate::container;
 use crate::judge::{row, Row};
 use debrief_exact::counts::{Lost, MethodSum, PairSum};
 use debrief_exact::heap::{growth, Holding, Summary};
+use debrief_exact::names::Name;
 use debrief_exact::report::{Collection, End, MethodRecord, NamedChain, PictureRecord, Record, Start, PROVIDER};
 use debrief_exact::who::{By, Class, ClassNumber, Method};
 use std::collections::BTreeMap;
@@ -21,7 +22,7 @@ pub struct Results {
     pub start: Start,
     pub methods: Vec<MethodRecord>,
     pub callers: BTreeMap<(By, Method), u64>,
-    pub classes: BTreeMap<ClassNumber, String>,
+    pub classes: BTreeMap<ClassNumber, Name>,
     pub allocations: BTreeMap<(String, String), PairSum>,
     pub collections: Vec<Collection>,
     pub pictures: Vec<Picture>,
@@ -97,7 +98,7 @@ impl Results {
         self.methods
             .iter()
             .find(|m| m.method == method)
-            .map_or("a method without a name".to_string(), |m| m.name.clone())
+            .map_or("a method without a name".to_string(), |m| m.name.to_string())
     }
     fn by(&self, by: By) -> String {
         match by {
@@ -107,7 +108,7 @@ impl Results {
     }
     fn class(&self, class: Class) -> String {
         let named = match class {
-            Class::Known(number) => self.classes.get(&number).cloned(),
+            Class::Known(number) => self.classes.get(&number).map(Name::to_string),
             Class::Unknown => None,
         };
         named.unwrap_or_else(|| class.to_string())
@@ -115,14 +116,17 @@ impl Results {
 
     /// A method by its whole name with parameters. One that isn't there was never called.
     pub fn method(&self, name: &str) -> MethodSum {
-        self.methods.iter().find(|m| m.name == name).map_or(MethodSum::default(), |m| m.sum)
+        self.methods
+            .iter()
+            .find(|m| m.name.is(name) == Some(true))
+            .map_or(MethodSum::default(), |m| m.sum)
     }
     /// The sum over all methods.
     pub fn sum(&self, of: impl Fn(&MethodSum) -> u64) -> u64 {
         self.methods.iter().map(|m| of(&m.sum)).sum()
     }
     pub fn at_least(&self, name: &str) -> bool {
-        self.methods.iter().any(|m| m.name == name && m.at_least)
+        self.methods.iter().any(|m| m.name.is(name) == Some(true) && m.at_least)
     }
     pub fn ms(&self, ticks: u64) -> f64 {
         ticks as f64 * 1000.0 / self.ticks_per_second
@@ -145,7 +149,11 @@ impl Results {
     /// How a type grew over the last pictures.
     pub fn growth(&self, class: &str, rounds: usize) -> Vec<Option<i64>> {
         let pictures: Vec<Summary> = self.pictures.iter().map(|p| p.summary.clone()).collect();
-        let number = self.classes.iter().find(|(_, name)| *name == class).map(|(n, _)| Class::Known(*n));
+        let number = self
+            .classes
+            .iter()
+            .find(|(_, name)| name.is(class) == Some(true))
+            .map(|(n, _)| Class::Known(*n));
         growth(&pictures, number, rounds)
     }
     /// What holds a type in the last picture: `root: Type.field -> Type`.
@@ -153,7 +161,7 @@ impl Results {
         match self.pictures.last().and_then(|p| p.holders.get(class)) {
             Some(Holding::Chain(chain)) => {
                 let known = |text: &Option<String>| text.clone().unwrap_or_else(|| "?".to_string());
-                let link = |l: &debrief_exact::report::NamedLink| format!("{}.{}", known(&l.class), known(&l.field));
+                let link = |l: &debrief_exact::report::NamedLink| format!("{}.{}", l.class, known(&l.field));
                 format!(
                     "{:?}: {}",
                     chain.root,

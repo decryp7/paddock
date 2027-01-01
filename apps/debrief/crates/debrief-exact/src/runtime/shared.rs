@@ -6,6 +6,7 @@ use super::{clock, metadata};
 use crate::counts::{Lost, ThreadCounts};
 use crate::heap::Size;
 use crate::limits;
+use crate::names::Name;
 use crate::report::Record;
 use crate::settings::Settings;
 use crate::small::Melted;
@@ -53,15 +54,16 @@ pub struct Shared {
 /// A file with code.
 #[derive(Debug)]
 pub struct Module {
-    pub name: String,
-    /// Whether it was chosen. `None`: .NET doesn't say its name.
+    /// `None`: .NET doesn't say it.
+    pub name: Option<String>,
+    /// Whether it was chosen. `None`: without a name nobody knows.
     pub counted: Option<bool>,
 }
 
 /// What became of the question about a method.
 enum Look {
     Counted {
-        name: String,
+        name: Name,
         module: Arc<Module>,
         modules: Vec<usize>,
     },
@@ -100,7 +102,7 @@ impl<T: Copy> ById<T> {
 pub struct Methods {
     by_id: ById<Option<Method>>,
     /// The first method stands first.
-    pub names: Vec<(String, Arc<Module>)>,
+    pub names: Vec<(Name, Arc<Module>)>,
 }
 
 impl Methods {
@@ -119,7 +121,15 @@ impl Methods {
 pub struct Classes {
     by_id: ById<Class>,
     /// Name and .NET's number, the first type first.
-    pub names: Vec<(String, usize)>,
+    pub names: Vec<(Name, usize)>,
+}
+
+/// Whether two objects of a type may differ in size. One without a name may be a text, so each object is asked.
+fn may_differ_in_size(name: &Name) -> bool {
+    match name {
+        Name::Whole(text) | Name::Part(text) => text.ends_with(']') || text == "System.String",
+        Name::Unknown => true,
+    }
 }
 
 /// What a thread needs to know of a type.
@@ -242,7 +252,7 @@ impl Shared {
                 let path = metadata::module_name(self.info, function.module);
                 let module = Arc::new(Module {
                     counted: path.as_deref().map(|p| self.settings.counts_module(p)),
-                    name: path.unwrap_or_else(|| "?".to_string()),
+                    name: path,
                 });
                 Arc::clone(lock(&self.modules).entry(function.module).or_insert(module))
             }
@@ -255,14 +265,14 @@ impl Shared {
             None => return Look::NotKnown(vec![function.module]),
         }
         let found = metadata::method_name(self.info, &function);
-        if self.settings.counts_type(&found.of) {
-            Look::Counted {
+        match self.settings.counts_type(&found.of) {
+            Some(true) => Look::Counted {
                 name: found.name,
                 module,
                 modules: found.modules,
-            }
-        } else {
-            Look::NotChosen(found.modules)
+            },
+            Some(false) => Look::NotChosen(found.modules),
+            None => Look::NotKnown(found.modules),
         }
     }
 
@@ -273,8 +283,14 @@ impl Shared {
         }
         let mut modules = Vec::new();
         let name = metadata::class_name(self.info, id, &mut modules);
-        let sizes_differ = name.ends_with(']') || name == "System.String";
-        let followed = self.settings.follow.as_deref() == Some(name.as_str());
+        #[cfg(feature = "red-proof")]
+        let name = if self.has(crate::settings::Fault::NoNames) {
+            Name::Unknown
+        } else {
+            name
+        };
+        let sizes_differ = may_differ_in_size(&name);
+        let followed = self.settings.follow.as_deref().is_some_and(|wanted| name.is(wanted) == Some(true));
         let mut classes = lock(&self.classes);
         if let Some(known) = classes.by_id.get(id) {
             return Some(known);
@@ -390,6 +406,14 @@ mod tests {
         assert_eq!((known.get(7), known.get(8), known.get(9)), (None, None, Some("a method of 2")));
         known.forget(3);
         assert_eq!((known.get(9), known.get(10)), (Some("a method of 2"), None));
+    }
+
+    #[test]
+    fn whose_objects_differ_in_size() {
+        let whole = |name: &str| may_differ_in_size(&Name::Whole(name.to_string()));
+        assert!(whole("System.String") && whole("Slot[]") && !whole("Small"));
+        assert!(may_differ_in_size(&Name::Part("?[]".to_string())) && !may_differ_in_size(&Name::Part("List<?>".to_string())));
+        assert!(may_differ_in_size(&Name::Unknown), "it may be a text");
     }
 
     /// .NET asks about method 7 at each place that calls it.
