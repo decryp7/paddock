@@ -922,7 +922,7 @@ impl DuckStore {
                 _ => {}
             }
         }
-        match std::fs::remove_dir_all(dir.join(segments::SEGMENTS_DIR)) {
+        match paddock_env::remove_tree(dir.join(segments::SEGMENTS_DIR)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }

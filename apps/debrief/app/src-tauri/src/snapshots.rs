@@ -425,6 +425,7 @@ impl SnapshotStore {
     /// Deletes, oldest first, whatever exceeds the age, count or size limit. The newest snapshot is kept
     /// unless it is itself older than the age limit.
     pub fn prune_at(&self, now: Timestamp) {
+        paddock_env::test_guard::before_removing(&self.dir);
         let all = self.list();
         let too_old = |info: &SnapshotInfo| {
             self.limits.max_age.is_some_and(|max| {

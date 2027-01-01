@@ -500,6 +500,7 @@ mod tests {
     /// An opened or restored bundle counts as used now: the sweep goes by the last use, not by the extraction.
     #[test]
     fn touching_a_bundle_folder_protects_it_from_the_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let old = now - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -529,6 +530,7 @@ mod tests {
     /// A saved session that names a source in an old extraction keeps that folder from the start-up sweep.
     #[test]
     fn a_folder_a_saved_session_names_survives_the_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let old = now - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -584,6 +586,7 @@ mod tests {
     /// removes the old one nobody names.
     #[test]
     fn start_up_keeps_the_extraction_a_saved_session_names_and_sweeps_the_rest() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -639,6 +642,7 @@ mod tests {
 
     #[test]
     fn a_second_instance_starts_no_bundle_sweep() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let root = tempfile::tempdir().unwrap();
         let needed = Vec::new().into();
         assert!(start_bundle_sweep(root.path(), &needed, false).is_none());

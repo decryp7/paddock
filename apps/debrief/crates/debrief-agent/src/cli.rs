@@ -319,6 +319,7 @@ mod tests {
 
     #[test]
     fn validate_once_and_run() {
+        paddock_testkit::only_on_ci!("starts the agent, which removes old log files");
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("debrief-agent.toml");
         let c = cfg.to_str().unwrap();

@@ -93,6 +93,7 @@ impl AgentLog {
 /// Deletes `debrief-agent*.clef` files in `dir` last modified before `now - max_age`.
 pub fn prune_old(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
     let Some(cutoff) = now.checked_sub(max_age) else { return 0 };
+    paddock_env::test_guard::before_sweep(dir);
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut removed = 0;
     for e in entries.flatten() {
@@ -124,6 +125,7 @@ mod tests {
 
     #[test]
     fn writes_clef_lines_and_rolls_files() {
+        paddock_testkit::only_on_ci!("removes old log files");
         let dir = tempfile::tempdir().unwrap();
         let log = AgentLog::open(dir.path(), &limits(400, 3), false).unwrap();
         for i in 0..20 {
@@ -165,6 +167,7 @@ mod tests {
 
     #[test]
     fn old_log_files_are_pruned() {
+        paddock_testkit::only_on_ci!("removes old log files");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("debrief-agent-4.clef"), "x").unwrap();
         std::fs::write(dir.path().join("other.txt"), "x").unwrap();

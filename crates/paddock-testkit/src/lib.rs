@@ -39,6 +39,8 @@
 //!   `paddock-proc`'s start judge, and `paddock-proc`'s own tests use this kit, so the kit cannot depend on it.
 //! - [`not_measured!`]: a test that could not look (no browser, no service) records it for its gate and returns; the gate reports the run
 //!   `not measured`, never passed (ER-33; nextest has no such state, a bare early return passes).
+//! - [`only_on_ci!`]: the first line of a test that cleans up, ends programs or uses an installed program; on a person's computer the test
+//!   is not measured.
 //! - [`boot_volume`]: [`boot_volume::boot_volume_temp`], the folder for programs a test starts as their own responsible
 //!   process (disclaimed or by launchd): never on an external volume, where macOS prompts (TCC, Removable Volumes).
 //! - [`exe`]: `write_program`, `spawn`, `output` and `status`, the way a test writes a program and starts one (the Linux `ETXTBSY`
@@ -74,6 +76,7 @@ pub mod limits;
 pub mod lock;
 pub mod net;
 pub mod not_measured;
+pub mod only_on_ci;
 pub mod path;
 pub mod private_temp;
 pub mod process;

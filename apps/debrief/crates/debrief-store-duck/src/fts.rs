@@ -258,7 +258,7 @@ impl Fts {
             }
         }
         if dir.exists() {
-            std::fs::remove_dir_all(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
+            paddock_env::remove_tree(dir).with_context(|| format!("removing the old index in {}", dir.display()))?;
         }
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();

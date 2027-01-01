@@ -206,6 +206,7 @@ pub(crate) fn find_vscode(os: Os, var: &dyn Fn(&str) -> Option<OsString>, is_fil
 
 /// VS Code's launcher on this machine, if installed.
 pub(crate) fn installed_vscode() -> Option<PathBuf> {
+    paddock_env::test_guard::before_installed("Visual Studio Code");
     find_vscode(Os::CURRENT, &|v| std::env::var_os(v), &|p| p.is_file())
 }
 
@@ -362,6 +363,7 @@ mod tests {
 
     #[test]
     fn finds_vscode_where_its_installers_put_it() {
+        paddock_testkit::only_on_ci!("looks for an installed Visual Studio Code");
         let user = find_vscode(Os::Windows, &env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]), &|p| {
             p.ends_with("code.cmd")
         });

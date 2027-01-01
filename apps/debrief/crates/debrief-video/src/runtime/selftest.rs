@@ -45,7 +45,7 @@ fn step<T>(name: &str, r: Result<T>) -> Result<T> {
 pub fn self_test(tools: &Tools, scratch: &Path, cancel: &AtomicBool) -> Result<SelfTestReport> {
     step("looking for ffmpeg and ffprobe", tools.present())?;
     if scratch.exists() {
-        std::fs::remove_dir_all(scratch)?;
+        paddock_env::remove_tree(scratch)?;
     }
     std::fs::create_dir_all(scratch)?;
     let result = (|| {
@@ -133,6 +133,6 @@ pub fn self_test(tools: &Tools, scratch: &Path, cancel: &AtomicBool) -> Result<S
         }
         Ok(report)
     })();
-    let _ = std::fs::remove_dir_all(scratch);
+    let _ = paddock_env::remove_tree(scratch);
     result
 }

@@ -12,6 +12,8 @@ description = "Native symbols for Debrief (ADR 0022): PE/PDB identities, symbol 
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+# The guard for tests, asked before the cache is cleaned.
+paddock-env = { path = "../../../../crates/paddock-env" }
 thiserror.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 

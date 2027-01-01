@@ -421,6 +421,7 @@ mod tests {
 
     #[test]
     fn a_start_opens_the_window_with_its_files_and_an_end_clears_the_marker() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start");
         let log_file = dir.0.join("a.log");
         std::fs::write(&log_file, "x").unwrap();
@@ -449,6 +450,7 @@ mod tests {
     /// The window is made and only not shown: what waits in it is there when the tray or a second launch shows it.
     #[test]
     fn a_start_in_the_tray_keeps_the_window_with_its_files() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-hidden");
         let log_file = dir.0.join("a.log");
         std::fs::write(&log_file, "x").unwrap();
@@ -470,6 +472,7 @@ mod tests {
     /// The person loses no work: the session of the run that crashed is offered with its store, and only what nobody needs goes.
     #[test]
     fn a_start_after_a_crash_offers_the_session_and_keeps_its_store() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-crash");
         let data = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Data);
         let [store, left] = ["main-4294967294-1", "w-6-4294967294-1"].map(|name| data.join("stores").join(name));
@@ -502,6 +505,7 @@ mod tests {
     /// The system ends Debrief (a log-off, a restart): its windows close after [`stops`], and each keeps its session.
     #[test]
     fn windows_that_close_after_the_system_asked_to_end_keep_their_sessions() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-stops");
         let (app, _) = started(&dir.0, Vec::new(), true);
         let data = app.state::<AppContext>().data.clone().unwrap();
@@ -530,6 +534,7 @@ mod tests {
     /// The started app is joined: what a job does reaches the windows.
     #[test]
     fn a_window_hears_of_the_jobs_of_a_started_app() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-joined");
         let (app, screen) = started(&dir.0, Vec::new(), false);
         let (heard, jobs) = std::sync::mpsc::channel();

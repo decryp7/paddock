@@ -429,7 +429,7 @@ fn extract_project<R: Read + Seek>(path: &Path, zip: &mut zip::ZipArchive<R>, de
         .collect();
     let dir = dest_root.join(format!("{}.{PROJECT_EXTENSION}", if safe.is_empty() { "project" } else { &safe }));
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot replace {}", dir.display()))?;
+        paddock_env::remove_tree(&dir).with_context(|| format!("cannot replace {}", dir.display()))?;
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let mut total = 0u64;

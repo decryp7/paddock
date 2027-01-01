@@ -354,7 +354,7 @@ impl VideoFolder {
     pub fn exclude(&self, r: &VideoRecord) -> Result<()> {
         let dir = self.dir(&r.key)?.join(MEDIA_DIR);
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            paddock_env::remove_tree(&dir)?;
         }
         Ok(())
     }
@@ -363,7 +363,7 @@ impl VideoFolder {
     pub fn remove(&self, key: &str) -> Result<()> {
         let dir = self.dir(key)?;
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            paddock_env::remove_tree(&dir)?;
         }
         Ok(())
     }
