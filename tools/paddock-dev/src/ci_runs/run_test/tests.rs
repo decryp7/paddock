@@ -930,8 +930,8 @@ fn the_tests_are_judged_while_the_page_of_the_run_is_still_made() {
     // A run that is over needs no such line.
     let whole = read(&mut client(&mut with_results(served(GREEN, "success", true), false)), 7, 2).unwrap();
     assert_eq!(
-        (whole.verdict.clone(), whole.data()["page_to_come"].is_null()),
-        (Verdict::Green, true)
+        (whole.verdict.clone(), &whole.data()["page_to_come"]),
+        (Verdict::Green, &json!(false))
     );
     assert!(!whole.text().contains("page: "), "{}", whole.text());
 }
@@ -1197,7 +1197,7 @@ fn the_runs_of_a_branch_are_read_to_the_end_and_one_still_on_the_mac_stops_the_q
         }
         f.json(
             &format!("{api}/runs/3/jobs?limit=50&page=1"),
-            json!({"total_count": jobs.len(), "jobs": jobs.iter().map(|(n, c)| json!({"id": 30, "name": n, "conclusion": c})).collect::<Vec<_>>()}),
+            json!({"total_count": jobs.len(), "jobs": (30..).zip(jobs).map(|(id, (n, c))| json!({"id": id, "name": n, "conclusion": c})).collect::<Vec<_>>()}),
         );
         let runs = super::work::runs_of(&mut client(&mut f), "feat/x");
         runs.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>())

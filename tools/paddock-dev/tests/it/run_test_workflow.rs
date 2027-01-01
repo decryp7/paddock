@@ -322,7 +322,8 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
         tests.contains("--kind test --obey-file-rights ${must[@]+\"${must[@]}\"} -- "),
         "{tests}"
     );
-    for text in [&ci, &workflow()] {
+    let (_, job) = ci.split_once("\n  paddock-dev:\n").unwrap();
+    for text in [job, &workflow()] {
         let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
         assert!(
             components.contains("runner.os == 'Windows' && ") && components.contains("llvm-tools' || '"),
