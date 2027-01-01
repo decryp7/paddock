@@ -13,6 +13,7 @@
 //!   identity, not a machine. Each site is an entry of `conformance/c186-allow.json` (the shared [`super::allow_list`] reader: per file,
 //!   per line piece, counted), so the list only ever shrinks (ER-46) and a new site is an error until the user approves it. Where one
 //!   constant can hold the value ([`crate::ci_server::REAL`], [`crate::ci_server::REPO`]) the code reads it and carries no entry.
+//!   Our own build image needs no entry where a workflow takes it ([`own_image_only`], roadmap 1991).
 //!
 //! What is read, and how (ER-42): the comment-free text of each code file, through the repository's own lexers (rustc's for Rust,
 //! tree-sitter for YAML, shell and TOML-like `#` files); JavaScript and TypeScript have no lexer here, so only whole-line `//` and `*`
@@ -63,9 +64,24 @@ static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
             "machine",
             rx(r"((?:/Users/|/home/|\\{1,2}Users\\{1,2})decryp7)(?:$|[^A-Za-z0-9_-])"),
         ),
-        ("server", rx(r"(dev\.decryptology\.net)")),
+        ("server", SERVER.clone()),
     ]
 });
+
+static SERVER: LazyLock<Regex> = LazyLock::new(|| rx(r"(dev\.decryptology\.net)"));
+
+/// Our own build image at a version or a digest, as a whole word or a whole quoted text.
+static OWN_IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(^|[\s'"])dev\.decryptology\.net/decryp7/paddock-ci(?::v[0-9]+|@sha256:[0-9a-f]{64})($|[\s'"])"#));
+
+/// A line that says in which image a job or a service runs.
+static IMAGE_KEY: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:container|image):\s"));
+
+/// Whether the workflow line `code` names the server for our own build image and for nothing else. It is read as a line: a line of a script
+/// that looks the same passes too, and names the same image.
+fn own_image_only(path: &str, code: &str) -> bool {
+    path.starts_with(".gitea/workflows/") && IMAGE_KEY.is_match(code) && !SERVER.is_match(&OWN_IMAGE.replace_all(code, "$1$2"))
+}
 
 /// One site: its 1-based line, kind, the flagged text and the whole line as written.
 #[derive(Debug, PartialEq, Eq)]
@@ -168,7 +184,9 @@ pub fn sites(path: &str, text: &str) -> Vec<Site> {
     for (i, raw) in code.split('\n').enumerate() {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         for (kind, re) in PATTERNS.iter() {
-            if let Some(m) = re.captures(line) {
+            if let Some(m) = re.captures(line)
+                && !(*kind == "server" && own_image_only(path, line))
+            {
                 let site = m.get(1).map_or("", |g| g.as_str());
                 out.push(Site {
                     line: i + 1,
@@ -355,6 +373,47 @@ mod tests {
         assert_eq!(
             (s[0].kind, s[0].site.as_str(), s[0].text.as_str()),
             ("server", "dev.decryptology.net", "image: dev.decryptology.net/decryp7/x")
+        );
+    }
+
+    #[test]
+    fn a_workflow_takes_our_own_build_image_without_an_entry_and_nothing_else() {
+        let workflow = ".gitea/workflows/a.yml";
+        let image = "dev.decryptology.net/decryp7/paddock-ci";
+        let digest = "0123456789abcdef".repeat(4);
+        for line in [
+            format!("      image: {image}:v3"),
+            format!("      image: \"{image}:v12\" # the same as ci.yml"),
+            format!("    container: {image}@sha256:{digest}"),
+            format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && '{image}:v3' || '' }}}}"),
+            format!("    container: ${{{{ (inputs.kit && '{image}:v4' || '{image}:v3') || '' }}}}"),
+        ] {
+            assert!(kinds(workflow, &line).is_empty(), "{line}");
+        }
+        for line in [
+            "      image: dev.decryptology.net/decryp7/other:v3".to_string(),
+            "      image: dev.decryptology.net/else/paddock-ci:v3".to_string(),
+            "      image: dev.decryptology.net/decryp7/paddock-ci-x:v3".to_string(),
+            format!("      image: {image}"),
+            format!("      image: {image}:latest"),
+            format!("      image: {image}:v3-x"),
+            format!("      image: {image}@sha256:{}", &digest[1..]),
+            format!("      image: x.{image}:v3"),
+            format!("    container: ${{{{ a && '{image}:v3' || 'dev.decryptology.net/decryp7/other:v3' }}}}"),
+            format!("        run: docker pull {image}:v3"),
+            format!("      - uses: docker://{image}:v3"),
+            format!("            {image}:v3"),
+        ] {
+            assert_eq!(kinds(workflow, &line), ["1:server:dev.decryptology.net"], "{line}");
+        }
+        // Another file, and a machine in such a line.
+        let line = format!("image: {image}:v3");
+        for path in [".gitea/actions/a/action.yml", "apps/a/compose.yml", "x/.gitea/workflows/a.yml"] {
+            assert_eq!(kinds(path, &line), ["1:server:dev.decryptology.net"], "{path}");
+        }
+        assert_eq!(
+            kinds(workflow, &format!("image: '{image}:v3' || '172.16.1.9/x'")),
+            ["1:machine:172.16.1.9"]
         );
     }
 
