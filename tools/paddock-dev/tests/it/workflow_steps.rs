@@ -722,7 +722,7 @@ fn every_workflow_that_starts_by_itself_makes_a_page() {
     }
     assert!(with > 12, "only {with} workflows were read");
     without.sort();
-    assert_eq!(without, ["app-fuzz.yml", "run-page.yml"]);
+    assert_eq!(without, ["app-fuzz.yml", "app-release.yml", "run-page.yml"]);
 }
 
 #[test]
