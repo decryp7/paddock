@@ -260,6 +260,13 @@ impl Lifecycle {
         })
     }
 
+    pub(crate) fn planted(&self, dir: &Path) -> Result<FreeStore<'_>, Kept> {
+        Ok(FreeStore {
+            dir: dir.to_path_buf(),
+            _no_saves: crate::sync::lock(&self.restores),
+        })
+    }
+
     /// Why the store `dir` stays, for a list; none when it may go.
     pub(crate) fn why_kept(&self, root: &Path, dir: &Path, asks: &Asks) -> Option<Kept> {
         self.look(&crate::sync::lock(&self.restores), root, dir, asks).err()
