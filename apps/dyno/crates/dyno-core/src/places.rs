@@ -50,7 +50,7 @@ fn for_this_build(dirs: AppDirs, development: bool, vars: &dyn Vars) -> Result<A
     let its_own = match dirs.source() {
         Source::Named | Source::Override => true,
         // The home folder of a test's program is made for that test.
-        Source::Os | Source::Fallback | Source::Portable => vars.get(TEST_RUN_VARIABLE).is_some_and(|v| v == "1"),
+        Source::Os | Source::Fallback | Source::Portable => vars.get(TEST_RUN_VARIABLE).is_some(),
     };
     if !development || its_own {
         return Ok(dirs);
@@ -78,7 +78,7 @@ pub fn installed_only() -> Result<(), String> {
 
 /// Whether `e` refuses a development build. Another home folder doesn't help it then; the error says what does.
 pub fn is_refusal(e: &EnvError) -> bool {
-    matches!(e, EnvError::Io { op, .. } if *op == REFUSED)
+    matches!(e, EnvError::Io { op, .. } if op.is_empty())
 }
 
 fn installed_only_for(development: bool) -> Result<(), String> {
