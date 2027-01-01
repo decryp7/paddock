@@ -830,10 +830,10 @@ fn workspace_legs_of(
                 .collect();
             legs_of = crate::plan_ci::partition_linux_legs(legs_of, &packages, crate::plan_ci::LINUX_PARTITIONS);
         }
-        // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
-        // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
+        // paddock-dev is one package: its Linux tests run as parallel nextest partitions (it has no coverage run, so every run splits;
+        // how many and why: `TOOL_LINUX_PARTITIONS`). A narrowed leg stays whole.
         if key == "paddockDev" {
-            legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::LINUX_PARTITIONS);
+            legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::TOOL_LINUX_PARTITIONS);
         }
         // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
         let applied = crate::test_cache::plan::apply(legs_of, w.job, &reuse_plan, key != "crates" || !coverage_run(env));

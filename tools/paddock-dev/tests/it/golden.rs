@@ -1236,11 +1236,11 @@ fn a_run_that_reaches_the_icons_says_in_a_notice_that_nothing_tests_them() {
 }
 
 /// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
-/// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with three Linux legs,
+/// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with two Linux legs,
 /// the class filter and no lint steps; as a trial (a member base) and as a dispatch with no base at all (everything, whole legs) it adds
 /// no class leg. Positive control: this is red when the plan is given `landing = false`.
 #[test]
-fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
+fn a_landing_run_alone_adds_the_whole_tree_class_as_two_linux_legs() {
     let (_keep, root) = fixture_with_origin();
     #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let base = String::from_utf8(
@@ -1281,14 +1281,7 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         .iter()
         .map(|l| format!("paddock-dev ({}{})", l["os"].as_str().unwrap(), l["part_label"].as_str().unwrap()))
         .collect();
-    assert_eq!(
-        names,
-        [
-            "paddock-dev (ubuntu-latest, 1/3)",
-            "paddock-dev (ubuntu-latest, 2/3)",
-            "paddock-dev (ubuntu-latest, 3/3)"
-        ]
-    );
+    assert_eq!(names, ["paddock-dev (ubuntu-latest, 1/2)", "paddock-dev (ubuntu-latest, 2/2)"]);
     for l in &legs {
         assert_eq!(l["test_filter"].as_str(), Some(class.as_str()), "{l}");
         assert_eq!(l["part_extra"], "false", "no lint steps on a class-only leg: {l}");

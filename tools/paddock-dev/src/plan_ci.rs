@@ -134,6 +134,11 @@ pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
 /// How many parallel jobs the `crate` job's Linux tests are split into when coverage does not run (user decision 2026-11-26).
 pub const LINUX_PARTITIONS: usize = 3;
 
+/// How many parallel jobs the Linux tests of `tools/paddock-dev` are split into. A number of its own: each part builds the same packages
+/// again, and with Windows as the longest job of a run nobody waits for these parts (roadmap 1782, 1 January 2027; decision 107a asked for
+/// three while this job was the longest one).
+pub const TOOL_LINUX_PARTITIONS: usize = 2;
+
 /// The partition (0-based) of a package: a stable hash of its name, so a package stays in its job from one commit to the next (its build
 /// and its cached pass do not move) and adding a package moves no other.
 pub fn partition_of(package: &str, parts: usize) -> usize {
@@ -1379,17 +1384,18 @@ mod partition_tests {
         // paddock-dev is one package: its Linux tests are split by nextest's own hash partition, not by package lists.
         let legs = partition_nextest_legs(
             vec![leg("ubuntu-latest"), leg("windows-latest"), leg("macos-latest")],
-            LINUX_PARTITIONS,
+            TOOL_LINUX_PARTITIONS,
         );
         let linux: Vec<&Value> = legs.iter().filter(|l| l["os"] == "ubuntu-latest").collect();
-        assert_eq!(linux.len(), 3);
+        assert_eq!(linux.len(), 2);
         assert_eq!(
             linux.iter().map(|l| l["part_label"].as_str().unwrap()).collect::<Vec<_>>(),
-            [", 1/3", ", 2/3", ", 3/3"]
+            [", 1/2", ", 2/2"],
+            "each part of the same whole once: nextest then runs every test in exactly one of them"
         );
         assert_eq!(
             linux.iter().map(|l| l["part_extra"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["true", "false", "false"],
+            ["true", "false"],
             "the once-only steps (lockfile, format, clippy, deny) stay on partition 1"
         );
         assert!(
