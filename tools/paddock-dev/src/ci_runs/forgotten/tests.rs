@@ -1,3 +1,4 @@
+// ci-runs-reader: a stand-in server answers for the runs in these tests; no verdict is read here
 //! Run 15278, which the server forgot on 1 January 2027, and what is said of it.
 
 use super::*;

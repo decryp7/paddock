@@ -1,3 +1,4 @@
+// ci-runs-reader: a stand-in server answers the run list in these tests; no verdict is read here
 use super::*;
 use crate::ci_runs::replay::FIRST_RED_SHAPES;
 use crate::ci_runs::testutil::Fake;

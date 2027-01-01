@@ -1,4 +1,3 @@
-// ci-runs-reader: names the tests that have failed for good in a job that still runs; it gives no pass/fail verdict
 //! What a job that still runs has shown so far (roadmap 2002, second part).
 //!
 //! A job goes on with its other tests after one has failed both tries, up to 1 min 41 s in run 15152. Whoever waits is told at once, in one line,
