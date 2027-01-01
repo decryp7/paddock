@@ -176,9 +176,11 @@ fn end_the_program() {
         #[link(name = "kernel32")]
         extern "system" {
             fn GetCurrentProcess() -> *mut c_void;
+            // conformance: pid-kill — this process itself (`GetCurrentProcess`), not a pid read earlier
             fn TerminateProcess(process: *mut c_void, code: u32) -> i32;
         }
         // SAFETY: it ends this process only.
+        // conformance: pid-kill — this process itself, as above
         let _never = unsafe { TerminateProcess(GetCurrentProcess(), 86) };
     }
     #[cfg(not(windows))]
