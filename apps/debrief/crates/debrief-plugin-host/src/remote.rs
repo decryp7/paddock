@@ -90,6 +90,7 @@ impl Ctx {
                         ),
                         None => format!("plugin \"{id}\" ({what}) no longer worked on the call; its process was stopped"),
                     },
+                    IpcError::Stuck(m) => format!("plugin \"{id}\" ({what}) was ended, because {m}"),
                     IpcError::Died(m) => format!("plugin \"{id}\" ({what}) crashed: {m}"),
                     IpcError::Remote(r) => format!("plugin \"{id}\" ({what}) crashed: {}", r.message),
                     other => format!("plugin \"{id}\" ({what}) failed: {other}"),

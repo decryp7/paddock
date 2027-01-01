@@ -36,7 +36,7 @@ use debrief_core::spans::{RunsReply, RunsRequest};
 use debrief_core::workspace::ProgressSnapshot;
 use debrief_core::Profile;
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
-use debrief_ipc::launch::{launch, Child, ChildSpec};
+use debrief_ipc::launch::{launch_until, Child, ChildSpec};
 use debrief_ipc::peer::{NoCalls, PeerOptions};
 use debrief_ipc::process::SpawnSpec;
 use debrief_ipc::sandbox::SandboxSpec;
@@ -344,7 +344,7 @@ impl StoreWorker {
             tuning: cfg.tuning.clone(),
         }));
         let now = launch_now.clone();
-        let sup = Supervisor::new(sup_cfg, move || {
+        let sup = Supervisor::new(sup_cfg, move |stop| {
             let mut spec = spec.clone();
             let current = lock(&now).clone();
             spec.spawn.args = current.args();
@@ -352,7 +352,7 @@ impl StoreWorker {
             // In the environment at spawn: DuckDB's jemalloc may read it before the worker's `main` runs.
             spec.spawn.env.extend(crate::allocator::worker_env(current.tuning.allocator_arenas));
             Ok(Conn {
-                child: launch(&spec, Arc::new(NoCalls))?,
+                child: launch_until(&spec, Arc::new(NoCalls), stop)?,
                 handles: Mutex::new(HashMap::new()),
             })
         });
@@ -707,15 +707,14 @@ mod remote_ports;
 mod tests {
     use super::*;
 
-    /// ADR 0071 row 2: the product keeps its connect window (an exit ends a wait at once; a worker that is alive and never
-    /// connects must still end the launch, which holds the supervisor's lock), and the tests that start a freshly built worker
-    /// wait until it connects or exits.
+    /// ADR 0071 row 2: the product ends the start of a worker that does nothing at all for as long as every other program may stand still,
+    /// and the tests that start a freshly built worker wait until it connects or exits.
     #[test]
     fn the_test_config_waits_until_connected_and_the_product_config_keeps_its_window() {
         use debrief_ipc::process::{DEFAULT_CONNECT_WINDOW, UNTIL_CONNECTED};
         assert_eq!(WorkerConfig::for_tests("worker").connect_window, UNTIL_CONNECTED);
         assert_eq!(WorkerConfig::new("worker").connect_window, DEFAULT_CONNECT_WINDOW);
-        assert_eq!(DEFAULT_CONNECT_WINDOW, Duration::from_secs(15));
+        assert_eq!(DEFAULT_CONNECT_WINDOW, Duration::from_secs(300));
     }
 
     #[test]

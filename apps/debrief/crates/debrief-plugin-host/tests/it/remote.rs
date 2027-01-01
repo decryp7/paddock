@@ -172,7 +172,10 @@ fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin:
 #[test]
 fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
     let (soon, never) = (Duration::from_secs(1), Duration::MAX);
-    for (what, patience) in [("hang", (soon, never)), ("spin", (never, soon))] {
+    for (what, patience, why) in [
+        ("hang", (soon, never), "it stood still for "),
+        ("spin", (never, soon), "of processor time without getting any further"),
+    ] {
         let (stall, spin) = patience;
         let patience = Patience {
             stall,
@@ -184,7 +187,7 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
         assert_eq!(info.failures, 1, "{what}: {info:?}");
         let error = info.last_error.unwrap_or_default();
         assert!(
-            error.contains("(import) no longer worked on the call; its process was stopped"),
+            error.contains("(import) was ended, because it ") && error.contains(why) && !error.contains("crashed"),
             "{what}: {error}"
         );
     }

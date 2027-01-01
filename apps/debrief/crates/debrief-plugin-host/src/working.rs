@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Patience {
-    /// Nothing moves for this long: no answer, no processor time, no bytes read or written. The same when nobody can look.
+    /// Nothing moves for this long: no answer, no processor time, no bytes read or written. When nobody can look, that is not known, and
+    /// the call goes on.
     pub stall: Duration,
     /// This much processor time, and nothing else moves.
     pub spin: Duration,
@@ -33,14 +34,24 @@ impl Default for Patience {
 pub(crate) enum Stuck {
     Still(Duration),
     Spins(Duration),
-    /// Nobody could look at the process, and nothing came from it.
-    NotSeen(Duration),
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stuck::Still(time) => write!(f, "it stood still for {}", said(*time)),
+            Stuck::Spins(time) => write!(f, "it used {} of processor time without getting any further", said(*time)),
+        }
+    }
+}
+
+fn said(time: Duration) -> String {
+    debrief_plugin_api::units::duration_ms(u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The watch over one call.
 pub(crate) struct Working {
     watch: HangWatch,
-    stall: Duration,
     process: Option<ProcessId>,
     looked: Instant,
     /// What came from the plugin for this call: pieces of its answer, and questions of its own.
@@ -53,7 +64,6 @@ impl Working {
     pub(crate) fn on(pid: u32, patience: Patience) -> Working {
         Working {
             watch: HangWatch::new(patience.stall, 0).spinning_processor(patience.spin),
-            stall: patience.stall,
             process: ProcessId::of(pid),
             looked: Instant::now(),
             came: 0,
@@ -89,8 +99,7 @@ impl Working {
             Verdict::Spinning(time) => Some(Stuck::Spins(time)),
             Verdict::NotMeasured => {
                 self.watch.unseen(passed);
-                let time = self.watch.since_life();
-                (time >= self.stall).then_some(Stuck::NotSeen(time))
+                None
             }
         }
     }
@@ -123,7 +132,12 @@ mod tests {
             Some(Stuck::Spins(minutes(15))),
             "it computes, and nothing comes"
         );
-        assert_eq!(given_up(|_| (0, None)), Some(Stuck::NotSeen(minutes(5))), "nobody can look");
+        assert_eq!(given_up(|_| (0, None)), None, "nobody can look: not known is not stuck");
+        assert_eq!(Stuck::Still(minutes(5)).to_string(), "it stood still for 5 min");
+        assert_eq!(
+            Stuck::Spins(minutes(15)).to_string(),
+            "it used 15 min of processor time without getting any further"
+        );
         assert_eq!(
             given_up(|s| (s / 240, Some((s * 1_000_000, 7)))),
             None,

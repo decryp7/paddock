@@ -14,10 +14,10 @@ use debrief_core::plugin::annotate::{AnnotationView, ViewFilter};
 use debrief_core::plugin::tools::ToolCtx;
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
-use debrief_ipc::launch::{launch, Child, ChildSpec};
+use debrief_ipc::launch::{launch_until, Child, ChildSpec};
 use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler, StreamEvent, CANCEL_GRACE};
 use debrief_ipc::process::SpawnSpec;
-use debrief_ipc::supervisor::{ChildStatus, Lease, Supervisor, SupervisorConfig};
+use debrief_ipc::supervisor::{ChildStatus, Lease, Stop, Supervisor, SupervisorConfig};
 use debrief_ipc::{IpcError, Json, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, READ_CHUNK};
@@ -339,6 +339,12 @@ pub(crate) struct Lent<'a> {
     pub view: Option<&'a dyn AnnotationView>,
 }
 
+impl Lent<'_> {
+    fn asked_to_stop(&self) -> bool {
+        self.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || self.cancelled.is_some_and(|c| c())
+    }
+}
+
 /// An import that waits for a plugin, and the name of the file that the plugin has.
 pub(crate) struct Importing<'a> {
     pub progress: &'a debrief_core::workspace::ImportProgress,
@@ -462,23 +468,23 @@ impl PluginProcess {
         let reported: Arc<Mutex<Vec<debrief_ipc::sandbox::Note>>> = Arc::default();
         let limits: Arc<Mutex<PluginLimits>> = Arc::default();
         let (m, s, g, r, l) = (manifest.clone(), spec.clone(), granted.clone(), reported.clone(), limits.clone());
-        let start = move || {
+        let start = move |stop: &Stop| {
             verify_program(&m, &s)?;
             let mut child_spec = child_spec(&m, &s, &lock(&g), false);
             lock(&l).apply(&m, &mut child_spec.spawn);
-            let child = launch(&child_spec, handler.clone())?;
+            let child = launch_until(&child_spec, handler.clone(), stop)?;
             *lock(&r) = child.sandbox_notes().to_vec();
             Ok(child)
         };
-        let sup = Supervisor::new(spec.supervisor.clone(), start).with_restore(move |c: &Child, restarted| {
+        let patience = spec.patience;
+        let restore = move |c: &Child, restarted: bool, stop: &Stop| {
             let values = lock(&restore_settings).clone();
             match (restarted, values) {
-                (true, Some(v)) => c
-                    .peer()
-                    .request::<_, ()>(&PluginRequest::ApplySettings { values: Json(v) }, Some(Duration::from_secs(10))),
+                (true, Some(v)) => settings_applied(c, v, patience, stop),
                 _ => Ok(()),
             }
-        });
+        };
+        let sup = Supervisor::with_restore(spec.supervisor.clone(), start, restore);
         Arc::new(PluginProcess {
             manifest,
             sup,
@@ -601,11 +607,11 @@ impl PluginProcess {
                 let handler: Arc<dyn Handler> = Arc::new(ElevatedServices(services.clone()));
                 let mut cfg = self.spec.supervisor.clone();
                 cfg.label = format!("{} (elevated)", cfg.label);
-                Arc::new(Supervisor::new(cfg, move || {
+                Arc::new(Supervisor::new(cfg, move |stop| {
                     if let Some(log) = services.elevated_log.get() {
                         log.restart();
                     }
-                    launch(&spec, handler.clone())
+                    launch_until(&spec, handler.clone(), stop)
                 }))
             })
             .clone()
@@ -698,12 +704,28 @@ impl PluginProcess {
         drop(tx);
         let file_ids: Vec<u64> = files.iter().map(|f| f.id).collect();
         let req = make(&files, ticket);
-        let lease = self.sup.lease()?;
+        let lease = self.leased(lent)?;
         let answer = self.answer(&lease, &req, lent, &rx, &file_ids, &mut on_item);
         if let Err(e) = &answer {
             self.sup.report(&lease, e);
         }
         answer
+    }
+
+    /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`](crate::working::Patience) the import
+    /// says what it waits for.
+    fn leased(&self, lent: &Lent) -> Result<Lease<Child>, IpcError> {
+        let (since, mut shown) = (Instant::now(), None);
+        self.sup.lease_while(|| {
+            if let Some(import) = lent
+                .import
+                .as_ref()
+                .filter(|_| shown.is_none() && since.elapsed() >= self.spec.patience.tell)
+            {
+                shown = Some(import.progress.waits_for(&self.manifest.name, &import.file));
+            }
+            !lent.asked_to_stop()
+        })
     }
 
     /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
@@ -728,8 +750,7 @@ impl PluginProcess {
                 working.something_came();
                 let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
             }
-            let asked_to_stop = lent.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || lent.cancelled.is_some_and(|c| c());
-            if cancelled.is_none() && asked_to_stop {
+            if cancelled.is_none() && lent.asked_to_stop() {
                 cancelled = Some(Instant::now());
                 stream.cancel();
             }
@@ -756,8 +777,10 @@ impl PluginProcess {
             }
             if let Some(why) = working.stuck() {
                 log::warn!(Plugin = self.id(); "A call of a plugin is given up, because its process no longer works on it: {why:?}");
-                stream.cancel_and_wait()?;
-                return Err(IpcError::Timeout);
+                if let Err(e) = stream.cancel_and_wait() {
+                    log::info!(Plugin = self.id(); "It did not answer the cancel either: {e}");
+                }
+                return Err(IpcError::Stuck(why.to_string()));
             }
             match stream.next(Some(PUMP_POLL))? {
                 StreamEvent::Idle => {}
@@ -769,6 +792,27 @@ impl PluginProcess {
                     return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", c.peer().label())));
                 }
             }
+        }
+    }
+}
+
+/// Gives a process that was started again its settings. It waits as every other call does.
+fn settings_applied(c: &Child, values: serde_json::Value, patience: crate::working::Patience, stop: &Stop) -> Result<(), IpcError> {
+    let mut working = Working::on(c.pid(), patience);
+    let mut stream = c
+        .peer()
+        .stream_request(&PluginRequest::ApplySettings { values: Json(values) }, CREDIT)?;
+    loop {
+        if stop.asked() {
+            return Err(IpcError::Cancelled);
+        }
+        if let Some(why) = working.stuck() {
+            return Err(IpcError::Stuck(why.to_string()));
+        }
+        match stream.next(Some(PUMP_POLL))? {
+            StreamEvent::Idle => {}
+            StreamEvent::Item(_) => working.something_came(),
+            StreamEvent::Done(_) => return Ok(()),
         }
     }
 }

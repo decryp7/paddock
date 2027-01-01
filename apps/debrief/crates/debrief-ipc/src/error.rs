@@ -39,6 +39,8 @@ pub enum IpcError {
     Died(String),
     /// No answer within the deadline, or it ignored a cancel (a hang).
     Timeout,
+    /// It lived and no longer got anywhere, so Debrief ended it. Not a crash.
+    Stuck(String),
     /// The process sent something that is not valid protocol (or refused the token).
     Protocol(String),
     /// The process answered with an error (not a failure of the process).
@@ -63,6 +65,7 @@ impl std::fmt::Display for IpcError {
             IpcError::Spawn(m) => write!(f, "{m}"),
             IpcError::Died(m) => write!(f, "it crashed ({m})"),
             IpcError::Timeout => write!(f, "it stopped responding"),
+            IpcError::Stuck(m) => write!(f, "it was ended, because {m}"),
             IpcError::Protocol(m) => write!(f, "it sent an invalid response ({m})"),
             IpcError::Remote(r) => write!(f, "{}", r.message),
             IpcError::Denied(m) => write!(f, "{m}"),
@@ -95,6 +98,8 @@ mod tests {
         assert_eq!(IpcError::Spawn("cannot".into()).to_string(), "cannot");
         assert_eq!(IpcError::Died("x".into()).to_string(), "it crashed (x)");
         assert_eq!(IpcError::Timeout.to_string(), "it stopped responding");
+        assert_eq!(IpcError::Stuck("x".into()).to_string(), "it was ended, because x");
+        assert!(IpcError::Stuck("x".into()).is_process_failure());
         assert_eq!(IpcError::Protocol("p".into()).to_string(), "it sent an invalid response (p)");
         assert_eq!(IpcError::Remote(RemoteError::new(1, "r")).to_string(), "r");
         assert!(IpcError::Timeout.is_process_failure());

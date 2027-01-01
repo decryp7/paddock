@@ -3,10 +3,10 @@
 //! child that crashes, hangs, sends garbage or an oversized frame fails its calls and is restarted (with its
 //! state restored) or quarantined; the sandbox denies what it should.
 
-use debrief_ipc::launch::{launch, Child, ChildSpec};
+use debrief_ipc::launch::{launch, launch_until, Child, ChildSpec};
 use debrief_ipc::peer::{code, CallCtx, Handler, NoCalls, StreamEvent};
 use debrief_ipc::process::SpawnSpec;
-use debrief_ipc::supervisor::{ChildState, Supervisor, SupervisorConfig};
+use debrief_ipc::supervisor::{ChildState, Stop, Supervisor, SupervisorConfig};
 use debrief_ipc::{IpcError, RemoteError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -135,8 +135,24 @@ fn children_that_die_or_never_connect_fail_the_launch() {
     // conformance: expiry-under-test — the window of a child that never connects is what this launch runs out of
     s.spawn.connect_window = Duration::from_millis(500);
     match launch(&s, Arc::new(NoCalls)) {
-        Err(IpcError::Died(m)) => assert!(m.contains("did not connect"), "{m}"),
+        Err(IpcError::Stuck(m)) => assert!(m.contains("did not connect"), "{m}"),
         Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("launched"),
+    }
+}
+
+/// The stop is asked for before the launch, so the first look hears it, and the child has ended when the launch returns.
+#[test]
+fn a_launch_that_nobody_wants_any_more_ends_and_is_no_failure() {
+    let stop = Stop::default();
+    stop.ask();
+    let mut s = spec(&["--no-connect"]);
+    s.spawn.connect_window = debrief_ipc::process::UNTIL_CONNECTED;
+    match launch_until(&s, Arc::new(NoCalls), &stop) {
+        Err(e) => {
+            assert_eq!(e, IpcError::Cancelled);
+            assert!(!e.is_process_failure());
+        }
         Ok(_) => panic!("launched"),
     }
 }
@@ -223,7 +239,8 @@ fn the_supervisor_restarts_restores_and_quarantines_real_children() {
         ..SupervisorConfig::new("the fake child")
     };
     let s = spec(&[]);
-    let sup = Supervisor::new(cfg, move || launch(&s, Arc::new(NoCalls))).with_restore(move |c: &Child, _| {
+    let start = move |stop: &Stop| launch_until(&s, Arc::new(NoCalls), stop);
+    let sup = Supervisor::with_restore(cfg, start, move |c: &Child, _, _| {
         r2.fetch_add(1, Ordering::SeqCst);
         ask(c, "echo restored").map(|_| ())
     });

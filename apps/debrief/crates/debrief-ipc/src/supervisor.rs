@@ -9,8 +9,8 @@
 use crate::IpcError;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -98,14 +98,27 @@ impl CrashLedger {
         self.restarts.load(Ordering::Relaxed)
     }
 
-    /// Sleeps out the backoff owed after recent failures (none after a clean history).
-    pub fn wait_backoff(&self, base: Duration, max: Duration) {
+    /// Waits out the backoff owed after recent failures (none after a clean history), unless `stop` is asked for meanwhile.
+    pub fn wait_backoff(&self, base: Duration, max: Duration, stop: &Stop) {
         let wait = backoff_delay(base, max, self.recent());
-        if let Some(since) = self.since_last_crash() {
-            if since < wait {
-                std::thread::sleep(wait - since);
-            }
+        // pace: the pause that is owed, in looks short enough to hear the stop
+        while !stop.asked() && self.since_last_crash().is_some_and(|since| since < wait) {
+            std::thread::sleep(crate::start_look::TICK.min(wait));
         }
+    }
+}
+
+/// Tells a start that nobody wants it any more.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn ask(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -119,7 +132,7 @@ pub fn backoff_delay(base: Duration, max: Duration, recent: usize) -> Duration {
 }
 
 /// A live connection to one child.
-pub trait Connection: Send + Sync {
+pub trait Connection: Send + Sync + 'static {
     fn pid(&self) -> Option<u32>;
     /// Stops the child immediately and reaps it.
     fn kill(&self);
@@ -176,9 +189,10 @@ pub struct ChildStatus {
     pub reason: Option<String>,
 }
 
-type Launch<C> = Box<dyn Fn() -> Result<C, IpcError> + Send + Sync>;
-/// Restores a child's state after it started: given the connection and whether it is a restart.
-type Restore<C> = Box<dyn Fn(&C, bool) -> Result<(), IpcError> + Send + Sync>;
+/// Starts a child. It ends the start when the stop is asked for.
+type Launch<C> = Box<dyn Fn(&Stop) -> Result<C, IpcError> + Send + Sync>;
+/// Restores a child's state after it started: given the connection, whether it is a restart, and the stop of the start.
+type Restore<C> = Box<dyn Fn(&C, bool, &Stop) -> Result<(), IpcError> + Send + Sync>;
 
 /// A connection handed to a caller, tagged with the generation it belongs to.
 pub struct Lease<C> {
@@ -186,49 +200,39 @@ pub struct Lease<C> {
     generation: u64,
 }
 
-/// Supervises one child; see the module docs. Calls run concurrently on the shared connection; a failure
-/// restarts the child once, however many calls saw it.
-pub struct Supervisor<C: Connection> {
+/// What a supervisor holds, for its callers and for the thread of a start.
+struct Shared<C> {
     cfg: SupervisorConfig,
     ledger: Arc<CrashLedger>,
     launch: Launch<C>,
     restore: Option<Restore<C>>,
-    current: Mutex<Option<(u64, Arc<C>)>>,
-    /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
-    retired: Mutex<Vec<Weak<C>>>,
-    generation: AtomicU64,
+    child: Mutex<Current<C>>,
+    /// A start is over.
+    started: Condvar,
 }
 
-impl<C: Connection> Supervisor<C> {
-    pub fn new(cfg: SupervisorConfig, launch: impl Fn() -> Result<C, IpcError> + Send + Sync + 'static) -> Self {
-        let ledger = Arc::new(CrashLedger::new(cfg.max_crashes, cfg.crash_window));
-        Supervisor {
-            cfg,
-            ledger,
-            launch: Box::new(launch),
-            restore: None,
-            current: Mutex::new(None),
-            retired: Mutex::new(Vec::new()),
-            generation: AtomicU64::new(0),
-        }
-    }
+struct Current<C> {
+    /// The live connection and its generation.
+    live: Option<(u64, Arc<C>)>,
+    /// The start that goes on, by its number.
+    starting: Option<(u64, Stop)>,
+    /// The last start that failed, and why.
+    failed: Option<(u64, IpcError)>,
+    /// How often a start began, and how often one worked.
+    starts: u64,
+    generation: u64,
+}
 
-    /// Runs `restore` on every child right after it started (`restarted` is false for the first one): the AI
-    /// worker reloads its model, the store worker reopens its stores, a plugin gets its settings again. A failing
-    /// restore counts as a failed start.
-    pub fn with_restore(mut self, restore: impl Fn(&C, bool) -> Result<(), IpcError> + Send + Sync + 'static) -> Self {
-        self.restore = Some(Box::new(restore));
-        self
-    }
+/// Supervises one child; see the module docs. Calls run concurrently on the shared connection; a failure
+/// restarts the child once, however many calls saw it. A start runs on a thread of its own, and everybody who needs the child waits for
+/// the same one: a caller who stops waiting ends nothing for the others.
+pub struct Supervisor<C: Connection> {
+    shared: Arc<Shared<C>>,
+    /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
+    retired: Mutex<Vec<Weak<C>>>,
+}
 
-    pub fn ledger(&self) -> &Arc<CrashLedger> {
-        &self.ledger
-    }
-
-    pub fn label(&self) -> &str {
-        &self.cfg.label
-    }
-
+impl<C: Connection> Shared<C> {
     fn quarantined(&self) -> Result<(), IpcError> {
         match self.ledger.disabled_reason() {
             Some(r) => Err(IpcError::Spawn(r)),
@@ -236,44 +240,43 @@ impl<C: Connection> Supervisor<C> {
         }
     }
 
-    /// The live connection, starting the child if there is none (after the backoff owed).
-    pub fn lease(&self) -> Result<Lease<C>, IpcError> {
-        self.quarantined()?;
-        let mut current = lock(&self.current);
-        if let Some((generation, conn)) = current.as_ref() {
-            return Ok(Lease {
-                conn: conn.clone(),
-                generation: *generation,
-            });
+    fn launched(&self, restarted: bool, stop: &Stop) -> Result<C, IpcError> {
+        self.ledger.wait_backoff(self.cfg.backoff_base, self.cfg.backoff_max, stop);
+        if stop.asked() {
+            return Err(IpcError::Cancelled);
         }
-        self.ledger.wait_backoff(self.cfg.backoff_base, self.cfg.backoff_max);
         self.quarantined()?;
-        let launched = (self.launch)().and_then(|conn| {
-            let restarted = self.generation.load(Ordering::Relaxed) > 0;
-            match &self.restore {
-                Some(restore) => match restore(&conn, restarted) {
-                    Ok(()) => Ok(conn),
-                    Err(e) => {
-                        conn.kill();
-                        Err(e)
-                    }
-                },
-                None => Ok(conn),
+        let conn = (self.launch)(stop)?;
+        if let Some(restore) = &self.restore {
+            if let Err(e) = restore(&conn, restarted, stop) {
+                conn.kill();
+                return Err(e);
             }
-        });
+        }
+        Ok(conn)
+    }
+
+    /// The start with this number, from the backoff to its end.
+    fn start(&self, number: u64, restarted: bool, stop: &Stop) {
+        let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.launched(restarted, stop)))
+            .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
+        if let (Err(e), false) = (&launched, stop.asked()) {
+            self.record(e);
+        }
+        let mut child = lock(&self.child);
         match launched {
+            // Nobody wants it, which is no failure of the child. It has ended before the start counts as over.
+            Ok(conn) if stop.asked() => conn.kill(),
             Ok(conn) => {
-                let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-                let conn = Arc::new(conn);
-                *current = Some((generation, conn.clone()));
-                Ok(Lease { conn, generation })
+                child.generation += 1;
+                child.live = Some((child.generation, Arc::new(conn)));
             }
-            Err(e) => {
-                drop(current);
-                self.record(&e);
-                Err(e)
-            }
+            Err(_) if stop.asked() => {}
+            Err(e) => child.failed = Some((number, e)),
         }
+        child.starting = None;
+        drop(child);
+        self.started.notify_all();
     }
 
     fn record(&self, e: &IpcError) {
@@ -286,6 +289,100 @@ impl<C: Connection> Supervisor<C> {
             crate::child_log::get(log).quarantined(&self.ledger.disabled_reason().unwrap_or_default());
         }
     }
+}
+
+impl<C: Connection> Supervisor<C> {
+    pub fn new(cfg: SupervisorConfig, launch: impl Fn(&Stop) -> Result<C, IpcError> + Send + Sync + 'static) -> Self {
+        Supervisor::made(cfg, Box::new(launch), None)
+    }
+
+    /// Runs `restore` on every child right after it started (`restarted` is false for the first one): the store worker reopens its
+    /// stores, a plugin gets its settings again. A failing restore counts as a failed start.
+    pub fn with_restore(
+        cfg: SupervisorConfig,
+        launch: impl Fn(&Stop) -> Result<C, IpcError> + Send + Sync + 'static,
+        restore: impl Fn(&C, bool, &Stop) -> Result<(), IpcError> + Send + Sync + 'static,
+    ) -> Self {
+        Supervisor::made(cfg, Box::new(launch), Some(Box::new(restore)))
+    }
+
+    fn made(cfg: SupervisorConfig, launch: Launch<C>, restore: Option<Restore<C>>) -> Self {
+        Supervisor {
+            shared: Arc::new(Shared {
+                ledger: Arc::new(CrashLedger::new(cfg.max_crashes, cfg.crash_window)),
+                cfg,
+                launch,
+                restore,
+                child: Mutex::new(Current {
+                    live: None,
+                    starting: None,
+                    failed: None,
+                    starts: 0,
+                    generation: 0,
+                }),
+                started: Condvar::new(),
+            }),
+            retired: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn ledger(&self) -> &Arc<CrashLedger> {
+        &self.shared.ledger
+    }
+
+    pub fn label(&self) -> &str {
+        &self.shared.cfg.label
+    }
+
+    /// The live connection, starting the child if there is none (after the backoff owed).
+    pub fn lease(&self) -> Result<Lease<C>, IpcError> {
+        self.lease_while(|| true)
+    }
+
+    /// [`Supervisor::lease`] for a caller who may stop waiting: `go_on` is asked again and again while the child starts, and its no is
+    /// [`IpcError::Cancelled`]. The start goes on for whoever needs the child next; [`Supervisor::shutdown`] ends it.
+    pub fn lease_while(&self, mut go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
+        self.shared.quarantined()?;
+        let mut waits_for = None;
+        let mut child = lock(&self.shared.child);
+        loop {
+            if let Some((generation, conn)) = child.live.as_ref() {
+                return Ok(Lease {
+                    conn: conn.clone(),
+                    generation: *generation,
+                });
+            }
+            match (&child.failed, waits_for) {
+                (Some((number, e)), Some(mine)) if *number == mine => return Err(e.clone()),
+                _ => {}
+            }
+            let number = match &child.starting {
+                Some((number, _)) => *number,
+                None => self.begin(&mut child)?,
+            };
+            waits_for = Some(number);
+            let waited = self.shared.started.wait_timeout(child, crate::start_look::TICK);
+            drop(waited.unwrap_or_else(|p| p.into_inner()));
+            if !go_on() {
+                return Err(IpcError::Cancelled);
+            }
+            child = lock(&self.shared.child);
+        }
+    }
+
+    /// Begins a start on a thread of its own and says its number.
+    fn begin(&self, child: &mut Current<C>) -> Result<u64, IpcError> {
+        self.shared.quarantined()?;
+        let (number, restarted, stop) = (child.starts + 1, child.generation > 0, Stop::default());
+        let (shared, its_stop) = (self.shared.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("debrief-child-start".into())
+            .spawn(move || shared.start(number, restarted, &its_stop))
+            .map_err(|e| IpcError::Spawn(format!("{} can't be started, because there is no thread for it: {e}", self.label())))?;
+        child.starts = number;
+        child.starting = Some((number, stop));
+        Ok(number)
+    }
 
     /// Tells the supervisor a call on `lease` failed. A process failure (anything but a typed remote
     /// error) kills that child and counts a failure, once per child however many calls report it.
@@ -294,28 +391,28 @@ impl<C: Connection> Supervisor<C> {
             return;
         }
         let dead = {
-            let mut current = lock(&self.current);
-            match current.as_ref() {
-                Some((g, _)) if *g == lease.generation => current.take(),
+            let mut child = lock(&self.shared.child);
+            match child.live.as_ref() {
+                Some((g, _)) if *g == lease.generation => child.live.take(),
                 _ => None,
             }
         };
         if let Some((_, conn)) = dead {
             conn.kill_after_failure();
-            self.ledger.count_restart();
-            self.record(e);
+            self.shared.ledger.count_restart();
+            self.shared.record(e);
         }
     }
 
     /// Takes the child of `lease` out of use without counting a failure: the next call gets a fresh one. This one is stopped with the last
     /// call that runs on it, so a call of somebody else ends as it would have.
     pub fn retire(&self, lease: &Lease<C>) {
-        let mut current = lock(&self.current);
-        if current.as_ref().is_some_and(|(g, _)| *g == lease.generation) {
+        let mut child = lock(&self.shared.child);
+        if child.live.as_ref().is_some_and(|(g, _)| *g == lease.generation) {
             let mut retired = lock(&self.retired);
             retired.retain(|c| c.strong_count() > 0);
             retired.push(Arc::downgrade(&lease.conn));
-            *current = None;
+            child.live = None;
         }
     }
 
@@ -331,26 +428,36 @@ impl<C: Connection> Supervisor<C> {
 
     /// The child's state now (does not start it).
     pub fn status(&self) -> ChildStatus {
-        let current = lock(&self.current);
-        let disabled = self.ledger.disabled_reason();
+        let child = lock(&self.shared.child);
+        let ledger = &self.shared.ledger;
+        let disabled = ledger.disabled_reason();
         ChildStatus {
             state: if disabled.is_some() {
                 ChildState::Quarantined
-            } else if current.is_some() {
+            } else if child.live.is_some() {
                 ChildState::Running
             } else {
                 ChildState::Stopped
             },
-            pid: current.as_ref().and_then(|(_, c)| c.pid()),
-            crashes_in_window: self.ledger.recent(),
-            restarts: self.ledger.restarts(),
-            reason: disabled.or_else(|| self.ledger.last_failure()),
+            pid: child.live.as_ref().and_then(|(_, c)| c.pid()),
+            crashes_in_window: ledger.recent(),
+            restarts: ledger.restarts(),
+            reason: disabled.or_else(|| ledger.last_failure()),
         }
     }
 
-    /// Stops the child (it is started again on next use), and those that were taken out of use and still have calls.
+    /// Stops the child (it is started again on next use), and those that were taken out of use and still have calls. A start that goes on
+    /// is stopped too, and waited for.
     pub fn shutdown(&self) {
-        let current = lock(&self.current).take().map(|(_, conn)| conn);
+        let mut child = lock(&self.shared.child);
+        if let Some((number, stop)) = child.starting.clone() {
+            stop.ask();
+            while child.starting.as_ref().is_some_and(|(n, _)| *n == number) {
+                child = self.shared.started.wait(child).unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        let current = child.live.take().map(|(_, conn)| conn);
+        drop(child);
         let retired = std::mem::take(&mut *lock(&self.retired));
         for conn in current.into_iter().chain(retired.iter().filter_map(Weak::upgrade)) {
             conn.kill();
@@ -359,7 +466,7 @@ impl<C: Connection> Supervisor<C> {
 
     /// Lifts a quarantine.
     pub fn reset(&self) {
-        self.ledger.reset();
+        self.shared.ledger.reset();
     }
 }
 
@@ -372,7 +479,7 @@ impl<C: Connection> Drop for Supervisor<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU64;
 
     struct Fake {
         pid: u32,
@@ -428,7 +535,7 @@ mod tests {
         l.record_failure("a", |_, _| String::new());
         std::thread::sleep(Duration::from_millis(10));
         assert_eq!(l.recent(), 0);
-        l.wait_backoff(Duration::from_millis(1), Duration::from_millis(1));
+        l.wait_backoff(Duration::from_millis(1), Duration::from_millis(1), &Stop::default());
     }
 
     /// A child taken out of use ends with its last call, a fresh one takes the next call, and a shutdown stops both.
@@ -452,7 +559,7 @@ mod tests {
         }
         let (ended, launches) = (Arc::new(Mutex::new(Vec::new())), AtomicU64::new(0));
         let told = ended.clone();
-        let sup = Supervisor::new(cfg(), move || {
+        let sup = Supervisor::new(cfg(), move |_| {
             Ok(Told(launches.fetch_add(1, Ordering::SeqCst) as u32, told.clone()))
         });
         let (cancelled, other) = (sup.lease().unwrap(), sup.lease().unwrap());
@@ -482,7 +589,7 @@ mod tests {
         let launches = Arc::new(AtomicU64::new(0));
         let killed = Arc::new(AtomicBool::new(false));
         let (l2, k2) = (launches.clone(), killed.clone());
-        let sup = Supervisor::new(cfg(), move || {
+        let sup = Supervisor::new(cfg(), move |_| {
             let n = l2.fetch_add(1, Ordering::SeqCst) as u32;
             Ok(Fake {
                 pid: 100 + n,
@@ -539,13 +646,13 @@ mod tests {
         let f2 = fail.clone();
         let killed = Arc::new(AtomicBool::new(false));
         let k2 = killed.clone();
-        let sup = Supervisor::new(cfg(), move || {
+        let launch = move |_: &Stop| {
             Ok(Fake {
                 pid: 1,
                 killed: k2.clone(),
             })
-        })
-        .with_restore(move |_c, restarted| {
+        };
+        let sup = Supervisor::with_restore(cfg(), launch, move |_c, restarted, _| {
             s2.lock().unwrap().push(restarted);
             if f2.load(Ordering::SeqCst) {
                 Err(IpcError::Protocol("cannot reload".into()))
@@ -571,7 +678,7 @@ mod tests {
     fn launch_failures_count_and_quarantine() {
         let log = crate::child_log::ChildLogSpec::new("supervisor-quarantine-test", crate::child_log::ChildKind::Plugin);
         let c = SupervisorConfig { log: Some(log), ..cfg() };
-        let sup: Supervisor<Fake> = Supervisor::new(c, || Err(IpcError::Spawn("no such file".into())));
+        let sup: Supervisor<Fake> = Supervisor::new(c, |_| Err(IpcError::Spawn("no such file".into())));
         for _ in 0..3 {
             assert!(matches!(sup.lease(), Err(IpcError::Spawn(_))));
         }
@@ -580,5 +687,60 @@ mod tests {
         // The quarantine is in the child's log, with its reason.
         let s = crate::child_log::find("supervisor-quarantine-test").unwrap().status();
         assert!(s.quarantined && s.quarantine_reason.unwrap().contains("failed 3 times"));
+    }
+
+    /// A child whose start goes on until it is let go or stopped, and how often one began.
+    fn held() -> (Supervisor<Fake>, Arc<AtomicBool>, Arc<AtomicU64>) {
+        let (go, begun) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (goes, begins) = (go.clone(), begun.clone());
+        let sup = Supervisor::new(cfg(), move |stop| {
+            begins.fetch_add(1, Ordering::SeqCst);
+            while !goes.load(Ordering::SeqCst) {
+                if stop.asked() {
+                    return Err(IpcError::Cancelled);
+                }
+                std::thread::yield_now();
+            }
+            Ok(Fake {
+                pid: 7,
+                killed: Arc::default(),
+            })
+        });
+        (sup, go, begun)
+    }
+
+    /// Waits for the child for so many looks.
+    fn waits(sup: &Supervisor<Fake>, looks: u32) -> Result<Option<u32>, IpcError> {
+        let mut left = looks;
+        let lease = sup.lease_while(|| {
+            left -= 1;
+            left > 0
+        })?;
+        Ok(lease.conn.pid())
+    }
+
+    #[test]
+    fn whoever_stops_waiting_for_a_start_ends_it_for_nobody_else() {
+        let (sup, go, begun) = held();
+        assert_eq!(waits(&sup, 1), Err(IpcError::Cancelled));
+        assert_eq!(waits(&sup, 3), Err(IpcError::Cancelled));
+        assert_eq!(sup.status().state, ChildState::Stopped, "the start holds up nobody who asks");
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(sup.call(|c| Ok(c.pid())).unwrap(), Some(7));
+        assert_eq!(begun.load(Ordering::SeqCst), 1, "one start for all three");
+        assert_eq!(sup.status().crashes_in_window, 0, "a cancel is no failure of the child");
+    }
+
+    #[test]
+    fn a_shutdown_ends_a_start_that_goes_on() {
+        let (sup, go, begun) = held();
+        assert_eq!(waits(&sup, 1), Err(IpcError::Cancelled));
+        sup.shutdown();
+        let status = sup.status();
+        assert_eq!((status.state, status.crashes_in_window), (ChildState::Stopped, 0));
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(sup.call(|c| Ok(c.pid())).unwrap(), Some(7));
+        assert_eq!(sup.status().crashes_in_window, 0);
+        assert!(begun.load(Ordering::SeqCst) <= 2);
     }
 }

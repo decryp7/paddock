@@ -86,10 +86,10 @@ pub struct SpawnSpec {
 /// started late again (CI 7096). The test runner's hang detector, not a clock, ends a child that never connects.
 pub const UNTIL_CONNECTED: Duration = Duration::MAX;
 
-/// The product's connect window: how long a starting child may use no processor time before the launch gives up (an exit ends the wait at once,
-/// whatever this is). One that uses it is waited for; one that only waits for a slow disk doesn't. Tests that start a fresh binary use [`UNTIL_CONNECTED`] (ADR 0071); the product keeps this bound so a
-/// child that is alive and never connects ends the launch instead of holding the supervisor's lock.
-pub const DEFAULT_CONNECT_WINDOW: Duration = Duration::from_secs(15);
+/// The product's connect window: how long a starting child may do nothing at all before the launch gives up. An exit ends the wait at once,
+/// and a child that uses processor time or reads or writes something is waited for. Tests that start a fresh binary use [`UNTIL_CONNECTED`]
+/// (ADR 0071).
+pub const DEFAULT_CONNECT_WINDOW: Duration = paddock_proc::STALL;
 
 impl SpawnSpec {
     pub fn new(exe: impl Into<PathBuf>, label: impl Into<String>) -> SpawnSpec {
