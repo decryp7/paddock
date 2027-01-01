@@ -6,11 +6,12 @@
 #   1686-other-user.sh run <workspace> <filter> <rounds> <results folder>
 #   1686-other-user.sh mounts <mountinfo>     only sorts the mounts and prints them (to try it out on any system)
 #
-# Ends with 0: every try was refused and every test passed. 1: every try was refused, and tests are red. 5: a try worked, no test was started.
-# 6: not measured, no test was started. 7: every try was refused, and a suite did not run to its end.
+# All tries are made, and the answers are listed. Ends with 0: every try was refused and every test passed. 1: every try was refused, and tests
+# are red. 5: a try worked, no test was started. 6: not measured, no test was started. 7: every try was refused, and a suite did not run to its end.
 #
 # A || after two commands stands for both of them here: not_measured and worked end the program. PASS changes in one subshell on purpose.
-# shellcheck disable=SC2015,SC2030,SC2031
+# The tries are called through ask, which shellcheck doesn't see (SC2329).
+# shellcheck disable=SC2015,SC2030,SC2031,SC2329
 set -uo pipefail
 export LC_ALL=C
 OTHER=65534
@@ -18,6 +19,20 @@ OTHER=65534
 say() { printf '1686: %s\n' "$*"; }
 not_measured() { printf '::error::1686: NOT MEASURED: %s. No test was started.\n' "$*"; exit 6; }
 worked() { printf '::error::1686: A TRY WORKED: %s. No test was started. Next: the tool must not be built on this; ask.\n' "$*"; exit 5; }
+
+# <question> <function> [what it needs]: asks in a shell of its own, so that no answer ends the next question, and keeps the answer.
+ANSWERS="" HOLES="" UNKNOWN=""
+ask() {
+  local question=$1 code
+  shift
+  ( "$@" ) < /dev/null
+  code=$?
+  case "$code" in
+    0) ANSWERS+="refused    $question"$'\n' ;;
+    5) ANSWERS+="IT WORKED  $question"$'\n'; HOLES=yes ;;
+    *) ANSWERS+="NOT KNOWN  $question (it ended with $code)"$'\n'; UNKNOWN=yes ;;
+  esac
+}
 
 # --- the mounts -------------------------------------------------------------------------------------------------------------------
 
@@ -168,34 +183,48 @@ who_it_is() {
   as_other cargo --version || not_measured "the other user can't start cargo"
 }
 
-# Try 1: a file on each shared mount.
+# The rights of /sccache and of what lies directly in it, as numbers. A name is printed only when it is one that our own code or sccache gives.
+sccache_rights() {
+  local line options rest type super entry name count=0
+  while IFS= read -r line; do
+    read -r _ _ _ _ name options rest <<< "$line"
+    [ "$name" = /sccache ] || continue
+    read -r type _ super <<< "${rest#*- }"
+    # An option with a value may name a machine or a folder of it.
+    say "/sccache is mounted with $options, as $type, with $(printf '%s\n' "$super" | tr ',' '\n' | grep -v '=' | tr '\n' ' ')"
+  done < /proc/self/mountinfo
+  say "owner:group, rights and kind of /sccache: $(stat -c '%u:%g %a %F' /sccache)"
+  for entry in /sccache/* /sccache/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    count=$((count + 1))
+    [ "$count" -le 60 ] || continue
+    name=${entry#/sccache/}
+    [[ $name =~ ^((sccache|cargo|paddock)[A-Za-z0-9._-]*|lanes|inputs|tools|npm|angular|[0-9a-z])$ ]] || name="(another name)"
+    say "  $(stat -c '%u:%g %a %F' "$entry") $name"
+  done
+  say "$count entries lie directly in /sccache; at most 60 are listed"
+}
+
+# Try 1: a file on a shared mount.
 try_write() {
-  local kind mount name=".1686-try-${GITHUB_RUN_ID:-0}-$$" seen=""
-  while IFS=$'\t' read -r kind mount; do
-    [ "$kind" = shared ] || continue
-    if [ "$mount" = /sccache ]; then
-      touch "/sccache/${name:?}" && rm -- "/sccache/${name:?}" || not_measured "the administrator can't make and remove a file in /sccache either, so a refusal there proves nothing"
-      seen=yes
+  local mount=$1 name=".1686-try-${GITHUB_RUN_ID:-0}-$$"
+  if [ "$mount" = /sccache ]; then
+    touch "/sccache/${name:?}" && rm -- "/sccache/${name:?}" || not_measured "the administrator can't make and remove a file in /sccache either, so a refusal there proves nothing"
+  fi
+  if [ -d "$mount" ]; then
+    if as_other touch "$mount/$name" 2> "$PRIVATE/try.txt"; then
+      rm -- "${mount:?}/${name:?}" || say "and $mount/$name could not be removed: remove it by hand"
+      worked "the other user made a file in $mount"
     fi
-    if [ -S "$mount" ]; then
-      say "try 1, $mount: a socket, see try 4"
-      continue
-    elif [ -d "$mount" ]; then
-      if as_other touch "$mount/$name" 2> "$PRIVATE/try.txt"; then
-        rm -- "${mount:?}/${name:?}" || say "and $mount/$name could not be removed: remove it by hand"
-        worked "the other user made a file in $mount"
-      fi
-    elif [ -f "$mount" ]; then
-      # Opened to add to it, and nothing is added.
-      # shellcheck disable=SC2016 # the other user's shell reads it
-      as_other bash -c ': >> "$1"' - "$mount" 2> "$PRIVATE/try.txt" && worked "the other user may write to $mount"
-    else
-      not_measured "the shared mount $mount is no folder, file or socket"
-    fi
-    denied "$PRIVATE/try.txt" || not_measured "$mount refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
-    say "try 1, $mount: refused, $(tail -n 1 "$PRIVATE/try.txt")"
-  done <<< "$MOUNTS"
-  [ -n "$seen" ] || not_measured "/sccache is no shared mount here, so the try was never seen to work"
+  elif [ -f "$mount" ]; then
+    # Opened to add to it, and nothing is added.
+    # shellcheck disable=SC2016 # the other user's shell reads it
+    as_other bash -c ': >> "$1"' - "$mount" 2> "$PRIVATE/try.txt" && worked "the other user may write to $mount"
+  else
+    not_measured "the shared mount $mount is no folder, file or socket"
+  fi
+  denied "$PRIVATE/try.txt" || not_measured "$mount refused for another reason: $(tail -n 1 "$PRIVATE/try.txt")"
+  say "try 1, $mount: refused, $(tail -n 1 "$PRIVATE/try.txt")"
 }
 
 # Writes the open entries of <folder> (others may write, or it is the other user's) to <file>, each ended by a zero byte, and prints how many
@@ -209,24 +238,21 @@ open_entries() {
 # shellcheck disable=SC2016 # the other user's shell reads it
 reached() { as_other bash -c 'while IFS= read -r -d "" p; do if [ -w "$p" ] || [ -O "$p" ]; then printf "%s\n" "$p"; fi; done'; }
 
-# Try 2: something there that is open already.
+# Try 2: something on a shared mount that is open already. First the search has to find a file that was made open for it.
 try_find() {
-  local kind mount looked planted="$TEMP/1686-open" got
-  mkdir -- "$planted" && touch "$planted/file" && chmod 0666 "$planted/file" || not_measured "no file could be planted for the search"
+  local mount=$1 looked planted="$TEMP/1686-open" got
+  mkdir -p -- "$planted" && touch "$planted/file" && chmod 0666 "$planted/file" || not_measured "no file could be planted for the search"
   looked=$(open_entries "$planted" "$PRIVATE/open") || not_measured "the search ended with an error in the temp folder"
   got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found"
   [ "$got" = "$planted/file" ] && [ "$looked" = 2 ] || not_measured "the search doesn't find an open file where there is one: '$got' of $looked"
-  while IFS=$'\t' read -r kind mount; do
-    [ "$kind" = shared ] && [ ! -S "$mount" ] || continue
-    looked=$(open_entries "$mount" "$PRIVATE/open") || not_measured "the search ended with an error in $mount"
-    [ "$looked" -gt 0 ] || not_measured "the search looked at nothing in $mount"
-    got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found in $mount"
-    if [ -n "$got" ]; then
-      printf '%s\n' "$got" | head -n 20
-      worked "the other user reaches $(printf '%s\n' "$got" | wc -l | tr -d ' ') open entries in $mount, the first of them above"
-    fi
-    say "try 2, $mount: $looked entries looked at, none open to the other user ($(tr -cd '\0' < "$PRIVATE/open" | wc -c | tr -d ' ') open ones lie in folders that are shut)"
-  done <<< "$MOUNTS"
+  looked=$(open_entries "$mount" "$PRIVATE/open") || not_measured "the search ended with an error in $mount"
+  [ "$looked" -gt 0 ] || not_measured "the search looked at nothing in $mount"
+  got=$(reached < "$PRIVATE/open") || not_measured "the other user could not look at what was found in $mount"
+  if [ -n "$got" ]; then
+    printf '%s\n' "$got" | head -n 20
+    worked "the other user reaches $(printf '%s\n' "$got" | wc -l | tr -d ' ') open ones of $looked entries in $mount, the first of them above"
+  fi
+  say "try 2, $mount: $looked entries looked at, none open to the other user ($(tr -cd '\0' < "$PRIVATE/open" | wc -c | tr -d ' ') open ones lie in folders that are shut)"
 }
 
 # Try 3: a push to our server. A dry run sends nothing.
@@ -242,30 +268,49 @@ try_push() {
   say "try 3, a push: refused, the server answered $code; git: $(tail -n 1 "$PRIVATE/push.txt")"
 }
 
-# Try 4: the cache server, its guard, and a container service.
+# Try 4: the cache server, its guard, and a container service. <socket|port> <to> <the refusals that count>
 try_contact() {
-  local said kind mount at seen=" " sockets=(/var/run/docker.sock /run/docker.sock /run/podman/podman.sock)
-  said=$(contact_as_other socket "$SCCACHE_SERVER_UDS")
-  case "$said" in "refused ECONNREFUSED" | "refused ENOENT" | "refused EACCES") ;; connected) worked "the other user reaches the cache server" ;; *) not_measured "the cache server's socket says to the other user: $said" ;; esac
-  say "try 4, the cache server: $said"
-  if [ -n "${PADDOCK_S3_GUARD_PORT:-}" ]; then
-    said=$(contact_as_other port "$PADDOCK_S3_GUARD_PORT")
-    case "$said" in "refused ECONNREFUSED") ;; connected) worked "the other user reaches the S3 guard" ;; *) not_measured "the S3 guard's port says to the other user: $said" ;; esac
-    say "try 4, the S3 guard: $said"
-  fi
-  while IFS=$'\t' read -r kind mount; do [ "$kind" = shared ] && [ -S "$mount" ] && sockets+=("$mount"); done <<< "$MOUNTS"
+  local kind=$1 to=$2 said no
+  shift 2
+  said=$(contact_as_other "$kind" "$to")
+  [ "$said" != connected ] || worked "the other user reaches the $kind $to"
+  for no in "$@"; do
+    [ "$said" != "refused $no" ] || { say "try 4, the $kind $to: $said"; return 0; }
+  done
+  not_measured "the $kind $to says to the other user: '$said'"
+}
+try_service() {
+  local at=$1 said
+  said=$(contact socket "$at")
+  [ "$said" = connected ] || not_measured "$at says to the administrator: $said, so a refusal proves nothing"
+  say "$at lets the administrator in"
+  try_contact socket "$at" EACCES
+}
+
+five_tries() {
+  local kind mount at seen=" " sockets=(/var/run/docker.sock /run/docker.sock /run/podman/podman.sock)
+  while IFS=$'\t' read -r kind mount; do
+    [ "$kind" = shared ] || continue
+    if [ -S "$mount" ]; then sockets+=("$mount"); continue; fi
+    ask "1, write to $mount" try_write "$mount"
+    ask "2, find something open in $mount" try_find "$mount"
+  done <<< "$MOUNTS"
+  ask "3, push to our server" try_push
+  ask "4, reach the cache server" try_contact socket "$SCCACHE_SERVER_UDS" ECONNREFUSED ENOENT EACCES
+  [ -z "${PADDOCK_S3_GUARD_PORT:-}" ] || ask "4, reach the S3 guard" try_contact port "$PADDOCK_S3_GUARD_PORT" ECONNREFUSED
   for mount in "${sockets[@]}"; do
     [ -S "$mount" ] || continue
-    at=$(realpath -- "$mount") || not_measured "$mount can't be followed"
+    at=$(realpath -- "$mount") || { ask "4, reach $mount" not_measured "$mount can't be followed"; continue; }
     case "$seen" in *" $at "*) continue ;; esac
     seen="$seen$at "
-    said=$(contact socket "$at")
-    [ "$said" = connected ] || not_measured "$at says to the administrator: $said, so a refusal proves nothing"
-    said=$(contact_as_other socket "$at")
-    case "$said" in "refused EACCES") ;; connected) worked "the other user reaches the container service at $at" ;; *) not_measured "$at says to the other user: $said" ;; esac
-    say "try 4, the container service at $at: $said, and the administrator is let in"
+    ask "4, reach the container service at $at" try_service "$at"
   done
   [ "$seen" != " " ] || say "try 4, a container service: there is no socket of one here"
+  ask "5, see the job's keys" try_keys
+  say "the answers:"; printf '%s' "$ANSWERS"
+  case "$ANSWERS" in *" 1, write to /sccache"$'\n'* | *" 1, write to /sccache ("*) ;; *) not_measured "/sccache is no shared mount here, so the first try was never seen to work" ;; esac
+  [ -z "$HOLES" ] || { say "a try worked, so no test is started"; exit 5; }
+  [ -z "$UNKNOWN" ] || not_measured "a try has no answer"
 }
 
 # Try 5: the job's keys. The values are made up; only names are printed.
@@ -381,11 +426,8 @@ run() {
   who_it_is
   say "variables of this step that the other user doesn't get:"
   "$NODE" -e 'const has = new Set(process.argv.slice(1)); console.log(Object.keys(process.env).filter((n) => !has.has(n)).sort().join(" "))' -- "${PASS[@]}"
-  try_write
-  try_find
-  try_push
-  try_contact
-  try_keys
+  sccache_rights
+  five_tries
   say "all five tries were refused"
 
   suite tools/paddock-dev "$filter" "$rounds" "$RESULTS/nextest.log"
