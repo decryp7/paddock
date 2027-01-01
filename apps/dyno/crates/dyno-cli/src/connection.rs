@@ -1,8 +1,8 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
-use dyno_core::limits::at_most;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
 use dyno_core::{names, places};
+use paddock_env::hang_guard::at_most;
 use paddock_ipc::handshake::HANDSHAKE_TIMEOUT;
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
 use paddock_jobs::time::{Clock, SystemClock};

@@ -42,6 +42,7 @@ Commands:
   gen                Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
   setup              Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
   hooks              Put git's pre-push hook, the tool it asks and the script launcher in place
+  completion         Tab completion for your own shell: commands, options, roadmap numbers with their titles, branches and CI runs
   runs               Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
@@ -1847,7 +1848,7 @@ Commands:
   secrets               Searches the tree and commits for secrets with the gitleaks version of CI's job: the search of a push and of that job. Exit 5: something was found; 6: not measured (not that version here, which is never downloaded, or gitleaks did not read everything)
   lists                 The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40): `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`)
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
-  test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
+  test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, paddock-setup and `./dev`) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
   unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
   dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, with `--kit` in the kit or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
   main-reads            The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
@@ -1980,12 +1981,12 @@ Options:
   -h, --help         Print help
 
 === check test-features
-C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
+C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, paddock-setup and `./dev`) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
 
 Usage: dev check test-features [OPTIONS]
 
 Options:
-      --app <APP>    Only this app's binaries (default: every app and paddock-setup)
+      --app <APP>    Only this app's binaries (default: every app, paddock-setup and `./dev`)
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
   -h, --help         Print help
@@ -3069,6 +3070,27 @@ Options:
 Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
 
 Usage: dev hooks main-tool [OPTIONS]
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== completion
+Tab completion for your own shell: commands, options, roadmap numbers with their titles, branches and CI runs
+
+Usage: dev completion [OPTIONS] <COMMAND>
+
+Commands:
+  zsh  Print the completion for zsh. It changes no file of yours: try it with `eval "$(./dev completion zsh)"`, and keep it by writing it into a file that your .zshrc reads after `compinit`
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== completion zsh
+Print the completion for zsh. It changes no file of yours: try it with `eval "$(./dev completion zsh)"`, and keep it by writing it into a file that your .zshrc reads after `compinit`
+
+Usage: dev completion zsh [OPTIONS]
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)

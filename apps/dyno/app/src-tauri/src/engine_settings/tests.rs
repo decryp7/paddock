@@ -33,9 +33,12 @@ pub(crate) fn page(stage: &Stage, section: &'static str) -> Page {
     stage.cx.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
     page.resize(900.0, 1400.0);
     // The rows push what is below them down, and a click would miss it.
-    stage.until("the settings are there", || {
-        let known = |cx: &App| cx.global::<This>().0.read(cx).live.current(&data::standing(cx)).is_ok();
-        stage.cx.read(known)
+    // They may be there from before. An answer that is still on its way would take the place of what the test does next.
+    stage.until("the settings are there, and no question waits", || {
+        stage.cx.read(|cx| {
+            let known = cx.global::<This>().0.read(cx);
+            known.waits.is_none() && known.live.current(&data::standing(cx)).is_ok()
+        })
     });
     page
 }
@@ -117,10 +120,7 @@ fn settings_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext) {
     stage.until("the settings are there", || page.shows(row));
     stage.cx.update(|cx| {
         let failed = data::said(Err(crate::dto::CommandError::internal("The disk is full.")), cx);
-        cx.global::<This>().0.clone().update(cx, |known, cx| {
-            known.live.merges(failed, newer);
-            known.tells(cx);
-        });
+        cx.global::<This>().0.clone().update(cx, |known, cx| known.came(failed, cx));
     });
     assert!(!page.shows(row));
     page.click("elsewhere-again");
@@ -408,10 +408,8 @@ fn what_goes_online_is_switched_off_one_by_one(cx: &mut TestAppContext) {
     assert_eq!(switches().location_databases, before.location_databases);
     assert!(switches().first_run_note_seen, "whoever changes one has read what goes online");
     let before = switches();
-    stage.until("it takes the next one", || {
-        page.click("online-databases");
-        switches().location_databases != before.location_databases
-    });
+    page.click("online-databases");
+    stage.until("it is saved too", || switches().location_databases != before.location_databases);
     assert_eq!(switches().own_location, before.own_location);
 }
 
@@ -472,19 +470,11 @@ fn the_lookup_site_is_tested_in_the_browser(cx: &mut TestAppContext) {
     let page = page(&stage, "ip-lookup");
     page.click("test-lookup");
     stage.until("the browser has it", || stage.opened().is_some_and(|url| url.contains("8.8.8.8")));
-    // Once the address is there nothing is clicked any more: that click would open one more.
-    let clicked = |got: &std::sync::Mutex<Vec<String>>| {
-        let came = !got.lock().unwrap().is_empty();
-        if !came {
-            page.click("test-lookup");
-        }
-        came
-    };
     // The browser is the answer, or the dialog with the address: the page says nothing beside it.
     for fails in [None, Some("no browser was found")] {
         let got = stage.cx.update(|cx| paddock_desktop::browser::pretend(fails, cx));
-        // The button is off until the click before is over.
-        stage.until("it was clicked again", || clicked(&got));
+        page.click("test-lookup");
+        stage.until("it was tried", || !got.lock().unwrap().is_empty());
         assert!(!page.shows("press-ended"));
         let over = || stage.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
         stage.until("the dialog is there when it has to be", || over().is_some() == fails.is_some());
@@ -493,11 +483,8 @@ fn the_lookup_site_is_tested_in_the_browser(cx: &mut TestAppContext) {
         }
     }
     // Over is the last one only when the button works again.
-    let got = stage.cx.update(|cx| paddock_desktop::browser::pretend(None, cx));
-    stage.until("the last click is over", || {
-        assert!(!page.shows("press-ended"), "it says something beside the dialog");
-        clicked(&got)
-    });
+    stage.until("the last click is over", || page.is_on("test-lookup"));
+    assert!(!page.shows("press-ended"), "it says something beside the dialog");
 }
 
 #[gpui::test]

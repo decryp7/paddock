@@ -83,7 +83,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-archive` | safe zip/tar/tar.gz/tar.xz unpacking: limits on entries, sizes and expansion ratio, traversal and link guards, layout and filter, all-or-nothing extract through a staging folder swapped in, progress and Cancel as a paddock-jobs job, fuzz target (plan X24) | yes (Debrief AI/video runtimes, Pitwall engines, Spotter renderer, Pitcrew runners); built |
 | `paddock-bench` | benchmark harness with stored budgets (rule 16): `Recorder` with an injected clock (startup, throughput, first event, query latency, memory), a results file per app, `budgets.toml` with tolerance and regression limit, `check`, and the `paddock-bench` command for the nightly workflow (plan X26) | yes (every app's benchmarks); built |
 | `paddock-cli` | command-line conventions: stable exit codes, errors with a next step, `--json` as one object (errors too), tables as text/CSV/JSON, throttled progress on stderr, `--help`/`--version` style, time and size arguments, the Ctrl+C flag (plan X25) | yes (Pitwall, Dyno, Debrief CLIs; agent and service programs); built |
-| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `vars`, the environment as text that never panics on a non-UTF-8 variable; `program_file::place`, the one way to put a program file in place to run it (a copy on macOS, else a hard link; rule 112) | yes (all apps); built |
+| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `new_folder` and `new_private_folder`, a folder that nobody else has: use them instead of a name from the clock with `create_dir_all`, which two users can get; `vars`, the environment as text that never panics on a non-UTF-8 variable; `program_file::place`, the one way to put a program file in place to run it (a copy on macOS, else a hard link; rule 112) | yes (all apps); built |
 | `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses in the browser, with an error when none opened (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
 | `paddock-git` | one batched reader of a repository's objects (blobs, trees, existence): in process with gix, else through one long-lived `git cat-file --batch-command` process, with a count of the git processes it started (ADR 0108 G2) | paddock-dev (the merge check); scaffold |
 | `paddock-storage` | what an app keeps on disk and clearing it safely: declared categories (cache the app can rebuild, the user's data), a bounded size walk (entries, time on an injected clock, depth, no links, one volume), a preview that is measured first, a re-check before every delete, confirmation for data, nothing outside the app's own folders, as jobs with progress and Cancel (plan X32; from Debrief `storage/`, Dyno `cleanup/{walk,guard}.rs`, Pitwall `leftovers.rs`, Pitcrew cache clean) | yes (all apps); built |
@@ -603,20 +603,23 @@ sampling, HTTP transport (stdio and loopback only, as ADR 0007 decides).
 ## `paddock-archive` (plan X24)
 
 ```rust
-use paddock_archive::{extract, extract_job, Layout, Links, Modes, NoControl, Options};
+use paddock_archive::{expand_xz, extract, extract_job, Layout, Limits, Links, Modes, NoControl, Options};
 
 let opts = Options { layout: Layout::Flat { max_depth: 2 }, links: Links::Copy, modes: Modes::AllExecutable, ..Options::default() }
     .filter(|name| name == "llama-server" || name.ends_with(".so") || name.starts_with("LICENSE"));
 let report = extract(&archive, &runtime_dir, &opts, &NoControl)?;          // all or nothing: staging folder, then a rename
-// As a job (Jobs list, phases "Expanding"/"Unpacking" in bytes, Cancel):
+// As a job (Jobs list, phase "Unpacking" in bytes, Cancel):
 pool.spawn_job(registry.register("unpack", "Unpacking the runtime", None), move |ctx| extract_job(ctx, &archive, &dest, &opts))?;
+// One file that was packed as .xz: written beside `program`, then moved there. Returns its size:
+let bytes = expand_xz(&packed, &program, &Limits { max_file_bytes: 64 << 20, ..Limits::default() }, &NoControl)?;
 ```
 
 The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per file, 8 GiB in all, at most 200 times the archive's size
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
 Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
-the only copy. The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+the only copy. Limits and Cancel hold while the content is written, whatever the archive says about its size; an `.xz` that needs more than
+128 MiB of memory is refused (`xz -9` needs 65). The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
@@ -872,6 +875,10 @@ let client = LinkClient::start(ClientConfig::new(dirs.runtime().join("agent.json
 - `peer`: `call`/`request` (timeout, then cancel and `cancel_grace`), `stream`/`CallStream` (credits; drop cancels),
   `push`/`on_push` (bounded, dropped and counted when the listener lags), `Handler`/`typed`, `CallCtx` (`send_item`,
   `is_cancelled`, `cancel_probe`, call back into the other side), `max_concurrent_calls` (`busy`). Codes in `codes`.
+- `identity`: who is on the other end, from the OS and never from a pid. A handler asks `caller_of(ctx.peer(), &rule)` for the account
+  and whether it administers the machine; its error says that the caller isn't known, and then the answer is no.
+  On Windows `is_admin()` is also yes for an administrator's program without raised rights: for a change that needs raised rights, ask
+  there for `elevated() == Some(true)`.
 - `launch`/`child`: `ChildSpec` → `paddock_proc::Supervised` (no console window, own process group, tree ended on drop,
   optional `MemoryCap`, clean environment), the `Bootstrap` JSON line on stdin (stdin stays open as the lifeline), and the
   child's `serve`/`read_bootstrap`/`connect`/`lifeline`. `Bootstrap::extra` carries what an app adds (Debrief's sandbox).

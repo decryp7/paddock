@@ -502,7 +502,7 @@ fn a_narrow_window_has_one_column_and_says_why_nothing_can_be_arranged(cx: &mut 
     assert!(!app.page.shows("board-done") && app.page.shows("board-too-narrow"));
     let (load, memory) = (app.at("load"), app.at("memory"));
     assert!(memory.top() >= load.bottom() && load.size.width == memory.size.width);
-    app.page.click("board-edit");
+    app.page.click_off("board-edit");
     assert!(!app.page.shows("board-done"));
     app.page.resize(1000.0, 600.0);
     assert!(!app.page.shows("board-too-narrow"));
@@ -565,7 +565,7 @@ fn an_arrangement_of_a_newer_version_is_left_alone(cx: &mut TestAppContext) {
         app.page.shows("board-note") && app.page.shows("board-widget-note"),
         "the usual one, and why"
     );
-    app.page.click("board-edit");
+    app.page.click_off("board-edit");
     assert!(!app.page.shows("board-done"));
     app.page.vanish();
     stored(&app);
@@ -641,7 +641,7 @@ fn a_widget_that_fails_says_why_and_leaves_the_others_alone(cx: &mut TestAppCont
     };
     app.say("load", empty);
     assert!(app.page.shows("Nothing here. No disk is connected."));
-    app.page.click("board-act-load");
+    app.page.click_off("board-act-load");
     assert_eq!(*app.known.acted.borrow(), ["retry", "cancel"]);
 }
 

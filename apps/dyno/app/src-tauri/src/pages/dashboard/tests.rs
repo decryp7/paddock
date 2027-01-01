@@ -103,7 +103,7 @@ impl Shown {
         stage.cx.run_until_parked();
     }
 
-    /// A history with two drives, once the agent's own answer has come: a later one would take its place.
+    /// A history with two drives.
     fn gets_two_drives(&self, stage: &Stage) {
         let trend = |disk: &str| dyno_core::forecast::DiskTrend {
             disk: disk.into(),
@@ -116,12 +116,10 @@ impl Shown {
         };
         let mut found = history(2_000_000);
         found.disk_trends = vec![trend("Archive"), trend("System")];
-        stage.until("the agent's own answer is there", || {
-            self.known(stage, |known, s| {
-                data::all(known.history()).shows(s).however_old().is_some() && !known.is_asking(Topic::History)
-            })
-        });
-        self.answers(stage, Ok(Found::History(Box::new(found))));
+        let source = self.source(stage);
+        let found = Found::History(Box::new(found));
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(Topic::History, found, cx)));
+        stage.cx.run_until_parked();
     }
 
     fn removes(&self, stage: &Stage, name: &str) {
@@ -644,16 +642,11 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
         alert
     };
     let source = dash.source(&stage);
-    stage.until("no answer of the agent is on its way", || {
-        dash.known(&stage, |known, _| {
-            !known.is_asking(Topic::Alerts) && !known.is_asking(Topic::Activities)
-        })
-    });
     for (topic, found) in [
         (Topic::Alerts, Found::Alerts((1..=60).map(one).collect())),
         (Topic::Activities, Found::Activities(Vec::new())),
     ] {
-        stage.cx.update(|cx| source.update(cx, |s, cx| s.answer(topic, Ok(found), cx)));
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(topic, found, cx)));
     }
     stage.cx.run_until_parked();
     let top = || dash.page.bounds("board-widget-events").unwrap().top();
@@ -1029,9 +1022,6 @@ fn is_this_normal_has_room_in_every_window(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
     shut(&stage);
-    stage.until("no answer of the agent is on its way", || {
-        dash.known(&stage, |known, _| !known.is_asking(Topic::Usual))
-    });
     let item = |n: usize| BaselineItem {
         id: n.to_string(),
         subject: format!("A program with a long name, number {n}"),
@@ -1052,9 +1042,7 @@ fn is_this_normal_has_room_in_every_window(cx: &mut TestAppContext) {
         items: (1..=4).map(item).collect(),
     };
     let (source, found) = (dash.source(&stage), Found::Usual(Box::new(overview)));
-    stage
-        .cx
-        .update(|cx| source.update(cx, |s, cx| s.answer(Topic::Usual, Ok(found), cx)));
+    stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(Topic::Usual, found, cx)));
     stage.cx.run_until_parked();
     for (width, height) in [(1300.0, 2600.0), (900.0, 600.0), (500.0, 1200.0)] {
         dash.page.resize(width, height);
@@ -1087,11 +1075,6 @@ fn an_event_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext)
     let stage = Stage::new(cx);
     let dash = shown(&stage, "dash");
     shut(&stage);
-    stage.until("no answer of the agent is on its way", || {
-        dash.known(&stage, |known, _| {
-            !known.is_asking(Topic::Alerts) && !known.is_asking(Topic::Activities)
-        })
-    });
     let mut alert = crate::testrig::alert("1");
     (alert.title, alert.detail) = ("The disk is nearly full".into(), "Only 11 GB of 1,000 GB are free. ".repeat(6));
     let source = dash.source(&stage);
@@ -1099,7 +1082,7 @@ fn an_event_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext)
         (Topic::Alerts, Found::Alerts(vec![alert])),
         (Topic::Activities, Found::Activities(Vec::new())),
     ] {
-        stage.cx.update(|cx| source.update(cx, |s, cx| s.answer(topic, Ok(found), cx)));
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(topic, found, cx)));
     }
     stage.cx.run_until_parked();
     dash.page.point_at("The disk is nearly full", 0.0, 0.0);

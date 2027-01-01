@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui::{point, px, size};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
+use paddock_testkit::wait::wait_for_seen;
 
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
@@ -57,6 +58,11 @@ impl Page {
 
     /// Where the element is, or `None` when the window doesn't show it.
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
+        self.find(name).map(|(at, _)| at)
+    }
+
+    /// Where the element is, and whether it says that it is off.
+    fn find(&self, name: &str) -> Option<(Bounds<Pixels>, bool)> {
         let mut cx = self.drawn();
         let kit = cx.update(|w, _| {
             let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
@@ -65,13 +71,17 @@ impl Page {
             self.only_one(name, &all, named)
         });
         // GPUI wants a name that lives as long as the program; a test has a few dozen.
-        kit.or_else(|| cx.debug_bounds(String::from(name).leak()))
+        kit.or_else(|| Some((cx.debug_bounds(String::from(name).leak())?, false)))
     }
 
     /// The place of the one element that `is` finds. Two are a fault in the test: it would use the first and prove nothing about the other.
-    fn only_one(&self, name: &str, all: &[ElementSnapshot], is: impl Fn(&ElementSnapshot) -> bool) -> Option<Bounds<Pixels>> {
+    fn only_one(&self, name: &str, all: &[ElementSnapshot], is: impl Fn(&ElementSnapshot) -> bool) -> Option<(Bounds<Pixels>, bool)> {
         let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
-        let found: Vec<_> = all.iter().filter(|e| is(e)).map(|e| (path(e), e.bounds())).collect();
+        let found: Vec<_> = all
+            .iter()
+            .filter(|e| is(e))
+            .map(|e| (path(e), (e.bounds(), e.disabled() == Some(true))))
+            .collect();
         // A part and what it is made of can have one label; the part counts.
         let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
         let mut parts = found.iter().filter(|(p, _)| whole(p));
@@ -176,14 +186,38 @@ impl Page {
         )
     }
 
-    /// Clicks the middle of an element.
+    /// The middle of an element, once it is on. A button is off while the change before it is on its way, and the answer to that comes from
+    /// another thread: a click before it does nothing, and the test would wait in vain for what it does.
+    fn at_when_on(&self, name: &str) -> Point<Pixels> {
+        let look = || {
+            let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
+            if is_off { Err("it is there and off") } else { Ok(at.center()) }
+        };
+        look().unwrap_or_else(|_| wait_for_seen(&format!("{name:?} in the {} to be on, for a click", self.name), look))
+    }
+
+    /// Whether the window shows the element and it isn't off. An entry of a menu and a row of the command palette don't say that they are off:
+    /// here they are on.
+    pub fn is_on(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|(_, is_off)| !is_off)
+    }
+
+    /// Clicks an element that is off, for a test that nothing happens then.
+    pub fn click_off(&self, name: &str) -> &Self {
+        let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
+        assert!(is_off, "{name:?} in the {} is not off", self.name);
+        self.click_at(at.center())
+    }
+
+    /// Clicks the middle of an element. One that is off is waited for; [`Page::click_off`] is for a test that means it.
+    /// An entry of a menu or a row of the command palette is clicked at once, because it doesn't say that it is off.
     pub fn click(&self, name: &str) -> &Self {
         self.click_with(name, Modifiers::default())
     }
 
     /// Clicks with keys held down.
     pub fn click_with(&self, name: &str, modifiers: Modifiers) -> &Self {
-        self.visual().simulate_click(self.at(name), modifiers);
+        self.visual().simulate_click(self.at_when_on(name), modifiers);
         self
     }
 
@@ -222,7 +256,7 @@ impl Page {
     }
 
     /// Presses keys and lets them go, one after the other: `"cmd-a backspace"`. `secondary` is Command on macOS and
-    /// Ctrl elsewhere, as in GPUI's key bindings.
+    /// Ctrl elsewhere, as in GPUI's key bindings. Nothing is waited for: Enter in a form that is still saving does nothing.
     pub fn press(&self, keys: &str) -> &Self {
         let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.
@@ -250,7 +284,7 @@ impl Page {
 
     /// The first part of a drag: the button stays down until [`Page::release`].
     pub fn hold(&self, name: &str, dx: f32, dy: f32) -> &Self {
-        let from = self.at(name);
+        let from = self.at_when_on(name);
         let mut cx = self.visual();
         cx.simulate_mouse_move(from, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));

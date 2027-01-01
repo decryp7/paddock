@@ -8,7 +8,7 @@ use paddock_ipc::link::{
     ClientConfig, Discovery, Found, Launcher, LinkClient, LinkServer, LinkState, Plan, Replace,
     ServerConfig, discovery, plan,
 };
-use paddock_ipc::{CallCtx, Handler, RemoteError, Token};
+use paddock_ipc::{AccountId, AdminRule, CallCtx, Handler, RemoteError, Token, caller_of};
 use paddock_jobs::time::{BackoffPolicy, FakeClock, GiveUp};
 use std::io::BufRead;
 use std::path::Path;
@@ -185,6 +185,72 @@ fn server(path: &Path, build: &str) -> LinkServer {
     let mut c = ServerConfig::new(path, build);
     c.socket_dir = Some(path.parent().unwrap().to_path_buf());
     LinkServer::start(c, echo()).unwrap()
+}
+
+/// The account that runs this test, told by another way than the one under test.
+#[cfg(unix)]
+fn my_account() -> AccountId {
+    // SAFETY: a plain getter.
+    #[allow(unsafe_code)]
+    AccountId::Uid(unsafe { libc::geteuid() })
+}
+
+/// The account that runs this test, told by another way than the one under test (`whoami /user`, by its path in the system folder).
+#[cfg(windows)]
+fn my_account() -> AccountId {
+    let whoami = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/whoami.exe");
+    let out = paddock_proc::command(whoami)
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "{text}");
+    AccountId::Sid(sid.into())
+}
+
+#[test]
+fn the_handler_of_a_link_server_is_told_who_is_calling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.json");
+    let mut c = ServerConfig::new(&path, "b1");
+    c.socket_dir = Some(dir.path().to_path_buf());
+    let who = |ctx: &CallCtx, _: &[u8]| -> Result<Vec<u8>, RemoteError> {
+        Ok(match caller_of(ctx.peer(), &AdminRule::default()) {
+            Ok(caller) => caller.account().to_string(),
+            Err(why) => format!("not known: {why}"),
+        }
+        .into_bytes())
+    };
+    let _server = LinkServer::start(c, Arc::new(who)).unwrap();
+    let client = LinkClient::start(
+        ClientConfig::new(&path, "b1", "the agent"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let peer = client.wait_connected(HANG_GUARD).unwrap();
+    let told = peer.call(Vec::new(), T).unwrap();
+    assert_eq!(String::from_utf8(told).unwrap(), my_account().to_string());
+}
+
+/// Windows tells only the side that serves a pipe who is on the other end.
+#[cfg(windows)]
+#[test]
+fn the_side_that_connected_gets_an_error_and_never_somebody() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.json");
+    let _server = server(&path, "b1");
+    let client = LinkClient::start(
+        ClientConfig::new(&path, "b1", "the agent"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let theirs = client.wait_connected(HANG_GUARD).unwrap();
+    assert!(caller_of(&theirs, &AdminRule::default()).is_err());
 }
 
 fn fake_client(path: &Path, clock: &FakeClock, policy: BackoffPolicy) -> LinkClient {

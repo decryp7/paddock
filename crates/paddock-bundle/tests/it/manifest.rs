@@ -71,6 +71,31 @@ fn a_value_that_cannot_be_used_is_refused_with_its_field() {
     );
 }
 
+/// The app's service runs from its folder. It is another program than the helper and another service.
+#[test]
+fn the_service_is_a_side_program_with_a_name() {
+    let service = |program: &str, name: &str, more: &str| {
+        Manifest::parse(&format!(
+            "{MANIFEST}[windows]\nicon = \"icon.ico\"\n[windows.service]\nprogram = \"{program}\"\nname = \"{name}\"\n{more}"
+        ))
+    };
+    let named = service("try-agent", "Try", "").unwrap().windows.unwrap();
+    assert_eq!(named.service.unwrap().name, "Try");
+    assert_eq!(named.helper, None);
+    let helper = "[windows.helper]\nprogram = \"try-agent\"\nservice = \"TryHelper\"\n";
+    for (program, name, more, field) in [
+        ("try", "Try", "", "windows.service.program"),
+        ("other", "Try", "", "windows.service.program"),
+        ("try-agent", "Try It", "", "windows.service.name"),
+        ("try-agent", "$TEMP", "", "windows.service.name"),
+        ("try-agent", "", "", "windows.service.name"),
+        ("try-agent", "Try", helper, "windows.service.program"),
+    ] {
+        let why = service(program, name, more).unwrap_err().to_string();
+        assert!(why.contains(field), "{program}, {name}: {why}");
+    }
+}
+
 #[test]
 fn the_helper_is_a_side_program_with_a_service() {
     let helper = |program: &str, service: &str| {

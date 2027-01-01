@@ -1873,6 +1873,7 @@ mod tests {
     /// Runs connection 1 until its request is open, then connection 0 against the refusals, and gives what the download ended
     /// with and how many requests were refused. The test starts the connections in this order, so it is always the last
     /// remaining one that is refused while the older one still works.
+    // clock: data — how long it pauses between two tries; no wait is ended by it
     fn refused_beside_an_older_connection(for_ever: bool) -> (Result<u64, DownloadError>, usize) {
         let clock = Arc::new(paddock_jobs::time::SystemClock);
         let host = slow_down(20, for_ever, None);

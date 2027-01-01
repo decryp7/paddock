@@ -4,6 +4,46 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One file that was packed as `.xz` (roadmap 2033)
+
+- `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
+- `paddock-archive`: the limits and Cancel now hold while an `.xz` or `.tar.xz` is unpacked. Before, its whole content was in memory first, and a small file could ask for
+  gigabytes. One that needs more than 128 MiB of memory is refused. `.tar.xz` is no longer unpacked to a file of its own first, so the phase "Expanding" is gone.
+- `paddock-archive`: `lzma-rust2` takes the place of `lzma-rs`. It also reads programs that were packed with the filter for them (`xz --x86`).
+
+### An app's own service in the Windows installer (roadmap 2033)
+
+- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`,
+  an uninstall with `uninstall`. An update has Windows stop the service by its name before the files and start it after them, so it asks nothing of the installed version. A service
+  that was switched off stays so. When it doesn't stop, no file is replaced; when it is missing or can't be started, the installer says so.
+- `paddock-bundle`: the installer for Windows refuses while an app from an older form of installer is there, and says to uninstall that one first. Nothing of it is touched (exit code 50).
+
+### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
+
+- `paddock-service`: before the first start, the start kind, its delay and the restarts are read from the registry too, not only the command line. Another value, or one that can't be
+  read, is treated like a wrong command line: the service is deleted before it runs, and the error says what Windows holds. Windows is asked one question more for each new service.
+
+### A system service on the Mac can run as a person's account (roadmap 2033)
+
+- `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
+  service; systemd and Windows ignore it.
+
+### A handler can ask who is calling (roadmap 2033)
+
+- `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never
+  from a process id. When the system doesn't say, it gives an error. On Windows `is_admin()` is also yes for an administrator's program without raised rights, so a
+  change that needs raised rights asks there for `elevated() == Some(true)`. Until now only a server with a listener of its own could ask.
+
+### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
+
+- `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
+  a service on D-Bus could stop answering until it was restarted. Nothing else in these files changes.
+
+### Two more known holes in D-Bus crates are repaired for Dyno and the kit (roadmap 937)
+
+- In the lock files of `crates`, the kit, Dyno and its fuzz tests: `zbus` 5.19.3, and for the kit and Dyno also `zbus` 6.12.0 and `zgvariant` 2.1.0. On Linux, a deadlock could stop a D-Bus service from answering
+  (RUSTSEC-2026-0752), and untrusted data could use up memory or stop a program (RUSTSEC-2026-0751).
+
 ### A web address that no browser opens is given to the person (roadmap 937)
 
 - `paddock-files`: `browser::open` opens an http or https address with the system's own opener and gives an error back when that didn't work; `browser::open_settings` opens a page of the

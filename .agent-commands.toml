@@ -52,6 +52,11 @@ kind = "built-in"
 instead = "Wait for the end of the job itself: its own notification, or `./dev wait --run <run log>`, `--pid <pid>` or `--ci-run <id>`, each with `--max <duration>`."
 
 [[rule]]
+id = "no-blind-search"
+kind = "built-in"
+instead = "For a whole word write `git grep -w word` (also with -E), for the other signs `git grep -P '...'`."
+
+[[rule]]
 id = "no-force-push"
 kind = "built-in"
 instead = "Push a new branch instead (for example <branch>-v2) and report it."

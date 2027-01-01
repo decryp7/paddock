@@ -365,11 +365,11 @@ fn the_hash_is_computed_here_and_only_a_click_opens_the_page(cx: &mut TestAppCon
     // Without the agent, and with another one, it is the hash from before.
     stage.agent_goes();
     assert!(page.shows("hash-file-above") && page.shows("hash-copy"));
-    page.click("hash-open");
+    page.click_off("hash-open");
     assert!(!page.shows("dialog-failed"), "the button is off without the agent");
     stage.next_agent();
     assert!(page.shows("hash-file-above"));
-    page.click("hash-open");
+    page.click_off("hash-open");
     assert!(!page.shows("dialog-failed"), "the button is off for the hash of another agent");
     page.click("hash-file-again");
     stage.until("it was read again", || page.shows("hash-copy") && !page.shows("hash-file-above"));

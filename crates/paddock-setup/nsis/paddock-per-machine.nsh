@@ -127,6 +127,8 @@
 ; A file is in use or can't be written, so the app is not whole (or not gone); the app is installed in another folder. Our own template.
 !define PADDOCK_LEVEL_NOT_WHOLE 48
 !define PADDOCK_LEVEL_ELSEWHERE 49
+; An app that an installer from before the GPUI apps put there: it is uninstalled first, and nothing is taken over.
+!define PADDOCK_LEVEL_OLDER_FORM 50
 
 !define PADDOCK_SETUP "$PLUGINSDIR\paddock-setup.exe"
 !define PADDOCK_REMOVED_INSTALLED_MSG "${PRODUCTNAME} is installed, but Windows Security removed paddock-setup.exe, a part of ${PRODUCTNAME}, as a false detection. Open Windows Security > Protection history, restore it or allow it, then run the installer again."
@@ -637,6 +639,8 @@ Var PaddockTrusted
       !else if ${_LEVEL} == ${PADDOCK_LEVEL_NOT_WHOLE}
         ; The template puts the file's path into $R0.
         !insertmacro _PADDOCK_NOTE "stopped (level ${_LEVEL}): $R0 is in use or could not be written. Restart Windows and do it again"
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_OLDER_FORM}
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): an app from an older form of installer is there"
       !else if ${_LEVEL} == ${PADDOCK_LEVEL_ELSEWHERE}
         !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): the app is installed here, and another folder was asked for"
       !else

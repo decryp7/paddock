@@ -507,7 +507,7 @@ mod page {
         assert!(!main.shows("row-1"));
         main.click("All");
         assert!(main.shows("row-2"), "nothing to fold");
-        main.click("fold-all");
+        main.click_off("fold-all");
         assert!(main.shows("row-2"), "the button is off");
         main.click("lockers");
         let of = main.window().window_id();

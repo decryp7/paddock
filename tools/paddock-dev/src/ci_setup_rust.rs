@@ -40,6 +40,7 @@ use paddock_ci_config::settings::{
     PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -281,10 +282,11 @@ pub const S3_HEALTH_MAX: u64 = 5;
 /// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
 // clock: matter — a store that is slow at once would slow every compile; it is left out, and the job goes on with its local disk
 pub fn s3_health_call(url: &str) -> ToolCall {
+    let secs = |shipped| at_most(Duration::from_secs(shipped)).as_secs().to_string();
     ToolCall::new("curl").args(["-fsS", "--noproxy", "*", "--connect-timeout"]).args([
-        S3_HEALTH_CONNECT.to_string(),
+        secs(S3_HEALTH_CONNECT),
         "--max-time".to_string(),
-        S3_HEALTH_MAX.to_string(),
+        secs(S3_HEALTH_MAX),
         url.to_string(),
     ])
 }
@@ -753,13 +755,16 @@ impl Step<'_> {
 
     /// Downloads, checks and places the pinned release: `Ok(false)` when the download failed (a warning, the job goes on).
     fn download(&mut self, pin: Pin, dest: &Path, bin: &Path) -> Result<bool, i32> {
-        let dl = self.temp_base().join(format!("paddock-sccache-{}-{}", std::process::id(), nanos()));
-        if let Err(e) = std::fs::create_dir_all(&dl) {
-            return Err(self.fail(error_line(
-                &format!("cannot make the download folder {}: {e}.", dl.display()),
-                "check the job's temp folder.",
-            )));
-        }
+        let temp = self.temp_base();
+        let dl = match paddock_env::new_folder(&temp, "paddock-sccache-") {
+            Ok(dl) => dl,
+            Err(e) => {
+                return Err(self.fail(error_line(
+                    &format!("cannot make the download folder in {}: {e}.", temp.display()),
+                    "check the job's temp folder.",
+                )));
+            }
+        };
         let r = self.fetch_and_place(pin, &dl, dest, bin);
         let deleted = crate::safe_remove::delete_folder(&dl);
         self.or_say(deleted, &format!("the download folder {} may stay", dl.display()));
@@ -1873,6 +1878,15 @@ mod tests {
             );
         }
         assert!(with(&[("GITHUB_REF", "refs/heads/main")]).is_ok(), "main is not a tag");
+    }
+
+    /// The shipped limits, and that a test waits for a late answer.
+    #[test]
+    fn the_health_check_waits_3_and_5_seconds_and_in_a_test_as_long_as_the_hang_guard() {
+        assert_eq!((S3_HEALTH_CONNECT, S3_HEALTH_MAX), (3, 5));
+        let call = s3_health_call("http://192.0.2.10/");
+        let guard = paddock_testkit::HANG_GUARD.as_secs().to_string();
+        assert!(call.has_arg(&guard) && !call.has_arg("3") && !call.has_arg("5"));
     }
 
     #[test]

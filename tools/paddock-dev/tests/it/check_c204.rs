@@ -34,6 +34,19 @@ fn c204_finds_each_question_however_it_is_written() {
     }
 }
 
+/// Roadmap 1319. That the shared function in `git.rs` itself passes shows the live tree.
+#[test]
+fn c204_finds_a_second_place_that_starts_gits_merge() {
+    for command in [
+        r#"self.git("merge-tree", &root, &["merge-tree", "--write-tree", a, b], limits)"#,
+        r#"args.extend(["--attr-source", a, "merge-tree"].map(String::from))"#,
+        r#"cmd.arg("-C").arg(dir).arg("merge-tree").arg(a).arg(b)"#,
+        r#"git(&["--git-dir", copy, "merge-tree", a, b])"#,
+    ] {
+        assert_eq!(asked(command), [2], "{command}");
+    }
+}
+
 #[test]
 fn c204_leaves_other_commands_other_words_and_tests_alone() {
     for command in [
@@ -43,7 +56,7 @@ fn c204_leaves_other_commands_other_words_and_tests_alone() {
         r#"git(&["cat-file", "-t", id])"#,
         r#"let (label, base) = ("merge-base", known)"#,
         r#"let told = json!({ "base": known["merge-base"], "of": f(x)["merge-base"], "in": t["a"]["merge-base"] })"#,
-        r#"const READS: &[&str] = &["ls-tree", "merge-base"]"#,
+        r#"const READS: &[&str] = &["ls-tree", "merge-base", "merge-tree"]"#,
     ] {
         assert!(asked(command).is_empty(), "{command}");
     }

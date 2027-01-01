@@ -294,8 +294,7 @@ impl PluginsDir {
         let dir = self.plugin_dir(&m.id)?;
         let folder = format!("v-{}-{}", m.version, &digest[..8]);
         let version_dir = dir.join(&folder);
-        let staging = dir.join(format!(".staging-{}", now_ms()));
-        let _ = std::fs::remove_dir_all(&staging);
+        let staging = paddock_env::new_folder(&dir, ".staging-").map_err(io)?;
         std::fs::create_dir_all(staging.join("bin")).map_err(io)?;
         std::fs::create_dir_all(dir.join("data")).map_err(io)?;
         let result = (|| -> Result<InstallRecord, PackageError> {

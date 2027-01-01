@@ -93,7 +93,7 @@ struct Seen {
 fn norm(text: &str, fx: &Fx) -> String {
     let root = fx.root().display().to_string();
     let dur = regex::Regex::new(r" in \d+ s\b").unwrap();
-    let private = regex::Regex::new(r"<ROOT>/tmp/guardian-as-user\.[0-9]+\.[0-9]+").unwrap();
+    let private = regex::Regex::new(r"<ROOT>/tmp/guardian-as-user\.[0-9]+-[0-9]+").unwrap();
     let secs_cell = regex::Regex::new(r"\| \d+ s \|").unwrap();
     // The guardian's failure line: `(exit 3, 1 s)`.
     let secs_paren = regex::Regex::new(r", \d+ s\)").unwrap();

@@ -13,6 +13,7 @@ use crate::curl_config;
 use crate::log_text::or_warn;
 use paddock_ci_config::settings::sccache::{TestCacheAddress, test_cache_address, test_cache_key};
 use paddock_ci_config::settings::{EnvMap, Settings};
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use paddock_proc::{Limits, run_bounded_with_input};
 use paddock_secrets::Secret;
@@ -101,12 +102,13 @@ impl S3Store {
         // The address exactly as the compile cache reads the endpoint (`parse_endpoint`, ER-22): the repository variable is
         // `http://host:port`, so the scheme is taken from it and never added a second time (run 9135: `http://http://...` answered 308).
         let TestCacheAddress { base, region } = test_cache_address(&settings)?;
+        let secs = |shipped| at_most(Duration::from_secs(shipped)).as_secs();
         Ok(S3Store {
             base,
             region,
             keys: (id, secret),
             scratch,
-            read_secs: (REQUEST_SECS, CALL_SECS),
+            read_secs: (secs(REQUEST_SECS), secs(CALL_SECS)),
         })
     }
 

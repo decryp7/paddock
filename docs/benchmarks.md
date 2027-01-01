@@ -5846,6 +5846,34 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Chosen:** all at the same time. It is no slower and needs no limit.
 - **Not measured:** Linux and Windows.
 
+### 2027-01-01: one look at main for all commits of a branch (roadmap 1960)
+
+- **Question:** where does `./dev plan --ci` of a long branch spend its time, and what does one `git log` over all paths save?
+- **Where:** a Mac with 14 processors, others building at the same time (load 25 to 110), a debug build, a clone without checkout; `dev ci old-versions --base
+  origin/main` of two branches with 987 and 993 commits. 60 of them are looked at, the limit.
+
+| Way | git calls | Time of this step |
+| --- | --- | --- |
+| a `git log` of main for each commit | 52 | 11.1 s, 11.5 s and 8.1 s, of 14.4 s, 12.6 s and 9.1 s for the whole command |
+| one `git log` of main with all paths | 1 | 3.0 s and 2.8 s |
+
+- **That factor holds only for few files:** how many files those 60 commits changed was not written down. git compares every file of every commit of main with each
+  path, so the number of paths decides. The review measured the last 60 commits up to 81ebeb803e, which changed 463 files: 18.1 s of processor time for the 60
+  calls and 12.8 s for the one.
+- **Chosen therefore:** one path for each commit first (the longest), then the commits that were found in full and without paths. The same 60 commits,
+  measured once outside the tool with the same calls:
+
+| Way | Paths | Processor time | Time | Printed |
+| --- | --- | --- | --- | --- |
+| one call with all paths | 463 | 13.3 s | 30.2 s | 7 MB |
+| first call, one path for each commit | 44 | 1.6 s | 1.6 s | 2 MB |
+| second call, 1768 commits in full | none | 0.6 s | 0.6 s | 56 MB |
+
+- **The answer is the same** each time: 43 older file versions for each of the two branches with the one call, and the same 2 for the 60 commits with both ways.
+- **Looked at and left:** the second call with the 463 paths (4.9 s of processor time, 4 MB); more than one path for each commit in the first call (2.5 s with two, 5.1 s with
+  eight, and hardly fewer commits to read); one `git log` without paths (2.1 s, 159 MB, which grows with main towards the limit of 256 MiB for one answer of git).
+- **Not measured:** the Linux runner, where runs 14359 and 14340 had shown 37 and 67 s for the silent stretch.
+
 ### 2026-12-31: the CI job `kit` on Windows, first run and later ones (roadmap 1928)
 
 - **Question:** how long does the kit's own job take on the CI runner's Windows PC, and what in it?
@@ -5888,3 +5916,20 @@ other job ran on Windows; each run started after the one before it had ended.
   moment 4.5 to 5.6 s each, for 468 files; one `./dev` 2.4 s on average and 4.5 s at most; one git 0.16 s. The first `./dev` alone took 0.24 s.
 - **Result:** the copy was the largest part of what the smallest tests did after the wait, 5.5 of about 7 s. The packed fixture has 20 files.
 - **Not measured:** the packed fixture on a machine as busy as in 15113, and the time of a copy on a busy machine.
+
+### 2027-01-01: two unpackers for an `.xz` file (roadmap 2033)
+
+- **Question:** is `lzma-rust2` 0.27.0 without its feature `optimization` as fast as `lzma-rs` 0.3.0, and does it write the same bytes as `xz -d`?
+- **Where:** the Linux runner, run 15319 on 1 January 2027, both crates built with `opt-level = 3`, each way three times in turn, writing to the disk included. The
+  first two files are the published ones of Gitea's runner 6.2.1. The other two are its Windows program, packed again with `xz` 5.
+
+| File | Packed | Unpacked | `lzma-rust2` (`expand_xz`) | `lzma-rs` |
+| --- | --- | --- | --- | --- |
+| Mac | 4,760,300 bytes | 17,037,842 bytes | 219 to 224 ms | 350 to 371 ms |
+| Windows | 5,500,056 bytes | 18,505,216 bytes | 243 to 304 ms | 422 to 592 ms |
+| Windows, `--x86` | 5,234,020 bytes | 18,505,216 bytes | 236 to 253 ms | can't read it |
+| Windows, `--delta=dist=4 --x86` | 8,367,244 bytes | 18,505,216 bytes | 334 to 343 ms | can't read it |
+
+- **Same bytes:** all four are what `xz -d` writes.
+- **Chosen therefore:** `lzma-rust2`. Speed was not the reason: it gives the content out while it unpacks, so a limit stops it, and `lzma-rs` holds a whole block in memory first.
+- **Not measured:** the Mac and Windows, and how much memory each one takes.

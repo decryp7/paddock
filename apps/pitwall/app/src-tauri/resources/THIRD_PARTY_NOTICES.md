@@ -372,9 +372,9 @@ Licence expressions (packages):
 - xattr 1.6.1 — MIT OR Apache-2.0 [MIT-72]
 - yoke 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
 - yoke-derive 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
-- zbus 5.19.2 — MIT [MIT-93]
+- zbus 5.19.3 — MIT [MIT-93]
 - zbus-secret-service-keyring-store 1.0.1 — MIT OR Apache-2.0 [MIT-105]
-- zbus_macros 5.19.2 — MIT [MIT-93]
+- zbus_macros 5.19.3 — MIT [MIT-93]
 - zbus_names 4.3.5 — MIT [MIT-93]
 - zcheapstr 1.1.0 — MIT [MIT-34]
 - zerofrom 0.1.8 — Unicode-3.0 [Unicode-3.0-2]
@@ -4955,7 +4955,7 @@ Used by (1):
 ### MIT-93
 
 Used by (5):
-  zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
+  zbus 5.19.3, zbus_macros 5.19.3, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
 
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 

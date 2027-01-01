@@ -4,10 +4,9 @@ use crate::common;
 
 use common::*;
 use paddock_archive::{
-    ArchiveError, Control, Format, Layout, Limits, Links, Modes, NoControl, Options, extract,
+    ArchiveError, Format, Layout, Limits, Links, Modes, NoControl, Options, extract,
 };
-use paddock_jobs::{CancelReason, Cancelled};
-use std::cell::{Cell, RefCell};
+use paddock_jobs::CancelReason;
 use std::path::Path;
 
 fn run(
@@ -444,7 +443,7 @@ fn an_expansion_bomb_is_stopped_by_the_ratio_in_every_format() {
     };
     for (name, bytes) in all_formats(&entries)
         .into_iter()
-        .filter(|(n, _)| *n == "a.zip" || *n == "a.tar.gz")
+        .filter(|(n, _)| *n != "a.tar")
     {
         let a = write(d.path(), name, &bytes);
         let e = run(&a, &d.path().join("o"), &opts).expect_err(&format!("{name} {}", bytes.len()));
@@ -461,30 +460,6 @@ fn an_expansion_bomb_is_stopped_by_the_ratio_in_every_format() {
         );
     }
     assert!(!d.path().join("o").try_exists().unwrap());
-    // The xz reader stops while expanding (it is stored here: the test encoder does not compress), and removes the expanded tar.
-    let xz = write(d.path(), "b.tar.xz", &xz(&tar_bytes(&entries)));
-    let tight = Options {
-        limits: Limits {
-            max_entries: 4,
-            max_total_bytes: 1000,
-            ratio_floor_bytes: 1 << 30,
-            ..Limits::default()
-        },
-        ..Options::default()
-    };
-    let e = run(&xz, &d.path().join("o"), &tight).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            ArchiveError::Limit(l) if l.id.as_str() == "archive.total_bytes" && l.limit == paddock_limits::Quantity::Bytes(1000)
-        ),
-        "{e:?}"
-    );
-    assert_eq!(
-        others(d.path(), &["a.zip", "a.tar.gz", "a.tar.xz", "b.tar.xz"]),
-        Vec::<String>::new(),
-        "the expanded tar is removed too"
-    );
 }
 
 #[test]
@@ -806,42 +781,6 @@ fn layouts_and_filters_pick_and_place_entries() {
     }
 }
 
-/// Records what the extraction told its Control, and can cancel after a number of checks.
-struct Probe {
-    phases: RefCell<Vec<(String, Option<u64>)>>,
-    progress: RefCell<Vec<u64>>,
-    checks: Cell<u32>,
-    cancel_after: u32,
-}
-
-impl Probe {
-    fn new(cancel_after: u32) -> Probe {
-        Probe {
-            phases: RefCell::new(vec![]),
-            progress: RefCell::new(vec![]),
-            checks: Cell::new(0),
-            cancel_after,
-        }
-    }
-}
-
-impl Control for Probe {
-    fn phase(&self, id: &str, _: &str, total: Option<u64>) {
-        self.phases.borrow_mut().push((id.into(), total));
-    }
-    fn progress(&self, done: u64) {
-        self.progress.borrow_mut().push(done);
-    }
-    fn check(&self) -> Result<(), Cancelled> {
-        self.checks.set(self.checks.get() + 1);
-        if self.checks.get() > self.cancel_after {
-            Err(Cancelled(CancelReason::User))
-        } else {
-            Ok(())
-        }
-    }
-}
-
 #[test]
 fn progress_has_labelled_phases_on_their_own_scale_and_never_goes_backwards() {
     let d = tempfile::tempdir().unwrap();
@@ -862,15 +801,7 @@ fn progress_has_labelled_phases_on_their_own_scale_and_never_goes_backwards() {
         .unwrap();
         let phases = p.phases.borrow();
         let ids: Vec<&str> = phases.iter().map(|(i, _)| i.as_str()).collect();
-        assert_eq!(
-            ids,
-            if name.ends_with("xz") {
-                vec!["expand", "unpack"]
-            } else {
-                vec!["unpack"]
-            },
-            "{name}"
-        );
+        assert_eq!(ids, ["unpack"], "{name}");
         let total = phases.last().unwrap().1.expect("the unpack total is known");
         let prog = p.progress.borrow();
         assert!(

@@ -1217,7 +1217,7 @@ fn the_yes_to_a_long_write_is_for_these_drives(cx: &mut TestAppContext) {
         main.shows("Choose at least one drive to test."),
         "the system's drive doesn't take its place"
     );
-    main.click("run-benchmarks");
+    main.click_off("run-benchmarks");
     assert_eq!(runs_of(&stage).len(), 1);
 }
 
@@ -1363,7 +1363,7 @@ fn what_is_chosen_is_what_is_measured(cx: &mut TestAppContext) {
     let runs = |n: usize| {
         main.click("run-benchmarks");
         while_it_runs(&stage, "it was tested", || {
-            runs_kept(&stage).len() == n && main.shows("run-benchmarks")
+            runs_kept(&stage).len() == n && main.is_on("run-benchmarks")
         });
         std::mem::take(&mut *measures.asked.lock().unwrap())
     };
@@ -1388,7 +1388,7 @@ fn what_is_chosen_is_what_is_measured(cx: &mut TestAppContext) {
         .click("kind disk");
     let (of_share, of_system) = (format!("drive {}", share.id), format!("drive {}", OnWork::system().id));
     stage.until("the drives are there", || main.shows(&of_share));
-    main.click(&of_system).click(&of_share);
+    main.click(&of_system).click_off(&of_share);
     assert!(main.shows("Choose at least one drive to test."), "it is off");
     main.click("network-drives").click(&of_share).click("size 256");
     let asked = runs(3);

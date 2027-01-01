@@ -23,6 +23,7 @@
 
 use crate::wait::{Clock, Outcome, Poll, Probe, wait_for};
 use paddock_ci_config::settings::PADDOCK_SCCACHE_BACKEND;
+use paddock_env::hang_guard::at_most;
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
@@ -64,38 +65,37 @@ const LOOK_SECONDS: (u64, u64) = (4, 8);
 
 impl Reacher for CurlReach {
     fn reach(&mut self, url: &str) -> Reach {
-        CurlReach::within(url, LOOK_SECONDS)
-    }
-}
-
-impl CurlReach {
-    /// One look with its limits in seconds. A test whose matter is the answer, not the time, gives more: a machine that stands still is not a
-    /// service that is down.
-    fn within(url: &str, (connect, whole): (u64, u64)) -> Reach {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let mut cmd = paddock_proc::command("curl");
-        // clock: matter — how long one look takes; a server that is too slow for it is "down", and the wait looks again
-        // `-q` first: no ~/.curlrc. No `--fail`: a 403 is an answer, and the status is what is asked for.
-        cmd.args([
-            "-q",
-            "-sS",
-            "-o",
-            null,
-            "-w",
-            "%{http_code}",
-            "--connect-timeout",
-            &connect.to_string(),
-            "--max-time",
-            &whole.to_string(),
-            "--url",
-            url,
-        ]);
-        paddock_env::command::no_prompts(&mut cmd);
-        match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
+        match paddock_proc::run_bounded(look(url), paddock_proc::Limits::hang_guarded()) {
             Err(e) => Reach::Down(format!("cannot run curl: {e}")),
             Ok(out) => read_look(&out),
         }
     }
+}
+
+/// The curl of one look at `url`.
+fn look(url: &str) -> std::process::Command {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let secs = |shipped| at_most(Duration::from_secs(shipped)).as_secs().to_string();
+    let (connect, whole) = (secs(LOOK_SECONDS.0), secs(LOOK_SECONDS.1));
+    let mut cmd = paddock_proc::command("curl");
+    // clock: matter — how long one look takes; a server that is too slow for it is "down", and the wait looks again
+    // `-q` first: no ~/.curlrc. No `--fail`: a 403 is an answer, and the status is what is asked for.
+    cmd.args([
+        "-q",
+        "-sS",
+        "-o",
+        null,
+        "-w",
+        "%{http_code}",
+        "--connect-timeout",
+        &connect,
+        "--max-time",
+        &whole,
+        "--url",
+        url,
+    ]);
+    paddock_env::command::no_prompts(&mut cmd);
+    cmd
 }
 
 /// What a curl look that ran means.

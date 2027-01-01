@@ -135,26 +135,18 @@ fn trial_merge(with_tool_arguments: bool) -> (bool, String) {
         .unwrap()
         .trim()
         .to_string();
-    let mut args: Vec<String> = Vec::new();
-    if with_tool_arguments {
-        args.extend(paddock_dev::ci_runs::trial::merge_tree_args(
-            Some(crate::dev_bin::PATH),
-            &target,
-            &branch,
-        ));
+    let (clean, tree) = if with_tool_arguments {
+        let merged = paddock_dev::git::Git::new(&bare)
+            .merge_probe_by(Some(crate::dev_bin::PATH), &target, &branch)
+            .unwrap();
+        (merged.clean, merged.tree)
     } else {
-        args.extend(["merge-tree", "--write-tree", &target, &branch].map(String::from));
-    }
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = git(&bare, &refs);
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let tree = text.lines().next().unwrap_or("").to_string();
-    let file = if out.status.success() {
-        String::from_utf8(git(&bare, &["cat-file", "-p", &format!("{tree}:{FILE}")]).stdout).unwrap()
-    } else {
-        text
+        let out = git(&bare, &["merge-tree", "--write-tree", &target, &branch]);
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        (out.status.success(), text.lines().next().unwrap_or("").to_string())
     };
-    (out.status.success(), file)
+    let file = git(&bare, &["cat-file", "-p", &format!("{tree}:{FILE}")]);
+    (clean, String::from_utf8(file.stdout).unwrap())
 }
 
 #[test]

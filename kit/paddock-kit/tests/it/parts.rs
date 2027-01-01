@@ -33,7 +33,7 @@ fn a_button_that_is_off_does_nothing_and_a_path_shows_itself_whole(cx: &mut Test
     let window = cx.windows()[0];
     let page = Page::new("parts", window, &cx);
     let clicks = || window.downcast::<Parts>().unwrap().read_with(&cx, |p, _| p.0).unwrap();
-    page.click("off");
+    page.click_off("off");
     assert_eq!(clicks(), 0);
     page.click("on");
     assert_eq!(clicks(), 1);
