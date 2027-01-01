@@ -62,5 +62,20 @@ pub fn a_mark_and_a_part_are_drawn_in_each_look() -> Result<(), NotMeasured> {
     let typed = studio.picture(window)?;
     let [danger, warning, name] = colors(&Theme::of(light)).map(|c| count(&typed, c));
     assert!(danger == 0 && warning == 0 && name > 20, "{danger}, {warning}, {name}");
+    the_line_with_the_cursor_has_one_grey(&mut studio, &Theme::of(light))
+}
+
+/// From its number to the end: GPUI Kit draws the grey twice under the number.
+fn the_line_with_the_cursor_has_one_grey(studio: &mut Studio, t: &Theme) -> Result<(), NotMeasured> {
+    let window = studio.open(400.0, 100.0, |window, cx| cx.new(|cx| Code::lines("config", "a\nb\n", window, cx)));
+    let grey = t.colors.surface_code.blend(t.colors.hover);
+    let before = count(&studio.picture(window)?, grey);
+    assert!(before < 100, "only the edges of letters, not {before}");
+    studio.click(window, 200.0, 20.0);
+    let picture = studio.picture(window)?;
+    // One line is nearly as wide as the window.
+    let line = picture.width() as usize * 20 * picture.width() as usize / 400;
+    let seen = count(&picture, grey);
+    assert!(seen > line * 9 / 10, "{seen} of {line}");
     Ok(())
 }
