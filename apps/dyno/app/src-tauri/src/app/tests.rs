@@ -1199,6 +1199,7 @@ fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
         ("health::List", "the bar at the bottom shows the faults"),
         ("jobs::List", "the bar at the bottom shows the work that runs"),
         ("jobs::Kind", "the agent says what each work is"),
+        ("jobs::Act", "the page that waits for the work shows what it brings"),
         ("app::Open", "Dyno opens no files"),
         ("dialogs::form", "Dyno's own dialogs bring their fields"),
         (
