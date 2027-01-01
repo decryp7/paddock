@@ -6,7 +6,7 @@ use crate::common;
 use debrief_core::analysis::outliers::{error_outliers, OutlierReport, OutlierRequest, DEFAULT_SUBSET};
 
 use common::delegate::Delegating;
-use debrief_core::ports::{PageQuery, Query, StoreError, Total};
+use debrief_core::ports::{Query, ReadQuery, StoreError, Total};
 use debrief_core::query::Query as Filter;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
@@ -65,19 +65,18 @@ fn the_planted_cause_is_found_with_its_evidence() {
     assert_eq!(host.sample_ids.len(), 5);
     assert!(host.query.contains("Host = \"B\""));
     // The evidence query selects exactly the subset events with the value.
-    let views = store
-        .page(&PageQuery {
-            query: Filter {
+    let views = Query::read(
+        &store,
+        &ReadQuery::first(
+            Filter {
                 ql: host.query.clone(),
                 ..Filter::default()
             },
-            offset: 0,
-            limit: 100,
-            descending: false,
-            anchor: None,
-        })
-        .unwrap();
-    assert_eq!(views.total, 60);
+            100,
+        ),
+    )
+    .unwrap();
+    assert_eq!(views.counted(), Ok(60));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -313,6 +312,9 @@ fn an_outlier_whose_evidence_cannot_be_listed_is_still_reported() {
     let wrapped = Delegating::failing_pages_from(&store, 2);
     let report = error_outliers(&wrapped, &OutlierRequest::default()).unwrap();
     assert!(!report.outliers.result().is_empty());
-    assert!(report.outliers.result().iter().all(|o| o.sample_ids.is_empty()));
+    assert!(report.outliers.result().iter().all(|o| {
+        let why = o.samples_unread.as_deref();
+        o.sample_ids.is_empty() && why.is_some_and(|w| w.starts_with("examples could not be read: "))
+    }));
     let _ = std::fs::remove_dir_all(dir);
 }

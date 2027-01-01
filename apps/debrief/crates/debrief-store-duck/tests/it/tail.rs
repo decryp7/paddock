@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::api::WorkspaceState;
-use debrief_core::ports::{Ingest, PageQuery, Query, Search, SearchRequest, Tail, TailRead};
+use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailRead};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::io::Write;
@@ -25,14 +25,7 @@ fn appended_lines_new_files_and_truncation_are_followed() {
     let dir = TempDir::new("tail-store");
     let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
     assert_eq!(store.summary().unwrap().total, 1);
-    let first_id = store
-        .page(&PageQuery {
-            limit: 5,
-            ..PageQuery::default()
-        })
-        .unwrap()
-        .rows[0]
-        .id;
+    let first_id = store.read(&ReadQuery::first(Default::default(), 5)).unwrap().rows[0].id;
 
     // Plain text events may continue on the next lines: the last one is held back until the file is idle.
     append(
@@ -50,12 +43,7 @@ fn appended_lines_new_files_and_truncation_are_followed() {
     assert_eq!((r.appended, r.held.len()), (1, 0), "{r:?}");
     assert_eq!(store.summary().unwrap().total, 3);
     // Ids are stable: the first event kept its id; positions follow the new events.
-    let page = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
     assert_eq!(page.rows[0].id, first_id);
     assert_eq!(
         page.rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
@@ -160,12 +148,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     append(&a, &format!("{}{}", clef(2), clef(3)));
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
     assert_eq!((r.appended, r.held.len()), (2, 0), "{r:?}");
-    let page = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
     assert_eq!(
         page.rows.iter().map(|r| (r.message.as_str(), r.line)).collect::<Vec<_>>(),
         [("event 2", 3), ("event 3", 4)]
@@ -204,10 +187,7 @@ fn a_file_whose_last_line_was_unfinished_when_opened_is_read_in_full_when_it_gro
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
     assert_eq!((r.reimported.len(), r.appended), (1, 2), "{r:?}");
     let messages: Vec<String> = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 10))
         .unwrap()
         .rows
         .iter()
@@ -252,12 +232,7 @@ fn events_out_of_time_order_renumber_the_positions() {
     let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
     append(&a, &format!("{}{}", clef(5), clef(30)));
     store.append_tail(std::slice::from_ref(&a)).unwrap();
-    let page = store
-        .page(&PageQuery {
-            limit: 10,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
     assert_eq!(
         page.rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
         ["event 5", "event 10", "event 20", "event 30"]
@@ -297,10 +272,7 @@ fn a_store_written_before_live_tail_state_gains_its_tables_when_opened() {
 
 fn messages(store: &DuckStore) -> Vec<String> {
     store
-        .page(&PageQuery {
-            limit: 50,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(Default::default(), 50))
         .unwrap()
         .rows
         .iter()

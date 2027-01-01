@@ -926,13 +926,7 @@ mod tests {
     }
 
     fn page(limit: usize, query: Query) -> PageQuery {
-        PageQuery {
-            query,
-            offset: 0,
-            limit,
-            descending: false,
-            anchor: None,
-        }
+        debrief_core::ports::ReadQuery::first(query, limit).page
     }
 
     #[test]

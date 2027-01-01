@@ -19,7 +19,7 @@ use crate::catalogue::{CatalogueRequest, Scope};
 use crate::names::group::Spelling;
 use crate::names::resolve::{Clarification, How, Resolver};
 use crate::names::{NameBook, NameSettings, SearchContext, Vocabulary};
-use crate::ports::{EventView, Filter, PageQuery, StoreResult};
+use crate::ports::{EventView, Filter, ReadQuery, StoreResult};
 use crate::query::{FieldFilter, TextMode};
 use crate::search_all::{SearchSource, MAX_DISTINCT_VALUES, MAX_VALUE_FIELDS};
 use crate::words::{phrase_in, WordQuery};
@@ -263,12 +263,13 @@ pub fn find_with(
     } else {
         text.clone()
     };
-    let mut steps: Vec<(FindStep, PageQuery)> = vec![];
-    let page = |q: Filter| PageQuery {
-        query: q,
-        offset,
-        limit,
-        ..PageQuery::default()
+    let mut steps: Vec<(FindStep, ReadQuery)> = vec![];
+    let page = |q: Filter| {
+        let first = ReadQuery::first(q, limit);
+        match offset {
+            0 => first,
+            _ => first.from_place(offset as u64),
+        }
     };
     let words_filter = |t: &str| Filter {
         text: t.to_string(),
@@ -293,17 +294,19 @@ pub fn find_with(
     reply.clarify = resolved.clarify;
     let mut found = None;
     for (step, req) in steps {
-        let p = store.page(&req)?;
-        if p.total > 0 {
-            found = Some((step, p.total, p.rows));
+        let p = store.read(&req)?;
+        let total = p.counted()?;
+        if total > 0 {
+            found = Some((step, total, p.rows));
             break;
         }
     }
     if found.is_none() && reply.clarify.is_none() {
         if let Some(best) = reply.values.first().filter(|v| v.via != Via::Fuzzy) {
-            let p = store.page(&page(value_filter(best)))?;
-            if p.total > 0 {
-                found = Some((FindStep::Value, p.total, p.rows));
+            let p = store.read(&page(value_filter(best)))?;
+            let total = p.counted()?;
+            if total > 0 {
+                found = Some((FindStep::Value, total, p.rows));
             }
         }
     }
@@ -573,13 +576,8 @@ pub fn resolve_names(
     let mut values: Vec<ValueMatch> = scored.into_iter().map(|s| s.1).collect();
     values.truncate(limit.clamp(1, MAX_VALUES));
     for v in values.iter_mut().take(EVIDENCE_MATCHES) {
-        let rows = store.page(&PageQuery {
-            query: value_filter(v),
-            offset: 0,
-            limit: EVIDENCE_EVENTS,
-            ..PageQuery::default()
-        })?;
-        v.evidence = rows.rows.iter().take(EVIDENCE_EVENTS).map(|e| e.id.0).collect();
+        let found = store.read(&ReadQuery::first(value_filter(v), EVIDENCE_EVENTS).rows_only())?;
+        v.evidence = found.rows.iter().map(|e| e.id.0).collect();
     }
     Ok(Resolved {
         values,
@@ -622,16 +620,12 @@ fn sample_cooccurrence(
         let Some(m) = res.matches.iter().find(|m| &m.id == id) else {
             continue;
         };
-        let page = store.page(&PageQuery {
-            query: Filter {
-                text: format!("\"{}\"", m.canonical.replace('"', " ")),
-                text_mode: TextMode::Words,
-                ..Filter::default()
-            },
-            offset: 0,
-            limit: COOCCURRENCE_SAMPLE,
-            ..PageQuery::default()
-        })?;
+        let named = Filter {
+            text: format!("\"{}\"", m.canonical.replace('"', " ")),
+            text_mode: TextMode::Words,
+            ..Filter::default()
+        };
+        let page = store.read(&ReadQuery::first(named, COOCCURRENCE_SAMPLE).rows_only())?;
         for e in &page.rows {
             let found = crate::entities::extract(&[e.message.as_str()]);
             let mut names: Vec<String> = found.entities.into_iter().map(|x| x.name).collect();

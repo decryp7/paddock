@@ -3,8 +3,9 @@
 
 use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::ports::in_logs::{in_logs, InLogs};
+use debrief_core::ports::page::ScreenPages;
 use debrief_core::ports::{
-    Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
+    Analysis, Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, ReadQuery, Redaction, Search, Skew,
     StoreError, Tail, TailRead, Total,
 };
 use debrief_core::ql::QueryControl;
@@ -292,11 +293,9 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
             "{question}"
         );
     };
-    let page = PageQuery {
-        query: filter.clone(),
-        ..PageQuery::default()
-    };
-    refused("page", store.page(&page).map(drop));
+    let page = ReadQuery::first(filter.clone(), 500);
+    refused("page", store.page(&page.page).map(drop));
+    refused("read", QueryPort::read(&store, &page).map(drop));
     let timeline = TimelineRequest {
         query: filter.clone(),
         buckets: 10,

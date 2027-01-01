@@ -21,7 +21,7 @@ pub use snippet::{contains_any, needles, snippet, MAX_SCAN_CHARS, SNIPPET_CHARS}
 
 use crate::api::{FacetRequest, FieldInfo};
 use crate::exceptions::ExceptionGroup;
-use crate::ports::{Analysis, EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use crate::ports::{Analysis, EventView, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
 use crate::query::TextMode;
 use crate::words::WordQuery;
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ pub const MAX_DISTINCT_VALUES: usize = 500;
 /// matching words, the values of a field and the exception groups. Every store with [`Query`] and [`Analysis`] offers it.
 pub trait SearchSource {
     fn summary(&self) -> StoreResult<SummaryReply>;
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet>;
     /// The exception groups of every event.
     fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>>;
@@ -67,8 +67,8 @@ impl<T: Query + Analysis + ?Sized> SearchSource for T {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Query::summary(self)
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        Query::page(self, req)
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        Query::read(self, req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<crate::api::Facet> {
         Query::facet(self, req)
@@ -250,18 +250,15 @@ fn failed<T>(e: &StoreError) -> KindHits<T> {
 }
 
 fn events(store: &(impl SearchSource + ?Sized), plan: &Plan) -> KindHits<EventHit> {
-    let req = PageQuery {
-        query: Filter {
-            text: plan.text.clone(),
-            text_mode: TextMode::Words,
-            ..Filter::default()
-        },
-        limit: plan.per_kind,
-        ..PageQuery::default()
+    let words = Filter {
+        text: plan.text.clone(),
+        text_mode: TextMode::Words,
+        ..Filter::default()
     };
-    match store.page(&req) {
-        Ok(page) => KindHits {
-            total: page.total as u64,
+    let found = store.read(&ReadQuery::first(words, plan.per_kind));
+    match found.and_then(|page| Ok((page.counted()?, page))) {
+        Ok((total, page)) => KindHits {
+            total: total as u64,
             items: page.rows.iter().take(plan.per_kind).map(|e| event_hit(plan, e)).collect(),
             outcome: KindOutcome::Complete,
         },

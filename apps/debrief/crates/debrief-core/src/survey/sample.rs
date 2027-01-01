@@ -6,7 +6,7 @@ use super::SurveyStore;
 use super::{SurveyControl, SurveyError, SurveyLimits, SurveyStage};
 use crate::batch::EventId;
 use crate::model::Record;
-use crate::ports::{PageQuery, SummaryReply};
+use crate::ports::{ReadQuery, SummaryReply};
 use crate::query::Query;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -125,14 +125,8 @@ fn read_group<S: SurveyStore + ?Sized>(
         let mut taken = 0;
         let per_slice = base + usize::from(i < want % slices);
         while taken < per_slice {
-            let req = PageQuery {
-                query: query.clone(),
-                offset: offset + taken,
-                limit: (per_slice - taken).min(PAGE),
-                descending: false,
-                anchor: None,
-            };
-            let page = store.page(&req).map_err(|e| SurveyError::Invalid(format!("{e:#}")))?;
+            let req = ReadQuery::first(query.clone(), (per_slice - taken).min(PAGE)).from_place((offset + taken) as u64);
+            let page = store.read(&req).map_err(|e| SurveyError::Invalid(format!("{e:#}")))?;
             if page.rows.is_empty() {
                 break;
             }

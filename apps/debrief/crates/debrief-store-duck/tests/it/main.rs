@@ -20,6 +20,7 @@ mod layout_bakeoff;
 mod live;
 mod long_ops;
 mod outliers;
+mod pages;
 mod projects;
 mod qlang;
 mod redacted_copy;

@@ -42,10 +42,10 @@ pub mod ty {
     pub use debrief_core::ports::{
         Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter, FixEvaluation,
         ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
-        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchRequest, SegmentRow,
-        SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema,
-        StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail, TailAppend, TailFile,
-        TracesReply,
+        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, ReadQuery, ReadReply, Redaction, ScreenPages,
+        Search, SearchRequest, SegmentRow, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest,
+        SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+        SummaryReply, Tail, TailAppend, TailFile, TracesReply,
     };
     pub use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
     pub use debrief_core::redact::copy::{RedactedExport, RedactedExportRequest};
@@ -81,7 +81,7 @@ macro_rules! store_port_table {
             Query {
                 plain {
                     call Summary: fn summary() -> SummaryReply;
-                    call Page: fn page(req: &PageQuery) -> PageReply;
+                    analysis Read: fn read(req: &ReadQuery) -> ReadReply;
                     call Events: fn events(req: &EventsRequest) -> EventsReply;
                     call Timeline: fn timeline(req: &TimelineRequest) -> Timeline;
                     call Facet: fn facet(req: &FacetRequest) -> Facet;
@@ -98,6 +98,12 @@ macro_rules! store_port_table {
                         = client remote_run_query, server serve_run_query;
                     CheckQuery: fn check_query(text: &str) -> Option<QlError> = client remote_check_query, server serve_check_query;
                 }
+            }
+            ScreenPages {
+                plain {
+                    analysis Page: fn page(req: &PageQuery) -> PageReply;
+                }
+                custom {}
             }
             Positions {
                 plain {

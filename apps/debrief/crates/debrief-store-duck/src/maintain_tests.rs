@@ -2,7 +2,7 @@
 //! the store stays consistent and queryable. Compaction's own Cancel and progress are covered here too.
 
 use super::*;
-use debrief_core::ports::{Ingest, PageQuery, Positions, Query};
+use debrief_core::ports::{Ingest, Positions, Query, ReadQuery};
 use debrief_core::ql::{QueryControl, QueryStage};
 use debrief_core::{PluginRegistry, Profile};
 
@@ -77,12 +77,7 @@ fn a_cancelled_import_skips_compaction_but_still_orders_the_events() {
         store.inner.generation.load(Ordering::SeqCst) > generation,
         "readers are told the data changed"
     );
-    let page = store
-        .page(&PageQuery {
-            limit: 5,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 5)).unwrap();
     assert_eq!(page.rows.len(), 5, "the store stays queryable");
 
     // The next change (here: an import that is not cancelled) retries the compaction.

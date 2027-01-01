@@ -5,7 +5,7 @@
 //! "Couldn't look" is an answer of its own: [`InLogs::NotKnown`] and [`NamesInText::not_checked`] carry the reason.
 
 use debrief_core::api::FacetRequest;
-use debrief_core::ports::{PageQuery, Store, StoreActivity, StoreResult};
+use debrief_core::ports::{ReadQuery, Store, StoreActivity, StoreResult};
 use debrief_core::query::Query;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -251,16 +251,11 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
 /// Whether an event of the loaded logs holds `value` in its message, exception or template. The values of its fields
 /// can't be searched, so an event that isn't found is never "not in the logs".
 pub fn in_logs(store: &dyn Store, value: &str) -> InLogs {
-    let found = store.page(&PageQuery {
-        query: Query {
-            text: value.trim().to_string(),
-            ..Query::default()
-        },
-        offset: 0,
-        limit: 1,
-        descending: false,
-        anchor: None,
-    });
+    let query = Query {
+        text: value.trim().to_string(),
+        ..Query::default()
+    };
+    let found = store.read(&ReadQuery::first(query, 1).rows_only());
     match found {
         Ok(page) if !page.rows.is_empty() => InLogs::Found,
         Ok(_) => InLogs::NotKnown("the values of fields can't be searched yet".into()),

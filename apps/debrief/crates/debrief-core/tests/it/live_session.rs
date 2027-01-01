@@ -514,17 +514,10 @@ fn a_rule_makes_up_for_the_time_in_which_it_could_not_look() {
     assert_eq!(alert.span.last() - alert.span.from(), 2_000);
     assert_eq!(alert.message, "errors: 3 matching events within 10 s up to 10:00:22");
     assert_eq!(
-        store
-            .page(&debrief_core::ports::PageQuery {
-                query: alert.evidence_query.clone(),
-                offset: 0,
-                limit: 10,
-                descending: false,
-                anchor: None,
-            })
+        Query::read(&store, &debrief_core::ports::ReadQuery::first(alert.evidence_query.clone(), 10))
             .unwrap()
-            .total,
-        3
+            .counted(),
+        Ok(3)
     );
 }
 
@@ -1078,16 +1071,12 @@ fn crashes_that_one_look_finds_are_one_alert_that_shows_all_of_them() {
         crashes[0].message.starts_with(&format!("WEB01 crashed at {}", at(200))),
         "{crashes:?}"
     );
-    let shown = store
-        .page(&debrief_core::ports::PageQuery {
-            query: crashes[0].evidence_query.clone(),
-            offset: 0,
-            limit: 10,
-            descending: false,
-            anchor: None,
-        })
-        .unwrap();
-    assert_eq!(shown.total, 4);
+    let shown = Query::read(
+        &store,
+        &debrief_core::ports::ReadQuery::first(crashes[0].evidence_query.clone(), 10),
+    )
+    .unwrap();
+    assert_eq!(shown.counted(), Ok(4));
 }
 
 #[test]

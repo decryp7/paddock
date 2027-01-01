@@ -9,7 +9,7 @@ use crate::{Exit, BIN_NAME};
 use debrief_core::api::QueryRequest;
 use debrief_core::known_issues::{match_known_issues, parse_known_issues, KnowledgeText};
 use debrief_core::limits::EVENTS;
-use debrief_core::ports::{Cut, EventView, EventsRequest, ImportReport, PageQuery, Store, StoreError};
+use debrief_core::ports::{Cut, EventView, EventsRequest, ImportReport, ReadQuery, Store, StoreError};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::report::{html::HtmlRenderer, ReportRenderer, Theme};
@@ -403,15 +403,9 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
     let limit = ask.limit.clamp(1, MAX_LIMIT);
     let req = query_with(ask.filter);
     let events = store
-        .page(&PageQuery {
-            query: req.query.clone(),
-            offset: 0,
-            limit: 1,
-            descending: false,
-            anchor: None,
-        })
-        .map_err(store_message)?
-        .total as u64;
+        .read(&ReadQuery::first(req.query.clone(), 1))
+        .and_then(|found| found.counted())
+        .map_err(store_message)? as u64;
     let mut found = Found {
         kind,
         total: 0,

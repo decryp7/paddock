@@ -11,7 +11,7 @@ use super::resolve::NameSettings;
 use super::segment::{split_raw, Vocabulary};
 use crate::catalogue::{Candidate, CatalogueRequest, CatalogueStatusRequest};
 use crate::find::{self, NameLayer, Resolved};
-use crate::ports::{Filter, PageQuery, StoreResult};
+use crate::ports::{Filter, ReadQuery, StoreResult};
 use crate::query::TextMode;
 use crate::query::Times;
 use crate::search_all::SearchSource;
@@ -121,18 +121,15 @@ type TimeRange = (Option<i64>, Option<i64>);
 /// every event whatever the search, so the scan is bounded by the time range the catalogue saw the name in (`range`:
 /// from and to, when known).
 fn events_naming(store: &(impl SearchSource + Sync + ?Sized), name: &str, range: TimeRange) -> Option<Vec<Vec<String>>> {
+    let query = Filter {
+        text: name.to_string(),
+        text_mode: TextMode::Substring,
+        time: TimeSpan::open(range.0, range.1).map_or(Times::All, Times::During),
+        ..Filter::default()
+    };
     let page = store
-        .page(&PageQuery {
-            query: Filter {
-                text: name.to_string(),
-                text_mode: TextMode::Substring,
-                time: TimeSpan::open(range.0, range.1).map_or(Times::All, Times::During),
-                ..Filter::default()
-            },
-            offset: 0,
-            limit: MERGE_EVENTS,
-            ..PageQuery::default()
-        })
+        .read(&ReadQuery::first(query, MERGE_EVENTS).rows_only())
+        .inspect_err(|e| log::warn!("look-alike names are not joined; the events could not be read: {e}"))
         .ok()?;
     Some(
         page.rows
@@ -447,14 +444,9 @@ mod tests {
         fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn page(&self, _: &crate::ports::PageQuery) -> StoreResult<crate::ports::PageReply> {
+        fn read(&self, _: &crate::ports::ReadQuery) -> StoreResult<crate::ports::ReadReply> {
             if self.2 {
-                return Ok(crate::ports::PageReply {
-                    total: 0,
-                    offset: 0,
-                    rows: Vec::new(),
-                    anchor_index: None,
-                });
+                return Ok(crate::ports::ReadReply::whole(Vec::new()));
             }
             Err(crate::ports::StoreError::Invalid("the events cannot be read".into()))
         }
@@ -573,7 +565,7 @@ mod tests {
         fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn page(&self, _: &crate::ports::PageQuery) -> StoreResult<crate::ports::PageReply> {
+        fn read(&self, _: &crate::ports::ReadQuery) -> StoreResult<crate::ports::ReadReply> {
             let message = self.0.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" and ");
             let rows = (0..3)
                 .map(|i| crate::ports::EventView {
@@ -595,12 +587,7 @@ mod tests {
                     search_match: None,
                 })
                 .collect();
-            Ok(crate::ports::PageReply {
-                total: 3,
-                offset: 0,
-                rows,
-                anchor_index: None,
-            })
+            Ok(crate::ports::ReadReply::whole(rows))
         }
         fn facet(&self, _: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
@@ -644,12 +631,12 @@ mod tests {
         fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
             self.inner.summary()
         }
-        fn page(&self, q: &crate::ports::PageQuery) -> StoreResult<crate::ports::PageReply> {
+        fn read(&self, q: &crate::ports::ReadQuery) -> StoreResult<crate::ports::ReadReply> {
             use std::sync::atomic::Ordering::SeqCst;
             self.reads.fetch_add(1, SeqCst);
             let now = self.live.fetch_add(1, SeqCst) + 1;
             self.most.fetch_max(now, SeqCst);
-            let reply = self.inner.page(q);
+            let reply = self.inner.read(q);
             self.live.fetch_sub(1, SeqCst);
             reply
         }
@@ -726,15 +713,15 @@ mod tests {
         fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
             self.inner.summary()
         }
-        fn page(&self, q: &crate::ports::PageQuery) -> StoreResult<crate::ports::PageReply> {
+        fn read(&self, q: &crate::ports::ReadQuery) -> StoreResult<crate::ports::ReadReply> {
             self.asked
                 .lock()
                 .unwrap()
-                .push((q.query.text.clone(), q.query.text_mode, q.query.time));
+                .push((q.page.query.text.clone(), q.page.query.text_mode, q.page.query.time));
             if self.fail {
                 return Err(crate::ports::StoreError::Invalid("the search failed".into()));
             }
-            self.inner.page(q)
+            self.inner.read(q)
         }
         fn facet(&self, q: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {
             self.inner.facet(q)
@@ -935,7 +922,7 @@ mod tests {
         fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
-        fn page(&self, _: &crate::ports::PageQuery) -> StoreResult<crate::ports::PageReply> {
+        fn read(&self, _: &crate::ports::ReadQuery) -> StoreResult<crate::ports::ReadReply> {
             Err(crate::ports::StoreError::Invalid("not part of the fixture".into()))
         }
         fn facet(&self, _: &crate::api::FacetRequest) -> StoreResult<crate::api::Facet> {

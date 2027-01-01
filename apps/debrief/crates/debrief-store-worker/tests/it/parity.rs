@@ -4,7 +4,9 @@
 //! (this checks the protocol table, the dispatch and that every DTO survives its JSON round trip).
 //! Also: a scan streams every event, a cancelled query stops, and an operation on a closed store fails typed.
 
-use debrief_core::ports::{Analysis, Diagnostics, Filter, Ingest, Positions, Profiles, Projects, Query, Search, StoreError};
+use debrief_core::ports::{
+    Analysis, Diagnostics, Filter, Ingest, PageQuery, Positions, Profiles, Projects, Query, ReadQuery, ScreenPages, Search, StoreError,
+};
 use debrief_core::ql::QueryControl;
 use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
@@ -56,17 +58,23 @@ fn j<T: Serialize>(v: T) -> Value {
 }
 
 /// The same questions to any store: (name, reply as JSON or the error's text).
-fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions>(s: &S, export_to: &std::path::Path) -> Vec<(String, Value)> {
+fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions + ScreenPages>(
+    s: &S,
+    export_to: &std::path::Path,
+) -> Vec<(String, Value)> {
     let all = Filter::default();
     let errors: Filter = req(json!({"levels": ["Error", "Fatal"]}));
     let summary = s.summary().unwrap();
     let mid = (summary.from.unwrap() + summary.to.unwrap()) / 2;
-    let first = s.page(&req(json!({"limit": 5}))).unwrap().rows[0].id;
+    let first = s.read(&ReadQuery::first(Filter::default(), 5)).unwrap().rows[0].id;
+    let screen = |query: &Value, anchor: Value, after: u32, descending: bool| -> PageQuery {
+        req(json!({"query": query, "anchor": anchor, "before": 0, "after": after, "descending": descending}))
+    };
     let text = |r: Result<Value, StoreError>| r.unwrap_or_else(|e| Value::String(format!("error: {e}")));
     let mut out: Vec<(String, Value)> = vec![
         ("summary".into(), j(&summary)),
-        ("page".into(), text(s.page(&req(json!({"query": errors, "limit": 50, "descending": true}))).map(j))),
-        ("anchor".into(), text(s.page(&req(json!({"anchor": first, "limit": 20}))).map(j))),
+        ("page".into(), text(s.page(&screen(&j(&errors), json!("start"), 49, true)).map(j))),
+        ("anchor".into(), text(s.page(&screen(&json!({}), json!({"event": first}), 19, false)).map(j))),
         ("timeline".into(), text(s.timeline(&req(json!({"query": all, "buckets": 100, "alwaysShowLifecycle": true}))).map(j))),
         ("facet".into(), text(s.facet(&req(json!({"query": all, "field": "@level", "limit": 10}))).map(j))),
         (
@@ -114,7 +122,7 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions>(s: &S,
         ("evaluateFix".into(), text(s.evaluate_fix(&req(json!({"parserOverride": "[format]\n"}))).map(j))),
         ("setParsers".into(), text(s.set_parsers(&debrief_core::parser::ParserSetup::builtins()).map(j))),
         ("search".into(), text(s.search(&req(json!({"text": "timeout", "limit": 20}))).map(j))),
-        ("wordPage".into(), text(s.page(&req(json!({"query": {"text": "time", "textMode": "wordsOrSubstring"}, "limit": 20}))).map(j))),
+        ("wordPage".into(), text(s.read(&ReadQuery::first(req(json!({"text": "time", "textMode": "wordsOrSubstring"})), 20).rows_only()).map(j))),
         ("partialMatches".into(), text(s.partial_matches(&req(json!({"text": "imeout", "textMode": "words"}))).map(j))),
     ];
     let exported = s.export(&req(
@@ -255,14 +263,14 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
         let values: Vec<Value> = f.values.result().iter().map(|v| json!([v.value, v.count])).collect();
         out.push((format!("facet {field}"), json!([f.total, f.distinct(), values])));
     }
-    let page = s.page(&req(json!({"query": {}, "offset": 0, "limit": 5000}))).unwrap();
+    let page = s.read(&ReadQuery::first(Filter::default(), 5000)).unwrap();
     let mut rows: Vec<Value> = page
         .rows
         .iter()
         .map(|r| json!([path_of[&r.source.0], r.line, r.ts, j(r.level), r.message, r.group, j(&r.fields)]))
         .collect();
     rows.sort_by_key(|v| v.to_string());
-    out.push(("rows".into(), json!([page.total, rows])));
+    out.push(("rows".into(), json!([page.counted().unwrap(), rows])));
     out
 }
 
@@ -399,7 +407,7 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
             r.deleted.len(),
         )),
     ));
-    let page = s.page(&req(json!({"query": {}, "limit": 100}))).unwrap();
+    let page = s.read(&ReadQuery::first(Filter::default(), 100)).unwrap();
     out.push((
         "times".into(),
         j(page.rows.iter().map(|r| (r.message.clone(), r.ts)).collect::<Vec<_>>()),

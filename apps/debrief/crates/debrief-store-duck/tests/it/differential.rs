@@ -10,7 +10,8 @@ use debrief_core::time_span::TimeSpan;
 use common::{pair, ranged, sample_profile, store_with, Pair, TempDir};
 use debrief_core::api::{FacetRequest, PageRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
-use debrief_core::ports::{Diagnostics, Filter, Ingest, PageQuery, Profiles, Query, StoreError};
+use debrief_core::ports::page::{Anchored, PageAnchor, PageQuery, ScreenPages, ScrollModel};
+use debrief_core::ports::{Diagnostics, Filter, Ingest, Profiles, Query, ReadQuery, StoreError};
 use debrief_core::query::FieldFilter;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
@@ -153,10 +154,10 @@ fn duck_rows(p: &Pair, q: &Filter, offset: usize, limit: usize, descending: bool
         .duck
         .page(&PageQuery {
             query: q.clone(),
-            offset,
-            limit,
+            anchor: PageAnchor::Position(offset as u64),
+            before: 0,
+            after: limit as u32 - 1,
             descending,
-            anchor: None,
         })
         .unwrap();
     let rows = page
@@ -164,7 +165,11 @@ fn duck_rows(p: &Pair, q: &Filter, offset: usize, limit: usize, descending: bool
         .iter()
         .map(|r| (p.duck_paths[&r.source.0].clone(), r.line, r.ts, r.level, r.message.clone()))
         .collect();
-    (page.total, rows)
+    assert_eq!(page.first, page.rows.first().map(|_| offset as u64));
+    match page.scroll {
+        ScrollModel::Position { total } => (total as usize, rows),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn check_pages(p: &Pair) {
@@ -256,19 +261,18 @@ fn check_anchor(p: &Pair) {
             .duck
             .page(&PageQuery {
                 query: q.clone(),
-                offset: 0,
-                limit: 100,
+                anchor: PageAnchor::Event(duck_id.unwrap()),
+                before: 7,
+                after: 9,
                 descending: desc,
-                anchor: duck_id,
             })
             .unwrap();
-        assert_eq!(
-            (duck.anchor_index, duck.offset),
-            (ws.anchor_index, ws.offset),
-            "anchor (descending: {desc})"
-        );
-        assert!(duck.anchor_index.is_some());
-        let row = &duck.rows[duck.anchor_index.unwrap() - duck.offset];
+        let Some(Anchored::Found(at)) = duck.anchor else {
+            panic!("{:?}", duck.anchor);
+        };
+        let place = duck.first.unwrap() as usize + at as usize;
+        assert_eq!(Some(place), ws.anchor_index, "anchor (descending: {desc})");
+        let row = &duck.rows[at as usize];
         assert_eq!((p.duck_paths[&row.source.0].clone(), row.line), key);
     }
 }
@@ -637,13 +641,7 @@ fn check_id_lists(p: &Pair) {
         .collect();
     let duck_ids: Vec<u64> = p
         .duck
-        .page(&PageQuery {
-            query: ranged(p, Filter::default()),
-            offset: 0,
-            limit: 6,
-            descending: false,
-            anchor: None,
-        })
+        .read(&ReadQuery::first(ranged(p, Filter::default()), 6))
         .unwrap()
         .rows
         .iter()

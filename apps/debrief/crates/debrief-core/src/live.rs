@@ -28,7 +28,7 @@ use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
 use crate::api::{QueryRequest, Severity, SourceInfo, TimelineRequest, MAX_LANES};
 use crate::batch::SourceId;
 use crate::ports::{
-    Analysis, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
+    Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
 };
 use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
@@ -190,21 +190,16 @@ fn or_not(look: Result<Look<LiveAlert>>) -> Look<LiveAlert> {
 
 /// How many events there are in `span`, of these instances (none: of all).
 fn events_in(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>) -> Result<usize> {
-    Ok(first_events(store, span, groups, 1)?.total)
+    Ok(first_events(store, span, groups, 1)?.counted()?)
 }
 
-fn first_events(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>, limit: usize) -> StoreResult<PageReply> {
-    store.page(&PageQuery {
-        query: Query {
-            time: Times::During(span),
-            groups,
-            ..Query::default()
-        },
-        offset: 0,
-        limit,
-        descending: false,
-        anchor: None,
-    })
+fn first_events(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<String>, limit: usize) -> StoreResult<ReadReply> {
+    let query = Query {
+        time: Times::During(span),
+        groups,
+        ..Query::default()
+    };
+    store.read(&ReadQuery::first(query, limit))
 }
 
 fn last_words(store: &(impl LivePorts + ?Sized), question: Question, groups: Vec<String>) -> StoreResult<Vec<LastWords>> {
@@ -593,41 +588,41 @@ impl LiveSession {
             // Nothing is newer than what was there when the rule began.
             return Ok(Look::saw(Vec::new()));
         };
-        let page = |span: TimeSpan, offset: usize, limit: usize, descending: bool| {
-            store.page(&PageQuery {
-                query: Query {
-                    ql: rule.query.ql.clone(),
-                    time: Times::During(span),
-                    ..Query::default()
-                },
-                offset,
-                limit,
-                descending,
-                anchor: None,
-            })
+        let first = |span: TimeSpan, rows: usize| {
+            let query = Query {
+                ql: rule.query.ql.clone(),
+                time: Times::During(span),
+                ..Query::default()
+            };
+            ReadQuery::first(query, rows)
         };
-        if page(unjudged, 0, 1, false)?.total < rule.threshold {
+        if store.read(&first(unjudged, 1))?.counted()? < rule.threshold {
             return Ok(Look::saw(Vec::new()));
         }
         let mut unread = None;
         let recent = since(now).filter(|_| r.watch.looked() >= now.saturating_sub(rule.window));
-        let newest = recent.map(|span| page(span, 0, 1, true)).transpose()?;
+        let newest = match recent {
+            None => None,
+            Some(span) => {
+                let newest = store.read(&first(span, 1).newest_first())?;
+                Some((newest.counted()?, newest.rows))
+            }
+        };
         let reached = match (recent, newest) {
-            (Some(recent), Some(newest)) if newest.total >= rule.threshold => {
-                let first = page(recent, 0, 1, false)?;
+            (Some(recent), Some((count, newest))) if count >= rule.threshold => {
+                let first = store.read(&first(recent, 1).rows_only())?;
                 let time = |rows: &[crate::ports::EventView], other| rows.first().and_then(|r| r.ts).unwrap_or(other);
-                vec![(
-                    newest.total,
-                    TimeSpan::holding(time(&first.rows, recent.from()), time(&newest.rows, now)),
-                )]
+                vec![(count, TimeSpan::holding(time(&first.rows, recent.from()), time(&newest, now)))]
             }
             _ => {
                 let mut times: Vec<i64> = Vec::new();
+                let mut next = first(unjudged, MAX_PAGE_ROWS).newest_first().rows_only();
                 let whole = loop {
-                    let more = page(unjudged, times.len(), MAX_PAGE_ROWS, true)?;
+                    let more = store.read(&next)?;
                     times.extend(more.rows.iter().filter_map(|r| r.ts));
-                    if more.rows.is_empty() || times.len() >= more.total {
-                        break true;
+                    match more.rows.last() {
+                        Some(last) if more.rows.len() == MAX_PAGE_ROWS => next = next.after(last.key()),
+                        _ => break true,
                     }
                     if times.len() >= MAX_RULE_EVENTS {
                         break false;

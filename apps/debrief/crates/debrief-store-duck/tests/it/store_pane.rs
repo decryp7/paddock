@@ -5,7 +5,7 @@ use crate::common;
 
 use common::{samples, store_with, TempDir};
 use debrief_core::ports::{
-    Console, Cut, FieldStorage, Ingest, Inspect, Maintain, MaintenanceAction, PageQuery, Query, SegmentsRequest, SqlExportRequest,
+    Console, Cut, FieldStorage, Ingest, Inspect, Maintain, MaintenanceAction, Query, ReadQuery, SegmentsRequest, SqlExportRequest,
     SqlExportResult, SqlIdsRequest, SqlNote, SqlPageRequest, SqlRequest, SqlResult, StoreActivity, StoreError, StoreResult, Total,
     IMPORT_BUDGET_BYTES, QUERY_BUDGET_BYTES, SQL_MAX_ROWS, SQL_PAGE_ROWS,
 };
@@ -125,12 +125,7 @@ fn maintenance_compacts_reindexes_and_clears_the_cache() {
         assert!(compacted.message.starts_with("Compacted"), "{compacted:?}");
         assert!(after.data_version > before.data_version);
     }
-    let page = store
-        .page(&PageQuery {
-            limit: 3,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 3)).unwrap();
     assert_eq!(page.rows.len(), 3, "the store reads after compaction");
 
     let rebuilt = store.maintain(MaintenanceAction::RebuildIndex).unwrap();
@@ -172,12 +167,7 @@ fn the_console_answers_from_the_documented_views() {
     assert_eq!(*n.rows.result(), vec![vec![serde_json::json!(events)]]);
     assert!(!n.event_ids && n.rows.is_complete() && n.plan.is_none());
 
-    let first = store
-        .page(&PageQuery {
-            limit: 5,
-            ..PageQuery::default()
-        })
-        .unwrap();
+    let first = store.read(&ReadQuery::first(Default::default(), 5)).unwrap();
     let r = run(&store, "SELECT id, ts, level, message FROM debrief.events ORDER BY ts, id LIMIT 5;").unwrap();
     assert!(r.event_ids, "the rows carry event ids");
     assert_eq!(
@@ -486,16 +476,15 @@ fn open_in_events_takes_every_id_of_a_result() {
     // `@id in (...)` filters the grid to exactly those events, through SQL and through the scan.
     let ql = format!("@id in ({})", ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
     let page = store
-        .page(&PageQuery {
-            query: debrief_core::ports::Filter {
+        .read(&ReadQuery::first(
+            debrief_core::ports::Filter {
                 ql: ql.clone(),
                 ..Default::default()
             },
-            limit: debrief_core::ports::MAX_PAGE_ROWS,
-            ..PageQuery::default()
-        })
+            debrief_core::ports::MAX_PAGE_ROWS,
+        ))
         .unwrap();
-    assert_eq!(page.total, ids.len());
+    assert_eq!(page.counted(), Ok(ids.len()));
     let mut shown: Vec<u64> = page.rows.iter().map(|e| e.id.0).collect();
     shown.sort_unstable();
     let mut wanted = ids.clone();
@@ -503,14 +492,13 @@ fn open_in_events_takes_every_id_of_a_result() {
     assert_eq!(shown.len(), wanted.len(), "{} ids", wanted.len());
     assert_eq!(shown, wanted);
     let one = store
-        .page(&PageQuery {
-            query: debrief_core::ports::Filter {
+        .read(&ReadQuery::first(
+            debrief_core::ports::Filter {
                 ql: format!("@id = {} and @message ~ \".\"", ids[0]),
                 ..Default::default()
             },
-            limit: 5,
-            ..PageQuery::default()
-        })
+            5,
+        ))
         .unwrap();
     assert_eq!(one.rows.iter().map(|e| e.id.0).collect::<Vec<_>>(), vec![ids[0]]);
     assert!(store.check_query("@id > 3").unwrap().is_none());

@@ -12,7 +12,7 @@ use debrief_core::names::group::group;
 use debrief_core::names::normalise::normalise;
 use debrief_core::names::resolve::{NameSettings, Resolver};
 use debrief_core::names::{NameBook, SearchContext, Vocabulary};
-use debrief_core::ports::{Bounded, PageQuery, PageReply, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
 use debrief_core::search_all::SearchSource;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -181,7 +181,7 @@ impl SearchSource for Unbuilt {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
-    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, _: &ReadQuery) -> StoreResult<ReadReply> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {

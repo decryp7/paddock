@@ -36,10 +36,11 @@ pub use inspect::{
 
 pub use dto::{
     content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsReply, EventsRequest, FixEvaluation, ImportReport,
-    IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch,
-    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
+    IndexStatus, OpenedFiles, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchRequest,
+    SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
+pub use page::{PageAnchor, PageKey, PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
 pub use session::ImportSession;
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
@@ -188,13 +189,8 @@ pub trait Ingest: Send + Sync {
 pub trait Query: Send + Sync {
     /// Sources, totals, fields and marker kinds.
     fn summary(&self) -> StoreResult<SummaryReply>;
-    /// One page of matching events, in time order (untimed last).
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply>;
-    /// Events for a reader in the program: the whole answer or an error (see [`page`]). The stores answer it from commit 6b
-    /// of roadmap 2047 on; until then it is an error, which no reader can take for "none".
-    fn read(&self, _req: &page::ReadQuery) -> StoreResult<page::ReadReply> {
-        Err(StoreError::unsupported("reading events as a whole", "2047, commit 6b"))
-    }
+    /// Events for a reader in the program: the whole answer or an error (see [`page`]).
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;
     /// Events by id, and which of the ids name none.
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply>;
     /// Instance lanes and the level histogram (timed events only).
@@ -461,6 +457,11 @@ impl<
     > Store for T
 {
 }
+
+/// The window's own handle on the store: it gives the pages of the list on screen too.
+pub trait ScreenStore: Store + ScreenPages {}
+
+impl<T: Store + ScreenPages> ScreenStore for T {}
 
 #[cfg(test)]
 mod tests {

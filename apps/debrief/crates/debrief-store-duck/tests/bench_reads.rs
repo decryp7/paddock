@@ -20,7 +20,7 @@ static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 use common::{log_samples, TempDir};
 use debrief_core::api::{QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
-use debrief_core::ports::{Analysis, Diagnostics, Filter, PageQuery, Query, Search};
+use debrief_core::ports::{Analysis, Diagnostics, Filter, PageAnchor, PageQuery, Query, ScreenPages, Search};
 use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
 use debrief_core::{PluginRegistry, Profile};
@@ -145,9 +145,10 @@ fn read_operations_meet_the_budget() {
     };
     let page = |q: &Filter, offset: usize| PageQuery {
         query: q.clone(),
-        offset,
-        limit: 500,
-        ..PageQuery::default()
+        anchor: PageAnchor::Position(offset as u64),
+        before: 0,
+        after: 499,
+        descending: false,
     };
     let mut results: Vec<(&str, u128, bool, u64, bool)> = Vec::new();
     let op_peak = peak.clone();

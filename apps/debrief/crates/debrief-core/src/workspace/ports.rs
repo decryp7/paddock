@@ -19,9 +19,9 @@ use crate::exceptions::ExceptionGroup;
 use crate::limits::{EVENTS, SEARCH_HITS};
 use crate::patterns::Pattern;
 use crate::ports::{
-    Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest, Filter, FixEvaluation,
+    page, Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest, Filter, FixEvaluation,
     ImportReport, ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix,
-    Search, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
+    ReadQuery, ReadReply, ScreenPages, Search, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
 };
 use crate::ql::{Completion, QlError, QlResult, QueryControl};
 use crate::store::LogStore;
@@ -34,7 +34,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 /// A [`Workspace`] behind the store ports (locks recover from poisoning).
 pub struct WorkspaceStore(RwLock<Workspace>);
 
-fn invalid(e: anyhow::Error) -> StoreError {
+pub(super) fn invalid(e: anyhow::Error) -> StoreError {
     StoreError::Invalid(format!("{e:#}"))
 }
 
@@ -75,6 +75,21 @@ impl WorkspaceStore {
         let report = self.report(started.elapsed().as_millis() as u64);
         let progress = self.read().progress();
         ImportSession::spawn(progress, move |_| Ok(report))
+    }
+
+    fn look(&self, req: &PageQuery) -> StoreResult<page::Look> {
+        let ws = self.read();
+        let (rows, cut, total) = ws.look(req)?;
+        let mut rows: Vec<EventView> = rows.iter().map(event_view).collect();
+        crate::ports::mark_search_matches(&mut rows, &req.query);
+        Ok(page::Look {
+            rows,
+            cut,
+            matches: Total::Exact { n: total },
+            // An import holds the workspace until it is over.
+            reading_in: false,
+            version: ws.data_version(),
+        })
     }
 
     /// What an analysis of `query` says about the events it didn't look at, in its list `of`.
@@ -189,31 +204,18 @@ impl Ingest for WorkspaceStore {
     }
 }
 
+impl ScreenPages for WorkspaceStore {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+        Ok(self.look(req)?.screen(None))
+    }
+}
+
 impl Query for WorkspaceStore {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Ok(summary_reply(self.read().summary()))
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        let ws = self.read();
-        let page = ws
-            .page(&crate::api::PageRequest {
-                query: req.query.clone(),
-                offset: req.offset,
-                limit: req.rows(),
-                descending: req.descending,
-                anchor: req.anchor.map(|a| u32::try_from(a.0).unwrap_or(u32::MAX)),
-            })
-            .map_err(invalid)?;
-        Ok(PageReply {
-            total: page.total,
-            offset: page.offset,
-            rows: {
-                let mut rows: Vec<EventView> = page.rows.iter().map(event_view).collect();
-                crate::ports::mark_search_matches(&mut rows, &req.query);
-                rows
-            },
-            anchor_index: page.anchor_index,
-        })
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        self.look(&req.page)?.read()
     }
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
         req.check()?;
@@ -625,8 +627,11 @@ mod tests {
         assert_eq!(s.total, report.events);
         let page = store
             .page(&PageQuery {
-                limit: 5,
-                ..PageQuery::default()
+                query: Filter::default(),
+                anchor: page::PageAnchor::Start,
+                before: 0,
+                after: 4,
+                descending: false,
             })
             .unwrap();
         assert_eq!(page.rows.len(), 5);

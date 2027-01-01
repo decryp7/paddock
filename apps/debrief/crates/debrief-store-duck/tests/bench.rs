@@ -12,7 +12,7 @@ use common::rss::{current, Sampler};
 use common::TempDir;
 use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
-use debrief_core::ports::{Ingest, PageQuery, Query, Search, SearchRequest};
+use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::PathBuf;
@@ -185,28 +185,14 @@ fn interactive_operations_at_scale() {
         });
     }
     time("page first, ORDER BY (R2a)", &mut || {
-        store
-            .page(&PageQuery {
-                limit: 500,
-                ..Default::default()
-            })
-            .unwrap()
-            .rows
-            .len() as u64
+        store.read(&ReadQuery::first(Default::default(), 500)).unwrap().rows.len() as u64
     });
     let errors = debrief_core::query::Query {
         levels: vec![Level::Error, Level::Fatal],
         ..Default::default()
     };
     time("errors page with total", &mut || {
-        store
-            .page(&PageQuery {
-                query: errors.clone(),
-                limit: 500,
-                ..Default::default()
-            })
-            .unwrap()
-            .total as u64
+        store.read(&ReadQuery::first(errors.clone(), 500)).unwrap().counted().unwrap() as u64
     });
     time("timeline 1000 buckets", &mut || {
         store
@@ -273,14 +259,7 @@ fn interactive_operations_at_scale() {
             text: "timeout".into(),
             ..Default::default()
         };
-        store
-            .page(&PageQuery {
-                query: q,
-                limit: 100,
-                ..Default::default()
-            })
-            .unwrap()
-            .total as u64
+        store.read(&ReadQuery::first(q, 100)).unwrap().counted().unwrap() as u64
     });
     time("phrase total + 100 ids, Tantivy + check", &mut || {
         store

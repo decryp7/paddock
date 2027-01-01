@@ -17,7 +17,8 @@ use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
 use debrief_core::model::Level;
-use debrief_core::ports::{Bounded, EventsReply, EventsRequest, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
+use debrief_core::ports::page::{PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
+use debrief_core::ports::{Bounded, EventsReply, EventsRequest, Filter, Query, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots};
@@ -630,15 +631,19 @@ impl Inner {
     }
 }
 
+impl ScreenPages for DuckStore {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+        self.inner.screen_page(req)
+    }
+}
+
 impl Query for DuckStore {
     fn summary(&self) -> StoreResult<SummaryReply> {
         self.inner.summary()
     }
 
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        let mut page = self.inner.page(req)?;
-        debrief_core::ports::mark_search_matches(&mut page.rows, &req.query);
-        Ok(page)
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+        self.inner.look(&req.page, req.count)?.read()
     }
 
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {

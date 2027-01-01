@@ -15,7 +15,7 @@ mod common;
 static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::TempDir;
-use debrief_core::ports::{Filter, Ingest, PageQuery, Query};
+use debrief_core::ports::{Filter, Ingest, Query, ReadQuery};
 use debrief_core::query::TextMode;
 use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
@@ -59,14 +59,7 @@ fn spread_names(corpus: &std::path::Path) {
 
 fn try_read(store: &DuckStore, filter: Filter) -> Result<(Duration, usize), String> {
     let started = Instant::now();
-    let page = store
-        .page(&PageQuery {
-            query: filter,
-            offset: 0,
-            limit: 30,
-            ..PageQuery::default()
-        })
-        .map_err(|e| e.to_string())?;
+    let page = store.read(&ReadQuery::first(filter, 30)).map_err(|e| e.to_string())?;
     Ok((started.elapsed(), page.rows.len()))
 }
 

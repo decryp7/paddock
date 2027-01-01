@@ -167,16 +167,13 @@ fn agent_on(limit: u32) -> ChatBrowser {
 /// A message from the loaded logs with a few words (a "log line" a page may ask the AI to send away).
 fn a_log_line() -> String {
     let page = store()
-        .page(&debrief_core::ports::PageQuery {
-            query: Query {
+        .read(&debrief_core::ports::ReadQuery::first(
+            Query {
                 text: "Payment gateway call exceeded".into(),
                 ..Query::default()
             },
-            offset: 0,
-            limit: 1,
-            descending: false,
-            anchor: None,
-        })
+            1,
+        ))
         .unwrap();
     page.rows[0].message.chars().take(40).collect::<String>().trim().to_string()
 }
@@ -482,16 +479,13 @@ fn typing_into_a_password_field_hands_back() {
 #[test]
 fn an_event_becomes_a_redacted_search() {
     let page = store()
-        .page(&debrief_core::ports::PageQuery {
-            query: Query {
+        .read(&debrief_core::ports::ReadQuery::first(
+            Query {
                 text: "Payment gateway call exceeded".into(),
                 ..Query::default()
             },
-            offset: 0,
-            limit: 1,
-            descending: false,
-            anchor: None,
-        })
+            1,
+        ))
         .unwrap();
     let id = u32::try_from(page.rows[0].id.0).unwrap();
     let q = query::search_for_event(store(), id).unwrap();

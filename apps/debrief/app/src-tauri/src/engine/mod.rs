@@ -22,7 +22,7 @@ use crate::lifecycle::keep::{Asks, HeldStore, Kept};
 use crate::lifecycle::Lifecycle;
 use crate::ErrorCode;
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{Store, StoreError, StoreResult};
+use debrief_core::ports::{ScreenStore, Store, StoreError, StoreResult};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::redact::Redactor;
 use debrief_core::{PluginRegistry, Profile};
@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// A store, shared by the commands of one window.
-pub(crate) type SharedStore = Arc<dyn Store>;
+pub(crate) type SharedStore = Arc<dyn ScreenStore>;
 
 /// How stores are created and opened: the store worker in the app, the store in process in tests.
 pub trait StoreHost: Send + Sync {
@@ -696,7 +696,7 @@ impl Host {
 /// Runs `f` with the window's store on the blocking pool (a store call may wait for the worker).
 pub(crate) async fn with_store<T: Send + 'static>(
     win: &crate::windows::WindowState,
-    f: impl FnOnce(&dyn Store) -> StoreResult<T> + Send + 'static,
+    f: impl FnOnce(&dyn ScreenStore) -> StoreResult<T> + Send + 'static,
 ) -> CmdResult<T> {
     let store = win.engine.store()?;
     crate::sync::blocking("the log store", move || f(store.as_ref()).map_err(CmdError::from)).await

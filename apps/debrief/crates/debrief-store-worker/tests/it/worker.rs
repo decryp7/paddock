@@ -10,7 +10,7 @@
 
 use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::batch::SourceId;
-use debrief_core::ports::{Analysis, Ingest, PageQuery, Projects, Query, Search, SearchRequest, StoreError};
+use debrief_core::ports::{Analysis, Ingest, Projects, Query, ReadQuery, Search, SearchRequest, StoreError};
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
 use std::path::{Path, PathBuf};
@@ -322,12 +322,7 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
     // Queries.
     let summary = store.summary().unwrap();
     assert_eq!(summary.total, report.events);
-    let page = store
-        .page(&PageQuery {
-            limit: 200,
-            ..Default::default()
-        })
-        .unwrap();
+    let page = store.read(&ReadQuery::first(Default::default(), 200)).unwrap();
     assert_eq!(page.rows.len(), 200);
     let t = store
         .timeline(&TimelineRequest {
@@ -392,18 +387,18 @@ fn errors_pass_through_and_a_crash_is_recovered() {
     assert_eq!(store.summary().unwrap().total, 2);
     // Typed errors come back as they were.
     assert!(matches!(store.remove_source(SourceId(999)), Err(StoreError::NotFound(_))));
-    let bad_regex = PageQuery {
-        query: debrief_core::ports::Filter {
+    let bad_regex = ReadQuery::first(
+        debrief_core::ports::Filter {
             text: "(".into(),
             regex: true,
             ..Default::default()
         },
-        ..Default::default()
-    };
+        500,
+    );
     assert!(
-        matches!(store.page(&bad_regex), Err(StoreError::Invalid(_))),
+        matches!(store.read(&bad_regex), Err(StoreError::Invalid(_))),
         "{:?}",
-        store.page(&bad_regex)
+        store.read(&bad_regex)
     );
     // The worker dies: the next call fails (retryable) or already runs on a new worker; then all is back.
     let pid = w.status().pid.unwrap();

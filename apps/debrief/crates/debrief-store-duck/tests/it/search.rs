@@ -99,7 +99,7 @@ fn finds_words_across_punctuation_and_follows_the_data() {
 
 #[test]
 fn smart_search_filters_by_words_and_counts_partial_matches() {
-    use debrief_core::ports::{Filter, PageQuery};
+    use debrief_core::ports::{Filter, ReadQuery};
     use debrief_core::query::TextMode;
     let logs = TempDir::new("smart-logs");
     std::fs::write(
@@ -122,14 +122,7 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
         text_mode,
         ..Filter::default()
     };
-    let page = |f: Filter| {
-        store
-            .page(&PageQuery {
-                query: f,
-                ..PageQuery::default()
-            })
-            .unwrap()
-    };
+    let page = |f: Filter| store.read(&ReadQuery::first(f, 500)).unwrap();
     let messages = |f: Filter| page(f).rows.into_iter().map(|r| r.message).collect::<Vec<_>>();
     // The last word is a prefix; whole words only, so "runtime" is not "time".
     assert_eq!(
@@ -316,7 +309,8 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
 #[test]
 fn a_search_in_the_fields_is_refused_by_every_question() {
     use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
-    use debrief_core::ports::{Analysis, Filter, PageQuery, StoreError};
+    use debrief_core::ports::page::ScreenPages;
+    use debrief_core::ports::{Analysis, Filter, ReadQuery, StoreError};
     use debrief_core::query::TextIn;
     let logs = TempDir::new("fields-logs");
     std::fs::write(
@@ -339,11 +333,9 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
             "{question}"
         );
     };
-    let page = PageQuery {
-        query: filter.clone(),
-        ..PageQuery::default()
-    };
-    refused("page", store.page(&page).map(drop));
+    let page = ReadQuery::first(filter.clone(), 500);
+    refused("page", store.page(&page.page).map(drop));
+    refused("read", store.read(&page).map(drop));
     let timeline = TimelineRequest {
         query: filter.clone(),
         buckets: 10,

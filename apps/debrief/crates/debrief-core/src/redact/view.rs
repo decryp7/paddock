@@ -361,12 +361,15 @@ mod tests {
 
     #[test]
     fn events_and_pages_are_redacted_where_in_scope() {
+        use crate::ports::page::{DataVersion, ScrollModel, Stopped};
         let r = redactor("detectors = ['email']");
         let mut page = PageReply {
-            total: 2,
-            offset: 0,
             rows: vec![event("mail a@b.io"), event("nothing")],
-            anchor_index: None,
+            first: Some(0),
+            anchor: None,
+            stopped: Stopped { above: None, below: None },
+            scroll: ScrollModel::Position { total: 2 },
+            version: DataVersion::new(1),
         };
         r.view_page(&mut page);
         assert_eq!(page.rows[0].message, "mail <email>");

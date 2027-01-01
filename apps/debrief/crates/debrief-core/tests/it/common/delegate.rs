@@ -134,12 +134,12 @@ impl<S: Query> Query for Delegating<'_, S> {
             None => self.inner.summary(),
         }
     }
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
         let call = self.pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.page_fails_from.is_some_and(|n| call >= n) {
             return Err(StoreError::Busy("paging is unavailable".into()));
         }
-        self.inner.page(req)
+        self.inner.read(req)
     }
     fn events(&self, req: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         self.inner.events(req)

@@ -6,7 +6,6 @@
 
 use crate::port_table::ty::*;
 use debrief_core::analysis::run::GroupsReply;
-use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
 use debrief_core::ports::{ImportReport, OpenedFiles};
 use debrief_core::workspace::ProgressSnapshot;
@@ -48,7 +47,7 @@ answers! {
     Tells::Cuts => CatalogueReply, ChartData, Facet, SourceContext, GroupsReply, LanesReply, ParsePreview, ParserChange, RunsReply, SpanProposal, SqlResult, StoreFields, TracesReply;
     Tells::Otherwise("it never stops early: more events than the language evaluates are refused") => QlResult;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
-    Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
+    Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => PageReply;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
     Tells::Otherwise("nothing, or the handle of an import") => (), ImportSession;
     Tells::Otherwise("everything that was opened and removed: a store that is opened again needs all of it") => OpenedFiles;
@@ -58,7 +57,7 @@ answers! {
     Tells::Otherwise("its number is a `Total`, which says when it can be more") => PartialMatches;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => PageReply, SummaryReply, Timeline;
+    Tells::NotYet => SummaryReply, Timeline;
 }
 
 /// One row of the port table and what its answer tells.
@@ -138,7 +137,7 @@ mod tests {
     #[test]
     fn each_row_that_does_not_tell_yet_is_named_here() {
         // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
-        const NOT_YET: &[&str] = &["Summary", "Page", "Timeline"];
+        const NOT_YET: &[&str] = &["Summary", "Timeline"];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
     }
