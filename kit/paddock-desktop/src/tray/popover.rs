@@ -154,7 +154,7 @@ fn options(icon: Place, width: f64, cx: &App) -> Option<(WindowOptions, bool)> {
 /// Whether macOS may draw its own edge around the window: a shadow, and since macOS 26 a thin rim with it.
 ///
 /// It goes around the whole window, also around what the content leaves free, and AppKit has one switch for both.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, feature = "test-support")))]
 fn system_edge(options: &WindowOptions) -> bool {
     options.window_background == WindowBackgroundAppearance::Opaque
 }
@@ -286,7 +286,7 @@ pub fn like(os: &str, foreground: fn() -> Option<String>, cx: &mut App) {
     state.foreground = foreground;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 #[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
