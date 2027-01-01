@@ -1,0 +1,11 @@
+//! The timeline: thousands of lanes over any length of time. What is drawn depends on the picture and not on the store, and no frame waits for
+//! an answer: it shows what is there, stretched or added up, and marks it as rough.
+//!
+//! `view`, `step`, `counts`, `tiles`, `ask` and `draw` are pure: they know neither the kit nor a clock. `page` is the window's side.
+
+pub mod ask;
+pub mod counts;
+pub mod draw;
+pub mod step;
+pub mod tiles;
+pub mod view;

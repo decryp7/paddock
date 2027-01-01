@@ -1,0 +1,471 @@
+//! What is drawn of a lane: from the tiles that are there, whatever their step is. Nothing here waits for an answer.
+
+use super::counts::{Bar, Lane, Tone};
+use super::step::Step;
+use super::tiles::{Tile, Tiles};
+use super::view::{Span, View};
+
+/// The most tiles of a finer step that are added up for one longer tile.
+const FOLD: usize = 16;
+/// Marks that stand closer than this become one, in points.
+const MERGE: f32 = 12.0;
+/// Half the width of a mark's sign, and the room between it and its number.
+const SIGN: f32 = 8.0;
+/// The width of a digit of the number, in points.
+const DIGIT: f32 = 6.0;
+
+/// A rectangle of a lane: bars of one height that stand side by side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Block {
+    /// Its left side, in points.
+    pub from: f32,
+    /// Its right side.
+    pub to: f32,
+    /// Its height, in points.
+    pub high: f32,
+    /// The worst event in it.
+    pub tone: Tone,
+    /// It is made of longer bars than the picture should have, or of counts that are old or not complete.
+    pub rough: bool,
+}
+
+/// Marks at one place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sign {
+    /// Its middle, in points.
+    pub x: f32,
+    /// The most important kind.
+    pub kind: u8,
+    /// How many events it stands for.
+    pub n: u32,
+    /// Whether its number has room.
+    pub says: bool,
+    /// The time of the first event of that kind.
+    pub at: i64,
+}
+
+/// A picture of one lane.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LanePicture {
+    /// The bars.
+    pub blocks: Vec<Block>,
+    /// The marks.
+    pub signs: Vec<Sign>,
+    /// Where nothing is known yet: these parts say "loading".
+    pub gaps: Vec<(f32, f32)>,
+    /// The tiles that were looked up.
+    pub looked: usize,
+}
+
+/// How lanes are drawn.
+#[derive(Debug, Clone, Copy)]
+pub struct Pen {
+    /// The time that is seen.
+    pub view: View,
+    /// The width of the plot, in points.
+    pub width: f32,
+    /// The length of a bar that the picture should have.
+    pub step: Step,
+    /// The height of the highest bar, in points.
+    pub high: f32,
+    /// The pixels of a point.
+    pub scale: f32,
+}
+
+impl Pen {
+    /// Draws a lane.
+    pub fn lane(&self, tiles: &Tiles, lane: Lane) -> LanePicture {
+        let mut drawing = Drawing {
+            pen: self,
+            tiles,
+            lane,
+            seen: self.view.seen(),
+            marks: Vec::new(),
+            picture: LanePicture::default(),
+        };
+        for number in self.step.tiles(drawing.seen) {
+            drawing.tile(number);
+        }
+        let Drawing { marks, mut picture, .. } = drawing;
+        picture.signs = signs(marks, self.width);
+        picture
+    }
+
+    /// A place on a whole pixel. Otherwise the edges of the bars shimmer while the picture moves.
+    fn snap(&self, at: i64) -> f32 {
+        (self.view.x(at, self.width) * self.scale).round() / self.scale
+    }
+
+    /// The height of a bar: by the logarithm, so that one event is seen beside ten thousand.
+    fn height(&self, n: u32, highest: f32) -> f32 {
+        let share = if highest > 0.0 { (n.max(1) as f32).ln() / highest } else { 1.0 };
+        1.0 + ((self.high - 1.0) * share.min(1.0)).round()
+    }
+}
+
+struct Drawing<'a> {
+    pen: &'a Pen,
+    tiles: &'a Tiles,
+    lane: Lane,
+    seen: Span,
+    /// Place, kind, number and time.
+    marks: Vec<(f32, u8, u32, i64)>,
+    picture: LanePicture,
+}
+
+impl Drawing<'_> {
+    fn get(&mut self, step: Step, number: i64) -> Option<&Tile> {
+        self.picture.looked += 1;
+        self.tiles.get(self.lane, step, number)
+    }
+
+    fn tile(&mut self, number: i64) {
+        let Some(span) = self.pen.step.tile(number).common(self.seen) else {
+            return;
+        };
+        let tiles = self.tiles;
+        self.picture.looked += 1;
+        match tiles.get(self.lane, self.pen.step, number) {
+            Some(tile) => self.put(tile, span, tile.has != self.pen.step || tile.counting),
+            None if self.fold(span) => {}
+            None => self.longer(span, self.pen.step),
+        }
+    }
+
+    /// Adds up the bars of a finer step, when all its tiles for this time are there.
+    fn fold(&mut self, span: Span) -> bool {
+        let (tiles, step) = (self.tiles, self.pen.step);
+        for finer in tiles.finer(step) {
+            let numbers = finer.tiles(span);
+            if numbers.clone().count() > FOLD {
+                return false;
+            }
+            if !numbers
+                .clone()
+                .all(|n| self.get(finer, n).is_some_and(|tile| tile.has <= step && !tile.counting))
+            {
+                continue;
+            }
+            let mut sums: Vec<Bar> = Vec::new();
+            for number in numbers {
+                let Some(tile) = tiles.get(self.lane, finer, number) else {
+                    continue;
+                };
+                // A bar that reaches into two tiles stands in both.
+                let own = finer.tile(number);
+                for bar in tile.bars.iter().filter(|bar| bar.from >= own.from() && bar.from < span.to()) {
+                    let from = step.bar(bar.from).from();
+                    match sums.last_mut() {
+                        Some(sum) if sum.from == from => {
+                            sum.n = sum.n.saturating_add(bar.n);
+                            sum.tone = sum.tone.max(bar.tone);
+                        }
+                        _ => sums.push(Bar { from, ..*bar }),
+                    }
+                }
+                self.mark(tile, span);
+            }
+            // No answer in this step has come yet, perhaps. Then these sums are all that is known of its highest bar.
+            let highest = sums.iter().map(|sum| sum.n).fold(tiles.highest(self.lane, step), u32::max);
+            for sum in sums {
+                self.bar(sum, step, span, (highest as f32).ln(), true);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Stretches the bars of the nearest longer step that is there; each piece of the time by itself.
+    fn longer(&mut self, span: Span, than: Step) {
+        let tiles = self.tiles;
+        let Some(longer) = tiles.longer(than).next() else {
+            let gap = (self.pen.snap(span.from()).max(0.0), self.pen.snap(span.to()).min(self.pen.width));
+            match self.picture.gaps.last_mut() {
+                Some(last) if last.1 >= gap.0 => last.1 = gap.1,
+                _ => self.picture.gaps.push(gap),
+            }
+            return;
+        };
+        for number in longer.tiles(span) {
+            let Some(piece) = longer.tile(number).common(span) else { continue };
+            self.picture.looked += 1;
+            match tiles.get(self.lane, longer, number) {
+                Some(tile) => self.put(tile, piece, true),
+                None => self.longer(piece, longer),
+            }
+        }
+    }
+
+    fn put(&mut self, tile: &Tile, span: Span, rough: bool) {
+        let highest = (self.tiles.highest(self.lane, tile.has) as f32).ln();
+        let first = tile.bars.partition_point(|bar| bar.from + tile.has.micros() <= span.from());
+        for bar in tile.bars[first..].iter().take_while(|bar| bar.from < span.to()) {
+            self.bar(*bar, tile.has, span, highest, rough);
+        }
+        self.mark(tile, span);
+    }
+
+    fn bar(&mut self, bar: Bar, step: Step, within: Span, highest: f32, rough: bool) {
+        let Some(span) = Span::new(bar.from, bar.from + step.micros()).common(within) else {
+            return;
+        };
+        let from = self.pen.snap(span.from()).max(0.0);
+        let to = self.pen.snap(span.to()).max(from + 1.0 / self.pen.scale).min(self.pen.width);
+        if from >= to {
+            return;
+        }
+        let block = Block {
+            from,
+            to,
+            high: self.pen.height(bar.n, highest),
+            tone: bar.tone,
+            rough,
+        };
+        match self.picture.blocks.last_mut() {
+            Some(last) if last.to >= from && last.high == block.high && last.tone == block.tone && last.rough == rough => last.to = to,
+            _ => self.picture.blocks.push(block),
+        }
+    }
+
+    fn mark(&mut self, tile: &Tile, span: Span) {
+        let first = tile.marks.partition_point(|mark| mark.at < span.from());
+        for mark in tile.marks[first..].iter().take_while(|mark| mark.at < span.to()) {
+            self.marks
+                .push((self.pen.view.x(mark.at, self.pen.width), mark.kind, mark.n, mark.at));
+        }
+    }
+}
+
+/// Makes one sign of marks that stand too close. It shows the most important kind, at the place of the first of that kind. Marks come in the
+/// order of time.
+fn signs(marks: Vec<(f32, u8, u32, i64)>, width: f32) -> Vec<Sign> {
+    let mut signs: Vec<Sign> = Vec::new();
+    // Where the first mark of the last sign stands.
+    let mut begins = f32::MIN;
+    for (x, kind, n, at) in marks {
+        match signs.last_mut() {
+            Some(last) if x - begins < MERGE => {
+                last.n = last.n.saturating_add(n);
+                if kind < last.kind {
+                    (last.kind, last.x, last.at) = (kind, x, at);
+                }
+            }
+            _ => {
+                begins = x;
+                signs.push(Sign {
+                    x,
+                    kind,
+                    n,
+                    says: false,
+                    at,
+                });
+            }
+        }
+    }
+    for i in 0..signs.len() {
+        let Sign { x, n, .. } = signs[i];
+        let ends = x + SIGN + (n.ilog10().saturating_add(1)) as f32 * DIGIT;
+        let next = signs.get(i + 1).map_or(width, |next| next.x - SIGN);
+        signs[i].says = n > 1 && ends <= next;
+    }
+    signs
+}
+
+/// The words of an axis that have room, in the order given: each with the left side and the width that it takes.
+pub fn with_room(words: &[(f32, f32)], apart: f32) -> Vec<usize> {
+    let mut ends = f32::MIN;
+    let fits = words.iter().enumerate().filter(|(_, (from, wide))| {
+        let fits = *from >= ends;
+        if fits {
+            ends = from + wide + apart;
+        }
+        fits
+    });
+    fits.map(|(n, _)| n).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ask::MOST;
+    use super::super::counts::{Answer, Counts, Mark, Question, State};
+    use super::*;
+
+    const SECOND: i64 = 1_000_000;
+    const LANE: Lane = Lane(1);
+
+    fn step(seconds: i64) -> Step {
+        Step::at_least((seconds * SECOND) as f64)
+    }
+
+    /// 1,000 seconds on 1,000 points: a bar of a second is a point wide.
+    fn pen() -> Pen {
+        Pen {
+            view: View::new(Span::new(0, 1000 * SECOND)),
+            width: 1000.0,
+            step: step(1),
+            high: 15.0,
+            scale: 2.0,
+        }
+    }
+
+    /// Bars of this step: where each begins, in seconds, and how many events it has.
+    fn fill(tiles: &mut Tiles, step: Step, numbers: std::ops::Range<i64>, bars: &[(i64, u32)], marks: &[Mark]) {
+        let question = Question {
+            number: 1,
+            step,
+            tiles: numbers,
+            lanes: vec![LANE],
+        };
+        let bar = |(s, n): &(i64, u32)| Bar {
+            from: s * SECOND,
+            n: *n,
+            tone: if *n == 7 { Tone::Error } else { Tone::Plain },
+        };
+        let counts = Counts {
+            bars: bars.iter().map(bar).collect(),
+            marks: marks.to_vec(),
+        };
+        let answer = Answer {
+            question: 1,
+            version: 1,
+            state: State::Exact,
+            step,
+            lanes: vec![(LANE, counts)],
+        };
+        tiles.take(&question, answer, None);
+    }
+
+    fn tiles() -> Tiles {
+        Tiles::new(1 << 24)
+    }
+
+    fn places(picture: &LanePicture) -> Vec<(f32, f32)> {
+        picture.blocks.iter().map(|b| (b.from, b.to)).collect()
+    }
+
+    #[test]
+    fn neighbours_of_one_height_are_one_block_and_a_gap_stays_one() {
+        let mut tiles = tiles();
+        fill(&mut tiles, step(1), 0..4, &[(10, 3), (11, 3), (12, 3), (13, 7), (20, 3)], &[]);
+        let picture = pen().lane(&tiles, LANE);
+        assert_eq!(places(&picture), [(10.0, 13.0), (13.0, 14.0), (20.0, 21.0)]);
+        assert_eq!(picture.blocks[1].tone, Tone::Error);
+        assert!(picture.gaps.is_empty() && picture.blocks.iter().all(|b| !b.rough));
+        assert!(picture.blocks[0].high < picture.blocks[1].high && picture.blocks[1].high == 15.0);
+    }
+
+    #[test]
+    fn a_lane_without_an_answer_says_so_and_is_never_empty() {
+        let mut tiles = tiles();
+        assert_eq!(pen().lane(&tiles, LANE).gaps, [(0.0, 1000.0)]);
+        // Two of four tiles are there; the gap is only where they aren't.
+        fill(&mut tiles, step(1), 0..2, &[], &[]);
+        let picture = pen().lane(&tiles, LANE);
+        assert_eq!((picture.gaps.as_slice(), picture.blocks.len()), (&[(512.0, 1000.0)][..], 0));
+    }
+
+    #[test]
+    fn the_coarse_picture_is_stretched_until_the_fine_one_is_there() {
+        let mut tiles = tiles();
+        fill(&mut tiles, step(60), 0..1, &[(0, 1), (480, 9)], &[]);
+        let picture = pen().lane(&tiles, LANE);
+        assert_eq!(places(&picture), [(0.0, 60.0), (480.0, 540.0)]);
+        assert!(picture.blocks.iter().all(|b| b.rough) && picture.gaps.is_empty());
+        // The fine tile takes its own part, and the coarse one keeps the rest: the bar from 480 ends at 512 on one side.
+        fill(&mut tiles, step(1), 0..2, &[(500, 9)], &[]);
+        let picture = pen().lane(&tiles, LANE);
+        assert_eq!(places(&picture), [(500.0, 501.0), (512.0, 540.0)]);
+        assert_eq!(picture.blocks.iter().map(|b| b.rough).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn the_fine_picture_is_added_up_when_somebody_zooms_out() {
+        let mut tiles = tiles();
+        fill(&mut tiles, step(1), 0..4, &[(0, 1), (9, 1), (10, 5), (999, 1)], &[]);
+        let pen = Pen { step: step(10), ..pen() };
+        let picture = pen.lane(&tiles, LANE);
+        assert_eq!(places(&picture), [(0.0, 10.0), (10.0, 20.0), (990.0, 1000.0)]);
+        assert!(picture.gaps.is_empty());
+        // With one of the four gone it can't be right any more, so the rest says "loading".
+        let mut three = self::tiles();
+        fill(&mut three, step(1), 0..3, &[(0, 1)], &[]);
+        assert_eq!(pen.lane(&three, LANE).gaps, [(0.0, 1000.0)]);
+    }
+
+    #[test]
+    fn a_picture_never_has_more_blocks_than_points() {
+        let all: Vec<(i64, u32)> = (0..1024).map(|s| (s, 1 + (s as u32 * 7919) % 5000)).collect();
+        let mut tiles = tiles();
+        fill(&mut tiles, step(1), 0..4, &all, &[]);
+        let picture = pen().lane(&tiles, LANE);
+        assert!(
+            picture.blocks.len() > 500 && picture.blocks.len() <= 1000,
+            "{}",
+            picture.blocks.len()
+        );
+        for (width, lanes) in [(1000.0, 50), (1800.0, 50), (3000.0, 200)] {
+            let bars = 1000.0 * SECOND as f64 / Step::for_picture(1000.0 * SECOND as f64, width, lanes, MOST).micros() as f64;
+            assert!((bars + 1.0) * lanes as f64 <= MOST as f64);
+        }
+    }
+
+    #[test]
+    fn a_million_marks_in_a_minute_are_a_few_signs() {
+        let pen = Pen {
+            view: View::new(Span::new(0, 60 * SECOND)),
+            step: Step::at_least(60_000.0),
+            ..pen()
+        };
+        // The store gives one for each step and kind, with its number.
+        let marks: Vec<Mark> = (0..600)
+            .map(|n| Mark {
+                at: n * 100_000,
+                kind: (n % 3) as u8,
+                n: 1_667,
+            })
+            .collect();
+        let mut tiles = tiles();
+        fill(&mut tiles, pen.step, 0..3, &[], &marks);
+        let picture = pen.lane(&tiles, LANE);
+        assert!(picture.signs.len() <= 84, "{}", picture.signs.len());
+        assert_eq!(picture.signs.iter().map(|s| s.n).sum::<u32>(), 600 * 1_667, "none is lost");
+        assert!(picture.signs.windows(2).all(|two| two[0].x < two[1].x));
+    }
+
+    #[test]
+    fn a_sign_shows_its_most_important_kind_and_its_number_when_there_is_room() {
+        let signs = signs(
+            vec![
+                (10.0, 2, 1, 1),
+                (15.0, 0, 1, 2),
+                (20.0, 1, 1, 3),
+                (60.0, 1, 1, 4),
+                (80.0, 1, 1234, 5),
+                (100.0, 1, 1, 6),
+            ],
+            200.0,
+        );
+        let got: Vec<_> = signs.iter().map(|s| (s.x, s.kind, s.n, s.says)).collect();
+        assert_eq!(
+            got,
+            [
+                (15.0, 0, 3, true),
+                (60.0, 1, 1, false),
+                (80.0, 1, 1234, false),
+                (100.0, 1, 1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn words_that_would_overlap_are_left_out() {
+        assert_eq!(with_room(&[(0.0, 50.0), (40.0, 50.0), (60.0, 50.0), (200.0, 10.0)], 8.0), [0, 2, 3]);
+    }
+
+    #[test]
+    fn places_far_from_the_view_are_not_looked_at() {
+        let mut tiles = tiles();
+        fill(&mut tiles, step(1), 0..400, &[], &[]);
+        assert_eq!(pen().lane(&tiles, LANE).looked, 4);
+    }
+}
