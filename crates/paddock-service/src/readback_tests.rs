@@ -1093,13 +1093,14 @@ fn systemd_names_the_main_process_of_the_unit_by_identity() {
 #[test]
 fn a_process_that_the_system_does_not_tell_is_not_called_none() {
     let sys = FakeSystem::new();
+    let mut service = scm(&sys);
     sys.answer("/bin/launchctl print", Output::code(1))
         .answer("systemctl show", Output::code(1))
         .answer("sc queryex", Output::code(5));
     let backends: [&mut dyn Backend; 3] = [
         &mut launchd_file(&sys),
         &mut system_unit(&sys),
-        &mut scm(&sys),
+        &mut service,
     ];
     for b in backends {
         let seen = b.job_process();
@@ -1117,12 +1118,12 @@ fn a_process_that_the_system_does_not_tell_is_not_called_none() {
         launchd_print("running", 1, "\tpid = 4242\n"),
     )
     .answer("sc queryex", Output::ok("STATE : 4  RUNNING\nPID : 4242\n"));
-    for why in [launchd_file(&sys).job_process(), scm(&sys).job_process()] {
+    for why in [launchd_file(&sys).job_process(), service.job_process()] {
         assert!(why.as_ref().is_err_and(|w| w.contains("4242")), "{why:?}");
     }
     // A service that Windows does not know runs nothing.
     sys.answer("sc queryex", Output::code(1060));
-    assert_eq!(scm(&sys).job_process(), Ok(None));
+    assert_eq!(service.job_process(), Ok(None));
 }
 
 #[test]
