@@ -234,9 +234,12 @@ the data folder; a separate process (`--new-instance`, safe mode) uses `<data>/i
 removed on a clean exit, and every start prunes the folders of processes that are no longer alive.
 
 Sessions (format version 2): each window autosaves to `sessions/<window>/last-session.debriefproj`, and
-`sessions/manifest.json` lists the windows of the current run. At start, the previous run's sessions
-are copied to `recovered/` for the restore offer; a version 1 single session is recovered as the
-main window's. Missing or corrupt files fall back to "no session".
+`sessions/manifest.json` lists the windows of the current run that hold work. At start, the previous run's sessions are copied to
+`recovered/<name>/`, which no autosave writes to. There each one waits: every start offers it, after a crash or not, until a window has
+restored all of it and saved it as its own, or the user dismisses it (`dismiss_sessions`). Only then `recovered/manifest.json` names it
+under `restored`, and the next start removes it; a session that the manifest does not name waits. After a clean end the sessions are
+named at once. One that has to make room for a newer one of its window, or that safe mode hands over at a restart, is called
+`kept-<pid>-<n>`. Missing or corrupt files fall back to "no session", or to offering everything that is there.
 
 ## Jobs and notifications
 
