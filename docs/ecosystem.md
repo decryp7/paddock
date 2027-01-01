@@ -37,7 +37,7 @@ the profile README when `PADDOCK_PROFILE` points at its checkout. It can run twi
 | Pitcrew | **v1.0.1 released** |
 | Debrief | **v1.1.1 released, 1.2.0 in progress** |
 | Pitwall | **v1.0.3 released** |
-| Dyno | **v1.2.2 released** |
+| Dyno | **v1.2.3 released** |
 | Spotter | In development, no release yet |
 | Sighter | Planned |
 | Pacenotes (understands code in any language) | Planned |
@@ -86,7 +86,7 @@ Status: **v1.0.3 released**. Repo: <https://dev.decryptology.net/decryp7/paddock
 - Planned: validated declarative packs, no code.
 - An opt-in MCP server in the app (Settings > AI access; Dyno must be open), since 1.1.0: eight reading tools, two power readings and two opt-in actions (wake a saved computer, keep awake for up to 12 hours). Pitwall 1.1 is planned to call it.
 
-Status: **v1.2.2 released**, with a new window drawn with GPUI. Repo: <https://dev.decryptology.net/decryp7/paddock/src/branch/main/apps/dyno>
+Status: **v1.2.3 released**, with a new window drawn with GPUI. Repo: <https://dev.decryptology.net/decryp7/paddock/src/branch/main/apps/dyno>
 
 ### Spotter
 **Purpose.** Watches for new releases anywhere and tells you the moment one appears.
