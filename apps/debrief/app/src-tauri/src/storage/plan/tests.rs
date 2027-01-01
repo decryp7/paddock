@@ -44,7 +44,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Vec::new().into(),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -96,7 +96,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         active_log: None,
         session_start: None,
         main_instance: Some(true),
-        previous_crash: Some(false),
+        waiting_sessions: Vec::new().into(),
         bundle_sources: Ok(Vec::new().into()),
     };
     let cats = categories(&f);
@@ -158,17 +158,9 @@ fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
     write(&data.join("sessions").join("manifest.json"), 1);
     write(&data.join("running.marker"), 1);
 
-    // A crashed previous run keeps what it left for the restore offer.
-    let mut f = folders(&d.0, Some(t.start));
-    f.previous_crash = Some(true);
+    let f = folders(&d.0, Some(t.start));
     let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!(r.freed_bytes, 20);
-    assert!(data.join("recovered").join("main").join(SESSION_FILE).is_file());
-    assert!(r.skipped.iter().any(|s| s.reason.contains("crash")));
-
-    f.previous_crash = Some(false);
-    let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!(r.freed_bytes, 30);
+    assert_eq!(r.freed_bytes, 50);
     assert!(
         data.join("sessions").join("main").join(SESSION_FILE).is_file(),
         "this run's session stays"
@@ -197,38 +189,51 @@ fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them
     assert!(data.join("sessions").join("w-2").join(SESSION_FILE).is_file());
 }
 
-/// Sessions go only when it is known that they are this instance's and that nobody waits for them after a crash.
+/// Sessions go only when it is known that they are this instance's.
 #[test]
 fn what_is_not_known_keeps_the_sessions() {
-    // main instance, previous crash, what is left of a saved and of a recovered session
-    let table = [
-        (Some(true), Some(false), false, false),
-        (Some(true), Some(true), false, true),
-        (Some(true), None, false, true),
-        (Some(false), Some(false), true, true),
-        (Some(false), Some(true), true, true),
-        (Some(false), None, true, true),
-        (None, Some(false), true, true),
-        (None, Some(true), true, true),
-        (None, None, true, true),
-    ];
-    for (main_instance, previous_crash, saved_left, recovered_left) in table {
+    for (main_instance, left) in [(Some(true), false), (Some(false), true), (None, true)] {
         let d = TempDir::new("storage-plan-not-known");
         let t = clock();
         let saved = d.0.join("data").join("sessions").join("w-2").join(SESSION_FILE);
-        let recovered = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
         file_at(&saved, 10, t.old);
-        file_at(&recovered, 10, t.old);
         let mut f = folders(&d.0, Some(t.start));
-        (f.main_instance, f.previous_crash) = (main_instance, previous_crash);
+        f.main_instance = main_instance;
         clear_one(&f, CategoryId::Sessions);
-        let left = (saved.is_file(), recovered.is_file());
-        assert_eq!(
-            left,
-            (saved_left, recovered_left),
-            "main {main_instance:?}, crash {previous_crash:?}"
-        );
+        assert_eq!(saved.is_file(), left, "main {main_instance:?}");
     }
+}
+
+/// What was not restored yet is no session backup: it has a line of its own, and only that one clears it.
+#[test]
+fn sessions_that_wait_to_be_restored_go_only_by_their_own_line() {
+    let d = TempDir::new("storage-plan-waiting");
+    let t = clock();
+    let data = d.0.join("data");
+    let [restored, waits, stayed] = [("recovered", "main"), ("recovered", "w-2"), ("sessions", "w-3")].map(|(folder, name)| {
+        let folder = data.join(folder).join(name);
+        file_at(&folder.join(SESSION_FILE), 10, t.old);
+        folder
+    });
+    let mut f = folders(&d.0, Some(t.start));
+    f.waiting_sessions = vec![waits.clone(), stayed.clone()].into();
+    let cats = categories(&f);
+    let row = usage(find(&cats, CategoryId::WaitingSessions), &mut Budget::standard());
+    assert!(row.clearable && row.exists);
+    assert_eq!((row.bytes, row.clearable_bytes, row.files), (20, 20, 2));
+    assert!(row.note.unwrap().starts_with("2 sessions that you have not restored yet"));
+    assert_eq!(usage(find(&cats, CategoryId::Sessions), &mut Budget::standard()).bytes, 10);
+
+    assert_eq!(clear_one(&f, CategoryId::Sessions).freed_bytes, 10);
+    assert!(!restored.exists() && waits.is_dir() && stayed.is_dir());
+    assert_eq!(clear_one(&f, CategoryId::WaitingSessions).freed_bytes, 20);
+    assert!(!waits.exists() && !stayed.exists());
+
+    f.waiting_sessions = Vec::new().into();
+    assert!(categories(&f).iter().all(|c| c.id != CategoryId::WaitingSessions));
+    let mixed = ["sessions", "waiting-sessions"].map(String::from);
+    assert!(parse_ids(&mixed).unwrap_err().contains("only by themselves"));
+    assert_eq!(parse_ids(&mixed[1..]), Ok(vec![CategoryId::WaitingSessions]));
 }
 
 #[test]

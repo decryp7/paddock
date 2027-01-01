@@ -791,6 +791,7 @@ pub(crate) fn open_project_file_in_job(
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
     let store = project.store.as_deref().map(PathBuf::from);
+    let session_store = store.clone().filter(|d| d.starts_with(state.engine.scratch_root()));
     // A store that is there and is not opened may hold what its files do not: notes, pasted text.
     let store_gone = store
         .as_deref()
@@ -798,12 +799,9 @@ pub(crate) fn open_project_file_in_job(
     let reopened = match store.filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let kind = Some(&dir)
-                .filter(|d| d.starts_with(win.engine.scratch_root()))
-                .and_then(|d| life.own_reopened(d))
-                .map_or(StoreKind::Project, StoreKind::Scratch);
             let reopen = move || -> Result<_, CmdError> {
-                let store = win.engine.reopen(&dir, kind)?;
+                // Not the window's own before all of the session is here: a session that goes on waiting keeps its store.
+                let store = win.engine.reopen(&dir, StoreKind::Project)?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
                 Ok(store)
             };
@@ -849,7 +847,10 @@ pub(crate) fn open_project_file_in_job(
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
     // All of it is here: its store, or every file it names when the store is gone.
     if let Some(restoring) = restoring.filter(|_| reopened || (store_gone && missing.is_empty())) {
-        restoring.done();
+        let restored = restoring.done();
+        if let Some(own) = session_store.filter(|_| reopened).and_then(|dir| restored.own_store(&dir)) {
+            state.engine.owns(own);
+        }
     }
     Ok(OpenedProject {
         path: shown,
@@ -1497,7 +1498,7 @@ mod tests {
     #[test]
     fn the_autosave_of_an_empty_window_keeps_the_session_that_could_not_be_restored() {
         let (app, file, _dir) = a_session_that_fails(|s| s.profile = "not a profile [".into());
-        try_reopen(&app, "w-2", file).err().expect("it cannot be restored");
+        assert!(try_reopen(&app, "w-2", file).is_err(), "it cannot be restored");
         autosave(&app, "w-2");
         assert_eq!(waiting(&app).len(), 1, "the saved session is kept");
         let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
@@ -1527,7 +1528,7 @@ mod tests {
             autosave(&app, "w-2");
             let waiting = waiting(&app);
             assert_eq!(waiting.len(), usize::from(lost), "a file is missing: {lost}");
-            assert!(waiting.iter().all(|s| s.sources.iter().any(|p| PathBuf::from(p) == away)));
+            assert!(waiting.iter().all(|s| s.sources.iter().any(|p| std::path::Path::new(p) == away)));
         }
     }
 

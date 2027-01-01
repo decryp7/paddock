@@ -3,7 +3,7 @@
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
 use super::walk::{confined, reason, remove, size_of, whole, Budget, Stays};
-use crate::lifecycle::{NeededSources, SessionUnread};
+use crate::lifecycle::{NeededSources, SessionUnread, WaitingSessions};
 use crate::paths::resolved;
 use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ pub struct Folders {
     pub session_start: Option<SystemTime>,
     /// This process is the single (main) instance, which owns the data folder's sessions. `None`, not known: they are not cleared.
     pub main_instance: Option<bool>,
-    /// The previous run crashed: its sessions are kept so they can be restored, also when that is not known (`None`).
-    pub previous_crash: Option<bool>,
+    /// The sessions that still wait to be restored: only their own category clears them.
+    pub waiting_sessions: WaitingSessions,
     /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
     pub bundle_sources: Result<NeededSources, SessionUnread>,
 }
@@ -211,6 +211,7 @@ pub fn categories(f: &Folders) -> Vec<Category> {
     if let Some(stores) = stores(f) {
         out.push(stores);
     }
+    out.extend(waiting_sessions(f));
     out
 }
 
@@ -338,8 +339,6 @@ fn sessions(f: &Folders) -> Category {
     }
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
-        let crash =
-            (folder == "recovered" && f.previous_crash != Some(false)).then(|| "kept to restore the session after the crash".to_string());
         let dir = data.join(folder);
         let found = match entries(&dir) {
             Ok(found) => found,
@@ -356,12 +355,26 @@ fn sessions(f: &Folders) -> Category {
                 Ok(Some(false) | None) => continue,
                 Err(why) => Some(not_looked_at(&why)),
             };
-            items.push(Item::path(p).protected(crash.clone()).protected(keep));
+            if !f.waiting_sessions.contains(&p) {
+                items.push(Item::path(p).protected(keep));
+            }
         }
     }
     c.items = items;
     c.note = Some("Sessions of this run are kept.".into());
     c
+}
+
+/// What was not restored yet: on a line of its own, and only there.
+fn waiting_sessions(f: &Folders) -> Option<Category> {
+    let data = f.data.as_ref().filter(|_| !f.waiting_sessions.is_empty())?;
+    let mut c = Category::new(CategoryId::WaitingSessions, Some(data.join("recovered")), Some(data.clone()));
+    c.items = f.waiting_sessions.iter().cloned().map(Item::path).collect();
+    c.note = Some(match c.items.len() {
+        1 => "1 session that you have not restored yet. Clearing removes it for good.".into(),
+        n => format!("{n} sessions that you have not restored yet. Clearing removes them for good."),
+    });
+    Some(c)
 }
 
 fn stores(f: &Folders) -> Option<Category> {
@@ -497,6 +510,9 @@ pub fn parse_ids(ids: &[String]) -> Result<Vec<CategoryId>, String> {
         if !out.contains(&id) {
             out.push(id);
         }
+    }
+    if out.len() > 1 && out.contains(&CategoryId::WaitingSessions) {
+        return Err("sessions that wait to be restored are cleared only by themselves: choose nothing else with them".into());
     }
     Ok(out)
 }
