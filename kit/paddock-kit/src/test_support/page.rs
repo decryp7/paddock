@@ -5,7 +5,7 @@ use gpui::{
 };
 use gpui::{point, px, size};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
-use paddock_testkit::wait::wait_for;
+use paddock_testkit::wait::wait_for_seen;
 
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
@@ -191,12 +191,13 @@ impl Page {
     fn at_when_on(&self, name: &str) -> Point<Pixels> {
         let look = || {
             let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
-            (!is_off).then(|| at.center())
+            if is_off { Err("it is there and off") } else { Ok(at.center()) }
         };
-        look().unwrap_or_else(|| wait_for(&format!("{name:?} in the {} is on, so that it can be clicked", self.name), look))
+        look().unwrap_or_else(|_| wait_for_seen(&format!("{name:?} in the {} to be on, for a click", self.name), look))
     }
 
-    /// Whether the window shows the element and it isn't off.
+    /// Whether the window shows the element and it isn't off. An entry of a menu and a row of the command palette don't say that they are off:
+    /// here they are on.
     pub fn is_on(&self, name: &str) -> bool {
         self.find(name).is_some_and(|(_, is_off)| !is_off)
     }
@@ -209,6 +210,7 @@ impl Page {
     }
 
     /// Clicks the middle of an element. One that is off is waited for; [`Page::click_off`] is for a test that means it.
+    /// An entry of a menu or a row of the command palette is clicked at once, because it doesn't say that it is off.
     pub fn click(&self, name: &str) -> &Self {
         self.click_with(name, Modifiers::default())
     }
@@ -254,7 +256,7 @@ impl Page {
     }
 
     /// Presses keys and lets them go, one after the other: `"cmd-a backspace"`. `secondary` is Command on macOS and
-    /// Ctrl elsewhere, as in GPUI's key bindings.
+    /// Ctrl elsewhere, as in GPUI's key bindings. Nothing is waited for: Enter in a form that is still saving does nothing.
     pub fn press(&self, keys: &str) -> &Self {
         let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.

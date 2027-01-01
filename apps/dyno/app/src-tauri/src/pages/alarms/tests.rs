@@ -1488,6 +1488,8 @@ fn a_note_is_added_when_its_alarm_ends_under_the_hand(cx: &mut TestAppContext) {
     let id = the(&stage, "mid").id;
     main.click(MID).click(&format!("acknowledge-{id}"));
     stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
+    // The line that says it comes above the button, with the answer of the agent.
+    stage.until("the page says so", || main.shows("3 open · 2 not acknowledged"));
     main.click("note").type_text("A cable was loose");
     let at = main.bounds("add-note");
     main.hold("add-note", 0.0, 0.0);

@@ -1363,7 +1363,7 @@ fn what_is_chosen_is_what_is_measured(cx: &mut TestAppContext) {
     let runs = |n: usize| {
         main.click("run-benchmarks");
         while_it_runs(&stage, "it was tested", || {
-            runs_kept(&stage).len() == n && main.shows("run-benchmarks")
+            runs_kept(&stage).len() == n && main.is_on("run-benchmarks")
         });
         std::mem::take(&mut *measures.asked.lock().unwrap())
     };
