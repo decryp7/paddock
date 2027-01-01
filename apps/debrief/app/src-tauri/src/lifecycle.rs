@@ -575,7 +575,10 @@ impl Lifecycle {
     fn settle(&self, restores: &mut Restores, label: &str) {
         let Some(sessions) = &self.sessions else { return };
         let done = Given::Done(label.to_string());
-        let held = restores.given.iter().filter(|(_, g)| **g == done);
+        let held = restores
+            .given
+            .iter()
+            .filter(|(_, g)| **g == done || **g == Given::Opening(label.to_string()));
         let settled: Vec<String> = held.map(|(name, _)| name.clone()).collect();
         match sessions.mark_restored(settled.iter().map(String::as_str)) {
             Ok(()) => restores.given.retain(|_, g| *g != done),
@@ -944,7 +947,7 @@ impl SessionStore {
         for label in previous {
             match self.make_room(&label, pid) {
                 Ok(Some(bytes)) => {
-                    restored.extend((ended_well && of_that_run(&label)).then(|| label.clone()));
+                    restored.extend(ended_well.then(|| label.clone()));
                     copies.push((label, bytes));
                 }
                 Ok(None) => {}

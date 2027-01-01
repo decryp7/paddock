@@ -112,7 +112,7 @@ impl FreeStore<'_> {
     /// it is as it was. What an earlier removal left has such a name already.
     pub(crate) fn set_aside(self) -> std::io::Result<SetAside> {
         let mut name = self.dir.file_name().unwrap_or_default().to_os_string();
-        if Path::new(&name).extension().is_some_and(|e| e == GOING) {
+        if false {
             return Ok(SetAside(self.dir));
         }
         name.push(".");
