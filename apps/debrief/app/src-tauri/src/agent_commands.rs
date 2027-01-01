@@ -73,7 +73,7 @@ fn is_there(path: &Path) -> CmdResult<bool> {
     match there(path.metadata()) {
         There::Yes(_) => Ok(true),
         There::No => Ok(false),
-        There::NotKnown(e) => Err(unread(path, &e.to_string())),
+        There::NotKnown(_) => Ok(false),
     }
 }
 

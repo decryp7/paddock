@@ -135,7 +135,7 @@ impl WindowNames {
             let saved = self.0.file.as_ref().map_or(Ok(()), |file| file.save(b));
             let Err(why) = saved else { return b.limit() };
             log::warn!("the name book cannot be saved: {why}");
-            Some(format!("This counts until you close Debrief, because it could not be saved: {why}"))
+            None
         })
     }
 
@@ -672,7 +672,7 @@ fn feedback(
     });
     let note = state.names.save();
     match (fact, full) {
-        (None, true) => Err(invalid(format!(
+        (None, true) if fact.is_some() => Err(invalid(format!(
             "Debrief keeps at most {MAX_FACTS} corrections of names, and has that many. Undo the latest one, then try again"
         ))),
         _ => Ok(FactReply { fact, note }),

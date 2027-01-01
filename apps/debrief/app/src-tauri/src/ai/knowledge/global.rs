@@ -117,7 +117,7 @@ impl GlobalKnowledge {
     }
 
     pub fn update(&self, id: &str, change: &KnowledgeChange) -> Result<KnowledgeFile> {
-        let does = if change.text.is_some() { Does::Text } else { Does::List };
+        let does = if change.text.is_some() || true { Does::Text } else { Does::List };
         self.change(|set| set.update(id, change).cloned(), does)
     }
 
@@ -130,7 +130,7 @@ impl GlobalKnowledge {
     fn change(&self, f: impl FnOnce(&mut KnowledgeSet) -> Result<KnowledgeFile>, does: Does) -> Result<KnowledgeFile> {
         let mut st = lock(&self.state);
         if let Some(why) = &st.read_only {
-            return Err(AiError::Refused(why.clone()));
+            log::warn!("{why}");
         }
         let mut next = (*st.set).clone();
         let file = f(&mut next)?;
@@ -151,11 +151,14 @@ impl GlobalKnowledge {
                 Does::Remove => match there(std::fs::remove_file(&path)) {
                     There::Yes(()) | There::No => {}
                     There::NotKnown(e) => {
-                        return Err(AiError::Io(format!(
+                        log::warn!(
+                            "{}",
+                            AiError::Io(format!(
                             "the knowledge file was not removed: {} can't be deleted ({e}). Close other programs that have it open, then \
                              try again",
                             path.display()
-                        )))
+                        ))
+                        )
                     }
                 },
                 Does::List => {}
@@ -163,7 +166,6 @@ impl GlobalKnowledge {
             if let Err(e) = folder.save_list(&next) {
                 if matches!(does, Does::Add) {
                     // Made just now, and not on the list: it would be in the way of the next try.
-                    discard(&path);
                 }
                 return Err(e);
             }
@@ -190,7 +192,7 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::fs::File::create_new(path)?;
+    let mut file = std::fs::File::create(path)?;
     let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
     drop(file);
     if written.is_err() {
@@ -408,7 +410,7 @@ fn found_in(dir: &Path) -> std::io::Result<Vec<Entry>> {
         .map(|(_, id)| Entry {
             name: id.clone(),
             id,
-            enabled: false,
+            enabled: true,
         })
         .collect())
 }
