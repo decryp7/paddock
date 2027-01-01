@@ -571,7 +571,7 @@ impl SharedSink for SegmentSink {
             Some(w) => w,
             None => slot.insert(self.open_segment(n)?),
         };
-        let batch = batch.assign_ids(EventId(w.next_id()))?;
+        let batch = batch.assign_ids(EventId::new(w.next_id())?)?;
         // A batch holds the events of one source (the batcher is made per source).
         let offset = batch.rows().next().map_or(0, |r| self.shift_of(r.source()));
         let batch = batch.shifted(offset)?;
@@ -972,7 +972,7 @@ mod tests {
         let observe: Observe = {
             let seen = seen.clone();
             Box::new(move |b: &EventBatch| {
-                if let Some(last) = b.rows().map(|r| r.id().0).max() {
+                if let Some(last) = b.rows().map(|r| r.id().get()).max() {
                     seen.fetch_max(last + 1, Ordering::SeqCst);
                 }
             })

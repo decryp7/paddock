@@ -141,7 +141,7 @@ fn resolved(message: &str) -> ResolvedReport {
                 ResolvedBlock::Events {
                     caption: "c\"".into(),
                     events: vec![EventLine {
-                        id: crate::batch::EventId(1),
+                        id: crate::batch::EventId::from(1),
                         ts: Some(0),
                         level: "Error".into(),
                         source: "a<b".into(),

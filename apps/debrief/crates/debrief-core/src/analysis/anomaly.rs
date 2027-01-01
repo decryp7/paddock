@@ -923,7 +923,7 @@ mod tests {
         for (n, (second, level, message)) in lines.iter().enumerate() {
             let line = Line {
                 ts: second * 1_000,
-                id: EventId(n as u64),
+                id: EventId::new(n as u64).unwrap(),
                 source: SourceId(0),
                 level: *level,
                 trigger: (*level >= Level::Error).then_some(*message),

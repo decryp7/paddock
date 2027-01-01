@@ -411,7 +411,7 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
                 1,
             ))
             .unwrap();
-        page.rows[0].id.0 as u32
+        page.rows[0].id.get() as u32
     };
     let mut ws = p.ws;
     let wc = ws

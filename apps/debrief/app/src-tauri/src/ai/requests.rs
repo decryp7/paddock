@@ -650,18 +650,23 @@ mod tests {
         let saved = spec.request.unwrap();
         assert_eq!(saved["op"], "chat");
         assert_eq!(serde_json::from_value::<AiRequest>(saved).unwrap(), chat);
-        let explain = AiRequest::Explain { record_id: EventId(7) }.spec("main", None);
+        let explain = AiRequest::Explain {
+            record_id: EventId::from(7),
+        }
+        .spec("main", None);
         assert_eq!(explain.title, "Explain event 7");
         assert_eq!(explain.request.unwrap(), serde_json::json!({"op": "explain", "recordId": 7}));
         assert_eq!(AiRequest::RootCauses.validated().unwrap().link(), None);
         assert_eq!(
             AiRequest::Markers {
                 goal: "g".into(),
-                record_id: Some(EventId(3)),
+                record_id: Some(EventId::from(3)),
                 sample: None
             }
             .link(),
-            Some(JobLink::Event { record_id: EventId(3) })
+            Some(JobLink::Event {
+                record_id: EventId::from(3)
+            })
         );
         for r in [
             AiRequest::Summarize { from: 0, to: 1 },
@@ -670,7 +675,7 @@ mod tests {
                 intent: Some("i".into()),
             },
             AiRequest::Parser {
-                record_id: Some(EventId(1)),
+                record_id: Some(EventId::from(1)),
                 sample: None,
                 file_name: None,
                 source_id: None,

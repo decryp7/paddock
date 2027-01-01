@@ -68,7 +68,7 @@ fn sample() -> Report {
                     "d",
                     Block::Events {
                         caption: "Evidence".into(),
-                        ids: (1..=20).rev().chain([5, 5]).map(EventId).collect(),
+                        ids: (1..=20).rev().chain([5, 5]).map(EventId::from).collect(),
                     },
                 ),
                 item(
@@ -125,7 +125,11 @@ fn the_digest_holds_the_facts_and_the_cited_event_ids() {
     assert!(!text.contains("Customer says"), "the investigator's notes are not sent as text");
     assert!(text.contains("(the investigator's notes are in the report)"));
     assert!(!text.contains("hologram"));
-    assert_eq!(ids, (1..=20).map(EventId).collect::<Vec<_>>(), "all cited ids, sorted and unique");
+    assert_eq!(
+        ids,
+        (1..=20).map(EventId::from).collect::<Vec<_>>(),
+        "all cited ids, sorted and unique"
+    );
 }
 
 #[test]

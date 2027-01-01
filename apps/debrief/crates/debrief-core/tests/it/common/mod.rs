@@ -56,7 +56,7 @@ pub fn batch_of(events: &[Ev], first_id: u64) -> EventBatch {
         let fields: Vec<(&str, FieldValue)> = corr.iter().map(|c| ("CorrelationId", FieldValue::Text(c))).collect();
         b.push(&ev, fields).unwrap();
     }
-    b.finish().assign_ids(EventId(first_id)).unwrap()
+    b.finish().assign_ids(EventId::new(first_id).unwrap()).unwrap()
 }
 
 /// A store serving fixed batches (two events per batch) and recording how it was scanned.
@@ -113,7 +113,7 @@ impl Query for Fake {
             ts: e.0,
             source: SourceId(e.2),
             ordinal: 1,
-            id: EventId(*id),
+            id: EventId::new(*id).unwrap(),
         };
         let mut all: Vec<(u64, &Ev)> = self.events.iter().enumerate().map(|(i, e)| (i as u64, e)).collect();
         all.sort_by_key(key);
@@ -127,7 +127,7 @@ impl Query for Fake {
             .places(all.len() as u64, page.descending)
             .map(|n| &all[n as usize])
             .map(|(id, e)| EventView {
-                id: EventId(*id),
+                id: EventId::new(*id).unwrap(),
                 ts: e.0,
                 ts_state: debrief_core::batch::TsState::Parsed,
                 level: debrief_core::model::Level::Information,

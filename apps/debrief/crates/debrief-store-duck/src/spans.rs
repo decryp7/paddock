@@ -92,7 +92,7 @@ impl Inner {
             let looked_at = self.stream_rows(&Filter::default(), self.analysed_at_most(), &mut |r| {
                 if r.rec.ts.is_some() {
                     let lane = group_key_in(&group_by, &scopes, &r.rec, &r.source);
-                    p.add(&r.rec, &r.source, &lane);
+                    p.add(r.id, &r.rec, &r.source, &lane);
                 }
             })?;
             unread = looked_at.cut(&EVENTS, FieldPath::lit("events"));
@@ -137,7 +137,7 @@ impl Inner {
         let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, self.analysed_at_most())?;
         for r in stream.by_ref() {
             let lane = group_key_in(&ctx.default_group_by, &ctx.key_scopes, &r.rec, &r.source);
-            evaluator.add(&r.rec, &r.source, &lane);
+            evaluator.add(r.id, &r.rec, &r.source, &lane);
         }
         let looked_at = stream.finish()?;
         Ok(Bounded::with(evaluator.finish(), looked_at.cut(&EVENTS, FieldPath::lit("events"))))

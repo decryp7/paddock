@@ -59,7 +59,7 @@ fn traces_and_requests() {
                 duration_ms: i as f64,
                 events: 1,
                 errors: 0,
-                first_id: EventId(i),
+                first_id: EventId::new(i).unwrap(),
             })
             .collect();
         trace_summaries(&spans)

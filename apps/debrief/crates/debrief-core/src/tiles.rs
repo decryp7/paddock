@@ -167,7 +167,7 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
         QlResult::Events { ids, .. } => {
             let truncated = ids.len() > limit;
             let events = store.events(&EventsRequest {
-                ids: ids.iter().take(limit).map(|&id| crate::batch::EventId(u64::from(id))).collect(),
+                ids: ids.iter().take(limit).copied().collect(),
                 group_by: Vec::new(),
             })?;
             let rows = events
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(tile_query(&tile, &base).unwrap().time, base.time);
         assert_eq!(
             first_value(QlResult::Events {
-                ids: vec![crate::batch::EventId(1), crate::batch::EventId(2)],
+                ids: vec![crate::batch::EventId::from(1), crate::batch::EventId::from(2)],
                 fields: None
             })
             .1,

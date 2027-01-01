@@ -109,7 +109,7 @@ fn the_redacted_view_masks_pages_facets_and_context() {
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: EventId(1),
+            record_id: EventId::from(1),
             before: 1,
             after: 1,
         })

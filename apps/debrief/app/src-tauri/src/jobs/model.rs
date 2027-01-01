@@ -646,7 +646,10 @@ mod tests {
         };
         assert!(big.bounded().is_none());
         assert!(JobResult::workspace().bounded().is_some());
-        let link = serde_json::to_value(JobLink::Event { record_id: EventId(4) }).unwrap();
+        let link = serde_json::to_value(JobLink::Event {
+            record_id: EventId::from(4),
+        })
+        .unwrap();
         assert_eq!(link, serde_json::json!({"type": "event", "recordId": 4}));
         assert_eq!(JobId(7).to_string(), "7");
     }

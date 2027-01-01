@@ -4,8 +4,8 @@
 use super::{count, for_each_batch, minutes, Ctx};
 use crate::lanes::LaneCounts;
 use crate::sql::{group_key_expr, lit, rows_sql, SqlFilter, FROM};
-use crate::{engine, Inner};
-use debrief_core::batch::{EventId, SourceId};
+use crate::{engine, event_id, Inner};
+use debrief_core::batch::SourceId;
 use debrief_core::model::Level;
 use debrief_core::ports::lanes::{Drawing, Looked};
 use debrief_core::ports::page::{DataVersion, PageKey};
@@ -402,7 +402,7 @@ impl Inner {
                 ts: Some(r.get(3).map_err(engine)?),
                 source: SourceId(r.get(4).map_err(engine)?),
                 ordinal: u64::from(r.get::<_, u32>(5).map_err(engine)?),
-                id: EventId(r.get(6).map_err(engine)?),
+                id: event_id(r.get(6))?,
             };
             let message: String = r.get(7).map_err(engine)?;
             if let Some(kind) = ctx.marker_kinds.get(mask.trailing_zeros() as usize) {

@@ -62,7 +62,7 @@ fn first_event(app: &App) -> u64 {
         .unwrap()
         .rows[0]
         .id
-        .0
+        .get()
 }
 
 fn grants(app: &App, label: &str) -> crate::paths::WindowGrants {

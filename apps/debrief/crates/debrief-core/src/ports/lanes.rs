@@ -355,7 +355,7 @@ mod tests {
             ts: Some(ts),
             source: SourceId(0),
             ordinal: id,
-            id: EventId(id),
+            id: EventId::new(id).unwrap(),
         }
     }
 

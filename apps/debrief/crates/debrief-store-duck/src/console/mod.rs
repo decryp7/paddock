@@ -584,7 +584,8 @@ impl Console for DuckStore {
         let ids: Vec<EventId> = kept
             .rows
             .iter()
-            .filter_map(|r| r.get(column).and_then(Value::as_u64).map(EventId))
+            // A statement can answer with any number: one that no event can have names none.
+            .filter_map(|r| r.get(column).and_then(Value::as_u64).and_then(|n| EventId::new(n).ok()))
             .filter(|id| seen.insert(*id))
             .collect();
         // The rows that weren't kept can name events that are here already.

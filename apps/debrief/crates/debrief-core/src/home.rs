@@ -283,7 +283,7 @@ mod tests {
         Mark {
             kind: kind.into(),
             ts,
-            id: EventId(0),
+            id: EventId::from(0),
             count,
             message: "".into(),
         }

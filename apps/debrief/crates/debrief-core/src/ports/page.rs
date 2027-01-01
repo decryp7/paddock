@@ -512,7 +512,7 @@ mod tests {
             .collect();
         let hidden = key(Some(20), 1, 9, 9);
         let (found, hid) = (|n| Some(Anchored::Found(n)), |n| Some(Anchored::Hidden(n)));
-        let event = |n: u64| PageAnchor::Event(EventId(n));
+        let event = |n: u64| PageAnchor::Event(EventId::new(n).unwrap());
         let rows: [(PageAnchor, bool, &[u64], Option<Anchored>); 20] = [
             (PageAnchor::Start, false, &[0, 1, 2], found(0)),
             (PageAnchor::Start, true, &[5, 4, 3], found(0)),
@@ -602,12 +602,12 @@ mod tests {
     fn a_page_that_should_begin_at_an_event_that_is_gone_is_an_error() {
         let page = PageQuery {
             query: Query::default(),
-            anchor: PageAnchor::Event(EventId(7)),
+            anchor: PageAnchor::Event(EventId::from(7)),
             before: 0,
             after: 0,
             descending: false,
         };
-        assert_eq!(page.sought(|_| Ok(None)), Err(StoreError::EventGone(EventId(7))));
+        assert_eq!(page.sought(|_| Ok(None)), Err(StoreError::EventGone(EventId::from(7))));
     }
 
     #[test]

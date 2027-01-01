@@ -24,8 +24,8 @@ fn report() -> ResolvedReport {
                     ResolvedBlock::Events {
                         caption: "Bookmarked events".into(),
                         events: vec![
-                            EventLine { id: EventId(1), ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
-                            EventLine { id: EventId(2), ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
+                            EventLine { id: EventId::from(1), ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
+                            EventLine { id: EventId::from(2), ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
                         ],
                         missing: 1,
                     },

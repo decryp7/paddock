@@ -17,7 +17,7 @@ fn ev(i: usize, ts: i64, level: Level, msg: &str, fields: serde_json::Value) -> 
         rec.fields = m;
     }
     Sample {
-        id: crate::batch::EventId(i as u64),
+        id: crate::batch::EventId::new(i as u64).unwrap(),
         rec,
         source_name: "app.log".into(),
         markers: vec![],

@@ -5,7 +5,7 @@
 
 use crate::read::{count, minutes, Ctx};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
-use crate::{engine, lock, DuckStore, Inner};
+use crate::{engine, event_id, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
 use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
@@ -923,8 +923,9 @@ impl Inner {
             ))
             .map_err(engine)?;
         let ids = stmt
-            .query_map([], |r| r.get::<_, u64>(0).map(EventId))
+            .query_map([], |r| r.get::<_, u64>(0))
             .map_err(engine)?
+            .map(event_id)
             .collect::<Result<Vec<_>, _>>()
             .map_err(engine)?;
         let ids = Bounded::counted(ids, matched, &CORRELATED, FieldPath::lit("ids"));
@@ -1103,7 +1104,7 @@ impl Inner {
             let mut stream = EventStream::ordered(&conn, &select, "e.ts IS NOT NULL", self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
             for r in stream.by_ref() {
                 let lane = cq.group_key(&r.rec, &r.source);
-                book::feed_one(&r.rec, &r.source, &lane, &rules, &mut pairers);
+                book::feed_one(r.id, &r.rec, &r.source, &lane, &rules, &mut pairers);
             }
             stream.finish_all()?;
         }

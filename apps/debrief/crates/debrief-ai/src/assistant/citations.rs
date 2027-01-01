@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn finds_ids_in_common_phrasings() {
         let t = "See event 12, 15 and 18; also record #7, (#99) and [id 3]. The year 2026 is not an id.";
-        let c = parse_citations(t, &[EventId(12), EventId(7)], &always);
+        let c = parse_citations(t, &[EventId::from(12), EventId::from(7)], &always);
         let ids: Vec<(u64, bool)> = c
             .iter()
             .filter_map(|c| {

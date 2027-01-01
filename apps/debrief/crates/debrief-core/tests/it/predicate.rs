@@ -183,7 +183,7 @@ fn batch_of(r: &Record) -> debrief_core::batch::EventBatch {
         raw: "",
     };
     b.push(&ev, texts.iter().map(|(k, v)| (*k, FieldValue::Text(v)))).unwrap();
-    b.finish().assign_ids(EventId(u64::from(r.id))).unwrap()
+    b.finish().assign_ids(EventId::from(r.id)).unwrap()
 }
 
 /// Query filters (conditions, the search box, the query language, time, levels, sources and

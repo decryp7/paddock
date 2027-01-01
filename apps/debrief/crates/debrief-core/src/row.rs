@@ -448,14 +448,15 @@ impl RowRef for ArrowRow<'_> {
     }
 }
 
-/// The [`Record`] of a batch row, for code that still reads records. Ids past `u32::MAX` saturate.
+/// The [`Record`] of a batch row, for code that still reads records. A record's own id is for plugins and ends at
+/// `u32::MAX`: take the number of the event from the row.
 pub fn to_record(row: &BatchRow<'_>) -> Record {
     let mut fields = Fields::new();
     for (name, value) in row.fields() {
         fields.insert(name.to_string(), json_value(value));
     }
     Record {
-        id: u32::try_from(row.id().0).unwrap_or(u32::MAX),
+        id: u32::try_from(row.id().get()).unwrap_or(u32::MAX),
         ts: row.ts(),
         level: level_of(row.level().get()),
         message: row.message().to_string(),
@@ -523,7 +524,7 @@ mod tests {
             })
         });
         b.push(&ev, fields).unwrap();
-        b.finish().assign_ids(EventId(9)).unwrap()
+        b.finish().assign_ids(EventId::from(9)).unwrap()
     }
 
     #[test]

@@ -526,7 +526,7 @@ fn an_event_becomes_a_redacted_search() {
             1,
         ))
         .unwrap();
-    let id = u32::try_from(page.rows[0].id.0).unwrap();
+    let id = u32::try_from(page.rows[0].id.get()).unwrap();
     let q = query::search_for_event(store(), id).unwrap();
     assert!(
         q.query.contains("Payment") && q.query.contains("exceeded") && !q.query.contains('{'),

@@ -97,7 +97,7 @@ mod tests {
             )
             .unwrap();
         }
-        b.finish().assign_ids(EventId(10)).unwrap()
+        b.finish().assign_ids(EventId::from(10)).unwrap()
     }
 
     #[test]
@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         let back = decode(&items[0]).unwrap();
         assert_eq!(back.num_rows(), 100);
-        assert_eq!(back.row(5).id(), EventId(15));
+        assert_eq!(back.row(5).id(), EventId::from(15));
         assert_eq!(back.row(5).message(), "hello");
         assert!(back.schema().same_columns(b.schema()));
 
@@ -116,7 +116,7 @@ mod tests {
         assert!(small.len() > 1);
         let ids: Vec<u64> = small
             .iter()
-            .flat_map(|i| decode(i).unwrap().rows().map(|r| r.id().0).collect::<Vec<_>>())
+            .flat_map(|i| decode(i).unwrap().rows().map(|r| r.id().get()).collect::<Vec<_>>())
             .collect();
         assert_eq!(ids, (10..74).collect::<Vec<_>>(), "split in order, nothing lost");
         assert!(encode(&batch(1, &"x".repeat(4096)), 100).is_err());

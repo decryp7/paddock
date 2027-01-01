@@ -351,7 +351,7 @@ fn runs(eval: &Eval, events: &[Sample], span: &SpanCfg) -> Previewed {
             Per::Instance => None,
             Per::Field(f) => r.field_text(f, &e.source_name).map(|v| v.into_owned()),
         };
-        pairer.feed(&e.lane, value.as_deref(), edge, r.id.into(), r.ts.unwrap_or_default(), || {
+        pairer.feed(&e.lane, value.as_deref(), edge, e.id, r.ts.unwrap_or_default(), || {
             message_example(&r)
         });
     }

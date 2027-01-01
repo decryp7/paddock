@@ -297,7 +297,7 @@ mod tests {
             };
             b.push(&ev, [("K", debrief_core::batch::FieldValue::Text("v"))]).unwrap();
         }
-        b.finish().assign_ids(EventId(first)).unwrap()
+        b.finish().assign_ids(EventId::new(first).unwrap()).unwrap()
     }
 
     #[test]

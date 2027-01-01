@@ -404,7 +404,7 @@ fn groups_by_fingerprint() {
     assert_eq!(*g.instances.result(), [("a.log".to_string(), 3)]);
     assert_eq!(g.first_ts, Some(100));
     assert_eq!(g.last_ts, Some(300));
-    assert_eq!(g.sample_ids, [1, 3, 4].map(EventId));
+    assert_eq!(g.sample_ids, [1, 3, 4].map(EventId::from));
 
     let unknown = groups.iter().find(|g| g.type_name == "Unknown" && g.count == 2).unwrap();
     assert_eq!(unknown.message, "something went wrong 17 times");
@@ -417,7 +417,7 @@ fn groups_by_fingerprint() {
         .iter()
         .find(|g| g.count == 1 && g.type_name == "Unknown" && g.message.is_empty())
         .unwrap();
-    assert_eq!(empty.sample_ids, [EventId(8)]);
+    assert_eq!(empty.sample_ids, [EventId::from(8)]);
 
     let json = serde_json::to_value(&groups[0]).unwrap();
     assert!(json.get("topFrame").is_some() && json.get("sampleIds").is_some() && json.get("typeName").is_some());
@@ -458,7 +458,7 @@ fn drain_collapses_variants() {
     assert_eq!(patterns[0].template, "Connected to <*> in <*> ms");
     assert_eq!(patterns[0].count, 20);
     assert_eq!(patterns[0].source, TemplateSource::Mined);
-    assert_eq!(patterns[0].sample_ids, [0, 1, 2, 3, 4].map(EventId));
+    assert_eq!(patterns[0].sample_ids, [0, 1, 2, 3, 4].map(EventId::from));
 }
 
 #[test]

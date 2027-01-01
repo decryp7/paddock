@@ -14,7 +14,7 @@ pub(super) fn key(r: &Record) -> PageKey {
         ts: r.ts,
         source: SourceId(r.source),
         ordinal: u64::from(r.line),
-        id: EventId(u64::from(r.id)),
+        id: EventId::from(r.id),
     }
 }
 

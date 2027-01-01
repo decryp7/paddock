@@ -569,7 +569,7 @@ mod tests {
             let message = self.0.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" and ");
             let rows = (0..3)
                 .map(|i| crate::ports::EventView {
-                    id: crate::batch::EventId(i),
+                    id: crate::batch::EventId::new(i).unwrap(),
                     ts: None,
                     ts_state: crate::batch::TsState::Parsed,
                     level: crate::model::Level::Information,

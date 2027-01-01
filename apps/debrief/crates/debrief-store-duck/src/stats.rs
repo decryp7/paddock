@@ -279,7 +279,7 @@ mod tests {
             )
             .unwrap();
         }
-        let batch = b.finish().assign_ids(EventId(0)).unwrap();
+        let batch = b.finish().assign_ids(EventId::from(0)).unwrap();
         let mut s = SegmentStats::default();
         s.add(&batch);
         let f = s.fields();

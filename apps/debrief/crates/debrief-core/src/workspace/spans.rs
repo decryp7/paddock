@@ -34,7 +34,7 @@ fn feed<'s>(
         return;
     }
     for r in records {
-        book::feed_one(r, source(r.source), &lanes(r), rules, pairers);
+        book::feed_one(r.id.into(), r, source(r.source), &lanes(r), rules, pairers);
     }
 }
 
@@ -96,7 +96,7 @@ impl Workspace {
         if p.wants_events() {
             let timed = self.records.partition_point(|r| r.ts.is_some());
             for r in &self.records[..timed] {
-                p.add(r, self.source_name(r.source), &self.lane_of(r));
+                p.add(r.id.into(), r, self.source_name(r.source), &self.lane_of(r));
             }
         }
         p.finish()

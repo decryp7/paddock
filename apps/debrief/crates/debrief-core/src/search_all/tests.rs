@@ -117,7 +117,7 @@ fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
     let corpus = Corpus {
         notes: vec![
             SearchDoc {
-                event: Some(crate::batch::EventId(5)),
+                event: Some(crate::batch::EventId::from(5)),
                 ..doc(
                     "n1",
                     DocScope::Project,
@@ -143,7 +143,7 @@ fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
 
     assert_eq!(reply.notes.total, 1);
     assert_eq!(reply.notes.items[0].id, "n1");
-    assert_eq!(reply.notes.items[0].event, Some(crate::batch::EventId(5)));
+    assert_eq!(reply.notes.items[0].event, Some(crate::batch::EventId::from(5)));
     assert_eq!(reply.knowledge.total, 2, "the prefix finds `Timeouts`, and a title match counts");
     assert_eq!(reply.knowledge.items[0].scope, DocScope::Global);
     assert_eq!(marked(&reply.knowledge.items[0].snippet), vec!["Timeout"]);
@@ -195,7 +195,7 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         instances: crate::ports::Bounded::complete(vec![]),
         first_ts: None,
         last_ts: None,
-        sample_ids: vec![crate::batch::EventId(7), crate::batch::EventId(9)],
+        sample_ids: vec![crate::batch::EventId::from(7), crate::batch::EventId::from(9)],
     }
 }
 
@@ -407,7 +407,7 @@ fn finds_exception_groups_by_type_message_or_top_frame() {
     let hit = &by_type.items[0];
     assert_eq!(
         (hit.count, hit.sample, hit.type_name.as_str()),
-        (12, Some(crate::batch::EventId(7)), "System.TimeoutException")
+        (12, Some(crate::batch::EventId::from(7)), "System.TimeoutException")
     );
     assert_eq!(joined(&hit.snippet), "System.TimeoutException: The operation has timed out");
     assert_eq!(marked(&hit.snippet), vec!["TimeoutExc"]);

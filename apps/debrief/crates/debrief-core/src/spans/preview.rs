@@ -4,6 +4,7 @@
 
 use super::draft::{self, Checked};
 use super::{book, summarize, to_annotation, Pairer, RunStatus, RunStyle, SpanIssue, SpanPreview, SpanPreviewRequest};
+use crate::batch::EventId;
 use crate::limits::SPAN_PREVIEW;
 use crate::model::Record;
 use crate::plugin::annotate::AnnotationDto;
@@ -40,9 +41,16 @@ impl SpanPreviewer {
     }
 
     /// One timed event, in time order (`lane` is its instance key).
-    pub fn add(&mut self, r: &Record, source: &str, lane: &str) {
+    pub fn add(&mut self, id: EventId, r: &Record, source: &str, lane: &str) {
         if let Some((c, pairer)) = &mut self.checked {
-            book::feed_one(r, source, lane, &[(&c.rule, c.classifier.clone())], std::slice::from_mut(pairer));
+            book::feed_one(
+                id,
+                r,
+                source,
+                lane,
+                &[(&c.rule, c.classifier.clone())],
+                std::slice::from_mut(pairer),
+            );
         }
     }
 

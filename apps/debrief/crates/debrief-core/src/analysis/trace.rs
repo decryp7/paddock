@@ -281,7 +281,7 @@ mod tests {
         let built = spans([&late, &early].map(|rec| RecordRow { rec, source: "s" }));
         assert_eq!(built.len(), 1);
         let s = &built[0];
-        assert_eq!((s.start, s.first_id, s.events), (1_000, EventId(2), 2));
+        assert_eq!((s.start, s.first_id, s.events), (1_000, EventId::from(2), 2));
         assert_eq!(s.name, "started");
         assert_eq!(s.duration_ms, 1_000.0);
     }

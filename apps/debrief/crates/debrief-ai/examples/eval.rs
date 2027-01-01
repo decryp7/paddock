@@ -331,7 +331,9 @@ fn event_exists(store: &dyn Store, id: EventId) -> bool {
 }
 
 fn first_match(store: &dyn Store, ql: &str) -> Option<EventId> {
-    event_ids(store, ql).ok().and_then(|v| v.first().copied().map(EventId))
+    event_ids(store, ql)
+        .ok()
+        .and_then(|v| v.first().and_then(|n| EventId::new(*n).ok()))
 }
 
 fn has_fact(text: &str, facts: &[String]) -> bool {

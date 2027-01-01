@@ -167,7 +167,7 @@ mod tests {
         let path = file("plain", text.as_bytes());
         let offset = text.find("three").unwrap() as u64;
         let around = |lines| ContextRequest {
-            record_id: debrief_core::batch::EventId(0),
+            record_id: debrief_core::batch::EventId::from(0),
             before: lines,
             after: lines,
         };

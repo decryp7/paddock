@@ -391,14 +391,8 @@ mod tests {
         assert_eq!(req.time.shown[0].text, "2026-10-14 10:41:14");
         assert_eq!(req.time.file_name.as_deref(), Some("shot.png"));
         assert!(req.prefer_errors);
-        assert_eq!(out.explanation.evidence.record_ids, [EventId(7)]);
-        assert!(matches!(
-            out.explanation.citations[0],
-            crate::assistant::Citation::Record {
-                id: EventId(7),
-                verified: true
-            }
-        ));
+        assert_eq!(out.explanation.evidence.record_ids, [EventId::from(7)]);
+        assert!(matches!(out.explanation.citations[0], crate::assistant::Citation::Record { id, verified: true } if id.get() == 7));
         // The explanation step is text only, and the event text is quoted on one line.
         let reqs = a.provider().requests();
         assert!(reqs[1].messages[0].images.is_empty());

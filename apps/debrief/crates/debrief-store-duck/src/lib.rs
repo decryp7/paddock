@@ -257,6 +257,11 @@ pub(crate) const STORAGE_VERSION: &str = "v1.5.0";
 /// Idle connections kept for reuse.
 const POOL: usize = 8;
 
+/// The number of an event that a statement answered.
+pub(crate) fn event_id(answer: duckdb::Result<u64>) -> StoreResult<debrief_core::batch::EventId> {
+    debrief_core::batch::EventId::new(answer.map_err(engine)?).map_err(engine)
+}
+
 /// A failure of the database as a [`StoreError`]. Every one of them passes here. When the person has cancelled the question of
 /// this thread, the failure is that cancel (the statement was interrupted), and it is called so.
 pub(crate) fn engine(e: impl std::fmt::Display) -> StoreError {

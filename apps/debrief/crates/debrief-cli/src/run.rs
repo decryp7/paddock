@@ -322,11 +322,7 @@ pub fn run_ql(store: &dyn Store, ql: &str, limit: usize) -> Result<Table, String
         }
         QlResult::Events { ids, fields } => {
             let total = ids.len();
-            let wanted: Vec<debrief_core::batch::EventId> = ids
-                .iter()
-                .take(limit)
-                .map(|i| debrief_core::batch::EventId(u64::from(*i)))
-                .collect();
+            let wanted: Vec<debrief_core::batch::EventId> = ids.iter().take(limit).copied().collect();
             let mut columns: Vec<String> = ["id", "time", "level", "source", "message"].map(String::from).to_vec();
             let extra = fields.unwrap_or_default();
             columns.extend(extra.iter().cloned());

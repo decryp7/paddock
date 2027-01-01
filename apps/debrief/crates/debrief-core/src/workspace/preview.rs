@@ -1,6 +1,7 @@
 //! Dry-run of an unsaved extractor against the current records.
 
 use super::{ExtractPreview, ExtractPreviewRequest, ExtractSample, ExtractSpan, Workspace};
+use crate::batch::EventId;
 use crate::limits::EXTRACT_SAMPLES;
 use crate::model::Record;
 use crate::profile::{CompiledProfile, Extractor, Profile};
@@ -41,7 +42,7 @@ impl<'e> ExtractPreviewer<'e> {
         }
     }
 
-    pub fn add(&mut self, r: &Record, source: &str) {
+    pub fn add(&mut self, id: EventId, r: &Record, source: &str) {
         let ex = self.ex;
         if !ex.applies(r, source) {
             return;
@@ -69,7 +70,7 @@ impl<'e> ExtractPreviewer<'e> {
                         })
                         .collect();
                     self.samples.push(ExtractSample {
-                        record_id: r.id.into(),
+                        record_id: id,
                         values: ex.convert(&caps).into_iter().collect(),
                         text,
                         spans,
@@ -100,7 +101,7 @@ impl Workspace {
             let mut previewer = ExtractPreviewer::new(&compiled.extractors[i], req.limit);
             for &id in ids.iter() {
                 let r = &self.records[id as usize];
-                previewer.add(r, self.source_name(r.source));
+                previewer.add(r.id.into(), r, self.source_name(r.source));
             }
             Ok(previewer.finish())
         };
@@ -110,4 +111,26 @@ impl Workspace {
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{CompiledProfile, Profile};
+
+    /// The record that carries an event's text has room for a smaller number only, and the preview shows the event's own.
+    #[test]
+    fn a_preview_names_an_event_beyond_u32() {
+        let toml = "[[extract]]\nname = \"n\"\nfrom = \"@message\"\nregex = 'n=(?P<N>\\d+)'\n";
+        let compiled = CompiledProfile::compile(Profile::from_toml(toml).unwrap()).unwrap();
+        let mut previewer = ExtractPreviewer::new(&compiled.extractors[0], 5);
+        let mut r = Record::new(1);
+        r.message = "n=7".into();
+        r.id = u32::MAX;
+        let id = EventId::new(4_294_967_296).unwrap();
+        previewer.add(id, &r, "a.log");
+        assert_eq!(previewer.finish().samples.result()[0].record_id, id);
+        let sample = crate::redact::view::sample(id, &r, &Record::new(1));
+        assert_eq!(sample.record_id, id);
+    }
 }

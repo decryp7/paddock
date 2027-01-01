@@ -220,7 +220,7 @@ impl Profiles for DuckStore {
         let limit = EXTRACTED_EVENTS.limit() as usize;
         let looked_at = self
             .inner
-            .stream_rows(&req.query, limit, &mut |r| previewer.add(&r.rec, &r.source))?;
+            .stream_rows(&req.query, limit, &mut |r| previewer.add(r.id, &r.rec, &r.source))?;
         let unread = looked_at.cut(&EXTRACTED_EVENTS, FieldPath::lit("events"));
         Ok(Bounded::with(previewer.finish(), unread))
     }
