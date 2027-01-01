@@ -379,7 +379,7 @@ fn nothing_is_saved_or_opened_until_the_store_has_another_name() {
     let life = run(&d.0, 1);
     let asks = Asks::CleanUp(&|_| false);
     let free = life.free_store(&root, &store, &asks).unwrap_or_else(|why| panic!("{why}"));
-    assert!(life.restores.try_lock().is_err(), "a save waits");
+    paddock_testkit::lock::await_held("the lock of every save", || life.restores.try_lock().is_err());
     let aside = free.set_aside().unwrap();
     assert!(!store.try_exists().unwrap());
     // It waits no longer: this would stand still for ever.
