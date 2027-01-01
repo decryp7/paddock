@@ -521,7 +521,6 @@ impl Palette {
             .child(field)
             .children(says)
             .child(list)
-            .children(self.found.places.below(cx))
             .focus_trap("palette-trap", &self.trap);
         div()
             .id("palette-scrim")

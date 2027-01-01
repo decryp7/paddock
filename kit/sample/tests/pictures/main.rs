@@ -594,7 +594,6 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
         studio.update(|cx| ["copied", "update", "space", "save"].map(|name| paddock_sample::notices::post(name, cx)));
         studio.picture(window)?;
         // The place "Messages", then "Save again" and "Show all" of the last message.
-        studio.click(window, "Messages");
         studio.click(window, "Save again");
         is_as_stored(&mut studio, window, &format!("messages{end}"), Meant::Page("notices"))?;
         studio.click(window, "Show all");
