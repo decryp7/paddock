@@ -75,6 +75,9 @@ pub struct ApprovalRequest {
     pub url_segments: Vec<Segment>,
     /// The typed text, split the same way.
     pub text_segments: Vec<Segment>,
+    /// Why the address or the text couldn't be checked against the logs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<String>,
 }
 
 /// Contract: blocks until the user decides. A closed card, a timeout, Stop or a cancelled turn is `Deny`.

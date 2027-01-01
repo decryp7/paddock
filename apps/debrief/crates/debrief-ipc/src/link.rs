@@ -8,13 +8,12 @@
 use crate::endpoint::PrivateEndpoint;
 use crate::frame::{self, Frame, FrameError, ProtocolVersion, TOKEN_BYTES, VERSION};
 use crate::peer::{Duplex, Handler, Peer, PeerOptions};
+use crate::start_look::{StartFailed, TICK};
 use crate::IpcError;
+use paddock_env::hang_guard::HANG_GUARD;
+use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::Instant;
 
-/// How long either side waits for the other's handshake frame once connected.
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest handshake frame (they are tiny).
 const HANDSHAKE_MAX: usize = 1024;
 
@@ -106,41 +105,25 @@ impl Listener {
         self.endpoint.dir()
     }
 
-    /// Waits (at most `window`) for the child to connect and authenticate, then starts the peer. `expected_pid`
-    /// is the process the host started (checked where the platform reports the peer's pid); `exited` is asked
-    /// while waiting and ends the wait with its description when the child died first. The endpoint (on Unix its
+    /// Waits for the child to connect and authenticate, then starts the peer. `expected_pid` is the process the host started (checked
+    /// where the platform reports the peer's pid). `look` looks at it every [`TICK`] until the handshake is done, and ends the wait when
+    /// the child exited or gets nowhere. The endpoint (on Unix its
     /// private folder) is removed when this returns, connected or not: an established connection needs no address,
     /// and a host that ends without dropping its children (a crash, `exit`) leaves nothing behind in the temp folder.
-    pub async fn accept(
+    pub(crate) async fn accept(
         self,
         expected_pid: Option<u32>,
-        window: Duration,
-        mut exited: impl FnMut() -> Option<String>,
+        mut look: impl FnMut() -> Result<(), StartFailed>,
         handler: Arc<dyn Handler>,
         opts: PeerOptions,
     ) -> Result<Peer, IpcError> {
         let label = opts.label.clone();
-        let started = Instant::now();
-        let mut accepting = std::pin::pin!(self.inner.accept());
-        let mut stream = loop {
-            tokio::select! {
-                r = &mut accepting => break r.map_err(|e| IpcError::Spawn(format!("cannot accept {label}'s connection: {e}")))?,
-                _ = tokio::time::sleep(Duration::from_millis(25)) => {
-                    if let Some(why) = exited() {
-                        return Err(IpcError::Died(why));
-                    }
-                    if started.elapsed() > window {
-                        return Err(IpcError::Died(format!("{label} did not connect within {} s", window.as_secs())));
-                    }
-                }
-            }
-        };
-        let hello = tokio::time::timeout(HANDSHAKE_TIMEOUT, frame::read_body(&mut stream.io, HANDSHAKE_MAX)).await;
-        let body = match hello {
-            Err(_) => return Err(IpcError::Protocol(format!("{label} connected but sent no handshake"))),
-            Ok(Err(e)) => return Err(handshake_error(&label, e)),
-            Ok(Ok(body)) => body,
-        };
+        let accepting = waited_for(self.inner.accept(), &mut look, NOT_CONNECTED).await?;
+        let mut stream = accepting.map_err(|e| IpcError::Spawn(format!("cannot accept {label}'s connection: {e}")))?;
+        let hello = frame::read_body(&mut stream.io, HANDSHAKE_MAX);
+        let body = waited_for(hello, &mut look, NO_HANDSHAKE)
+            .await?
+            .map_err(|e| handshake_error(&label, e))?;
         // The versions first: a child of another frame version lays the rest of its Hello out differently.
         if let Some((version, _)) = frame::handshake_versions(&body).filter(|(v, _)| *v != VERSION) {
             return Err(IpcError::Spawn(frame_version_mismatch(&label, version)));
@@ -169,11 +152,37 @@ impl Listener {
             version: VERSION,
             protocol: opts.protocol,
         };
-        frame::write_frame(&mut stream.io, &welcome, HANDSHAKE_MAX)
-            .await
-            .map_err(|e| handshake_error(&label, e))?;
+        waited_for(
+            frame::write_frame(&mut stream.io, &welcome, HANDSHAKE_MAX),
+            &mut look,
+            "did not take the answer to its handshake",
+        )
+        .await?
+        .map_err(|e| handshake_error(&label, e))?;
         drop(self.endpoint);
         Ok(Peer::start(stream.io, handler, opts, &tokio::runtime::Handle::current()))
+    }
+}
+
+/// What a child that is stuck has not done yet.
+const NOT_CONNECTED: &str = "did not connect";
+const NO_HANDSHAKE: &str = "connected but sent no handshake";
+
+/// What `step` of a handshake answers, unless `look` ends the start first. `not_done` says what is missing then.
+async fn waited_for<T>(
+    step: impl Future<Output = T>,
+    look: &mut impl FnMut() -> Result<(), StartFailed>,
+    not_done: &str,
+) -> Result<T, IpcError> {
+    let mut step = std::pin::pin!(step);
+    loop {
+        tokio::select! {
+            done = &mut step => return Ok(done),
+            _ = tokio::time::sleep(TICK) => look().map_err(|failed| IpcError::Died(match failed {
+                StartFailed::Exited(how) => how,
+                StartFailed::Stuck(why) => format!("it {not_done}: {why}"),
+            }))?,
+        }
     }
 }
 
@@ -227,7 +236,8 @@ pub(crate) async fn platform_handshake(
     frame::write_frame(&mut io, &hello, HANDSHAKE_MAX)
         .await
         .map_err(|e| handshake_error(label, e))?;
-    match tokio::time::timeout(HANDSHAKE_TIMEOUT, frame::read_frame(&mut io, HANDSHAKE_MAX)).await {
+    // The host that started this process answers at once or is busy; when it ends, the connection closes.
+    match tokio::time::timeout(HANG_GUARD, frame::read_frame(&mut io, HANDSHAKE_MAX)).await {
         Err(_) => Err(IpcError::Protocol(format!("{label} did not answer the handshake"))),
         Ok(Err(e)) => Err(handshake_error(label, e)),
         Ok(Ok(Frame::Welcome { version: VERSION, .. })) => Ok(io),
@@ -377,52 +387,95 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
 
-    /// What ends the wait for a child that is alive and has not connected (ADR 0071; CI 7919 and 7925, "the store worker did not
-    /// connect within 15 s": the first run of a fresh binary on a busy macOS host is held for far longer than that). Time is
-    /// tokio's paused clock, which the 25 ms poll advances on its own, so 40 s pass with no sleep and the poll count says how
-    /// long the wait ran. With `UNTIL_CONNECTED` only the child's exit (or its connection) ends it, and the exit is reported at
-    /// once with its own message; with the product's window a child that stays silent ends the launch when the window runs out.
-    #[cfg(unix)]
-    #[tokio::test(start_paused = true)]
-    async fn a_child_that_starts_late_is_waited_for_until_it_exits_when_the_window_is_until_connected() {
-        const EXIT_AT_LOOK: u32 = 1600; // 25 ms a look: 40 s
-        let wait = |window: Duration| async move {
-            let listener = Listener::create("debrief-test-late", Access::Owner).unwrap();
-            let looked = std::sync::Arc::new(AtomicU32::new(0));
-            let seen = looked.clone();
-            let ends = move || {
-                (seen.fetch_add(1, Ordering::Relaxed) >= EXIT_AT_LOOK)
-                    .then(|| "the late child exited while starting (status 7)".to_string())
-            };
-            let r = listener
-                .accept(
-                    Some(1),
-                    window,
-                    ends,
-                    Arc::new(crate::peer::NoCalls),
-                    PeerOptions::new("the late child"),
-                )
-                .await;
-            let Err(IpcError::Died(why)) = r else {
-                panic!("expected the wait to end")
-            };
-            (why, looked.load(Ordering::Relaxed))
+    /// What the child does until it has answered: its steps, each after so many seconds.
+    enum Does {
+        /// It exits at this look.
+        Exits(u32),
+        /// It connects after the first number of seconds and sends its handshake after the second.
+        Answers(u64, u64),
+        /// It connects and sends nothing.
+        OnlyConnects,
+        Nothing,
+    }
+
+    const LOOKS_A_SECOND: u64 = 1_000 / crate::start_look::TICK.as_millis() as u64;
+
+    /// The two steps of a start as [`Listener::accept`] waits for them, and how often the child was looked at. `busy`: it uses the processor
+    /// meanwhile. A step ends at a look, without a real connection: the paused clock of these tests doesn't wait for one.
+    async fn started(idle: Duration, does: Does, busy: bool) -> (Result<(), IpcError>, u32) {
+        use paddock_proc::{Cpu, Liveness};
+        let looks = AtomicU32::new(0);
+        let mut judge = crate::start_look::StartLook::new("the late child", idle);
+        let exits_at = if let Does::Exits(at) = does { at } else { u32::MAX };
+        let (looked, looked_at) = tokio::sync::watch::channel(0u32);
+        let mut look = || {
+            let n = looks.fetch_add(1, Ordering::Relaxed);
+            looked.send_replace(n);
+            if n >= exits_at {
+                return Err(StartFailed::Exited("the late child exited while starting (status 7)".into()));
+            }
+            judge.look(|| (Liveness::Running, Cpu::Used(Duration::new(0, if busy { n * 1_000 } else { 0 }))))
         };
-        let (why, looks) = wait(crate::process::UNTIL_CONNECTED).await;
+        let (connects, answers) = match does {
+            Does::Answers(connects, answers) => (Some(connects), Some(connects + answers)),
+            Does::OnlyConnects => (Some(0), None),
+            Does::Exits(_) | Does::Nothing => (None, None),
+        };
+        let step = |seconds: Option<u64>| {
+            let mut looked_at = looked_at.clone();
+            async move {
+                let Some(seconds) = seconds else {
+                    return std::future::pending().await;
+                };
+                looked_at.wait_for(|n| u64::from(*n) >= seconds * LOOKS_A_SECOND).await.unwrap();
+            }
+        };
+        let r = match waited_for(step(connects), &mut look, NOT_CONNECTED).await {
+            Ok(()) => waited_for(step(answers), &mut look, NO_HANDSHAKE).await,
+            Err(e) => Err(e),
+        };
+        (r, looks.load(Ordering::Relaxed))
+    }
+
+    fn why(r: Result<(), IpcError>) -> String {
+        match r {
+            Err(IpcError::Died(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A child that is slow on a busy computer is waited for: for its connection and for its handshake, in one judgement of what it
+    /// does. Time is tokio's paused clock, which goes on by itself from look to look.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_is_waited_for_while_it_works_until_its_handshake_is_done() {
+        let idle = crate::process::DEFAULT_CONNECT_WINDOW;
+        for does in [Does::Answers(0, 12), Does::Answers(40, 0), Does::Answers(40, 40)] {
+            let (r, _) = started(idle, does, true).await;
+            assert!(r.is_ok(), "{:?}", r.err());
+        }
+        let (r, looks) = started(idle, Does::OnlyConnects, false).await;
+        let said = why(r);
         assert!(
-            why.contains("exited while starting"),
-            "ended by something other than the child's exit: {why}"
+            said.contains("connected but sent no handshake") && said.contains("has done nothing"),
+            "{said}"
         );
-        assert!(looks > EXIT_AT_LOOK, "the exit was waited for: {looks} looks");
-        let (why, looks) = wait(crate::process::DEFAULT_CONNECT_WINDOW).await;
-        assert!(why.contains("did not connect within 15 s"), "{why}");
-        assert!(
-            looks < EXIT_AT_LOOK,
-            "a child silent past the product's window ends the launch: {looks} looks"
-        );
+        assert!((600..640).contains(&looks), "{looks}");
+        let (r, looks) = started(idle, Does::Nothing, false).await;
+        let said = why(r);
+        assert!(said.contains("did not connect") && said.contains("has done nothing"), "{said}");
+        assert!((600..640).contains(&looks), "{looks}");
+    }
+
+    /// ADR 0071: a test's child, whose first run a busy computer may hold for long, is waited for until it connects or exits.
+    #[tokio::test(start_paused = true)]
+    async fn until_connected_only_an_exit_ends_the_wait() {
+        let (r, looks) = started(crate::process::UNTIL_CONNECTED, Does::Exits(1600), false).await;
+        let said = why(r);
+        assert!(said.contains("exited while starting"), "{said}");
+        assert_eq!(looks, 1601);
     }
 
     #[test]

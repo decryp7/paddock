@@ -597,7 +597,7 @@ pub fn rotate(dir: &Path, name: &str) {
         return;
     }
     let oldest = KEEP_RUNS - 1;
-    let _ = std::fs::remove_file(rotated_path(dir, name, oldest));
+    let _ = paddock_env::remove_file(rotated_path(dir, name, oldest));
     for n in (1..oldest).rev() {
         let _ = std::fs::rename(rotated_path(dir, name, n), rotated_path(dir, name, n + 1));
     }
@@ -658,6 +658,7 @@ impl Sink {
         let start = tail.iter().position(|b| *b == b'\n').map(|p| p + 1).unwrap_or(tail.len());
         let mut data = format!("{note}\n").into_bytes();
         data.extend_from_slice(&tail[start..]);
+        // conformance: write-atomic — our own log, cut to its newest half
         let reopened = std::fs::write(&path, &data)
             .and_then(|_| std::fs::OpenOptions::new().append(true).open(&path))
             .ok();

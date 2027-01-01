@@ -103,12 +103,13 @@ pub fn record_with(c: Arc<dyn Connector>, pid: u32, preset: Preset, out: &Path, 
         let p = exchange(s.as_mut(), &request)?;
         Ok((s, protocol::session_id(&p)?))
     })?;
+    // conformance: write-atomic — a new name in our own folder of recordings
     let file = std::fs::File::create(out)?;
     let path = out.to_path_buf();
     ThreadRecording::spawn("debrief-dotnet-eventpipe", path.clone(), move |ctl| {
         let r = pump(stream, file, &ctl, c, pid, session, preset, limits, path.clone());
         if r.is_err() {
-            let _ = std::fs::remove_file(&path);
+            let _ = paddock_env::remove_file(&path);
         }
         r
     })

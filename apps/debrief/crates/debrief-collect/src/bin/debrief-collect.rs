@@ -3,7 +3,7 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Err((code, msg)) = debrief_collect::cli::run(&args, &mut std::io::stdout()) {
+    if let Err((code, msg)) = debrief_collect::cli::run(&args, &mut std::io::stdout(), debrief_collect::cli::notes_folder) {
         eprintln!("debrief-collect: {msg}");
         std::process::exit(code);
     }

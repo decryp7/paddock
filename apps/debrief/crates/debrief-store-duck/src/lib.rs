@@ -104,6 +104,8 @@ pub struct StoreOptions {
     pub allocator_flush: String,
     /// DuckDB's allocator background threads (`allocator_background_threads`).
     pub allocator_background_threads: bool,
+    /// Where an export notes its unfinished file, so that it is removed after a kill; `None`: this program exports nothing.
+    pub part_notes: Option<paddock_env::PartNotes>,
 }
 
 impl Default for StoreOptions {
@@ -118,6 +120,7 @@ impl Default for StoreOptions {
             max_spill: None,
             allocator_flush: ALLOCATOR_FLUSH.to_string(),
             allocator_background_threads: true,
+            part_notes: None,
         }
     }
 }
@@ -906,6 +909,7 @@ impl DuckStore {
 
     /// [`DuckStore::create`] with chosen limits.
     pub fn create_with(dir: &Path, profile: Profile, registry: PluginRegistry, opts: StoreOptions) -> StoreResult<DuckStore> {
+        paddock_env::test_guard::before_removing(dir);
         registry.resolve();
         let parsers = registry.compile_parsers(&profile, &ParserSetup::builtins()).map_err(invalid)?;
         let compiled = parsers.base().clone();
@@ -917,12 +921,12 @@ impl DuckStore {
             )));
         };
         for f in [DB_FILE.to_string(), format!("{DB_FILE}.wal")] {
-            match std::fs::remove_file(dir.join(f)) {
+            match paddock_env::remove_file(dir.join(f)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }
         }
-        match std::fs::remove_dir_all(dir.join(segments::SEGMENTS_DIR)) {
+        match paddock_env::remove_tree(dir.join(segments::SEGMENTS_DIR)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }

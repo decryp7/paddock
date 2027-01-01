@@ -62,6 +62,7 @@ mod tests {
     /// is 25 h old, with a live browser holding a file in it, is removed by age.
     #[test]
     fn a_profile_with_a_live_browser_in_it_is_not_swept_for_its_age() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("loss-profiles");
         let profile = old_profile(&base.0, &format!("chromium-driver-{}-s0-AbC123", std::process::id()));
         let held = std::fs::OpenOptions::new()
@@ -87,6 +88,7 @@ mod tests {
     /// not run at all in a separate instance.
     #[test]
     fn the_started_sweep_keeps_a_live_owners_profile_and_skips_a_separate_instance() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("profile-start");
         let live = old_profile(&base.0, &format!("{PROFILE_PREFIX}{}-s0-AbC123", std::process::id()));
         let aged_no_owner = old_profile(&base.0, &format!("{PROFILE_PREFIX}AbC123"));
@@ -100,6 +102,7 @@ mod tests {
 
     #[test]
     fn a_profile_of_a_dead_owner_over_a_day_goes() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("profile-dead-owner");
         let profile = old_profile(&base.0, "chromium-driver-4242-s0-AbC123");
         sweep(&base.0, &|_| Presence::Gone);
@@ -109,6 +112,7 @@ mod tests {
     /// The age is the second condition: a young profile of a dead owner stays.
     #[test]
     fn a_dead_owners_young_profile_stays() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("profile-dead-young");
         let profile = base.0.join("chromium-driver-4242-s0-AbC123");
         std::fs::create_dir_all(&profile).unwrap();
@@ -118,6 +122,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_process_table_keeps_every_owned_profile() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("profile-unknown-table");
         let profile = old_profile(&base.0, "chromium-driver-4242-s0-AbC123");
         sweep(&base.0, &|_| Presence::Unknown);
@@ -127,6 +132,7 @@ mod tests {
     /// A name without the strict pattern has no owner: it goes by age, whatever the process table says.
     #[test]
     fn an_old_name_goes_by_age() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let base = TempDir::new("profile-old-name");
         for name in [
             "chromium-driver-AbC123",

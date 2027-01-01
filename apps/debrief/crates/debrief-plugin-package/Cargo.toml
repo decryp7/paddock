@@ -26,6 +26,10 @@ thiserror.workspace = true
 toml.workspace = true
 zip.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The file with the secret key, which only this user can read.
+paddock-secrets = { path = "../../../../crates/paddock-secrets" }
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true

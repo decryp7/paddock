@@ -12,6 +12,7 @@ description = "Debrief plugin: native (C/C++) profiling by ETW (elevated) or sus
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env" }
 tempfile.workspace = true
 debrief-plugin-api = { path = "../debrief-plugin-api" }
 debrief-etw = { path = "../debrief-etw" }

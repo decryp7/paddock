@@ -2,6 +2,8 @@
 //! Each module is a former `tests/<name>.rs`; run one with `cargo test --test it <name>::`.
 
 mod common;
+#[path = "../../../debrief-core/tests/it/common/delegate.rs"]
+mod delegate;
 #[path = "support/duck_store.rs"]
 mod duck_store;
 mod scratch;
@@ -12,6 +14,7 @@ mod chat;
 mod find_names;
 mod github_releases;
 mod incident_ai;
+mod leak_guard;
 mod net_tls;
 mod parser_generation;
 mod properties_knowledge;

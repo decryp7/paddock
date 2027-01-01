@@ -687,7 +687,13 @@ impl Inner {
             .cloned()
             .ok_or_else(|| StoreError::Invalid(format!("unknown export format \"{}\"", req.format)))?;
         let path = std::path::Path::new(&req.path);
-        debrief_core::overwrite::check_overwrite(path, req.overwrite).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        debrief_core::overwrite::check_overwrite(path, req.overwrite)?;
+        let notes = crate::read_lock(&self.options).part_notes.clone();
+        let notes = notes.ok_or_else(|| {
+            StoreError::Invalid(
+                "this program was started without a folder for the notes about unfinished exports, so it writes none".into(),
+            )
+        })?;
         let redactor = if req.redact {
             let r = debrief_core::redact::Redactor::from_config(&self.profile().profile.redact, debrief_core::redact::Salt::random())
                 .map_err(|e| StoreError::Invalid(format!("the profile's redaction rules: {e:#}")))?;
@@ -713,28 +719,33 @@ impl Inner {
             sf.exact,
             usize::MAX,
         )?;
-        let file = std::fs::File::create(path).map_err(|e| StoreError::Io(format!("cannot create {}: {e}", req.path)))?;
-        let mut out = std::io::BufWriter::new(file);
         let mut counts = debrief_core::redact::Counts::new();
-        let names = &ctx.names;
-        let mut rows = stream.by_ref().map(|r| {
-            let group = cq.group_key_of(&r);
-            let source_name = names.get(&r.rec.source).map_or("", String::as_str);
-            let record = match &redactor {
-                Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
-                None => std::borrow::Cow::Owned(r.rec),
-            };
-            debrief_core::export::ExportRow {
-                record,
-                source_name,
-                group,
-            }
-        });
-        let written = exporter.export(&mut rows, &mut out);
-        drop(rows);
-        stream.finish()?;
-        let events = written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))?;
-        std::io::Write::flush(&mut out).map_err(|e| StoreError::Io(format!("cannot write {}: {e}", req.path)))?;
+        // A source's and an instance's name stand beside the event, not in it.
+        let clean = |name: &str, counts: &mut debrief_core::redact::Counts| match &redactor {
+            Some(x) => x.apply(name, counts).into_owned(),
+            None => name.to_string(),
+        };
+        let names: std::collections::HashMap<_, _> = ctx.names.iter().map(|(id, name)| (*id, clean(name, &mut counts))).collect();
+        let events = debrief_core::overwrite::write_asking(&notes, path, req.overwrite, |out| {
+            let mut rows = stream.by_ref().map(|r| {
+                let group = clean(&cq.group_key_of(&r), &mut counts);
+                let source_name = names.get(&r.rec.source).map_or("", String::as_str);
+                let record = match &redactor {
+                    Some(x) => std::borrow::Cow::Owned(x.record(&r.rec, &mut counts).into_owned()),
+                    None => std::borrow::Cow::Owned(r.rec),
+                };
+                debrief_core::export::ExportRow {
+                    record,
+                    source_name,
+                    group,
+                }
+            });
+            let written = exporter.export(&mut rows, out);
+            drop(rows);
+            // Cancelled or failed: then the rows that came are not all.
+            stream.finish()?;
+            written.map_err(|e| StoreError::Io(format!("cannot write {}: {e:#}", req.path)))
+        })?;
         Ok(debrief_core::api::ExportResult {
             format: exporter.id().into(),
             path: req.path.clone(),

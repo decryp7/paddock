@@ -29,6 +29,7 @@ use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use manifest::{FileKind, Manifest, ManifestFile};
 use paddock_diag::RedactionCounts;
+use paddock_env::PartNotes;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -561,13 +562,13 @@ pub struct Written {
 }
 
 /// Writes the report to `dest` (a `.zip` in an existing folder). Returns what it holds.
-/// A failed write leaves no partial file. Entries are written in a fixed order with the report's time, so
+/// A file of that name is replaced only with `overwrite`, and a failed write leaves it as it is. Entries are written in a fixed order with the report's time, so
 /// the same inputs give the same bytes.
-pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::Result<Written> {
+pub fn write(notes: &PartNotes, inputs: &ReportInputs, description: &str, dest: &Path, overwrite: bool) -> anyhow::Result<Written> {
     let dest = crate::snapshots::checked_destination(dest).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let result = (|| -> anyhow::Result<Written> {
+    debrief_core::overwrite::write_asking(notes, &dest, overwrite, |new| {
         let files = all_files(inputs, description);
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&dest)?);
+        let mut zip = zip::ZipWriter::new(new);
         // The zip crate records the writing platform (DOS on Windows, Unix elsewhere) unless told; fixing it keeps
         // a report byte-identical wherever it is built (the committed sample is checked on every CI platform).
         let opts = zip::write::SimpleFileOptions::default()
@@ -587,11 +588,7 @@ pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::R
             screenshots: files.iter().filter(|f| f.kind == FileKind::Snapshot).count(),
             redacted: redacted.total(),
         })
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&dest);
-    }
-    result
+    })
 }
 
 fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
@@ -659,13 +656,15 @@ pub async fn save_problem_report(
     include_screenshots: Option<bool>,
 ) -> CmdResult<u64> {
     let target = grants.write(&path, &["zip"])?.path().to_path_buf();
-    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
+    let overwrite = overwrite.unwrap_or(false);
+    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite)?;
     // What the report shows is gathered now (the steps up to the click), the zip is written in the job.
     let inputs = inputs(&app, include_screenshots.unwrap_or(false));
+    let h = app.clone();
     let spec = crate::jobs::export_spec("Save problem report", None, &target);
     let file = target.clone();
     crate::jobs::start_file(&app, spec, &target, move |_| {
-        let written = write(&inputs, description.as_deref().unwrap_or(""), &file).map_err(err)?;
+        let written = write(h.state(), &inputs, description.as_deref().unwrap_or(""), &file, overwrite).map_err(err)?;
         log::info!(
             Files = written.files as u64,
             Screenshots = written.screenshots as u64,
@@ -724,7 +723,7 @@ pub async fn open_activity_log(app: App) -> CmdResult<String> {
 pub(crate) mod tests {
     use super::*;
     use crate::snapshots::{Environment, ImageFormat, Limits, SnapshotContext};
-    use crate::test_support::Now as _;
+    use crate::test_support::{part_notes, Now as _};
     use std::collections::BTreeMap;
 
     pub(crate) fn temp(_tag: &str) -> PathBuf {
@@ -829,7 +828,7 @@ pub(crate) mod tests {
         assert_eq!(p.system_info["plugins"][0]["id"], "net.decryptology.web");
 
         let out = d.join("report.zip");
-        let written = write(&inputs, "It crashed when I exported", &out).unwrap();
+        let written = write(&part_notes(), &inputs, "It crashed when I exported", &out, true).unwrap();
         let n = written.files;
         assert_eq!(n, p.entries.len());
         assert_eq!(written.screenshots, 1, "the box was ticked");
@@ -864,8 +863,8 @@ pub(crate) mod tests {
             "It crashed when I exported".len() as u64
         );
         // Not a zip, or a missing folder: refused and nothing written.
-        assert!(write(&inputs, "", &d.join("report.txt")).is_err());
-        assert!(write(&inputs, "", &d.join("missing/r.zip")).is_err());
+        assert!(write(&part_notes(), &inputs, "", &d.join("report.txt"), true).is_err());
+        assert!(write(&part_notes(), &inputs, "", &d.join("missing/r.zip"), true).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -892,7 +891,10 @@ pub(crate) mod tests {
         assert!(on.entries.iter().any(|e| is_image(&e.name)));
         let out = d.join("r.zip");
         inputs.include_screenshots = false;
-        write(&inputs, "", &out).unwrap();
+        std::fs::write(&out, "the report of last week").unwrap();
+        let older = crate::test_support::Older::of(&out);
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
+        older.assert_whole();
         let zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         assert!(!zip.file_names().filter_map(Result::ok).any(|n| is_image(&n)));
         std::fs::remove_dir_all(d).unwrap();
@@ -941,7 +943,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin-x.log"), child).unwrap();
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         for name in ["logs/debrief.log", "logs/activity.log", "logs/children/plugin-x.log"] {
             let text = zip_text(&mut zip, name);
@@ -1035,7 +1037,7 @@ pub(crate) mod tests {
         let d = temp("redact-json");
         let inputs = hostile_inputs(&d);
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut names: Vec<String> = ["breadcrumbs.json", "steps-to-reproduce.txt", "system-info.json", "processes.json"]
             .map(String::from)
@@ -1118,7 +1120,7 @@ pub(crate) mod tests {
         }
         inputs.snapshots = Some(store);
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let sidecars: Vec<String> = zip
             .file_names()
@@ -1176,7 +1178,7 @@ pub(crate) mod tests {
             b
         }];
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let log = zip_text(&mut zip, "logs/debrief.log");
         assert!(log.contains("127.0.0.1:52731") && log.contains("192.168.1.5"), "{log}");
@@ -1199,7 +1201,7 @@ pub(crate) mod tests {
         std::fs::write(data.join("recovered").join("manifest.json"), r#"{"version":2,"windows":["alex"]}"#).unwrap();
         inputs.data_dir = Some(data);
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let text = zip_text(&mut zip, "session-recovery.json");
         assert!(text.contains("<user>") && !text.contains("alex"), "{text}");
@@ -1280,7 +1282,7 @@ pub(crate) mod tests {
         assert_eq!(processes.summary, "2 child processes, 1 restart, 0 quarantined");
 
         let out = d.join("r.zip");
-        write(&inputs, "", &out).unwrap();
+        write(&part_notes(), &inputs, "", &out, true).unwrap();
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let procs: Vec<ProcessSummary> = serde_json::from_str(&zip_text(&mut zip, "processes.json")).unwrap();
         let w = procs.iter().find(|p| p.name == "store-worker").unwrap();
@@ -1312,7 +1314,7 @@ pub(crate) mod tests {
         assert!(bad[1].starts_with("plugins.json is larger than"));
         assert!(info["configuration"]["settings"].is_null());
         let out = d.join("r.zip");
-        assert!(write(&inputs, "", &out).is_ok());
+        assert!(write(&part_notes(), &inputs, "", &out, true).is_ok());
         let p = preview(&inputs, "");
         assert!(p
             .entries

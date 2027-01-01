@@ -307,7 +307,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -318,7 +318,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1870,12 +1870,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cty"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
-
-[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2025,7 +2019,6 @@ dependencies = [
 name = "debrief-alloc"
 version = "0.1.0"
 dependencies = [
- "libmimalloc-sys",
  "mimalloc",
 ]
 
@@ -2167,7 +2160,7 @@ dependencies = [
  "paddock-env",
  "paddock-testkit",
  "proptest",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "rayon",
  "regex",
  "regex-syntax",
@@ -2282,6 +2275,7 @@ dependencies = [
  "landlock",
  "libc",
  "log",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",
@@ -2367,6 +2361,7 @@ dependencies = [
  "debrief-plugin-api",
  "debrief-plugin-profiling",
  "debrief-profile",
+ "paddock-env",
  "paddock-testkit",
  "proptest",
  "serde",
@@ -2386,6 +2381,7 @@ dependencies = [
  "debrief-symbols",
  "minidump",
  "minidump-unwind",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "pdb",
@@ -2422,7 +2418,7 @@ dependencies = [
  "debrief-plugin-web",
  "paddock-testkit",
  "proptest",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "regex",
  "serde_json",
 ]
@@ -2459,6 +2455,7 @@ dependencies = [
  "debrief-plugin-profiling",
  "debrief-profile",
  "debrief-symbols",
+ "paddock-env",
  "paddock-testkit",
  "proptest",
  "serde",
@@ -2488,6 +2485,7 @@ dependencies = [
  "ed25519-compact",
  "getrandom 0.4.3",
  "paddock-env",
+ "paddock-secrets",
  "proptest",
  "semver",
  "serde",
@@ -2563,8 +2561,9 @@ dependencies = [
  "debrief-monitor",
  "debrief-plugin-api",
  "debrief-plugin-windows",
+ "paddock-env",
  "paddock-testkit",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -2600,7 +2599,7 @@ dependencies = [
  "paddock-proc",
  "paddock-testkit",
  "proptest",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -2715,6 +2714,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "log",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",
@@ -2727,6 +2727,7 @@ dependencies = [
 name = "debrief-symbols"
 version = "0.1.0"
 dependencies = [
+ "paddock-env",
  "proptest",
  "tempfile",
  "thiserror 2.0.21",
@@ -2945,7 +2946,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3249,7 +3250,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3895,7 +3896,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.57.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5198,7 +5199,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6141,12 +6142,12 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmimalloc-sys"
-version = "0.1.49"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
 dependencies = [
  "cc",
- "cty",
+ "rustversion",
 ]
 
 [[package]]
@@ -6435,11 +6436,12 @@ dependencies = [
 
 [[package]]
 name = "mimalloc"
-version = "0.1.52"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
 dependencies = [
  "libmimalloc-sys",
+ "rustversion",
 ]
 
 [[package]]
@@ -7738,6 +7740,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-secrets"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libc",
+ "log",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "paddock-service"
 version = "0.1.0"
 dependencies = [
@@ -8583,7 +8599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8655,6 +8671,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8707,7 +8732,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9370,7 +9395,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9428,7 +9453,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9659,7 +9684,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -10259,7 +10284,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.42.1",
+ "skrifa 0.44.0",
  "yazi",
  "zeno",
 ]
@@ -10589,7 +10614,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11998,7 +12023,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

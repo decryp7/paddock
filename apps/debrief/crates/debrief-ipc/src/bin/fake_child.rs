@@ -221,6 +221,7 @@ fn main() {
         let r = debrief_ipc::child::child_main_then(
             "Debrief",
             ProtocolVersion::UNVERSIONED,
+            None,
             |_| Arc::new(handle),
             |_, _| exit_probe::register(),
         );

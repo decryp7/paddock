@@ -13,6 +13,7 @@ use crate::tools::{
     failure_reason, ElevatedOps, FailureReason, PathAccess, PathKind, PathPolicy, TaskSink, ToolCtx, ToolFailure, ToolTask,
 };
 use anyhow::{anyhow, Result};
+use debrief_ipc::child::ElevatedStart;
 use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler};
 use debrief_ipc::{Peer, RemoteError};
 use std::path::{Path, PathBuf};
@@ -27,9 +28,11 @@ pub const MAX_IMPORT_BYTES: u64 = 2 << 30;
 /// Serves `plugin` in this process (its `main`): connects to Debrief, locks down and answers until Debrief closes the
 /// connection.
 pub fn serve(plugin: Arc<dyn Plugin>) -> std::io::Result<()> {
+    let elevated = elevated_start(plugin.as_ref());
     debrief_ipc::child::child_main_then(
         "Debrief",
         PROTOCOL,
+        elevated,
         move |boot| Arc::new(PluginHandler::new(plugin, boot.role == ELEVATED_ROLE)),
         |boot, peer| {
             // The elevated process has no standard error the host reads: it forwards its own.
@@ -38,6 +41,23 @@ pub fn serve(plugin: Arc<dyn Plugin>) -> std::io::Result<()> {
             }
         },
     )
+}
+
+/// What `plugin` serves when it is started with administrator rights: its elevated operations, in the sandbox that it has without any
+/// permission (ADR 0017 §7). `None` when it can't register or has no such operation.
+fn elevated_start(plugin: &dyn Plugin) -> Option<ElevatedStart> {
+    let mut c = Contributions::default();
+    if let Err(e) = plugin.register(&mut c) {
+        // The host hears the same error as the answer to every request; an elevated start ends here.
+        eprintln!("plugin \"{}\" has no elevated start: {e:#}", plugin.id());
+        return None;
+    }
+    let m = c.manifest(plugin);
+    let any = m.tools.iter().flat_map(|t| &t.ops).any(|op| op.elevated);
+    any.then(|| ElevatedStart {
+        role: ELEVATED_ROLE,
+        sandbox: crate::sandbox::sandbox_for(&m, &[], true),
+    })
 }
 
 /// Answers the host's requests for one plugin.

@@ -63,17 +63,18 @@ impl WorkerHost {
     /// resource folder `lib_dir` (installers), next to the worker, or from Debrief's own library path (development
     /// builds, `fetch-libduckdb.sh`). The worker starts the built-in plugins and the installed `third_party` ones
     /// for imports itself (ADR 0027), with `launch` (its cap and tuning from Settings ▸ Performance, ADR 0031) and
-    /// `memory_listener` hearing its memory watcher.
+    /// `memory_listener` hearing its memory watcher. Its unfinished exports are noted in `part_notes`.
     pub(crate) fn new(
         disabled_plugins: Vec<String>,
         safe_mode: bool,
         lib_dir: Option<PathBuf>,
+        part_notes: PathBuf,
         third_party: Vec<debrief_store_client::protocol::ThirdPartyPlugin>,
         launch: debrief_store_client::WorkerLaunch,
         memory_listener: Option<debrief_ipc::memory_watch::MemoryListener>,
     ) -> StoreResult<WorkerHost> {
         let exe = worker_binary();
-        let mut cfg = debrief_store_client::WorkerConfig::new(&exe);
+        let mut cfg = debrief_store_client::WorkerConfig::new(&exe, Some(part_notes));
         cfg.memory_mode = launch.memory_mode;
         cfg.memory_cap = launch.memory_cap;
         cfg.tuning = launch.tuning;
@@ -483,7 +484,7 @@ impl Engine {
             // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
             // swept at the next start.
             Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
                     log::debug!("scratch store not removed yet ({e}); swept at the next start");
                 }
             }
@@ -508,6 +509,7 @@ impl Engine {
 
 /// Removes the store folders in `root` that nothing needs (left by a crash or a busy folder). `may_run` looks at a process.
 pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32) -> bool) {
+    paddock_env::test_guard::before_sweep(root);
     let entries = match there(std::fs::read_dir(root)) {
         There::Yes(entries) => entries,
         There::No => return,
@@ -528,7 +530,7 @@ pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32)
         };
         match life.free_store(root, &path, &Asks::CleanUp(may_run)) {
             Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
                     // The next start tries again.
                     log::debug!("a scratch store is still in use ({e})");
                 }
@@ -890,7 +892,7 @@ mod tests {
     #[test]
     fn a_missing_worker_is_unavailable_with_a_hint_and_nothing_else_breaks() {
         let t = crate::test_support::TempDir::new("missing-worker");
-        let mut cfg = debrief_store_client::WorkerConfig::new(t.0.join("no-such-worker.exe"));
+        let mut cfg = debrief_store_client::WorkerConfig::new(t.0.join("no-such-worker.exe"), None);
         cfg.supervisor.max_crashes = 1;
         let host = WorkerHost {
             worker: debrief_store_client::StoreWorker::new(cfg).unwrap(),
@@ -904,6 +906,7 @@ mod tests {
 
     #[test]
     fn scratch_stores_are_made_once_swapped_and_removed() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let t = crate::test_support::TempDir::new("engine-slot");
         let root = t.0.join("stores");
         let engine = Engine::new(local::host(), root.clone(), "main", Profile::default_profile());
@@ -949,6 +952,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_scratch_folder_is_removed_while_it_is_not_known_where_a_kept_one_is() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let t = crate::test_support::TempDir::new("engine-sweep-loop");
         let store = t.0.join("stores").join("w-7-4294967290-1");
         std::fs::create_dir_all(&store).unwrap();
@@ -961,6 +965,7 @@ mod tests {
     /// An opened `.debriefz` is unpacked one folder deeper (`<window>-<pid>-<n>/x.debrief`), and that is the store its session names.
     #[test]
     fn a_folder_that_holds_a_needed_store_is_not_swept() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let t = crate::test_support::TempDir::new("engine-sweep-unpacked");
         let root = t.0.join("stores");
         let unpacked = root.join("w-7-4294967290-1").join("x.debrief");
@@ -974,6 +979,7 @@ mod tests {
 
     #[test]
     fn a_needed_store_is_not_swept_whichever_name_the_session_has_for_it() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let t = crate::test_support::TempDir::new("engine-sweep-names");
         let root = t.0.join("stores");
         let (needed, neighbour) = (root.join("w-7-4294967290-1"), root.join("w-7-4294967290-2"));
@@ -990,6 +996,7 @@ mod tests {
     /// Rule 105 (3), rule 53: a scratch folder whose owner cannot be looked at (`Unknown`) stays; only a proven `Gone` removes it.
     #[test]
     fn a_scratch_folder_is_removed_only_when_its_owner_is_proven_gone() {
+        paddock_testkit::only_on_ci!("cleans up folders");
         let t = crate::test_support::TempDir::new("engine-sweep-look");
         let root = t.0.join("stores");
         let owner = root.join("w-7-4294967290-1");

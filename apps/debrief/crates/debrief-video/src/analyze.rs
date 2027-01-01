@@ -229,7 +229,7 @@ impl Pass<'_> {
 
     /// Probes the video; refuses one without a video stream or longer than [`MAX_DURATION_MS`].
     pub fn probe(&self, count_frames: bool) -> Result<VideoInfo> {
-        let _ = std::fs::remove_file(self.work.join(PROBE_FILE));
+        let _ = paddock_env::remove_file(self.work.join(PROBE_FILE));
         self.run(
             &self.tools.ffprobe,
             probe_args(&self.real_input(), count_frames),
@@ -257,7 +257,7 @@ impl Pass<'_> {
                 progress(p);
             }
         };
-        let _ = std::fs::remove_file(self.work.join(CANDIDATES_FILE));
+        let _ = paddock_env::remove_file(self.work.join(CANDIDATES_FILE));
         self.run(
             &self.tools.ffmpeg,
             candidates_args(&self.real_input()),
@@ -274,7 +274,7 @@ impl Pass<'_> {
 
     fn clear_frames(&self) {
         for f in frame_files(self.work) {
-            let _ = std::fs::remove_file(f);
+            let _ = paddock_env::remove_file(f);
         }
     }
 

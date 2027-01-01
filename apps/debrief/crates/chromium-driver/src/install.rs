@@ -98,6 +98,7 @@ pub fn extract_checked(archive: &Path, got_sha256: &str, expected_sha256: &str, 
         if let Some(p) = out.parent() {
             std::fs::create_dir_all(p).map_err(|e| err(e.to_string()))?;
         }
+        // conformance: write-atomic — the folder is new; the self-test comes before its use
         let mut o = std::fs::File::create(&out).map_err(|e| err(e.to_string()))?;
         let mut buf = vec![0u8; 1 << 16];
         loop {

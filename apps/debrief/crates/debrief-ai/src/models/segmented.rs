@@ -21,7 +21,7 @@
 //! * Memory is bounded: one 64 KiB buffer per connection plus a 1 MiB hash buffer. Cancelling is noticed after
 //!   every buffer (a connection stalled inside a read ends when its read times out).
 
-use super::download::io_err;
+use super::download::{file_len, io_err, unreadable};
 use super::source::{ModelSource, Phase, Progress, RemoteFile};
 use crate::error::{AiError, Result};
 use serde::{Deserialize, Serialize};
@@ -232,12 +232,17 @@ pub(super) fn sidecar_path(part: &Path) -> std::path::PathBuf {
 
 /// The ranges saved for `remote`, or `None` when there is no usable sidecar (missing, corrupt, another version,
 /// another file, or the `.part` file is not the preallocated size).
-pub(super) fn load_sidecar(path: &Path, remote: &RemoteFile, part_len: u64) -> Option<Coverage> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > SIDECAR_MAX_BYTES || part_len != remote.size {
-        return None;
+pub(super) fn load_sidecar(path: &Path, remote: &RemoteFile, part_len: u64) -> Result<Option<Coverage>> {
+    let Some(len) = file_len(path)? else { return Ok(None) };
+    if len > SIDECAR_MAX_BYTES || part_len != remote.size {
+        return Ok(None);
     }
-    let f: SidecarFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let body = std::fs::read(path).map_err(|e| unreadable(path, &e))?;
+    Ok(finished_ranges(&body, remote))
+}
+
+fn finished_ranges(body: &[u8], remote: &RemoteFile) -> Option<Coverage> {
+    let f: SidecarFile = serde_json::from_slice(body).ok()?;
     if f.version != SIDECAR_VERSION || f.size != remote.size || f.sha256 != remote.sha256 {
         return None;
     }
@@ -673,14 +678,14 @@ mod tests {
         c.add(0, 10);
         c.add(50, 60);
         save_sidecar(&path, &remote(100), &c).unwrap();
-        assert_eq!(load_sidecar(&path, &remote(100), 100), Some(c));
+        assert_eq!(load_sidecar(&path, &remote(100), 100).unwrap(), Some(c));
         // Another size, another checksum, a part file of the wrong length, a missing file: no resume.
-        assert!(load_sidecar(&path, &remote(101), 101).is_none());
+        assert!(load_sidecar(&path, &remote(101), 101).unwrap().is_none());
         let mut other = remote(100);
         other.sha256 = "b".repeat(64);
-        assert!(load_sidecar(&path, &other, 100).is_none());
-        assert!(load_sidecar(&path, &remote(100), 99).is_none());
-        assert!(load_sidecar(&dir.path().join("none"), &remote(100), 100).is_none());
+        assert!(load_sidecar(&path, &other, 100).unwrap().is_none());
+        assert!(load_sidecar(&path, &remote(100), 99).unwrap().is_none());
+        assert!(load_sidecar(&dir.path().join("none"), &remote(100), 100).unwrap().is_none());
         // Corrupt, wrong version and out-of-range data.
         for body in [
             "{not json".to_string(),
@@ -690,7 +695,7 @@ mod tests {
             format!(r#"{{"version":1,"size":100,"sha256":"{}","ranges":[[5,5]]}}"#, "a".repeat(64)),
         ] {
             std::fs::write(&path, body).unwrap();
-            assert!(load_sidecar(&path, &remote(100), 100).is_none());
+            assert!(load_sidecar(&path, &remote(100), 100).unwrap().is_none());
         }
     }
 

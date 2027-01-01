@@ -63,7 +63,8 @@ impl WorkerHost {
         if !exe.is_file() {
             return Err(StoreError::Invalid(missing_worker_message(cfg!(debug_assertions), &exe)));
         }
-        let mut cfg = debrief_store_client::WorkerConfig::new(&exe);
+        // No command of this program exports events.
+        let mut cfg = debrief_store_client::WorkerConfig::new(&exe, None);
         cfg.lib_dir = std::env::var_os("DEBRIEF_LIB_DIR")
             .map(PathBuf::from)
             .filter(|d| d.is_dir())

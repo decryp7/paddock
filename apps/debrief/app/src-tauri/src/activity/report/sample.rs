@@ -248,7 +248,9 @@ fn snapshot(dir: &Path, crumbs: &[crate::activity::Breadcrumb]) {
         steps: crate::activity::steps(crumbs, Some(&message)),
         breadcrumbs: crumbs.to_vec(),
     };
+    // conformance: write-atomic — the folder of the sample is new
     std::fs::write(dir.join(format!("{SNAPSHOT_ID}.png")), &image).unwrap();
+    // conformance: write-atomic — the folder of the sample is new
     std::fs::write(
         dir.join(format!("{SNAPSHOT_ID}.json")),
         serde_json::to_vec_pretty(&sidecar).unwrap(),
@@ -281,9 +283,10 @@ fn system_info() -> serde_json::Value {
 
 /// Writes the sample into `work` (a scratch folder) and returns the zip's path.
 pub fn build(work: &Path) -> PathBuf {
-    let _ = std::fs::remove_dir_all(work);
+    let _ = paddock_env::remove_tree(work);
     let logs = work.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
+    // conformance: write-atomic — the folder of the sample is new
     std::fs::write(logs.join("debrief.2026-10-14.log"), debrief_log()).unwrap();
     let live = child_logs(&super::children_dir(&logs));
     let crumbs = breadcrumbs_from_log(debrief_log().as_bytes(), 200);
@@ -308,9 +311,11 @@ pub fn build(work: &Path) -> PathBuf {
     };
     let out = work.join("debrief-diagnostics-sample.zip");
     write(
+        &crate::test_support::part_notes(),
         &inputs,
         "The order-audit plugin keeps crashing after I open the incident samples, and the AI assistant restarted once.",
         &out,
+        true,
     )
     .unwrap();
     out

@@ -6,7 +6,7 @@
 use super::catalog::{RuntimeAsset, RuntimeCatalog};
 use crate::error::{AiError, Result};
 use crate::models::{ModelSource, RemoteFile};
-use crate::net::{self, HttpConfig};
+use crate::net::{self, HttpConfig, NetError, NetKind};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -169,11 +169,23 @@ impl GithubReleases {
         Err(AiError::Network("too many redirects".into()))
     }
 
+    /// GitHub asked to slow down: the error says when to come back, and the downloader waits for it.
+    fn slow_down(resp: &ureq::http::Response<ureq::Body>) -> Option<AiError> {
+        let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
+        let asked = NetError::new(
+            NetKind::Http(resp.status().as_u16()),
+            "github.com",
+            "GitHub asked to slow down, try again later",
+        )
+        .with_retry_after(after);
+        asked.is_throttle().then_some(AiError::Connection(asked))
+    }
+
     fn check_status(status: u16, name: &str) -> Result<()> {
         match status {
             200..=299 => Ok(()),
             404 => Err(AiError::NotFound(format!("{name} on GitHub"))),
-            401 | 403 | 429 => Err(AiError::Network(format!(
+            401 | 403 => Err(AiError::Network(format!(
                 "GitHub refused the download (status {status}); try again later"
             ))),
             500..=599 => Err(net::status_error(status, "github.com", "GitHub had a problem")),
@@ -191,6 +203,9 @@ impl GithubReleases {
             }
         }
         let (resp, url) = self.get(&self.start_url(a), "bytes=0-0")?;
+        if let Some(e) = Self::slow_down(&resp) {
+            return Err(e);
+        }
         Self::check_status(resp.status().as_u16(), &a.name)?;
         *cached = Some((a.name.clone(), url.clone()));
         Ok(url)
@@ -198,6 +213,9 @@ impl GithubReleases {
 
     fn fetch_chunk(&self, url: &str, pos: u64, end: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>, cancel: &AtomicBool) -> Result<()> {
         let (resp, _) = self.get(url, &format!("bytes={pos}-{end}"))?;
+        if let Some(e) = Self::slow_down(&resp) {
+            return Err(e);
+        }
         let status = resp.status().as_u16();
         match status {
             206 => {
@@ -212,13 +230,6 @@ impl GithubReleases {
             }
             200 if pos > 0 => return Err(AiError::Network("the host ignored the resume request".into())),
             401 | 403 => return Err(AiError::Gated { url: String::new() }),
-            s @ (429 | 503) => {
-                let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
-                return Err(match net::status_error(s, "github.com", "GitHub asked to slow down") {
-                    AiError::Connection(n) => AiError::Connection(n.with_retry_after(after)),
-                    e => e,
-                });
-            }
             s => Self::check_status(s, "the runtime")?,
         }
         let want = end - pos + 1;

@@ -161,7 +161,7 @@ impl Drop for LocalFile {
         // Not finished (or finishing failed): nothing is left behind.
         if self.part.exists() {
             self.file = None;
-            let _ = std::fs::remove_file(&self.part);
+            let _ = paddock_env::remove_file(&self.part);
         }
     }
 }

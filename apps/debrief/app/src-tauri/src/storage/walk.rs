@@ -237,7 +237,7 @@ fn remove_at(path: &Path, cancel: &AtomicBool, out: &mut CategoryClearResult, de
     };
     if ft.is_symlink() {
         // Never what it points to. A link to a folder is a directory entry on Windows (`remove_dir`).
-        let r = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+        let r = paddock_env::remove_file(path).or_else(|_| std::fs::remove_dir(path));
         return gone(r, out);
     }
     if ft.is_dir() {
@@ -265,7 +265,7 @@ fn remove_at(path: &Path, cancel: &AtomicBool, out: &mut CategoryClearResult, de
         // A folder that still holds something it could not delete (or a cancelled one) stays.
         return all && gone(std::fs::remove_dir(path), out);
     }
-    let removed = gone(std::fs::remove_file(path), out);
+    let removed = gone(paddock_env::remove_file(path), out);
     if removed {
         out.freed_bytes += meta.len();
         out.removed_files += 1;

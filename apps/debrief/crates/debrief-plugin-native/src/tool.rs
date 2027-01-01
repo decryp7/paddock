@@ -202,7 +202,7 @@ impl NativeTool {
         ctx.task_finished(&id);
         self.conversions.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         let notes = result.inspect_err(|_| {
-            let _ = std::fs::remove_file(&out);
+            let _ = paddock_env::remove_file(&out);
         })?;
         let out = out.to_string_lossy().into_owned();
         Ok(json!({ "path": out, "notes": notes, "outputs": [out] }))
@@ -233,6 +233,7 @@ fn run_sampling(
         }
         let (syms, sym_notes) = crate::symbolize::symbolize(symbols, &set.images, &set.addresses(), limits.max_addresses);
         notes.extend(sym_notes);
+        // conformance: write-atomic — a new name in our own folder of recordings
         let file = std::fs::File::create(out)?;
         let written = write_nettrace(&set, &syms, std::io::BufWriter::with_capacity(1 << 20, file)).and_then(|(w, stats)| {
             let f = w.into_inner().map_err(|e| e.into_error())?;
@@ -240,7 +241,7 @@ fn run_sampling(
             Ok((f.metadata()?.len(), stats))
         });
         let (bytes, stats) = written.inspect_err(|_| {
-            let _ = std::fs::remove_file(out);
+            let _ = paddock_env::remove_file(out);
         })?;
         if stats.samples + stats.waits == 0 {
             notes.push("No samples were taken (the process had no threads Debrief could sample)".into());

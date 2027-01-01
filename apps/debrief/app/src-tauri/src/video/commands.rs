@@ -177,6 +177,7 @@ pub async fn video_open(app: App, win: CurrentWindow, grants: WindowGrants, requ
                     input: &input,
                     options: request.options,
                     include: request.include,
+                    notes: h.state(),
                     tz: &tz,
                     work: scratch.path(),
                     memory_bytes: FFMPEG_MEMORY,
@@ -303,7 +304,6 @@ pub async fn video_remove_frame(app: App, win: CurrentWindow, frame: FrameRef) -
                 return Err(CmdError::invalid("a video keeps at least one frame: remove the video instead"));
             }
             r.frames.remove(i);
-            debrief_video::ingest::renumber(&folder.dir(&r.key).map_err(cmd)?, &mut r.frames).map_err(cmd)?;
             Ok(())
         })?;
         publish(&w, &folder, r)
@@ -341,6 +341,7 @@ pub async fn video_add_frame(app: App, win: CurrentWindow, request: AddFrameRequ
                 input: &input,
                 options: r.options,
                 include: false,
+                notes: h.state(),
                 tz: &tz,
                 work: scratch.path(),
                 memory_bytes: FFMPEG_MEMORY,
@@ -379,7 +380,7 @@ pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest
                 let mut r = folder.load(&key).map_err(cmd)?;
                 if request.include {
                     let from = media_or_explain(&folder, &r)?;
-                    folder.include(&r, &from).map_err(cmd)?;
+                    folder.include(h.state(), &r, &from).map_err(cmd)?;
                 } else {
                     folder.exclude(&r).map_err(cmd)?;
                 }

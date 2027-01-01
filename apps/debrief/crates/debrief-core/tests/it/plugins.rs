@@ -51,6 +51,24 @@ impl WorkspaceHook for Recorder {
     }
 }
 
+/// Writes more than fits into a buffer and then can't go on.
+struct Breaks;
+impl Exporter for Breaks {
+    fn id(&self) -> &'static str {
+        "breaks"
+    }
+    fn name(&self) -> &'static str {
+        "Breaks off"
+    }
+    fn extension(&self) -> &'static str {
+        "txt"
+    }
+    fn export(&self, _: &mut dyn Iterator<Item = ExportRow<'_>>, out: &mut dyn Write) -> Result<usize> {
+        out.write_all(&[b'x'; 100_000])?;
+        anyhow::bail!("the disk is gone")
+    }
+}
+
 /// Plain text, one message per line.
 struct Lines;
 impl Exporter for Lines {
@@ -170,6 +188,30 @@ impl NoDebug for WorkspaceSummary {
 }
 
 #[test]
+fn an_export_that_breaks_off_leaves_the_older_file_as_it_is() {
+    let mut registry = PluginRegistry::new();
+    registry.add_exporter(Arc::new(Breaks)).unwrap();
+    let mut ws = Workspace::with_registry(Profile::default_profile(), registry).unwrap();
+    ws.open(&[samples().join("csv")]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("events.txt");
+    std::fs::write(&out, "older").unwrap();
+    let e = ws
+        .export(&ExportRequest {
+            query: Query::default(),
+            format: "breaks".into(),
+            path: out.to_string_lossy().into_owned(),
+            descending: false,
+            redact: false,
+            overwrite: true,
+        })
+        .unwrap_err();
+    assert!(e.to_string().contains("the disk is gone"), "{e}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"older");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn built_in_exporters_and_errors() {
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
     ws.open(&[samples().join("csv")]).unwrap();
@@ -204,15 +246,21 @@ fn built_in_exporters_and_errors() {
         overwrite: false,
     };
     assert!(ws.export(&bad_format).unwrap_err().to_string().contains("unknown export format"));
-    let bad_path = ExportRequest {
-        query: Query::default(),
-        format: "csv".into(),
-        path: "/no/such/dir/out.csv".into(),
-        descending: false,
-        redact: false,
-        overwrite: false,
-    };
-    assert!(ws.export(&bad_path).unwrap_err().to_string().contains("cannot create"));
+    // A folder that isn't there is not made, and neither is the one above it.
+    for folder in ["none", "none/below"] {
+        let path = dir.join(folder).join("out.csv");
+        let bad_path = ExportRequest {
+            query: Query::default(),
+            format: "csv".into(),
+            path: path.to_string_lossy().into_owned(),
+            descending: false,
+            redact: false,
+            overwrite: false,
+        };
+        let e = ws.export(&bad_path).unwrap_err().to_string();
+        assert!(e.contains(&format!("could not create {}", path.display())), "{e}");
+        assert!(!dir.join("none").try_exists().unwrap(), "{folder}");
+    }
     // An existing file is never replaced unless the user confirmed it.
     let existing = dir.join(format!("debrief-export-exists-{}.csv", std::process::id()));
     std::fs::write(&existing, "keep me").unwrap();

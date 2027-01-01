@@ -238,11 +238,7 @@ impl Page {
     /// [`Page::challenge`], each of its looks waited for at most `wait` ([`Page::evaluate_within`]).
     pub fn challenge_within(&self, wait: Duration) -> Result<Option<crate::Challenge>> {
         let i = self.info()?;
-        Ok(crate::detect_challenge(
-            &i.url,
-            &i.title,
-            &self.text_excerpt_within(wait).unwrap_or_default(),
-        ))
+        Ok(crate::detect_challenge(&i.url, &i.title, &self.text_excerpt_within(wait)?))
     }
 
     /// A PNG of the page, base64-encoded (diagnostics of the live test).

@@ -88,7 +88,7 @@ fn resolve_block(block: &Block, r: &mut Resolver<'_>, lookup: &mut Lookup<'_>) -
                     id,
                     ts: rec.ts,
                     level: rec.level.as_str().into(),
-                    source,
+                    source: r.text(&source),
                     message: rec.message,
                     exception: rec.exception,
                 });

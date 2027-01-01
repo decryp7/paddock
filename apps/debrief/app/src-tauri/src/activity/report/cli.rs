@@ -154,10 +154,9 @@ pub fn export(args: &ExportArgs, f: &Folders, cwd: &Path, default_dirs: &[PathBu
     let dest = resolve(args, cwd, default_dirs, &now.to_zoned(TimeZone::system()))?;
     let inputs = inputs(f, now);
     let unreadable = super::unreadable_settings(&super::system_info(&inputs));
-    if dest.exists() {
-        std::fs::remove_file(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
-    }
-    let files = super::write(&inputs, "", &dest).map_err(|e| format!("{e:#}"))?.files;
+    let notes = f.data.join(debrief_core::overwrite::PART_NOTES);
+    let notes = paddock_env::PartNotes::watch(notes, paddock_env::log_left_parts);
+    let files = super::write(&notes, &inputs, "", &dest, true).map_err(|e| format!("{e:#}"))?.files;
     Ok(Exported {
         path: dest,
         files,

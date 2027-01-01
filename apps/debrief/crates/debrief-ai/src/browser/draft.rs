@@ -9,9 +9,8 @@
 //! text is used instead ([`draft_or`]).
 
 use super::clip;
-use super::leak::LeakKind;
 use super::query::EventText;
-use super::research::{CheckedQuery, WithModel, MAX_QUERY_CHARS};
+use super::research::{WithModel, MAX_QUERY_CHARS};
 use crate::llm::{ChatMessage, LlmProvider};
 use crate::Result;
 use serde::Serialize;
@@ -162,40 +161,13 @@ pub fn draft_or(
     })
 }
 
-/// The checked text with everything the leak guard flagged taken out, and what was taken out ("1 value from your
-/// logs"): for "Search the web for this error", which removes instead of asking.
-pub fn without_flagged(checked: &CheckedQuery) -> (String, Vec<String>) {
-    let (mut logs, mut private) = (0, 0);
-    let mut kept = String::new();
-    for s in &checked.segments {
-        match s.leak {
-            None => kept.push_str(&s.text),
-            Some(LeakKind::Private) => {
-                private += 1;
-                kept.push(' ');
-            }
-            Some(LeakKind::LogValue | LeakKind::LogText) => {
-                logs += 1;
-                kept.push(' ');
-            }
-        }
-    }
-    let mut removed = vec![];
-    if logs > 0 {
-        removed.push(format!("{logs} {} from your logs", if logs == 1 { "value" } else { "values" }));
-    }
-    if private > 0 {
-        removed.push(format!("{private} private {}", if private == 1 { "detail" } else { "details" }));
-    }
-    (kept.split_whitespace().collect::<Vec<_>>().join(" "), removed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assistant::{Assistant, AssistantConfig};
     use crate::browser::research::check_query;
     use crate::llm::{Reply, ScriptedProvider};
+    use crate::web::{guard, SafeQuery};
     use crate::AiError;
 
     fn event() -> EventText {
@@ -306,14 +278,10 @@ mod tests {
         // The model kept a host name and an address despite the instructions: the guard flags them.
         let m = model(vec![Reply::Text("SqlException Timeout expired SQL-PROD-07 10.1.2.3".into())]);
         let d = draft_or(Some(&WithModel(&m)), "q", Some(&event()), || None).unwrap();
-        let checked = check_query(&d.query, &["SQL-PROD-07".to_string()], &|_| false).unwrap();
+        let checked = check_query(&d.query, &guard(["SQL-PROD-07"])).unwrap();
         assert!(checked.needs_confirm);
-        let (kept, removed) = without_flagged(&checked);
-        assert_eq!(kept, "SqlException Timeout expired");
-        assert_eq!(removed, vec!["1 value from your logs".to_string(), "1 private detail".to_string()]);
-        let clean = check_query("SqlException Timeout expired", &[], &|_| false).unwrap();
-        assert_eq!(without_flagged(&clean), ("SqlException Timeout expired".to_string(), vec![]));
-        let two = check_query("A web01 and web02 B", &["web01".into(), "web02".into()], &|_| false).unwrap();
-        assert_eq!(without_flagged(&two).1, vec!["2 values from your logs".to_string()]);
+        let q = SafeQuery::of(&guard(["SQL-PROD-07"])(&checked.query)).unwrap();
+        assert!(!q.query.contains("SQL-PROD") && q.query.contains("Timeout"), "{q:?}");
+        assert!(q.removed.contains(&"1 names from your logs".to_string()), "{q:?}");
     }
 }

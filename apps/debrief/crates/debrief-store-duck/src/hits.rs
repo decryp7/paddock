@@ -34,7 +34,7 @@ pub struct HitsFile {
 
 impl Drop for HitsFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = paddock_env::remove_file(&self.path);
     }
 }
 
@@ -76,7 +76,7 @@ pub struct HitsCache {
 impl HitsCache {
     /// A cache writing to `dir` (created, emptied of what an earlier run left).
     pub fn new(dir: &Path) -> HitsCache {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = paddock_env::remove_tree(dir);
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!("search hits folder {} unavailable: {e}", dir.display());
         }
@@ -119,6 +119,7 @@ impl HitsCache {
     pub fn writer(&self) -> Result<IdsWriter> {
         let path = self.dir.join(format!("ids-{}.parquet", self.next.fetch_add(1, Ordering::Relaxed)));
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::UInt64, false)]));
+        // conformance: write-atomic — a cache of this run, under a number of its own
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         // Deleted when dropped unfinished.
         let target = HitsFile { path };
@@ -190,6 +191,7 @@ impl IdsWriter {
 fn write(path: &Path, ids: Vec<u64>) -> Result<()> {
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::UInt64, false)]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(UInt64Array::from(ids))])?;
+    // conformance: write-atomic — a cache of this run, under a number of its own
     let mut w = ArrowWriter::try_new(std::fs::File::create(path)?, schema, None)?;
     w.write(&batch)?;
     w.close()?;

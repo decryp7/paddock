@@ -22,6 +22,19 @@ test('C169: streaming writers, moves, rotations, tests, paddock-env, comments, s
   assert.deepEqual(lines('fn w() {\n    std::fs::rename(&attempt, p)?;\n    std::fs::rename(&timeline, p)?;\n}\n'), [], 'a name that only contains the letters');
 });
 
+test('C169: in Debrief a write straight to a file is flagged, unless it says why it is fine', () => {
+  const debrief = 'apps/debrief/crates/a/src/x.rs';
+  assert.deepEqual(lines('fn w() {\n    std::fs::write(&req.path, text)?;\n    let f = File::create(\n        &target)?;\n    fs::write(target.path(), b)\n}\n', debrief), [2, 3, 5]);
+  assert.deepEqual(lines('fn w() {\n    std::fs::write(&part, b)?;\n    let f = File::create(&self.tmp)?;\n    std::fs::write(staging.join("a"), b)?;\n}\n', debrief), [], 'not the real file yet');
+  assert.deepEqual(lines('fn w() {\n    // conformance: write-atomic — a fresh private folder\n    std::fs::write(&file, b)?;\n}\n', debrief), []);
+  assert.deepEqual(lines('fn w() {\n    // conformance: write-atomic\n    std::fs::write(&file, b)?;\n}\n', debrief), [3], 'without a reason');
+  assert.deepEqual(lines('fn w() {\n    // std::fs::write(&file, b)\n    fs::read(&file)?;\n    BigFile::create(&file)?;\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        std::fs::write(&p, b).unwrap();\n    }\n}\n', debrief), []);
+  for (const f of ['crates/a/src/bin/fake_child.rs', 'crates/a/src/testing.rs', 'fuzz/fuzz_targets/a.rs']) {
+    assert.deepEqual(lines('fn w() {\n    std::fs::write(&p, b)?;\n}\n', `apps/debrief/${f}`), [], f);
+  }
+  assert.deepEqual(lines('fn w() {\n    std::fs::write(&p, b)?;\n}\n', 'apps/dyno/crates/a/src/x.rs'), [], 'the other apps');
+});
+
 test('C169: a hand-written rename is an error, not a warning (blocking, ER-41)', () => {
   const ctx = { files: () => ['crates/a/src/x.rs'], read: () => 'fn w() {\n    std::fs::rename(&tmp, p)?;\n}\n' };
   const found = check.run(ctx);

@@ -21,12 +21,8 @@
 
 pub use mimalloc::MiMalloc;
 
-use std::os::raw::{c_int, c_long};
-
-/// mimalloc v3's option ids (`mi_option_e` in `mimalloc.h`; the Rust bindings list v2's). The test pins them
-/// by their defaults.
-const PURGE_DELAY: c_int = 15;
-const ARENA_PURGE_MULT: c_int = 24;
+use mimalloc::sys;
+use std::os::raw::c_long;
 
 /// Milliseconds before freed memory goes back to the OS.
 const PURGE_DELAY_MS: c_long = 10;
@@ -48,7 +44,7 @@ pub fn stats_text() -> String {
     }
     let mut out = String::new();
     // SAFETY: the callback only appends to `out`, which outlives the call.
-    unsafe { libmimalloc_sys::mi_stats_print_out(Some(collect), &mut out as *mut String as *mut std::os::raw::c_void) };
+    unsafe { sys::mi_stats_print_out(Some(collect), &mut out as *mut String as *mut std::os::raw::c_void) };
     out
 }
 
@@ -58,15 +54,15 @@ pub fn stats_text() -> String {
 /// still resident. Call it when such work ends (cheap: a few ms for a 100 MB heap).
 pub fn release() {
     // SAFETY: a plain call into the linked mimalloc, valid at any time from any thread.
-    unsafe { libmimalloc_sys::mi_collect(true) };
+    unsafe { sys::mi_collect(true) };
 }
 
 /// Sets the allocator's purge timing (see the module docs); call it first thing in `main`.
 pub fn tune() {
     // SAFETY: plain option setters of the linked mimalloc; any value is valid for these options.
     unsafe {
-        libmimalloc_sys::mi_option_set(PURGE_DELAY, PURGE_DELAY_MS);
-        libmimalloc_sys::mi_option_set(ARENA_PURGE_MULT, ARENA_PURGE_FACTOR);
+        sys::mi_option_set(sys::mi_option_purge_delay, PURGE_DELAY_MS);
+        sys::mi_option_set(sys::mi_option_arena_purge_mult, ARENA_PURGE_FACTOR);
     }
 }
 
@@ -75,8 +71,8 @@ pub fn tune() {
 pub fn purge_at_once() {
     // SAFETY: plain option setters of the linked mimalloc; any value is valid for these options.
     unsafe {
-        libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
-        libmimalloc_sys::mi_option_set(ARENA_PURGE_MULT, 1);
+        sys::mi_option_set(sys::mi_option_purge_delay, 0);
+        sys::mi_option_set(sys::mi_option_arena_purge_mult, 1);
     }
 }
 
@@ -84,24 +80,27 @@ pub fn purge_at_once() {
 mod tests {
     use super::*;
 
-    fn get(option: c_int) -> c_long {
-        // SAFETY: a plain option getter.
-        unsafe { libmimalloc_sys::mi_option_get(option) }
+    fn timing() -> (c_long, c_long) {
+        // SAFETY: plain option getters.
+        unsafe {
+            (
+                sys::mi_option_get(sys::mi_option_purge_delay),
+                sys::mi_option_get(sys::mi_option_arena_purge_mult),
+            )
+        }
     }
 
     #[test]
-    fn option_ids_are_v3s_and_the_tuning_applies() {
-        // v3's defaults around the ids used: purge_delay 1000 ms, destroy_on_exit 0, arena_reserve 1 GiB (in
-        // KiB), arena_purge_mult 1. A different mimalloc version (or v2) shifts these and fails here.
-        assert_eq!(get(PURGE_DELAY), 1000, "purge_delay");
-        assert_eq!(get(22), 0, "destroy_on_exit");
-        assert_eq!(get(23), 1024 * 1024, "arena_reserve");
-        assert_eq!(get(ARENA_PURGE_MULT), 1, "arena_purge_mult");
+    fn it_is_mimalloc_v3_and_the_tuning_applies() {
+        // SAFETY: a plain call.
+        assert_eq!(unsafe { sys::mi_version() } / 10_000, 3);
+        // v3's own timing. Where it changes, the measurements behind `tune` are old.
+        assert_eq!(timing(), (1000, 4));
         tune();
-        assert_eq!((get(PURGE_DELAY), get(ARENA_PURGE_MULT)), (10, 10));
+        assert_eq!(timing(), (10, 10));
         assert!(!stats_text().is_empty(), "mimalloc prints its statistics");
         purge_at_once();
-        assert_eq!((get(PURGE_DELAY), get(ARENA_PURGE_MULT)), (0, 1));
+        assert_eq!(timing(), (0, 1));
         tune();
     }
 }

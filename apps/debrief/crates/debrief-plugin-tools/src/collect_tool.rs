@@ -28,6 +28,11 @@ impl DiagnosticsTool {
         if text("outDir").trim().is_empty() {
             bail!("choose an output folder");
         }
+        // Debrief's own folder for this: Debrief removes at its start what a stopped collection left.
+        let Some(data) = ctx.data_dir() else {
+            bail!("Debrief's data folder is not known, so an unfinished bundle could not be cleaned up; nothing was collected");
+        };
+        let notes = paddock_env::PartNotes::watch(data.join(debrief_core::overwrite::PART_NOTES), paddock_env::log_left_parts);
         ctx.task_started(ToolTask {
             id: TASK.into(),
             label: format!("Collecting diagnostics \u{201c}{}\u{201d}", plan.name),
@@ -35,7 +40,7 @@ impl DiagnosticsTool {
             stoppable: false,
         });
         let progress = Progress(ctx);
-        let mut collector = debrief_collect::Collector::new(plan, self.runner.as_ref(), &progress);
+        let mut collector = debrief_collect::Collector::new(plan, self.runner.as_ref(), &progress, &notes);
         // An existing bundle of the same name is replaced only when the user confirmed it.
         collector.overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
         let result = collector.run(Path::new(text("outDir")));
@@ -118,7 +123,7 @@ mod tests {
         let tool = DiagnosticsTool::new(fake.clone());
         assert!(tool.describe().check().is_ok());
         let tasks = Arc::new(Tasks::default());
-        let ctx = ToolCtx::new(None, tasks.clone());
+        let ctx = ToolCtx::new(Some(root_scratch.path().join("data")), tasks.clone());
         let plan = json!({ "name": "case", "logs": [{ "path": logs }], "eventLogs": [], "environment": false }).to_string();
         let out = tool
             .invoke("collect", json!({ "plan": plan, "outDir": root.join("out") }), &ctx)
@@ -142,7 +147,7 @@ mod tests {
         let fake = Arc::new(FakeRunner::new(|p, _| Err(CommandError::NotFound(p.into()))));
         let tool = DiagnosticsTool::new(fake);
         let tasks = Arc::new(Tasks::default());
-        let ctx = ToolCtx::new(None, tasks.clone());
+        let ctx = ToolCtx::new(Some(root_scratch.path().join("data")), tasks.clone());
         let plan = json!({ "name": "same", "eventLogs": [], "environment": false }).to_string();
         let args = |overwrite: bool| json!({ "plan": plan, "outDir": root, "overwrite": overwrite });
         tool.describe().ops[1].args.validate(&args(true)).unwrap();
@@ -174,8 +179,14 @@ mod tests {
         assert!(tool.invoke("collect", json!({ "plan": "{ nope", "outDir": "/x" }), &ctx).is_err());
         let e = tool.invoke("collect", json!({ "plan": "{}", "outDir": " " }), &ctx).unwrap_err();
         assert_eq!(e.to_string(), "choose an output folder");
-        // A collection that fails still ends its background task.
+        // Without Debrief's data folder nothing begins.
         let file_scratch = tempfile::tempdir().unwrap();
+        let to = json!({ "plan": "{}", "outDir": file_scratch.path().join("out") });
+        let e = tool.invoke("collect", to, &ctx).unwrap_err();
+        assert!(e.to_string().contains("data folder is not known"), "{e}");
+        assert!(tasks.0.lock().unwrap().is_empty());
+        // A collection that fails still ends its background task.
+        let ctx = ToolCtx::new(Some(file_scratch.path().join("data")), tasks.clone());
         let file = file_scratch
             .path()
             .join(format!("debrief-tools-collect-file-{}", std::process::id()));

@@ -44,6 +44,7 @@ fn usage_sums_the_categories_and_reports_a_cap() {
 
 #[test]
 fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancelled() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-clear-all");
     write(&d.0.join("logs").join("debrief.2026-10-16.log"), 10);
     write(&d.0.join("logs").join("debrief.2026-10-17.log"), 20);
@@ -73,6 +74,7 @@ fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancell
 
 #[test]
 fn one_clear_runs_at_a_time_as_a_maintenance_job() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let app = test_app_with_commands(None);
     let job = Job::begin(app.handle()).unwrap();
     assert!(Job::begin(app.handle()).err().is_some_and(|e| e.contains("already clearing")));
@@ -173,6 +175,7 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
 /// The user looks at the list, and then a window opens one of the sessions on it, or saves it: it stays, whichever line was chosen.
 #[test]
 fn a_session_that_a_window_took_since_the_list_was_shown_stays() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     use crate::lifecycle::keep::tests::{offered, run, session};
     use crate::lifecycle::Holds;
     let d = TempDir::new("storage-taken");
@@ -206,12 +209,13 @@ fn a_session_that_a_window_took_since_the_list_was_shown_stays() {
 /// Which bundle a damaged session needs nobody can say, so the bundle of a healthy one is not in danger either.
 #[test]
 fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let (d, life, _) = data_with_a_named_store("storage-bundles", damaged);
     let bundle = d.0.join("bundles").join("old");
     write(&bundle.join("manifest.json"), 40);
     let mut f = log_folders(&d.0);
     f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-    f.bundle_sources = life.session_sources();
+    f.bundle_sources = life.session_sources(&|_| false);
     let ids = [CategoryId::BundleExtracts];
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     let why = r.categories[0].error.clone().unwrap();
@@ -221,7 +225,7 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     for folder in ["sessions", "recovered"] {
         std::fs::remove_dir_all(d.0.join(folder)).unwrap();
     }
-    f.bundle_sources = life.session_sources();
+    f.bundle_sources = life.session_sources(&|_| false);
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
 }
@@ -280,6 +284,7 @@ fn a_start_removes_no_store_while_a_saved_session_cannot_be_read() {
 
 #[test]
 fn a_start_removes_the_stores_no_saved_session_names() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let (d, life, store) = data_with_a_named_store("storage-start", |_| {});
     let left = d.0.join("stores").join("w-6-4294967294-1");
     std::fs::create_dir_all(&left).unwrap();
@@ -291,6 +296,7 @@ fn a_start_removes_the_stores_no_saved_session_names() {
 /// When its store can't be reopened, a session goes on in a new one, and what the user pasted stays in the old one as its source.
 #[test]
 fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-pasted");
     let root = d.0.join("stores");
     let [old, new, left] = ["w-5-4294967294-1", "w-5-4294967294-2", "w-6-4294967294-1"].map(|name| root.join(name));
@@ -319,6 +325,7 @@ fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
 /// The way out: the user's own clean-up names the session that is in the way, and without it the store goes.
 #[test]
 fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let (d, life, store) = data_with_a_named_store("storage-clean-up", damaged);
     let root = d.0.join("stores");
     let ids = [store.file_name().unwrap().to_str().unwrap().to_string()];
@@ -346,6 +353,7 @@ fn clear_stores(root: &std::path::Path, life: &Lifecycle, ids: &[String]) -> sto
 /// clean-up, nor a click removes what a session of the main one names.
 #[test]
 fn a_separate_instance_removes_no_store() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     use crate::lifecycle::InstanceScope;
     let (d, main, store) = data_with_a_named_store("storage-separate", |_| {});
     let root = d.0.join("stores");
@@ -384,12 +392,37 @@ fn a_separate_instance_removes_no_store() {
 /// names it.
 #[test]
 fn the_main_instance_removes_the_store_a_separate_one_left() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let (d, main, named) = data_with_a_named_store("storage-left-behind", |_| {});
     let root = d.0.join("stores");
     let left = root.join("w-2-4294967293-1");
     std::fs::create_dir(&left).unwrap();
     cleaned_at_start(None, &root, &main);
     assert_eq!((left.try_exists().unwrap(), named.try_exists().unwrap()), (false, true));
+}
+
+/// The bundles lie in one folder for every Debrief, and only the one that opened one knows it.
+#[test]
+fn while_another_debrief_runs_beside_this_one_no_bundle_is_cleared() {
+    paddock_testkit::only_on_ci!("cleans up folders");
+    let (d, life, _) = data_with_a_named_store("storage-bundles-beside", |_| {});
+    let bundle = d.0.join("bundles").join("old");
+    write(&bundle.join("manifest.json"), 40);
+    std::fs::create_dir_all(d.0.join("instances").join("77")).unwrap();
+    let mut f = log_folders(&d.0);
+    f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+    for (runs, freed) in [(true, 0), (false, 40)] {
+        f.bundle_sources = life.session_sources(&|pid| pid == 77 && runs);
+        let ids = [CategoryId::BundleExtracts];
+        let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
+        assert_eq!(r.categories[0].freed_bytes, freed, "{r:?}");
+        let why = r.categories[0].error.clone().unwrap_or_default();
+        assert_eq!(
+            why.contains("another Debrief may run beside this one") && why.contains("instances/77"),
+            runs,
+            "{why}"
+        );
+    }
 }
 
 /// The same for the unpacked bundles, by hand.
@@ -401,7 +434,7 @@ fn a_separate_instance_clears_no_bundle() {
     write(&bundle.join("manifest.json"), 40);
     let mut f = log_folders(&d.0);
     f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-    f.bundle_sources = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate).session_sources();
+    f.bundle_sources = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate).session_sources(&|_| false);
     let r = clear_all(
         &plan::categories(&f),
         &[CategoryId::BundleExtracts],
@@ -428,6 +461,7 @@ fn the_count_of_what_was_looked_at_never_goes_back() {
 /// Cancel after the last item was done left nothing out.
 #[test]
 fn a_cancel_after_the_last_item_is_no_cancelled_clean_up() {
+    paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-late-cancel");
     write(&d.0.join("logs").join("debrief.2026-01-01.log"), 1);
     let cats = plan::categories(&log_folders(&d.0));
@@ -450,4 +484,28 @@ fn a_cancel_after_the_last_item_is_no_cancelled_clean_up() {
     };
     let r = stores::clear(&needs, &["w-3-1".into()], &stop, &mut |_| {});
     assert!(!r.cancelled && r.skipped.len() == 1, "{r:?}");
+}
+
+/// A process of this test stands for a second Debrief: what the app asks at its start and for its Storage page sees it run.
+#[cfg(unix)]
+#[test]
+fn a_second_debrief_that_runs_keeps_stores_and_bundles() {
+    let second = paddock_testkit::TestCommand::new("sleep").arg("600").spawn().unwrap();
+    let (d, life, _) = data_with_a_named_store("storage-second", |_| {});
+    let folder = d.0.join("instances").join(second.id().to_string());
+    let started = crate::lifecycle::os_probe(second.id()).started().expect("the process that runs");
+    let marker = json!({ "version": 1, "pid": second.id(), "startedAt": started });
+    write(&folder.join("kept"), 1);
+    std::fs::write(folder.join(crate::lifecycle::MARKER), marker.to_string()).unwrap();
+
+    let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.clone());
+    let unread = folders(app.handle()).bundle_sources.unwrap_err().to_string();
+    assert!(unread.contains("another Debrief runs beside this one"), "{unread}");
+    assert!(crate::share::prepare_bundles(&d.0.join("bundles"), &life, true).is_none());
+    assert!(clean_stores_at_start(None, &d.0.join("stores"), &life).is_none());
+
+    // The number of a process that started at another time: this folder's Debrief is gone.
+    let marker = json!({ "version": 1, "pid": second.id(), "startedAt": started - 3_600 });
+    std::fs::write(folder.join(crate::lifecycle::MARKER), marker.to_string()).unwrap();
+    assert!(folders(app.handle()).bundle_sources.is_ok());
 }

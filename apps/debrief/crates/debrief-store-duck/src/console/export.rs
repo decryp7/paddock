@@ -39,7 +39,7 @@ struct Partial {
 impl Drop for Partial {
     fn drop(&mut self) {
         if !self.kept {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = paddock_env::remove_file(&self.path);
         }
     }
 }

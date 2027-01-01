@@ -1,10 +1,8 @@
 //! Running external tools (`relog`, `logman`) behind a small trait, so callers can be tested with a fake.
 
-use std::io::{self, Read};
-use std::process::Stdio;
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use paddock_proc::{Limits, Outcome, Output, RunError};
+use std::io;
+use std::time::Duration;
 
 /// Default time allowed for one external command.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -13,6 +11,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct CommandOutput {
     /// Exit code; `None` when the process was killed by a signal.
     pub code: Option<i32>,
+    /// What it printed, to show to a person: when it is not known to be all of it, the last line says so.
     pub stdout: String,
     pub stderr: String,
 }
@@ -23,87 +22,40 @@ impl CommandOutput {
     }
 }
 
-/// Runs a program to completion. Implementations must kill it after `timeout` and
+/// Runs a program to completion. Implementations must end it and what it started after `timeout` and
 /// return an [`io::ErrorKind::TimedOut`] error.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<CommandOutput>;
 }
 
-/// Runs real processes with `std::process::Command`.
+/// Runs real processes. At the end of the time the program and everything it started are ended; that is also how long a program that it
+/// left behind may go on holding the output.
 pub struct SystemRunner;
 
-/// How long the output is still read after the program exited: a child it left running may hold the pipe open for
-/// ever, and the answer must not wait for it.
-const AFTER_EXIT: Duration = Duration::from_secs(2);
-
-/// A pipe read on its own thread into a shared buffer, so what was read can be taken without waiting for the end.
-struct Drain {
-    buf: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Receiver<()>,
-}
-
-impl Drain {
-    fn start<R: Read + Send + 'static>(mut pipe: R) -> Drain {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let (tx, done) = mpsc::channel();
-        let b = buf.clone();
-        thread::spawn(move || {
-            let mut chunk = [0u8; 64 * 1024];
-            while let Ok(n) = pipe.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                b.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(&chunk[..n]);
-            }
-            let _ = tx.send(());
-        });
-        Drain { buf, done }
-    }
-
-    /// What was read, once the pipe ended or `until` passed (whichever is first).
-    fn take(self, until: Instant) -> String {
-        let _ = self.done.recv_timeout(until.saturating_duration_since(Instant::now()));
-        let buf = std::mem::take(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()));
-        String::from_utf8_lossy(&buf).into_owned()
-    }
-}
-
 impl CommandRunner for SystemRunner {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a try_wait poll on a child it started (the try_wait class): to move to an event wait (paddock_proc::run_bounded) in the class fix"
-    )]
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<CommandOutput> {
-        let mut child = debrief_plugin_api::process::quiet_command(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let out = child.stdout.take().map(Drain::start);
-        let err = child.stderr.take().map(Drain::start);
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{program} did not finish within {timeout:?}"),
-                ));
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        let until = Instant::now() + AFTER_EXIT;
-        Ok(CommandOutput {
-            code: status.code(),
-            stdout: out.map(|d| d.take(until)).unwrap_or_default(),
-            stderr: err.map(|d| d.take(until)).unwrap_or_default(),
-        })
+        let mut cmd = paddock_proc::command(program);
+        cmd.args(args);
+        // clock: matter — the user's setting says how long the program may take
+        let out = paddock_proc::run_bounded(cmd, Limits::new(timeout)).map_err(|e| match e {
+            RunError::NotFound(_) => io::Error::new(io::ErrorKind::NotFound, e),
+            RunError::PermissionDenied(_) => io::Error::new(io::ErrorKind::PermissionDenied, e),
+            e => io::Error::other(e),
+        })?;
+        outcome_of(program, timeout, &out)
     }
+}
+
+fn outcome_of(program: &str, timeout: Duration, out: &Output) -> io::Result<CommandOutput> {
+    let Outcome::Exited(status) = out.outcome else {
+        let why = out.not_known().map_or(format!("did not finish within {timeout:?}"), str::to_owned);
+        return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{program} {why}")));
+    };
+    Ok(CommandOutput {
+        code: status.code(),
+        stdout: out.stdout().shown(),
+        stderr: out.stderr().shown(),
+    })
 }
 
 #[cfg(test)]
@@ -181,31 +133,15 @@ mod tests {
         assert!(SystemRunner.run("/nonexistent/debrief-tool", &[], Duration::from_secs(1)).is_err());
     }
 
-    /// A tool that exits but left a child holding its output pipe (a service it started) is still answered in time,
-    /// with what it wrote.
+    /// Output that is missing a part, or may be, is shown with the remark that it is not all.
     #[test]
-    fn a_grandchild_holding_the_pipe_does_not_hold_the_answer() {
-        let start = Instant::now();
-        let out = SystemRunner
-            .run("sh", &["-c".into(), "sleep 30 & echo $!".into()], Duration::from_secs(60))
-            .unwrap();
-        let elapsed = start.elapsed();
-        let text = out.stdout.clone();
-        // The pid is read from what the command printed, so it is a recorded one: its holder must have started before this read.
-        let read_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        let pid: i32 = text.trim().parse().unwrap_or(0);
-        if pid > 0 {
-            // Ends the test's own `sleep` grandchild, by identity.
-            if let Some(id) = u32::try_from(pid)
-                .ok()
-                .and_then(|p| paddock_proc::ProcessId::of_recorded(p, read_ms))
-            {
-                let _ = paddock_proc::end(id);
-            }
+    fn output_that_may_not_be_whole_says_so() {
+        let ended = || Output::fake(Outcome::fake_exit(0), "kept\n", "");
+        let shown = |out: Output| outcome_of("tool", Duration::from_secs(9), &out).unwrap().stdout;
+        assert_eq!(shown(ended()), "kept\n");
+        for out in [ended().held(), ended().cut_stdout()] {
+            let text = shown(out);
+            assert!(text.starts_with("kept\n") && text.contains("not all of it"), "{text}");
         }
-        assert!(pid > 0, "what it wrote is kept: {text:?}");
-        assert!(elapsed < Duration::from_secs(10), "answered after {elapsed:?}");
     }
 }

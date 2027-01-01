@@ -43,6 +43,7 @@ pub fn ok(stdout: &str) -> Result<CommandOutput, CommandError> {
     Ok(CommandOutput {
         exit_code: Some(0),
         stdout: stdout.as_bytes().to_vec(),
+        cut: None,
         stderr: String::new(),
     })
 }
@@ -51,6 +52,7 @@ pub fn fail(code: i32, stdout: &str, stderr: &str) -> Result<CommandOutput, Comm
     Ok(CommandOutput {
         exit_code: Some(code),
         stdout: stdout.as_bytes().to_vec(),
+        cut: None,
         stderr: stderr.into(),
     })
 }
