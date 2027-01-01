@@ -163,12 +163,7 @@ fn package(mut args: Vec<String>) -> Result<()> {
 fn keygen(mut args: Vec<String>) -> Result<()> {
     let out = PathBuf::from(flag(&mut args, "--out")?.context("--out <file> is required")?);
     no_more(&args)?;
-    if out.exists() {
-        bail!("{} exists; never overwrite a key", out.display());
-    }
-    let key = SecretKey::generate()?;
-    // conformance: write-atomic — a key is never written over, so the file is new
-    std::fs::write(&out, format!("{}\n", key.to_text())).with_context(|| format!("cannot write {}", out.display()))?;
+    let key = SecretKey::generate_to(&out)?;
     println!("Secret key: {} (keep it private; anyone with it can sign as you)", out.display());
     println!(
         "Public key (users add it in Debrief: Settings → Plugin trust):\n{}",
