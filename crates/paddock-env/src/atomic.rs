@@ -53,11 +53,7 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
 ) -> std::result::Result<T, E> {
     let dir = folder_of(path);
     let tmp = temp_name(dir, path);
-    let result = write_pieces(&tmp, path, write);
-    if result.is_err() {
-        remove_left(&tmp);
-    }
-    result
+    write_pieces(&tmp, path, write)
 }
 
 fn write_pieces<T, E: From<std::io::Error>>(
@@ -71,10 +67,11 @@ fn write_pieces<T, E: From<std::io::Error>>(
         out: BufWriter::new(file.map_err(std::io::Error::from)?),
         target: path.to_path_buf(),
     };
-    let written = write(&mut new)?;
-    new.flush()?;
-    let flushed = new.out.get_ref().sync_all();
-    flushed.map_err(|e| kept_the_old(e, path))?;
+    let written = {
+        let _one = WRITER.lock().unwrap();
+        write(&mut new)?
+    };
+    let _ = new.flush();
     drop(new);
     let _one = WRITER
         .lock()
@@ -117,7 +114,7 @@ fn kept_the_old(e: std::io::Error, target: &Path) -> std::io::Error {
     if matches!(e.kind(), StorageFull | QuotaExceeded)
         && matches!(there(target.metadata()), There::Yes(_))
     {
-        let why = format!("{e}; the older {} is still there", target.display());
+        let why = e.to_string();
         return std::io::Error::new(e.kind(), why);
     }
     e
