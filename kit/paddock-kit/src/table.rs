@@ -16,14 +16,14 @@ use crate::theme::{Contrast, TextSize, Theme};
 use crate::tip::{tip, whole};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
+    AnyElement, App, AvailableSpace, Axis, Bounds, ClickEvent, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
 use gpui_kit::component::{Icon, IconName, input};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
 /// The most rows that are copied at once: about what another program still takes in one piece.
@@ -130,14 +130,18 @@ pub struct Table<R: Rows> {
     follows: bool,
     following: bool,
     scroll: Scroll,
+    /// It can be wider than its view.
+    sideways: bool,
+    /// The place across: the columns are one piece, as long as they are wide together.
+    across: Scroll,
     /// The selected row goes to the middle as soon as the height of the view is known.
     centres: bool,
     /// Where the selection began, and the row with the focus.
     selected: Option<(R::Key, R::Key)>,
     /// Shown below the rows until the next thing the person does.
     said: Option<SharedString>,
-    /// The pointer's distance from the top of the thumb while it is held.
-    thumb: Option<f64>,
+    /// The thumb that is held, and the pointer's distance from its beginning.
+    thumb: Option<(Axis, f64)>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: menu::Open,
     focus: FocusHandle,
@@ -198,6 +202,11 @@ impl<R: Rows> Table<R> {
             follows: false,
             following: false,
             scroll: Scroll::new(1.0),
+            sideways: false,
+            across: Scroll {
+                count: 1,
+                ..Scroll::new(1.0)
+            },
             selected: None,
             centres: false,
             said: None,
@@ -218,6 +227,12 @@ impl<R: Rows> Table<R> {
     /// The view stays at the last row while new ones come, until the person scrolls away from it.
     pub fn follow(mut self) -> Self {
         (self.follows, self.following) = (true, true);
+        self
+    }
+
+    /// Every column keeps its width. When they don't all fit, the table scrolls sideways, and none goes away.
+    pub fn sideways(mut self) -> Self {
+        self.sideways = true;
         self
     }
 
@@ -306,7 +321,7 @@ impl<R: Rows> Table<R> {
 
     /// The height that shows all rows, for a table on a page that scrolls itself.
     pub fn whole_height(&self, cx: &App) -> Pixels {
-        px(HEAD) + self.row_pixels(cx) * self.rows.count().max(1) as f32
+        px(HEAD + self.below()) + self.row_pixels(cx) * self.rows.count().max(1) as f32
     }
 
     fn row_pixels(&self, cx: &App) -> Pixels {
@@ -337,12 +352,43 @@ impl<R: Rows> Table<R> {
     }
 
     fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.scroll.top;
-        self.scroll.by(-f64::from(f32::from(e.delta.pixel_delta(window.line_height()).y)));
+        let delta = e.delta.pixel_delta(window.line_height());
+        let (x, y) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
+        // A hand on a trackpad never moves quite straight: only the larger part counts. A mouse has one wheel, and Shift turns it.
+        let is_across = self.sideways && (x.abs() > y.abs() || e.modifiers.shift);
+        let (scroll, by) = match is_across {
+            true => (&mut self.across, if x == 0.0 { y } else { x }),
+            false => (&mut self.scroll, y),
+        };
+        let before = scroll.top;
+        scroll.by(-by);
         // At its end the wheel moves the page around it.
-        if self.scroll.top != before {
+        if scroll.top != before {
             self.moved(cx);
             cx.stop_propagation();
+        }
+    }
+
+    /// Shows the next column whole that is cut off or hidden on this side.
+    fn next_column(&mut self, is_right: bool) {
+        let mut edges = Vec::new();
+        let mut from = 0.0;
+        for (_, width) in self.fitted() {
+            edges.push((from, from + f64::from(width)));
+            from += f64::from(width);
+        }
+        let (left, right) = (self.across.top, self.across.top + self.across.view);
+        if is_right {
+            if let Some((from, to)) = edges.iter().find(|(_, to)| *to > right + 0.5) {
+                // One that is wider than the view begins at its left edge. A second time it goes on to its end.
+                self.across.to(if *from > left + 0.5 {
+                    from.min(to - self.across.view)
+                } else {
+                    to - self.across.view
+                });
+            }
+        } else if let Some((from, _)) = edges.iter().rev().find(|(from, _)| *from < left - 0.5) {
+            self.across.to(*from);
         }
     }
 
@@ -385,6 +431,11 @@ impl<R: Rows> Table<R> {
                 self.scroll.reveal(place);
                 let y = HEAD + self.scroll.y(place + 1);
                 return self.open_row_menu(place, self.bounds.get().origin + point(px(PAD), px(y)), window, cx);
+            }
+            ("left" | "right", _) if self.sideways && (held.shift || branch.is_none()) => {
+                self.next_column(key == "right");
+                self.moved(cx);
+                return cx.stop_propagation();
             }
             ("right", Some(place)) => match branch.and_then(|b| b.open) {
                 Some(false) => return self.fold(place, cx),
@@ -458,7 +509,54 @@ impl<R: Rows> Table<R> {
     /// The columns that are shown, with their widths.
     fn fitted(&self) -> Vec<(usize, f32)> {
         let room = f32::from(self.bounds.get().size.width) - self.more() - BAR - PAD;
-        fit(&self.columns, |c| self.wanted(c), room.max(1.0))
+        let (wanted, room) = (|c: &Column| self.wanted(c), room.max(1.0));
+        if self.sideways {
+            side_by_side(&self.columns, wanted, room)
+        } else {
+            fit(&self.columns, wanted, room)
+        }
+    }
+
+    /// The height of the scroll bar below the rows, when there is one.
+    fn below(&self) -> f32 {
+        if self.sideways && self.across.most() > 0.0 { BAR } else { 0.0 }
+    }
+
+    /// Which of these columns are in view, those that are cut included, and where the first of them begins in it.
+    fn in_view(&self, shown: &[(usize, f32)]) -> (Range<usize>, f32) {
+        if !self.sideways {
+            return (0..shown.len(), 0.0);
+        }
+        let (left, right) = (self.across.top, self.across.top + self.across.view);
+        let (mut first, mut begins, mut from) = (shown.len(), 0.0, 0.0);
+        for (at, (_, width)) in shown.iter().enumerate() {
+            let to = from + f64::from(*width);
+            if to > left && first > at {
+                (first, begins) = (at, (from - left) as f32);
+            }
+            if to >= right {
+                return (first..at + 1, begins);
+            }
+            from = to;
+        }
+        (first..shown.len(), begins)
+    }
+
+    /// The cells of a row or the titles, in a table that scrolls sideways moved by this much and cut off at its edges.
+    fn row_of(&self, cells: Vec<AnyElement>, begins: f32) -> Vec<AnyElement> {
+        if !self.sideways {
+            return cells;
+        }
+        let all = div().flex().items_center().h_full().ml(px(begins)).children(cells);
+        vec![
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .overflow_hidden()
+                .child(all)
+                .into_any_element(),
+        ]
     }
 
     /// The room at the end of a row for the buttons that open a menu.
@@ -519,10 +617,26 @@ impl<R: Rows> Table<R> {
         cx.emit(Event::Sorted(by));
     }
 
-    fn drag_thumb(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        if let Some(held) = self.thumb {
-            let y = f32::from(y - self.bounds.get().top()) - HEAD;
-            self.scroll.thumb_to(f64::from(y) - held);
+    /// Where the pointer is on a scroll bar.
+    fn on_bar(&self, axis: Axis, at: Point<Pixels>) -> f64 {
+        let from = self.bounds.get().origin;
+        f64::from(match axis {
+            Axis::Vertical => f32::from(at.y - from.y) - HEAD,
+            Axis::Horizontal => f32::from(at.x - from.x) - PAD,
+        })
+    }
+
+    fn along(&mut self, axis: Axis) -> &mut Scroll {
+        match axis {
+            Axis::Vertical => &mut self.scroll,
+            Axis::Horizontal => &mut self.across,
+        }
+    }
+
+    fn drag_thumb(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((axis, held)) = self.thumb {
+            let to = self.on_bar(axis, at) - held;
+            self.along(axis).thumb_to(to);
             self.moved(cx);
         }
     }
@@ -537,7 +651,12 @@ impl<R: Rows> Table<R> {
         // Another density keeps the same row at the top.
         self.scroll.top *= row / self.scroll.row;
         self.scroll.row = row;
-        self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD).max(0.0));
+        let shown = self.fitted();
+        // A wider view or a column less can leave less to scroll.
+        self.across.row = shown.iter().map(|(_, width)| f64::from(*width)).sum();
+        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(0.0));
+        self.across.to(self.across.top);
+        self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD - self.below()).max(0.0));
         self.settle();
         if self.centres && self.scroll.view > 0.0 {
             self.centres = false;
@@ -546,7 +665,6 @@ impl<R: Rows> Table<R> {
                 self.following = self.follows && self.scroll.at_end();
             }
         }
-        let shown = self.fitted();
         let body = match &self.state {
             State::Ready if self.scroll.count == 0 => self.in_the_middle(self.empty.clone(), None, cx),
             State::Ready => self.draw_rows(&shown, window, cx),
@@ -563,13 +681,18 @@ impl<R: Rows> Table<R> {
             .flex_col()
             .child(self.draw_head(&shown, cx))
             .child(div().relative().flex_1().min_h(px(0.0)).w_full().overflow_hidden().child(body))
+            .children((self.below() > 0.0).then(|| {
+                let bar = self.draw_bar(Axis::Horizontal, cx);
+                div().relative().flex_none().h(px(BAR)).w_full().children(bar)
+            }))
             .into_any_element()
     }
 
     fn draw_head(&self, shown: &[(usize, f32)], cx: &Context<Self>) -> impl IntoElement + use<R> {
         let theme = Theme::get(cx);
         let c = theme.colors;
-        let titles = shown.iter().map(|(i, width)| {
+        let (seen, begins) = self.in_view(shown);
+        let titles = shown[seen].iter().map(|(i, width)| {
             let column = &self.columns[*i];
             let (id, first) = (column.id, column.sorts);
             let order = self.sort.filter(|s| s.column == id).map(|s| s.order);
@@ -604,7 +727,9 @@ impl<R: Rows> Table<R> {
                         .clicks(format!("{order:?}"), sorts)
                 })
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
+                .into_any_element()
         });
+        let titles = self.row_of(titles.collect(), begins);
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
             let opens = cx.listener(|table: &mut Self, e: &ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx));
             more("table-columns", theme)
@@ -629,7 +754,7 @@ impl<R: Rows> Table<R> {
             .text_color(c.text_muted)
             .font_weight(FontWeight::MEDIUM)
             .children(titles)
-            .child(div().flex_1())
+            .when(!self.sideways, |d| d.child(div().flex_1()))
             .children(choose)
             .on_mouse_down(
                 MouseButton::Right,
@@ -679,7 +804,7 @@ impl<R: Rows> Table<R> {
             .on_scroll(cx.listener(Self::wheel))
             .children(rows)
             .children(said)
-            .children(self.draw_bar(&theme, cx))
+            .children(self.draw_bar(Axis::Vertical, cx))
             .into_any_element()
     }
 
@@ -697,8 +822,13 @@ impl<R: Rows> Table<R> {
         let branch = self.rows.branch(place);
         let heading = branch.is_some_and(|b| b.heading);
         let row = self.row_pixels(cx);
-        let mut cells = Vec::with_capacity(shown.len());
+        let (seen, begins) = self.in_view(shown);
+        let mut cells = Vec::with_capacity(seen.len());
         for (at, (i, width)) in shown.iter().enumerate() {
+            // A heading stays where it is.
+            if !heading && !seen.contains(&at) {
+                continue;
+            }
             let column = &self.columns[*i];
             let weight = if at == 0 { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             let lead = branch.filter(|_| at == 0);
@@ -735,12 +865,14 @@ impl<R: Rows> Table<R> {
                     .when(heading, |d| d.w_auto().flex_1().min_w(px(0.0)))
                     .font_weight(weight)
                     .children(sign)
-                    .child(content),
+                    .child(content)
+                    .into_any_element(),
             );
             if heading {
                 break;
             }
         }
+        let cells = if heading { cells } else { self.row_of(cells, begins) };
         let more = (R::MENU && !heading).then(|| {
             let opens =
                 cx.listener(move |table: &mut Self, e: &ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx));
@@ -766,7 +898,7 @@ impl<R: Rows> Table<R> {
             .border_color(c.hairline)
             .map(|d| if on { d.bg(theme.accent.tint) } else { d.hover(|s| s.bg(c.hover)) })
             .children(cells)
-            .when(!heading, |d| d.child(div().flex_1()))
+            .when(!heading && !self.sideways, |d| d.child(div().flex_1()))
             .children(more)
             .when(on, |d| {
                 d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(theme.accent.text))
@@ -799,13 +931,17 @@ impl<R: Rows> Table<R> {
         let theme = Theme::get(cx);
         let row = self.row_pixels(cx);
         let count = (self.scroll.view / self.scroll.row).ceil() as u64;
+        let (seen, begins) = self.in_view(shown);
         let bars = (0..count).map(|place| {
-            let cells = shown.iter().map(|(i, width)| {
+            let cells = shown[seen.clone()].iter().map(|(i, width)| {
                 // Not all of one length, so that it doesn't look like a grid.
                 let part = [0.8, 0.55, 0.7][(place as usize + i) % 3];
                 let bar = div().h(px(8.0)).w(px((width - 2.0 * PAD) * part)).rounded(theme.radius.tag);
-                cell(*width, self.columns[*i].number).child(bar.bg(theme.colors.surface_2))
+                cell(*width, self.columns[*i].number)
+                    .child(bar.bg(theme.colors.surface_2))
+                    .into_any_element()
             });
+            let cells = self.row_of(cells.collect(), begins);
             div().flex().items_center().h(row).pl(px(PAD)).children(cells)
         });
         div()
@@ -832,9 +968,15 @@ impl<R: Rows> Table<R> {
             .into_any_element()
     }
 
-    fn draw_bar(&self, theme: &Theme, cx: &Context<Self>) -> Option<impl IntoElement + use<R>> {
-        let (top, high) = self.scroll.thumb()?;
-        let held = self.thumb.is_some();
+    /// The scroll bar of one direction. It fills the edge of what holds it.
+    fn draw_bar(&self, axis: Axis, cx: &Context<Self>) -> Option<impl IntoElement + use<R>> {
+        let (scroll, name, thumb) = match axis {
+            Axis::Vertical => (&self.scroll, "table-bar", "table-thumb"),
+            Axis::Horizontal => (&self.across, "table-bar-below", "table-thumb-below"),
+        };
+        let (from, long) = scroll.thumb()?;
+        let (from, long) = (px(from as f32), px(long as f32));
+        let held = self.thumb.is_some_and(|(held, _)| held == axis);
         let table = cx.entity();
         // While the thumb is held, the pointer may leave the bar and the window.
         let hold = held.then(|| {
@@ -845,7 +987,7 @@ impl<R: Rows> Table<R> {
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                         if phase.capture() {
                             table.update(cx, |table, cx| match e.pressed_button {
-                                Some(_) => table.drag_thumb(e.position.y, cx),
+                                Some(_) => table.drag_thumb(e.position, cx),
                                 // The button was let go outside the window.
                                 None => {
                                     table.thumb = None;
@@ -866,43 +1008,40 @@ impl<R: Rows> Table<R> {
             )
             .absolute()
         });
-        let color = if held {
-            theme.colors.text_subtle
-        } else {
-            theme.colors.text_subtle.opacity(0.45)
-        };
+        let quiet = Theme::get(cx).colors.text_subtle;
+        let color = if held { quiet } else { quiet.opacity(0.45) };
+        let mark = div()
+            .debug_selector(move || thumb.into())
+            .absolute()
+            .rounded(px(3.0))
+            .bg(color)
+            .map(|d| match axis {
+                Axis::Vertical => d.left(px(3.0)).right(px(3.0)).top(from).h(long),
+                Axis::Horizontal => d.top(px(3.0)).bottom(px(3.0)).left(from).w(long),
+            });
         Some(
             div()
-                .id("table-bar")
-                .debug_selector(|| "table-bar".into())
+                .id(name)
+                .debug_selector(move || name.into())
                 .absolute()
-                .top_0()
                 .bottom_0()
-                .right_0()
-                .w(px(BAR))
+                .map(|d| match axis {
+                    Axis::Vertical => d.top_0().right_0().w(px(BAR)),
+                    Axis::Horizontal => d.h_full().left(px(PAD)).w(px(scroll.view as f32)),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|table, e: &MouseDownEvent, window, cx| {
+                    cx.listener(move |table, e: &MouseDownEvent, window, cx| {
                         table.focus.focus(window, cx);
-                        let y = f64::from(f32::from(e.position.y - table.bounds.get().top()) - HEAD);
-                        let (top, high) = table.scroll.thumb().unwrap_or_default();
+                        let at = table.on_bar(axis, e.position);
+                        let (from, long) = table.along(axis).thumb().unwrap_or_default();
                         // On the thumb it is held where it was taken; beside it the thumb comes under the pointer.
-                        table.thumb = Some(if (top..top + high).contains(&y) { y - top } else { high / 2.0 });
-                        table.drag_thumb(e.position.y, cx);
+                        table.thumb = Some((axis, if (from..from + long).contains(&at) { at - from } else { long / 2.0 }));
+                        table.drag_thumb(e.position, cx);
                         cx.stop_propagation();
                     }),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "table-thumb".into())
-                        .absolute()
-                        .left(px(3.0))
-                        .right(px(3.0))
-                        .top(px(top as f32))
-                        .h(px(high as f32))
-                        .rounded(px(3.0))
-                        .bg(color),
-                )
+                .child(mark)
                 .children(hold),
         )
     }
