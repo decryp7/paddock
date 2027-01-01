@@ -70,6 +70,10 @@ pub fn run() -> ExitCode {
     if let Some(code) = without_a_window(&std::env::args().skip(1).collect::<Vec<_>>()) {
         return code;
     }
+    // The window has folders of its own, which a variable for the agent alone doesn't move.
+    if let Err(why) = dyno_core::places::window() {
+        return refuse(spec(), why.to_string());
+    }
     begin(&Dirs::current(), run_windows, |why| refuse(spec(), why))
 }
 

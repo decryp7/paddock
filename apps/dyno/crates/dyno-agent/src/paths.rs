@@ -1,8 +1,8 @@
 //! Where the agent keeps its files: the folder `agent` in each of the app's own (data, cache, logs), so that the window and the agent
 //! never write one file. A variable names another folder, which is how tests stay out of the real profile.
 
-use dyno_core::names::{self, AGENT_FOLDER};
-use paddock_env::{AppDirs, AppId, FolderNotKnown, Os, Part, ProcessVars, Source, Vars};
+use dyno_core::{names, places};
+use paddock_env::{AppDirs, FolderNotKnown, Os, ProcessVars, Source, Vars};
 use std::path::{Path, PathBuf};
 
 /// The one check of the agent's folders before anything is opened or written in them (ADR 0092, revised 2026-11-12): the agent's `run`,
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub fn check_root(dirs: &Dirs) -> Result<(), String> {
     // The window writes its log in the app's own folders, which a variable for the agent alone doesn't move. When nobody knows where they
     // are (no home folder), the window can't write there either.
-    check_places(dirs, AppDirs::for_app(dirs.places.app()).ok().as_ref())
+    check_places(dirs, places::window().ok().as_ref())
 }
 
 /// [`check_root`] with the app's own folders passed in.
@@ -114,26 +114,14 @@ fn next_step() -> String {
 pub fn why(e: &paddock_env::EnvError) -> &'static str {
     match e {
         paddock_env::EnvError::NoHome(_) => "no home folder is known",
+        paddock_env::EnvError::Io { op, .. } if *op == places::REFUSED => "a development build leaves the installed Dyno's folder alone",
         paddock_env::EnvError::Io { op, .. } if *op == "use folder" => "the fallback folder is not safe to use",
         paddock_env::EnvError::Io { .. } => "the fallback folder could not be made",
         _ => "the data folder could not be chosen",
     }
 }
 
-/// Whose folders these are.
-#[expect(clippy::expect_used, reason = "the names are constants, and a test turns them into an id")]
-pub fn app_id() -> AppId {
-    AppId::new(names::SHORT, names::NAME).expect("the names are valid folder names")
-}
-
-/// The rule for the agent's folders.
-fn part(app: &AppId) -> Part<'_> {
-    Part {
-        app,
-        name: AGENT_FOLDER,
-        variable: names::DATA_VARIABLE,
-    }
-}
+pub use dyno_core::places::app_id;
 
 /// The agent's files.
 #[derive(Debug, Clone)]
@@ -164,7 +152,7 @@ impl Dirs {
     /// # Errors
     /// No per-user folder is known and the private fallback cannot be made or is not safe to use.
     pub fn try_current() -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).current(), &ProcessVars)
+        Dirs::chosen(places::agent(), &ProcessVars)
     }
 
     /// The same choice from an injected environment and temp folder (tests).
@@ -172,7 +160,7 @@ impl Dirs {
     /// # Errors
     /// See [`Dirs::try_current`].
     pub fn resolve(vars: &dyn Vars, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).resolve(vars, None, true, temp), vars)
+        Dirs::chosen(places::part(&app_id()).resolve(vars, None, true, temp), vars)
     }
 
     fn chosen(places: Result<AppDirs, paddock_env::EnvError>, vars: &dyn Vars) -> Result<Dirs, paddock_env::EnvError> {
@@ -585,10 +573,16 @@ mod tests {
         assert!(d.intel_lists().starts_with(d.root()));
     }
 
+    /// No test meets the agent, the history or the settings of the Dyno that is installed on its computer.
     #[test]
-    fn the_current_user_gets_a_named_folder() {
-        let d = Dirs::current();
-        assert!(d.root().to_string_lossy().to_lowercase().contains("dyno"));
+    fn a_test_gets_no_folder_of_the_installed_dyno() {
+        let refused = Dirs::try_current().expect_err("this test has no folder of its own");
+        assert!(why(&refused).contains("development build"), "{refused}");
+        assert_eq!(
+            places::TEST_RUN_VARIABLE,
+            paddock_testkit::process::TEST_RUN_VAR,
+            "one name for the programs of a test"
+        );
     }
 
     /// Both Dynos read the same environment, and this one writes in no folder of the one that was installed before it.

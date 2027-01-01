@@ -95,8 +95,7 @@ pub const LEGAL: [(&str, &str, &str); 3] = [
 
 /// The window's own data folder, with the marker of the first run. `None` when the system does not say where.
 pub(crate) fn window_data_dir() -> Option<std::path::PathBuf> {
-    let known = dyno_agent::paths::app_id();
-    match paddock_env::AppDirs::for_app(&known) {
+    match dyno_core::places::window() {
         Ok(folders) => Some(folders.data().to_path_buf()),
         Err(e) => {
             logging::warn(&format!("the window's data folder is not known: {e}"));

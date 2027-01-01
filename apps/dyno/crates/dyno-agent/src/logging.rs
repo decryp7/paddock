@@ -5,7 +5,6 @@
 
 use crate::paths::{app_id, Dirs};
 use dyno_core::names::AGENT_FOLDER;
-use paddock_env::AppDirs;
 use paddock_log::{CrashMarker, LogConfig, LogHandle, Logging};
 
 /// The process name of the agent in log file names and crash markers.
@@ -76,7 +75,7 @@ pub fn take_level(log: &LogHandle, dirs: &Dirs) {
 /// inside the refused folder's tree or the other way round (a variable that names the default folder or its parent): the text
 /// then stays on standard error ([`log_refusal_in`] is the part that writes).
 pub fn log_refusal(dirs: &Dirs) {
-    match AppDirs::for_app(&app_id()) {
+    match dyno_core::places::window() {
         Ok(app_dirs) if app_dirs.source() == paddock_env::Source::Os => {
             log_refusal_in(dirs, app_dirs.below(AGENT_FOLDER).logs(), crate::paths::refusal_class(dirs));
         }

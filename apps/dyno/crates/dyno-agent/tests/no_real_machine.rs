@@ -9,7 +9,7 @@
 use paddock_testkit::HANG_GUARD;
 use std::path::{Path, PathBuf};
 
-const NEEDLES: [&str; 26] = [
+const NEEDLES: [&str; 27] = [
     "OsVolumes",
     "DiskPorts::os",
     "start_os",
@@ -38,15 +38,19 @@ const NEEDLES: [&str; 26] = [
     "tools::wake_scheduler",
     "tools::wol_reader",
     "tools::installer",
+    // The login entry and the agent's service of this computer.
+    "ThisSystem",
 ];
 
 /// Where the real ones are defined or chosen: the production code of exactly these files.
-const ALLOWED: [&str; 5] = [
+const ALLOWED: [&str; 7] = [
     "crates/dyno-agent/src/disk/volumes.rs",
     "crates/dyno-agent/src/disk/mod.rs",
     "crates/dyno-agent/src/disk/centre.rs",
     "crates/dyno-agent/src/cli.rs",
     "crates/dyno-agent/src/lib.rs",
+    "app/src-tauri/src/login.rs",
+    "app/src-tauri/src/agent_start.rs",
 ];
 
 /// This file names the needles to look for them.

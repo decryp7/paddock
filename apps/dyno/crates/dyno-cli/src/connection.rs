@@ -1,8 +1,8 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
 use dyno_core::limits::at_most;
-use dyno_core::names::{self, AGENT_FOLDER};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
+use dyno_core::{names, places};
 use paddock_ipc::handshake::HANDSHAKE_TIMEOUT;
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
 use paddock_jobs::time::{Clock, SystemClock};
@@ -29,20 +29,12 @@ impl Env {
     /// # Errors
     /// No per-user folder is known and the private fallback is not safe to use; the message says what to fix.
     pub fn from_process() -> Result<Env, String> {
-        Env::of(|part| part.current())
+        Env::of(places::agent())
     }
 
-    fn of(look: impl FnOnce(&paddock_env::Part<'_>) -> Result<paddock_env::AppDirs, paddock_env::EnvError>) -> Result<Env, String> {
+    fn of(places: Result<paddock_env::AppDirs, paddock_env::EnvError>) -> Result<Env, String> {
         let variable = names::DATA_VARIABLE;
-        let places = paddock_env::AppId::new(names::SHORT, names::NAME)
-            .and_then(|app| {
-                look(&paddock_env::Part {
-                    app: &app,
-                    name: AGENT_FOLDER,
-                    variable,
-                })
-            })
-            .map_err(|e| format!("no data folder for this user ({e}). Set HOME or {variable} to a folder you own"))?;
+        let places = places.map_err(|e| format!("no data folder for this user ({e}). Set HOME or {variable} to a folder you own"))?;
         Ok(Env {
             supplied: places.source().is_supplied(),
             data_dir: places.data().to_path_buf(),
@@ -339,7 +331,7 @@ mod tests {
     fn with_no_home_the_data_folder_is_private_and_never_the_shared_fixed_path() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let none = paddock_env::MapVars::new();
-        match Env::of(|part| part.resolve(&none, None, true, tmp.path())) {
+        match Env::of(places::part(&places::app_id()).resolve(&none, None, true, tmp.path())) {
             Ok(env) => {
                 assert_ne!(env.data_dir, tmp.path().join(names::NAME));
                 assert_eq!(paddock_env::check_own_folder(&env.data_dir, paddock_env::Links::Follow), Ok(()));
@@ -415,10 +407,12 @@ mod tests {
     fn the_command_looks_where_the_agent_writes() {
         // The folder below the app's, and the one that the variable names without anything added.
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let of = |vars: paddock_env::MapVars| Env::of(|part| part.resolve(&vars, None, true, std::path::Path::new("/none"))).unwrap();
+        let of = |vars: paddock_env::MapVars| {
+            Env::of(places::part(&places::app_id()).resolve(&vars, None, true, std::path::Path::new("/none"))).unwrap()
+        };
         let home = || paddock_env::MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u");
         let env = of(home());
-        assert!(env.data_dir.ends_with(AGENT_FOLDER) && !env.supplied, "{env:?}");
+        assert!(env.data_dir.ends_with(names::AGENT_FOLDER) && !env.supplied, "{env:?}");
         let named = of(home().with(names::DATA_VARIABLE, "/named"));
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert!(named.data_dir == std::path::Path::new("/named") && named.supplied);

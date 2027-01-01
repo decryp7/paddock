@@ -119,7 +119,9 @@ fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>
     let host = dyno_agent::helper_os::host();
     let exe = std::env::current_exe().unwrap_or_default();
     let home = home_dir();
-    let lifecycle = dyno_agent::helper_os::helper_paths().lifecycle;
+    let lifecycle = dyno_core::places::installed_only()
+        .ok()
+        .and_then(|()| dyno_agent::helper_os::helper_paths().lifecycle);
     vec![
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Logs::new())),
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Crash::default())),
@@ -152,8 +154,7 @@ pub fn export_cli(args: &[String]) -> Option<i32> {
     // A release build on Windows has no console: started from a terminal it would print nothing (shared with `dyno-agent`).
     paddock_proc::console::attach_parent_console();
     let outcome = parsed.and_then(|a| {
-        let id = paddock_env::AppId::new(&app.id, &app.name).map_err(|e| e.to_string())?;
-        let dirs = paddock_env::AppDirs::for_app(&id).map_err(|e| e.to_string())?;
+        let dirs = dyno_core::places::window().map_err(|e| e.to_string())?;
         let now = jiff::Timestamp::now();
         let cwd = std::env::current_dir().unwrap_or_default();
         let dest = paddock_diag::export::resolve(&a, app, &cwd, &default_dirs(), now)?;

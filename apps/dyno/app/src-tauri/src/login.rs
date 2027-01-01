@@ -729,6 +729,7 @@ mod mac {
     /// The service of the agent: its spec, the real `SMAppService` and `launchctl` (5 s per call), Dyno's data folder.
     /// `agent_answers` says whether the agent answers; `timings` are the waits of a repair.
     fn manager(agent_answers: AnswerFn, timings: Timings) -> Result<Manager, String> {
+        dyno_core::places::installed_only()?;
         let spec = ServiceSpec::builder(LOGIN.service, names::SHORT, names::AGENT)
             .build()
             .map_err(|e| format!("the agent's service definition is wrong: {e}"))?;
