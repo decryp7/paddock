@@ -123,6 +123,42 @@ fn every_lane_runs_at_once() {
     assert!(runner.0.all_together(), "fewer threads than lanes: the checks did not run at once");
 }
 
+/// The heavy checks of one workspace build in one folder, so the second starts after the first has ended: one thread runs both, in the
+/// order of the registry. Which thread a check ran on shows that on a machine of any speed.
+#[test]
+fn two_heavy_checks_of_one_workspace_run_one_after_the_other() {
+    #[derive(Default)]
+    struct Threads(Mutex<Vec<(String, std::thread::ThreadId)>>);
+    impl Runner for Threads {
+        fn run(&self, _dir: &Path, _argv: &[String], spec: &super::run::Spec) -> Ran {
+            self.0.lock().unwrap().push((spec.id.into(), std::thread::current().id()));
+            Ran::exit(0, "")
+        }
+        fn subject(&self, _root: &Path) -> paddock_cli::Subject {
+            Fake::default().subject(Path::new("repo"))
+        }
+        fn exists(&self, _path: &Path) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+    let entry = |(id, cwd): (&str, &str)| {
+        format!(
+            "[[generator]]\nid = \"{id}\"\nwhat = \"w\"\ncheck = [\"echo\"]\nregenerate = \"echo r\"\npaths = [\"p\"]\ncwd = \"{cwd}\"\ncost = \"heavy\"\n"
+        )
+    };
+    let entries = [("first", "tool"), ("other", "crates"), ("second", "tool")];
+    let toml: String = std::iter::once("version = 1\n".to_string()).chain(entries.map(entry)).collect();
+    let reg = Registry::parse(&toml).unwrap();
+    let due: Vec<&crate::generators::registry::Generator> = reg.generators.iter().collect();
+    let runner = Threads::default();
+    super::run::execute(Path::new("repo"), &due, &runner, &|_| {});
+    let ran = runner.0.into_inner().unwrap();
+    let at = |id: &str| ran.iter().position(|(name, _)| name == id).unwrap();
+    assert!(at("first") < at("second"), "{ran:?}");
+    assert_eq!(ran[at("first")].1, ran[at("second")].1, "both on one thread: {ran:?}");
+    assert_ne!(ran[at("first")].1, ran[at("other")].1, "another workspace has its own: {ran:?}");
+}
+
 fn run(fake: &Fake, changed: &[&str], all: bool, only: &[&str]) -> Report {
     let reg = Registry::parse(REG).unwrap();
     let changed: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
