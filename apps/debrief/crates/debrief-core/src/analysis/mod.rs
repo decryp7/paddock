@@ -17,7 +17,9 @@ pub mod run;
 pub mod trace;
 pub mod trend;
 
-pub use anomaly::{detect, detect_with, last_words_of, Anomaly, AnomalyConfig, AnomalyInputs, AnomalyKind, LastWords, SAME_END};
+pub use anomaly::{
+    detect, detect_with, last_words_of, Anomaly, AnomalyConfig, AnomalyInputs, AnomalyKind, LastWords, MIN_SILENCE, SAME_END,
+};
 pub use compare::{compare_windows, CompareConfig, Comparison};
 pub use field_stats::{field_stats, FieldStats, HistogramBin, NumericStats, ValueCount};
 pub use outliers::{error_outliers, Outlier, OutlierReport, OutlierRequest};

@@ -5,7 +5,7 @@ use crate::common;
 
 use common::delegate::Delegating;
 use debrief_core::api::Severity;
-use debrief_core::live::LiveSession;
+use debrief_core::live::{LivePorts, LiveSession, Moment};
 use debrief_core::model::Level;
 use debrief_core::ports::{Ingest, Profiles, Query, Tail, TailAppend};
 use debrief_core::workspace::{AlertTarget, LiveAlert, TailFileState, TailOptions, TailReport, WatchMode, WorkspaceStore};
@@ -57,23 +57,94 @@ fn options() -> TailOptions {
     }
 }
 
+/// A session, and the moment in which it stands (ms). In these tests a line arrives when it is written, so the moments follow the
+/// times of the lines within their hour.
+#[derive(Default)]
+struct Live {
+    session: LiveSession,
+    now: i64,
+}
+
+impl std::ops::Deref for Live {
+    type Target = LiveSession;
+    fn deref(&self) -> &LiveSession {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for Live {
+    fn deref_mut(&mut self) -> &mut LiveSession {
+        &mut self.session
+    }
+}
+
+impl Live {
+    fn moment(&self) -> Moment {
+        Moment {
+            steady: self.now,
+            wall: self.now,
+        }
+    }
+
+    fn start(&mut self, store: &WorkspaceStore) -> debrief_core::ports::StoreResult<()> {
+        self.now = store.summary()?.to.map_or(0, |to| to.rem_euclid(3_600_000));
+        let now = self.moment();
+        self.session.start_at(store, now)
+    }
+
+    fn after_refresh(&mut self, store: &impl LivePorts, appended: &TailAppend, options: &TailOptions) -> TailReport {
+        let now = self.moment();
+        self.session.after_refresh_at(store, appended, options, now)
+    }
+
+    /// Looks every five seconds until the newest line of the log is written, and stands at that moment then.
+    fn until_written(&mut self, store: &WorkspaceStore, path: &Path) -> Vec<TailReport> {
+        let text = std::fs::read_to_string(path).unwrap();
+        let last = text.lines().rfind(|l| l.starts_with("2026-")).unwrap();
+        let number = |at: std::ops::Range<usize>| last[at].parse::<i64>().unwrap();
+        let until = (number(14..16) * 60 + number(17..19)) * 1_000;
+        let mut rounds = Vec::new();
+        while self.now + 5_000 < until {
+            self.now += 5_000;
+            rounds.push(self.after_refresh(store, &TailAppend::default(), &options()));
+        }
+        self.now = until.max(self.now + 1);
+        rounds
+    }
+}
+
+/// The last report, with what the ones before it say too.
+fn with_earlier(rounds: Vec<TailReport>, mut last: TailReport) -> TailReport {
+    let (alerts, not_judged) = (std::mem::take(&mut last.alerts), std::mem::take(&mut last.not_judged));
+    for round in rounds {
+        last.alerts.extend(round.alerts);
+        last.not_judged.extend(round.not_judged);
+    }
+    last.alerts.extend(alerts);
+    last.not_judged.extend(not_judged);
+    last.alerts_raised = last.alerts.len();
+    last
+}
+
 /// One refresh: the store reads what was appended, the session raises the alerts.
-fn refresh(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
+fn refresh(store: &WorkspaceStore, session: &mut Live, path: &Path) -> TailReport {
+    let earlier = session.until_written(store, path);
     let appended = store.append_tail(&[path.to_path_buf()]).unwrap();
-    session.after_refresh(store, &appended, &options())
+    with_earlier(earlier, session.after_refresh(store, &appended, &options()))
 }
 
 /// One refresh in which the store answers none of the questions in `failing`.
 fn refresh_without_answers(
     store: &WorkspaceStore,
-    session: &mut LiveSession,
+    session: &mut Live,
     path: &Path,
     fail: impl Fn(&mut Delegating<WorkspaceStore>),
 ) -> TailReport {
+    let earlier = session.until_written(store, path);
     let appended = store.append_tail(&[path.to_path_buf()]).unwrap();
     let mut failing = Delegating::new(store);
     fail(&mut failing);
-    session.after_refresh(&failing, &appended, &options())
+    with_earlier(earlier, session.after_refresh(&failing, &appended, &options()))
 }
 
 fn busy() -> Option<debrief_core::ports::StoreError> {
@@ -117,14 +188,14 @@ severity = "critical"
         }
     }
     let (store, path) = open_store(toml, &dir, &base);
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     append(&path, &line(60, "INF", "WEB01", "tick"));
     let first = refresh(&store, &mut session, &path);
     assert!(first.alerts.iter().all(|a| a.kind != "rule"), "{:?}", first.alerts);
     assert_eq!(first.appended, 1);
     let silent: Vec<_> = first.alerts.iter().filter(|a| a.kind == "silence").collect();
-    assert!(silent.is_empty(), "the first evaluation only sets now: {silent:?}");
+    assert!(silent.is_empty(), "WEB02 wrote nothing since live tail began: {silent:?}");
     append(
         &path,
         &(61..64).map(|i| line(i, "ERR", "WEB01", "Payment failed")).collect::<String>(),
@@ -138,7 +209,7 @@ severity = "critical"
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "rule"));
 
     // Muted alerts are not raised, and a mute does not start the cooldown.
-    let mut muted = LiveSession::default();
+    let mut muted = Live::default();
     muted.start(&store).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -168,7 +239,7 @@ fn a_burst_of_errors_is_a_spike_and_the_wall_clock_can_be_now() {
     let dir = Dir::new("spike");
     let base: String = (0..600).map(|i| line(i, "INF", "WEB01", "steady")).collect();
     let (store, path) = open_store("", &dir, &base);
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     append(&path, &line(600, "INF", "WEB01", "steady"));
     refresh(&store, &mut session, &path);
@@ -187,7 +258,7 @@ fn a_burst_of_errors_is_a_spike_and_the_wall_clock_can_be_now() {
     // With the wall clock as now, 2026 events are old: nothing in the window.
     let dir2 = Dir::new("wall");
     let (store2, path2) = open_store("[live]\nclock = \"wall\"", &dir2, &line(0, "INF", "WEB01", "a"));
-    let mut wall = LiveSession::default();
+    let mut wall = Live::default();
     wall.start(&store2).unwrap();
     append(&path2, &line(1, "ERR", "WEB01", "b"));
     assert!(refresh(&store2, &mut wall, &path2).alerts.is_empty());
@@ -197,7 +268,7 @@ fn a_burst_of_errors_is_a_spike_and_the_wall_clock_can_be_now() {
 fn file_changes_become_states_and_the_status_lists_rates() {
     let dir = Dir::new("status");
     let (store, path) = open_store("", &dir, &(0..3).map(|i| line(i, "INF", "A", "x")).collect::<String>());
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let report = session.after_refresh(
         &store,
@@ -241,21 +312,7 @@ fn file_changes_become_states_and_the_status_lists_rates() {
 
 #[test]
 fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
-    let toml = "[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n";
-    let dir = Dir::new("silence");
-    let mut base = String::new();
-    for i in 0..31 {
-        base += &line(i, "INF", "WEB01", "tick");
-        if i <= 20 {
-            base += &line(i, "INF", "WEB02", "tick");
-        }
-    }
-    let (store, path) = open_store(toml, &dir, &base);
-    let mut session = LiveSession::default();
-    session.start(&store).unwrap();
-    // The first refresh only learns what time it is; WEB02 has been silent for 11 s, less than the limit.
-    append(&path, &line(31, "INF", "WEB01", "tick"));
-    assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
+    let (_dir, store, path, mut session) = one_falls_silent("silence");
     // Time moves on past the limit: WEB02 is reported once, with evidence for its lane.
     append(&path, &line(45, "INF", "WEB01", "tick"));
     let r = refresh(&store, &mut session, &path);
@@ -264,41 +321,66 @@ fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
     let a = silence[0];
     assert_eq!(a.instance.as_deref(), Some("WEB02"));
     assert_eq!(a.severity, Severity::Warning);
-    assert!(a.message.starts_with("WEB02 has not logged for 25"), "{}", a.message);
+    assert!(
+        a.message.starts_with("Debrief has received no line from WEB02 for 21"),
+        "{}",
+        a.message
+    );
     assert_eq!(a.evidence_query.groups, ["WEB02"]);
-    assert_eq!(a.span.last() - a.span.from(), 25_000);
+    assert_eq!(fmt(a.span.last()), at(20), "the time of its last line");
     assert!(a.id.starts_with("silence:WEB02:"));
-    // The cooldown keeps it from being raised again on the next refresh; unmuting nothing changes that.
+    // It is told once, and nobody else is silent.
     append(&path, &line(50, "INF", "WEB01", "tick"));
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
+    assert!(session.waits(), "WEB01 is still watched");
+    // When WEB01 stops too, no log gets a line any more, and somebody looks until that is told.
+    let mut told = Vec::new();
+    for _ in 0..5 {
+        session.now += 5_000;
+        told.extend(of_kind(
+            &session.after_refresh(&store, &TailAppend::default(), &options()),
+            "silence",
+        ));
+    }
+    assert_eq!(told, ["WEB01"]);
+    assert!(!session.waits(), "then nobody looks any more");
 }
 
-/// The silence alerts of each refresh, and the notice that not all are watched. In the store `instances` instances fall silent at
-/// the first refresh, `late` being the newest of them, while one more goes on logging at the seconds `later`.
+fn fmt(ts: i64) -> String {
+    let second = ts.rem_euclid(3_600_000) / 1_000;
+    at(u32::try_from(second).unwrap())
+}
+
+/// The silence alerts of each refresh, and the notice that not all are watched. `instances` instances write at second 5 for the last
+/// time, `late` being the last of them, while one more goes on logging at the seconds `later`. The first entry holds the first
+/// rounds too.
 fn silences_of(tag: &str, instances: usize, cooldown: &str, later: &[u32], mute: Option<AlertTarget>) -> Vec<Vec<LiveAlert>> {
     let toml = format!("[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"{cooldown}\"\n");
     let dir = Dir::new(tag);
-    let mut base = line(0, "INF", "alive", "tick");
-    for i in 1..instances {
-        base += &line(1, "INF", &format!("M{i:04}"), "tick").repeat(3);
-    }
-    base += &line(5, "INF", "late", "tick").repeat(3);
-    let (store, path) = open_store(&toml, &dir, &base);
-    let mut session = LiveSession::default();
+    let (store, path) = open_store(&toml, &dir, &line(0, "INF", "alive", "tick"));
+    let mut session = Live::default();
     session.start(&store).unwrap();
     if let Some(target) = mute {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
         session.mute(target, now.as_millis() as i64 + 3_600_000).unwrap();
     }
-    append(&path, &line(10, "INF", "alive", "tick"));
-    assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
-    let mut round = |second: &u32| {
-        append(&path, &line(*second, "INF", "alive", "tick"));
+    let mut all = line(1, "INF", "alive", "tick").repeat(2);
+    for i in 1..instances {
+        all += &line(1, "INF", &format!("M{i:04}"), "tick").repeat(3);
+    }
+    all += &line(5, "INF", "late", "tick").repeat(3);
+    let mut round = |text: &str| {
+        append(&path, text);
         let mut alerts = refresh(&store, &mut session, &path).alerts;
         alerts.retain(|a| a.kind == "silence" || a.kind == "unwatched");
         alerts
     };
-    later.iter().map(&mut round).collect()
+    let mut first = round(&all);
+    first.extend(round(&line(10, "INF", "alive", "tick")));
+    assert!(first.iter().all(|a| a.kind != "silence"));
+    let mut rounds: Vec<Vec<LiveAlert>> = later.iter().map(|s| round(&line(*s, "INF", "alive", "tick"))).collect();
+    rounds[0].splice(0..0, first);
+    rounds
 }
 
 #[test]
@@ -338,20 +420,19 @@ fn the_notice_is_muted_alone_and_the_silence_alerts_go_on() {
 }
 
 /// WEB02 logs until the 20th second, WEB01 goes on; silent is who logged nothing for 20 seconds.
-fn one_falls_silent(tag: &str) -> (Dir, WorkspaceStore, PathBuf, LiveSession) {
+fn one_falls_silent(tag: &str) -> (Dir, WorkspaceStore, PathBuf, Live) {
     let dir = Dir::new(tag);
-    let mut base = String::new();
-    for i in 0..31 {
-        base += &line(i, "INF", "WEB01", "tick");
-        if i <= 20 {
-            base += &line(i, "INF", "WEB02", "tick");
-        }
-    }
-    let (store, path) = open_store("[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n", &dir, &base);
-    let mut session = LiveSession::default();
+    let both = |i: u32| [line(i, "INF", "WEB01", "tick"), line(i, "INF", "WEB02", "tick")].concat();
+    let (store, path) = open_store("[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n", &dir, &both(0));
+    let mut session = Live::default();
     session.start(&store).unwrap();
-    append(&path, &line(31, "INF", "WEB01", "tick"));
-    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+    for text in [
+        (1..=20).map(both).collect(),
+        (21..=31).map(|i| line(i, "INF", "WEB01", "tick")).collect::<String>(),
+    ] {
+        append(&path, &text);
+        assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+    }
     (dir, store, path, session)
 }
 
@@ -363,6 +444,7 @@ fn a_round_that_could_not_look_loses_no_silence() {
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
     let mut failing = Delegating::new(&store);
     failing.timeline_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    session.now = 45_000;
     let round = session.after_refresh(&failing, &appended, &options());
     assert!(round.alerts.is_empty() && !round.is_empty());
     assert_eq!(
@@ -381,6 +463,7 @@ fn detectors_that_fail_take_no_other_alert_with_them() {
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
     let mut failing = Delegating::new(&store);
     failing.anomalies_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    session.now = 45_000;
     let round = session.after_refresh(&failing, &appended, &options());
     assert_eq!(of_kind(&round, "silence"), ["WEB02"]);
     assert_eq!(told(&round), ["the live detectors can't look at the events: busy: reading in"]);
@@ -397,7 +480,7 @@ fn a_rule_that_fails_takes_no_other_rule_with_it_and_looks_again() {
     let rule = |name: &str| format!("[[live.rule]]\nname = '{name}'\nwhen = 'level = \"Error\"'\nthreshold = 1\nwindow = \"1m\"\n");
     let dir = Dir::new("second-rule");
     let (store, path) = open_store(&format!("{}{}", rule("first"), rule("second")), &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     append(&path, &line(1, "ERR", "A", "boom"));
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
@@ -417,7 +500,7 @@ fn a_rule_makes_up_for_the_time_in_which_it_could_not_look() {
     let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
     let dir = Dir::new("rule-makes-up");
     let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let errors: String = (20..23).map(|s| line(s, "ERR", "A", "boom")).collect();
     append(&path, &errors);
@@ -450,7 +533,7 @@ fn events_further_apart_than_the_window_are_not_added_up() {
     let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
     let dir = Dir::new("not-added-up");
     let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let errors: String = [20, 40, 60, 80].iter().map(|s| line(*s, "ERR", "A", "boom")).collect();
     append(&path, &errors);
@@ -464,7 +547,7 @@ fn a_rule_says_which_time_it_could_not_judge_when_too_much_has_passed() {
     let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 9000\nwindow = \"1s\"\n";
     let dir = Dir::new("too-much");
     let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     // 21 000 events, one second with 3000 each: the threshold is never reached, and not all of them are read.
     let many: String = (10..17).map(|s| line(s * 10, "ERR", "A", "boom").repeat(3_000)).collect();
@@ -487,7 +570,7 @@ fn a_crash_then(tag: &str, fail: bool, moves_on_to: u32) -> (TailReport, TailRep
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\ncooldown = \"10s\"\n";
     let dir = Dir::new(tag);
     let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     append(
         &path,
@@ -511,7 +594,7 @@ fn last_words(tag: &str, trigger: &str) -> (Vec<String>, Vec<String>) {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1s\"\n";
     let dir = Dir::new(tag);
     let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     append(&path, &format!("{trigger}{}", line(22, "INF", "WEB01", "closing the files")));
     let ends = |report: TailReport| ENDS.iter().flat_map(|k| of_kind(&report, k)).collect::<Vec<_>>();
@@ -566,7 +649,7 @@ fn a_quiet_hour_is_judged_and_nobody_missed_anything_in_it() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\n";
     let dir = Dir::new("quiet-hour");
     let (store, path) = open_store(toml, &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     for second in [5, 3_500] {
         append(&path, &line(second, "INF", "A", "tick"));
@@ -582,7 +665,7 @@ fn a_rule_that_is_written_while_live_tail_runs_begins_then() {
     };
     let dir = Dir::new("new-rule");
     let (store, path) = open_store("", &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let mut round = |second: u32, level: &str| {
         append(&path, &line(second, level, "A", "event"));
@@ -606,7 +689,7 @@ fn crashes_told(tag: &str, rounds: &[String]) -> Vec<Vec<String>> {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1h\"\n";
     let dir = Dir::new(tag);
     let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     rounds
         .iter()
@@ -789,13 +872,13 @@ fn what_is_told_of_the_ends_of_programs() {
             vec![error_of(20, "WEB01"), tick(41, "WEB02"), tick(50, "WEB01"), tick(90, "WEB01")],
             vec![silent.clone()],
         ),
-        // 2355: the clock of WEB02 is ahead, and WEB01 goes on. What was said then is still true.
+        // 2355: the clock of WEB02 is ahead, and WEB01 goes on.
         (
             "a-clock-ahead",
             std::iter::once([error_of(20, "WEB01"), tick(41, "WEB02")].concat())
                 .chain(ahead)
                 .collect(),
-            vec![silent.clone()],
+            vec![],
         ),
         (
             "fatal-goes-on",
@@ -813,7 +896,7 @@ fn what_is_told_of_the_ends_of_programs() {
     }
 }
 
-/// 2365: one log in UTC beside one in local time. Each log is judged by its own clock.
+/// 2365: one log in UTC beside one in local time.
 #[test]
 fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
@@ -823,7 +906,7 @@ fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
         let other = dir.0.join("other.log");
         std::fs::write(&other, far(0)).unwrap();
         let (store, path) = open_store(toml, &dir, &tick(0, "WEB01"));
-        let mut session = LiveSession::default();
+        let mut session = Live::default();
         session.start(&store).unwrap();
         let mut told = Vec::new();
         for (file, text) in [
@@ -847,7 +930,7 @@ fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
     }
 }
 
-/// 2365: the silence alarm too goes by the clock of each log. WEB01 falls silent while the other log goes on; WEB03 writes into both
+/// 2365: the clocks say nothing of a silence. WEB01 falls silent while the other log goes on; WEB03 writes into both
 /// logs, and then only into the other one, so it isn't silent.
 #[test]
 fn a_log_hours_ahead_or_behind_hides_no_silence() {
@@ -859,7 +942,7 @@ fn a_log_hours_ahead_or_behind_hides_no_silence() {
         std::fs::write(&other, (0..3).map(|s| far(s, "WEB02")).collect::<String>()).unwrap();
         let here = |s: u32| [tick(s, "WEB01"), tick(s, "WEB03")].concat();
         let (store, path) = open_store(toml, &dir, &(0..3).map(here).collect::<String>());
-        let mut session = LiveSession::default();
+        let mut session = Live::default();
         session.start(&store).unwrap();
         let mut told = Vec::new();
         for (file, text) in [
@@ -877,9 +960,10 @@ fn a_log_hours_ahead_or_behind_hides_no_silence() {
     }
 }
 
-/// 2365: one program writes two logs, one in UTC and one in local time. Its lines in the other log say nothing of this one.
+/// 2365: one program writes two logs, one in UTC and one in local time, and its errors into one of them. While it writes the other
+/// one it has not ended.
 #[test]
-fn a_program_with_two_logs_of_different_clocks_ends_once() {
+fn a_program_that_goes_on_in_a_log_with_another_clock_did_not_end() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
     for (name, hour) in [("ahead", "15"), ("behind", "05")] {
         let far = |second: u32| tick(second, "WEB01").replacen(" 10:", &format!(" {hour}:"), 1);
@@ -890,7 +974,7 @@ fn a_program_with_two_logs_of_different_clocks_ends_once() {
         let earlier = if name == "ahead" { earlier } else { String::new() };
         std::fs::write(&other, [earlier, far(0), far(1)].concat()).unwrap();
         let (store, path) = open_store(toml, &dir, &tick(0, "WEB01"));
-        let mut session = LiveSession::default();
+        let mut session = Live::default();
         session.start(&store).unwrap();
         let mut told = Vec::new();
         for (file, text) in [
@@ -904,7 +988,7 @@ fn a_program_with_two_logs_of_different_clocks_ends_once() {
             let report = refresh(&store, &mut session, file);
             told.push(ENDS.iter().flat_map(|k| of_kind(&report, k)).count());
         }
-        assert_eq!(told, [0, 0, 0, 1, 0], "{name}");
+        assert_eq!(told, [0, 0, 0, 0, 0], "{name}");
     }
 }
 
@@ -914,7 +998,7 @@ fn an_end_is_told_once_when_the_key_holds_the_number_of_the_process() {
     let dir = Dir::new("default-key");
     let of = |text: String, number: u32| numbered(&text, number);
     let (store, path) = open_store("", &dir, &of(tick(0, "WEB01"), 700));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let rounds = [
         of(line(20, "FTL", "WEB01", "Host terminated unexpectedly"), 700),
@@ -949,7 +1033,7 @@ fn what_was_there_before_live_tail_began_is_not_told() {
     ]
     .concat();
     let (store, path) = open_store(toml, &dir, &text);
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     for second in [30, 900] {
         append(&path, &tick(second, "WEB02"));
@@ -963,7 +1047,7 @@ fn a_rule_names_the_real_time_of_what_it_counted() {
     let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 3\nwindow = \"10s\"\n";
     let dir = Dir::new("real-time");
     let (store, path) = open_store(rule, &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let errors: String = [20, 24, 29].iter().map(|s| line(*s, "ERR", "A", "boom")).collect();
     append(&path, &[errors, line(32, "INF", "A", "tick")].concat());
@@ -976,7 +1060,7 @@ fn crashes_that_one_look_finds_are_one_alert_that_shows_all_of_them() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\ncooldown = \"1h\"\n";
     let dir = Dir::new("two-crashes");
     let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     for second in [20, 80, 140, 200] {
         append(&path, &line(second, "FTL", "WEB01", "Host terminated unexpectedly"));
@@ -1046,7 +1130,7 @@ fn too_many_instances_are_named_again_when_they_had_been_fewer_in_between() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\nwindow = \"1m\"\ncooldown = \"10s\"\n";
     let dir = Dir::new("down-and-up");
     let (store, path) = open_store(toml, &dir, &many(0));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     let mut told = Vec::new();
     for (second, more) in [
@@ -1061,7 +1145,7 @@ fn too_many_instances_are_named_again_when_they_had_been_fewer_in_between() {
         append(&path, &if more { many(second) } else { line(second, "INF", "alive", "tick") });
         told.push((second, of_kind(&refresh(&store, &mut session, &path), "unwatched").len()));
     }
-    assert_eq!(told, [(1, 0), (5, 1), (9, 0), (300, 0), (600, 0), (610, 1), (640, 0)]);
+    assert_eq!(told, [(1, 1), (5, 0), (9, 0), (300, 0), (600, 0), (610, 1), (640, 0)]);
 }
 
 #[test]
@@ -1069,7 +1153,7 @@ fn a_rule_does_not_count_what_was_there_before_live_tail_started() {
     let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 1\nwindow = \"1m\"\n";
     let dir = Dir::new("old-events");
     let (store, path) = open_store(rule, &dir, &line(5, "ERR", "A", "old"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     // It comes late: the newest time stays what it was.
     append(&path, &line(3, "INF", "A", "late"));
@@ -1080,7 +1164,7 @@ fn a_rule_does_not_count_what_was_there_before_live_tail_started() {
 fn an_empty_store_has_no_newest_time_and_rules_without_a_start_count_the_whole_window() {
     // Nothing loaded: no "now", so no alerts and no newest time.
     let store = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     let r = session.after_refresh(&store, &TailAppend::default(), &TailOptions::default());
     assert!(r.alerts.is_empty() && r.newest_ts.is_none());
 
@@ -1089,7 +1173,7 @@ fn an_empty_store_has_no_newest_time_and_rules_without_a_start_count_the_whole_w
     let dir = Dir::new("nobaseline");
     let history: String = (0..3).map(|i| line(i, "ERR", "WEB01", "boom")).collect();
     let (store, path) = open_store(toml, &dir, &history);
-    let mut never_started = LiveSession::default();
+    let mut never_started = Live::default();
     append(&path, &line(5, "INF", "WEB01", "tick"));
     let r = refresh(&store, &mut never_started, &path);
     let alert = r
@@ -1105,7 +1189,7 @@ fn an_empty_store_has_no_newest_time_and_rules_without_a_start_count_the_whole_w
 fn many_refreshes_keep_a_bounded_rate_history() {
     let dir = Dir::new("rate");
     let (store, path) = open_store("", &dir, &line(0, "INF", "A", "x"));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     session.start(&store).unwrap();
     for i in 1..=80 {
         append(&path, &line(i, "INF", "A", "x"));
@@ -1125,7 +1209,7 @@ fn a_source_that_cannot_be_dropped_with_its_deleted_file_is_logged_and_the_refre
     let (store, path) = open_store("", &dir, &line(1, "INF", "WEB01", "first"));
     let mut failing = Delegating::new(&store);
     failing.remove_source_error = Some(debrief_core::ports::StoreError::Busy("importing".into()));
-    let mut session = LiveSession::default();
+    let mut session = Live::default();
     let appended = TailAppend {
         deleted: vec![0],
         ..TailAppend::default()

@@ -475,18 +475,21 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
         if appended.order_incomplete {
             state.live.order_wanted.store(true, Ordering::SeqCst);
         }
-        let report = state.live.session().after_refresh(&*store, &appended, &options);
+        let (report, waits) = {
+            let mut session = state.live.session();
+            (session.after_refresh(&*store, &appended, &options), session.waits())
+        };
         log_not_judged(&report.not_judged);
         let annotating_later = {
             let mut a = crate::sync::lock(&state.live.annotating);
             let (pending, last) = &mut *a;
             crate::engine::annotate::after_tail(state, &*store, pending, last, appended.first_new, now)
         };
-        // Held events and throttled annotators are both picked up by asking again after the wait.
+        // Held events, throttled annotators and programs that may fall silent are all picked up by asking again after the wait.
         state
             .live
             .flush_wanted
-            .store(!appended.held.is_empty() || annotating_later, Ordering::SeqCst);
+            .store(!appended.held.is_empty() || annotating_later || waits, Ordering::SeqCst);
         Ok(report)
     });
     match done {
@@ -894,7 +897,8 @@ mod tests {
         let win = crate::windows::tests::window_state("live-annotate", registry);
         let dir = TempDir::new("live-annotate");
         let log = dir.0.join("a.log");
-        let line = |s: u32| format!("2026-10-14 10:00:{s:02} INFO event {s}\n");
+        // Ten minutes apart: no program has enough recent lines to be watched for its silence.
+        let line = |s: u32| format!("2026-10-14 10:{s}0:00 INFO event {s}\n");
         std::fs::write(&log, line(0)).unwrap();
         crate::test_support::import(&win, std::slice::from_ref(&log));
         let runs = || recorder.0.lock().unwrap().len();

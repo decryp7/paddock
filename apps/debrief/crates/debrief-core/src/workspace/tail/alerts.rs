@@ -33,13 +33,14 @@ pub struct LiveCfg {
     /// Detectors raising live alerts: error_spike, silence, crash,
     /// slow_outlier, rate_change, memory_growth.
     pub alerts: Vec<String>,
-    /// An instance silent this long is reported ("60s").
+    /// An instance is reported when no line of it arrived for this long ("60s"). It is watched from the first line that arrives after
+    /// live tail began: one that wrote just before and never again isn't told.
     pub silence_after: String,
     /// The same kind of alert for the same instance is raised at most once per cooldown.
     pub cooldown: String,
     /// Recent window the detectors evaluate after each batch.
     pub window: String,
-    /// "Now" for live windows and silence: "data" (newest record) or "wall" (system clock).
+    /// "Now" for live windows and alert rules: "data" (newest record) or "wall" (system clock).
     pub clock: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rule: Vec<AlertRuleCfg>,
