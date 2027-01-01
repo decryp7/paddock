@@ -327,7 +327,7 @@ adds = true
 
 [[input]]
 name = "per-machine"
-files = ["apps/*/app/tauri.conf.json", "apps/*/app/tauri.windows.conf.json", "apps/*/app/windows/**", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
+files = ["apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.windows.conf.json", "apps/*/app/src-tauri/windows/**", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
 reaches = ["project:conformance", "project:crates"]
 adds = true
 
