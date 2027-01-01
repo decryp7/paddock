@@ -7,7 +7,7 @@ use common::delegate::Delegating;
 use debrief_core::api::Severity;
 use debrief_core::live::LiveSession;
 use debrief_core::model::Level;
-use debrief_core::ports::{Ingest, Query, Tail, TailAppend};
+use debrief_core::ports::{Ingest, Profiles, Query, Tail, TailAppend};
 use debrief_core::workspace::{AlertTarget, LiveAlert, TailFileState, TailOptions, TailReport, WatchMode, WorkspaceStore};
 use debrief_core::{Profile, Workspace};
 use std::io::Write;
@@ -401,7 +401,8 @@ fn a_rule_that_fails_takes_no_other_rule_with_it_and_looks_again() {
     session.start(&store).unwrap();
     append(&path, &line(1, "ERR", "A", "boom"));
     let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
-    let round = session.after_refresh(&Delegating::failing_pages_from(&store, 1), &appended, &options());
+    // The first rule asks three times: how many, the newest and the oldest.
+    let round = session.after_refresh(&Delegating::failing_pages_from(&store, 3), &appended, &options());
     assert_eq!(of_kind(&round, "rule"), ["first"]);
     assert_eq!(
         told(&round),
@@ -551,6 +552,94 @@ fn the_detectors_say_which_time_they_could_not_judge_when_too_much_has_passed() 
             .any(|s| s.starts_with("the live detectors couldn't judge the time from ")),
         "{said:?}"
     );
+}
+
+#[test]
+fn a_quiet_hour_is_judged_and_nobody_missed_anything_in_it() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\n";
+    let dir = Dir::new("quiet-hour");
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    for second in [5, 3_500] {
+        append(&path, &line(second, "INF", "A", "tick"));
+        assert!(told(&refresh(&store, &mut session, &path)).is_empty(), "{second}");
+    }
+}
+
+#[test]
+fn a_rule_that_is_written_while_live_tail_runs_begins_then() {
+    let rule = |name: &str, threshold: u32| {
+        let toml = format!("[[live.rule]]\nname = '{name}'\nwhen = 'level = \"Error\"'\nthreshold = {threshold}\nwindow = \"10m\"\n");
+        Profile::from_toml(&format!("[live]\ncooldown = \"1s\"\n{toml}")).unwrap()
+    };
+    let dir = Dir::new("new-rule");
+    let (store, path) = open_store("", &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let mut round = |second: u32, level: &str| {
+        append(&path, &line(second, level, "A", "event"));
+        of_kind(&refresh(&store, &mut session, &path), "rule")
+    };
+    assert!(round(5, "ERR").is_empty());
+    store.set_profile(rule("errors", 1)).unwrap();
+    assert!(round(10, "INF").is_empty(), "the error was there before the rule");
+    assert_eq!(round(15, "ERR"), ["errors"]);
+    // Another name is the same rule; another condition is a new one.
+    store.set_profile(rule("all errors", 1)).unwrap();
+    assert!(round(20, "INF").is_empty(), "nothing new");
+    assert_eq!(round(25, "ERR"), ["all errors"]);
+    store.set_profile(rule("all errors", 2)).unwrap();
+    assert!(round(30, "ERR").is_empty(), "one error since then, not four");
+    assert_eq!(round(35, "ERR"), ["all errors"]);
+}
+
+#[test]
+fn of_two_crashes_of_an_instance_the_newest_is_told_and_the_other_one_counted() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"1m\"\ncooldown = \"1h\"\n";
+    let dir = Dir::new("two-crashes");
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    for second in [20, 200] {
+        append(&path, &line(second, "FTL", "WEB01", "Host terminated unexpectedly"));
+    }
+    append(&path, &line(210, "INF", "WEB02", "tick"));
+    refresh_without_answers(&store, &mut session, &path, |s| s.anomalies_error = busy());
+    append(&path, &line(215, "INF", "WEB02", "tick"));
+    let crashes: Vec<LiveAlert> = refresh(&store, &mut session, &path)
+        .alerts
+        .into_iter()
+        .filter(|a| a.kind == "crash")
+        .collect();
+    assert_eq!(crashes.len(), 1, "{crashes:?}");
+    let crash = store
+        .page(&debrief_core::ports::PageQuery {
+            query: crashes[0].evidence_query.clone(),
+            offset: 0,
+            limit: 1,
+            descending: false,
+            anchor: None,
+        })
+        .unwrap();
+    assert_eq!(crash.rows[0].line, 3, "the second crash: {:?}", crash.rows[0]);
+    assert!(
+        crashes[0].message.ends_with("; 1 more before it since the last look"),
+        "{}",
+        crashes[0].message
+    );
+}
+
+#[test]
+fn two_rules_with_one_name_are_refused() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\n";
+    let said = Profile::from_toml(&format!("{rule}{rule}"))
+        .unwrap()
+        .live
+        .compile()
+        .unwrap_err()
+        .to_string();
+    assert_eq!(said, "two live.rule entries are called \"errors\": give one of them another name");
 }
 
 #[test]

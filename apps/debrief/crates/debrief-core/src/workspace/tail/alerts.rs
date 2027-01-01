@@ -150,7 +150,15 @@ impl LiveCfg {
                     name,
                 })
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<AlertRule>>>()?;
+        for (i, rule) in rules.iter().enumerate() {
+            if rules[..i].iter().any(|r| r.name == rule.name) {
+                return Err(anyhow!(
+                    "two live.rule entries are called \"{}\": give one of them another name",
+                    rule.name
+                ));
+            }
+        }
         Ok(LiveRules {
             kinds,
             silence_after: duration_ms(&self.silence_after).context("live.silence_after")?,
