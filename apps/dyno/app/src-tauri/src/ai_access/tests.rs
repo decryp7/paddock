@@ -49,19 +49,33 @@ impl Stage {
     }
 
     fn finding(cx: &TestAppContext, keys: Keys, program: Result<Program, String>) -> Self {
+        Self::after(cx, keys, program, 0)
+    }
+
+    /// The first `failures` tries end without an answer, as they do when no thread can start, and the person tries it again each time.
+    fn after(cx: &TestAppContext, keys: Keys, program: Result<Program, String>, failures: usize) -> Self {
         // The answers come from other threads.
         cx.executor().allow_parking();
         let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| cx.set_global(news::Gate::default()));
         let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();
         let (saved, list) = (settings.clone(), keys.clone());
+        let left = Mutex::new(failures);
         cx.update(|cx| {
             let all = settings::open(cx);
             all.register(Arc::new(section())).unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
             start(
-                move || program,
+                move || program.clone(),
                 move |emit| {
+                    let is_last = {
+                        let mut left = left.lock().unwrap();
+                        let was = *left;
+                        *left = was.saturating_sub(1);
+                        was == 0
+                    };
+                    assert!(is_last, "planted: this try gives no answer");
+                    let (saved, list) = (saved.clone(), list.clone());
                     let log = Arc::new(AuditLog::new(10));
                     let asked = McpControl::announcing_sink(log.clone(), emit.clone());
                     let clock = Arc::new(FakeClock::at_wall_ms(1_700_000_000_000));
@@ -83,12 +97,21 @@ impl Stage {
             drop(settings::show_at(SECTION, cx));
         });
         news::rests(&cx);
-        let (control, asked) = told.try_recv().unwrap();
         let window = cx.read(|cx| paddock_desktop::windows::get("settings", cx)).unwrap();
         let page = Window_::new("settings", window, &cx);
         // Everything has room, so nothing has to be scrolled to.
         page.resize(1000.0, 1600.0);
         news::rests(&cx);
+        for _ in 0..failures {
+            assert!(
+                page.shows("ai-failed") && !page.shows("ai-waits"),
+                "it says that it could not start"
+            );
+            assert!(told.try_recv().is_err());
+            page.click("ai-again");
+            news::rests(&cx);
+        }
+        let (control, asked) = told.try_recv().unwrap();
         Self {
             cx,
             page,
@@ -133,6 +156,15 @@ fn it_is_off_until_the_person_turns_it_on(cx: &mut TestAppContext) {
     stage.click("ai-switch");
     assert!(stage.page.shows("AI access is off"));
     assert!(!stage.control.get().settings.enabled);
+}
+
+/// Without an answer the page would wait for ever, and nobody could do anything about it.
+#[gpui::test]
+fn a_start_without_an_answer_is_told_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let stage = Stage::after(cx, Keys::default(), Ok(Program::at(DYNO)), 2);
+    assert!(stage.page.shows("AI access is off") && !stage.page.shows("ai-failed"));
+    stage.click("ai-switch");
+    assert!(stage.control.get().settings.enabled);
 }
 
 /// "Not known" is no "there is none".

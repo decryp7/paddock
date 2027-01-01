@@ -26,6 +26,7 @@ use jiff::{tz::TimeZone, Timestamp};
 use paddock_desktop::dialogs::{self, Choice, Question};
 use paddock_desktop::settings::store::{SectionOwner, SettingsSection};
 use paddock_desktop::settings::{self, Part};
+use paddock_desktop::state::Instead;
 use paddock_mcp::listener::ListenerView;
 use paddock_mcp::{AuditRow, Emit, IssuedKey, KeyInfo, McpControl, McpError, McpSettings, McpView, Outcome, ToolInfo};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,7 +46,18 @@ pub fn section() -> SettingsSection {
 }
 
 /// The control, once it is there, and what other programs start. Whoever observes it hears of every question.
-struct Access(Option<Made>);
+struct Access {
+    now: Now,
+    /// Makes both. It reads files, so it runs on a thread of its own, and again when the person asks for that.
+    make: Arc<dyn Fn(Emit) -> Made + Send + Sync>,
+}
+
+enum Now {
+    Waits,
+    Made(Made),
+    /// It could not be made, and why.
+    Failed(SharedString),
+}
 
 #[derive(Clone)]
 struct Made {
@@ -55,14 +67,38 @@ struct Made {
 
 impl Global for Access {}
 
+impl Access {
+    fn made(&self) -> Option<&Made> {
+        match &self.now {
+            Now::Made(made) => Some(made),
+            Now::Waits | Now::Failed(_) => None,
+        }
+    }
+}
+
 /// Makes the control and puts the page into the [`section`], which the settings must have. `make` reads files and may begin to listen; `find`
-/// looks for the program that others start.
+/// looks for the program that others start. Both come again when they ended without an answer and the person tries it again.
 pub fn start(
-    find: impl FnOnce() -> Result<Program, String> + Send + 'static,
-    make: impl FnOnce(Emit) -> Arc<McpControl> + Send + 'static,
+    find: impl Fn() -> Result<Program, String> + Send + Sync + 'static,
+    make: impl Fn(Emit) -> Arc<McpControl> + Send + Sync + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(Access(None));
+    let make = move |emit| Made {
+        control: make(emit),
+        program: find().map_err(Into::into),
+    };
+    cx.set_global(Access {
+        now: Now::Waits,
+        make: Arc::new(make),
+    });
+    make_it(cx);
+    settings::add_part(SECTION, "AI access, MCP, key, client, tool, action, Claude", cx, |window, cx| {
+        cx.new(|cx| Page::new(window, cx))
+    });
+}
+
+/// Makes the control, and tells the page of every question from then on.
+fn make_it(cx: &mut App) {
     // One place is enough: whoever hears it reads everything that is there.
     let (tell, mut told) = mpsc::channel(0);
     let tell = Mutex::new(tell);
@@ -74,27 +110,27 @@ pub fn start(
             }
         }
     });
-    let made = data::beside(cx, move || {
-        Ok(Made {
-            control: make(emit),
-            program: find().map_err(Into::into),
-        })
-    });
+    let access = cx.global_mut::<Access>();
+    access.now = Now::Waits;
+    let make = access.make.clone();
+    let made = data::beside(cx, move || Ok(make(emit)));
     cx.spawn(async move |cx| {
-        match made.await {
-            Ok(made) => cx.update(|cx| cx.set_global(Access(Some(made)))),
-            Err(e) => return log::error!("AI access is not there until Dyno starts again: {}", e.message),
-        }
-        while told.next().await.is_some() {
+        let now = match made.await {
+            Ok(made) => Now::Made(made),
+            Err(e) => {
+                log::error!("AI access is not there: {}", e.message);
+                Now::Failed(e.message.into())
+            }
+        };
+        let is_made = matches!(now, Now::Made(_));
+        cx.update(|cx| cx.global_mut::<Access>().now = now);
+        while is_made && told.next().await.is_some() {
             cx.update(|cx| {
                 cx.global_mut::<Access>();
             });
         }
     })
     .detach();
-    settings::add_part(SECTION, "AI access, MCP, key, client, tool, action, Claude", cx, |window, cx| {
-        cx.new(|cx| Page::new(window, cx))
-    });
 }
 
 struct Page {
@@ -176,8 +212,9 @@ impl Page {
         work: impl FnOnce(&McpControl) -> Done + Send + 'static,
         then: impl FnOnce(&mut Self, Done) + 'static,
     ) {
-        let Some(control) = cx.global::<Access>().0.as_ref().map(|made| made.control.clone()) else {
-            return;
+        let Some(control) = cx.global::<Access>().made().map(|made| made.control.clone()) else {
+            // It is on its way again, or there is a new reason.
+            return cx.notify();
         };
         self.busy = true;
         let work = data::beside(cx, move || {
@@ -580,7 +617,7 @@ impl Page {
     fn program(&self, cx: &mut Context<Self>) -> Div {
         let look = *Theme::get(cx);
         let all = column(look.space.s3).child(Self::title(cx, "Connect a program"));
-        let found = cx.global::<Access>().0.as_ref().map(|made| made.program.clone());
+        let found = cx.global::<Access>().made().map(|made| made.program.clone());
         let program = match found {
             // The page waits for the control, which comes together with this.
             None => return all,
@@ -657,7 +694,23 @@ impl Render for Page {
         let look = *Theme::get(cx);
         let page = column(look.space.s6);
         let Some(view) = &self.seen else {
-            return page.child(paddock_desktop::state::Instead::waiting("ai-waits"));
+            let (why, is_made) = match &cx.global::<Access>().now {
+                Now::Waits => (None, false),
+                Now::Failed(why) => (Some(why.clone()), false),
+                Now::Made(_) => (self.wrong.clone(), true),
+            };
+            let Some(why) = why else {
+                return page.child(Instead::waiting("ai-waits"));
+            };
+            let again = Button::new("ai-again", Kind::Ordinary, "Try again").on_click(cx.listener(move |page, _, _, cx| {
+                page.wrong = None;
+                if is_made {
+                    page.look(cx);
+                } else {
+                    make_it(cx);
+                }
+            }));
+            return page.child(Instead::failed("ai-failed", "AI access could not start", why).button(again));
         };
         let on = view.settings.enabled;
         let (says, bad) = connection(&view.listener);
