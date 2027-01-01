@@ -182,11 +182,7 @@ mod tests {
             "{c:?}"
         );
         assert!(c.text.contains("  ok"), "indentation in code survives: {:?}", c.text);
-        assert_eq!(
-            c.removed,
-            vec!["3 masked values".to_string()],
-            "the diagnostic-bundle redactor masks e-mails and addresses"
-        );
+        assert_eq!(c.removed, ["1 e-mail addresses", "2 IP addresses"]);
     }
 
     #[test]

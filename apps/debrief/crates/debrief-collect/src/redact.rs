@@ -65,6 +65,11 @@ impl Redactor {
         self.inner.apply_json(v, counts)
     }
 
+    /// Where the rules find something in `text` (whole matches, rule by rule).
+    pub fn find(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        self.inner.find(text)
+    }
+
     /// Applies every rule in order; returns the new text and adds to `counts`.
     pub fn apply(&self, text: &str, counts: &mut Counts) -> String {
         self.inner.apply(text, counts).into_owned()

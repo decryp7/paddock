@@ -17,7 +17,7 @@ const MAX_WORDS: usize = 200;
 /// Most names one field may answer with (the stores' own limit of a facet).
 const MAX_NAMES: usize = 1000;
 
-/// Fields whose values are names of computers and people.
+/// Fields whose values are names of computers and people, and of their own programs (the loggers and sources of events).
 const HOSTISH: &[&str] = &[
     "machinename",
     "host",
@@ -32,6 +32,18 @@ const HOSTISH: &[&str] = &[
     "clientip",
     "instance",
     "instanceid",
+    "logger",
+    "loggername",
+    "sourcecontext",
+    "source",
+    "sourcename",
+    "provider",
+    "providername",
+    "application",
+    "app",
+    "service",
+    "servicename",
+    "program",
 ];
 
 /// Whether a piece of text stands in the loaded logs.
@@ -39,9 +51,10 @@ const HOSTISH: &[&str] = &[
 #[must_use]
 pub enum InLogs {
     Found,
-    /// Everything was looked at, and it isn't there.
-    NotInLogs,
-    /// It wasn't found, but not everything was looked at: why.
+    /// No event holds it in its message, exception or template. The values of fields can't be searched, so this never says that a text
+    /// is harmless.
+    NotFound,
+    /// The logs couldn't be looked at: why.
     NotKnown(String),
 }
 
@@ -212,7 +225,10 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                 for field in hostish {
                     match names_of(store, &field.name, &needles) {
                         Ok((values, all)) => {
-                            values.iter().for_each(|v| keep(v));
+                            values.iter().for_each(|v| {
+                                keep(v);
+                                own_parts(v).for_each(&mut keep);
+                            });
                             if !all {
                                 because(
                                     &mut not_checked,
@@ -232,6 +248,13 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
     }
 }
 
+/// The parts of a dotted name that may stand alone in a text: of `Contoso.Orders.PaymentService` its words that aren't everybody's.
+fn own_parts(name: &str) -> impl Iterator<Item = &str> {
+    let public = super::privacy::is_public_name(name);
+    name.split('.')
+        .filter(move |part| !public && part.len() < name.len() && part.chars().count() >= 4 && !super::leaving::is_common(part))
+}
+
 /// The values of `field` that hold one of `needles`, and whether these are all.
 fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> StoreResult<(Vec<String>, bool)> {
     let any: Vec<String> = needles.iter().map(|n| format!("`{field}` contains {}", quoted(n))).collect();
@@ -247,22 +270,33 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
     Ok((facet.values.into_iter().map(|v| v.value).collect(), all))
 }
 
-/// Whether an event of the loaded logs holds `value` in its message, exception or template. The values of its fields
-/// can't be searched, so an event that isn't found is never "not in the logs".
+/// Events that are read to tell whether a text stands in their templates.
+const EVENTS_OF_A_TEXT: usize = 20;
+
+/// Whether an event of the loaded logs holds `value` in its message or exception. What stands in the template of every event that was
+/// found is the program's own text and not from the logs.
 pub fn in_logs(store: &dyn Store, value: &str) -> InLogs {
+    let value = value.trim();
     let found = store.page(&PageQuery {
         query: Query {
-            text: value.trim().to_string(),
+            text: value.to_string(),
             ..Query::default()
         },
         offset: 0,
-        limit: 1,
+        limit: EVENTS_OF_A_TEXT,
         descending: false,
         anchor: None,
     });
+    let small = value.to_lowercase();
     match found {
-        Ok(page) if !page.rows.is_empty() => InLogs::Found,
-        Ok(_) => InLogs::NotKnown("the values of fields can't be searched yet".into()),
+        Ok(page) => {
+            let of_the_program = |template: &Option<String>| template.as_ref().is_some_and(|t| t.to_lowercase().contains(&small));
+            if page.rows.iter().all(|event| of_the_program(&event.template)) {
+                InLogs::NotFound
+            } else {
+                InLogs::Found
+            }
+        }
         Err(e) => InLogs::NotKnown(format!("the search in the logs failed: {e}")),
     }
 }

@@ -6,9 +6,13 @@ use super::pace::{RateLimiter, StepBudget, DEFAULT_ACTIONS_PER_MINUTE, DEFAULT_S
 use super::policy::Grants;
 use super::url::{Site, WebUrl};
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
+
+/// Most addresses of loaded pages that a chat remembers.
+const MAX_SEEN: usize = 2_000;
 
 /// Agent mode's limits (Settings ▸ Web browser).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,8 @@ struct State {
     rate: RateLimiter,
     /// "Continue" granted more steps since the last turn began: the next turn goes on with the same task.
     continued: bool,
+    /// Addresses that stood on pages of this chat, the oldest first; at most [`MAX_SEEN`].
+    seen: VecDeque<String>,
     /// The address the agent's current action was approved to load (followed even on a new site).
     expected_load: Option<String>,
     /// The expected load may be redirected once to another site (a search engine's own redirect to a result).
@@ -71,6 +77,7 @@ impl ChatBrowser {
                 budget: StepBudget::new(limits.step_limit),
                 rate: RateLimiter::new(limits.actions_per_minute),
                 continued: false,
+                seen: VecDeque::new(),
                 expected_load: None,
                 redirect_once: false,
             }),
@@ -160,6 +167,24 @@ impl ChatBrowser {
 
     pub fn allow_site(&self, site: Site) {
         self.lock().grants.allow(site);
+    }
+
+    /// Notes addresses that stand on a page this chat has loaded.
+    pub fn saw<'a>(&self, addresses: impl IntoIterator<Item = &'a str>) {
+        let mut s = self.lock();
+        for address in addresses.into_iter().filter_map(|a| WebUrl::parse(a).ok()) {
+            if !s.seen.iter().any(|a| a == address.as_str()) {
+                if s.seen.len() >= MAX_SEEN {
+                    s.seen.pop_front();
+                }
+                s.seen.push_back(address.as_str().to_string());
+            }
+        }
+    }
+
+    /// Whether `url` stood word for word on a page that this chat has loaded.
+    pub fn has_seen(&self, url: &WebUrl) -> bool {
+        self.lock().seen.iter().any(|a| a == url.as_str())
     }
 
     /// The agent's current action may load `url` (approved, or on an allowed site).

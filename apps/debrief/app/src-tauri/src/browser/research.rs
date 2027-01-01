@@ -24,7 +24,7 @@ use debrief_ai::browser::{
 };
 use debrief_ai::{StoreAccess, StoreRef};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,7 @@ fn spec(owner: &str, req: &ResearchRequest, session: Option<&str>) -> JobSpec {
     let mut spec = JobSpec::new(JobKind::Research, format!("Research: {}", snippet(&req.question)))
         .window(owner)
         .retry_with(
-            json!({"op": "research", "question": req.question, "query": req.query, "maxResults": req.max_results, "sessionId": session}),
+            json!({"op": "research", "question": req.question, "query": req.query, "confirmed": req.confirmed, "maxResults": req.max_results, "sessionId": session}),
         );
     if let Some(s) = session {
         spec = spec.link(JobLink::Chat { session_id: s.to_string() });
@@ -214,6 +214,7 @@ impl Researcher for TurnResearcher {
         let req = ResearchRequest {
             question: question.to_string(),
             query: query.to_string(),
+            confirmed: false,
             max_results,
         };
         let jobs = self.app.state::<jobs::Jobs>();
@@ -377,7 +378,9 @@ fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<R
     };
     let raw = args.query.clone().or(event_query).unwrap_or_else(|| question.clone());
     let checked = debrief_ai::browser::check_store_query(store, &raw).map_err(AiCmdError::invalid)?;
-    if checked.needs_confirm && !args.confirmed {
+    // Only a text that the user has seen can be confirmed.
+    let confirmed = args.confirmed && args.query.is_some();
+    if checked.needs_confirm && !confirmed {
         return Ok(Err(ResearchStarted::Confirm { checked, question }));
     }
     let max = args
@@ -386,6 +389,7 @@ fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<R
     Ok(Ok(ResearchRequest {
         question,
         query: checked.query,
+        confirmed,
         max_results: max,
     }))
 }
@@ -543,6 +547,20 @@ pub async fn ai_research(app: App, win: CurrentWindow, args: ResearchArgs) -> Ai
     .map_err(|e| AiCmdError::new(AiErrorCode::Engine, format!("the research did not start ({e})")))?
 }
 
+/// The arguments of a research that runs again. Only the very text that the user let go when it first ran goes without a question.
+fn args_again(request: &Value) -> Result<ResearchArgs, String> {
+    let question = request["question"].as_str().ok_or("this research cannot be run again")?;
+    let query = request["query"].as_str();
+    Ok(ResearchArgs {
+        question: Some(question.to_string()),
+        query: Some(query.unwrap_or(question).to_string()),
+        max_results: request["maxResults"].as_i64(),
+        session_id: request["sessionId"].as_str().map(str::to_string),
+        confirmed: query.is_some() && request["confirmed"].as_bool().unwrap_or(false),
+        record_id: None,
+    })
+}
+
 /// Retry of a research job.
 pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, String> {
     let r = job.request.clone().unwrap_or_default();
@@ -551,17 +569,7 @@ pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, 
         .state::<crate::windows::Windows>()
         .get(label)
         .ok_or("the window of this research is closed")?;
-    let question = r["question"].as_str().ok_or("this research cannot be run again")?;
-    let query = r["query"].as_str().unwrap_or(question);
-    let args = ResearchArgs {
-        question: Some(question.to_string()),
-        query: Some(query.to_string()),
-        max_results: r["maxResults"].as_i64(),
-        session_id: r["sessionId"].as_str().map(str::to_string),
-        // The user confirmed this search text when it first ran.
-        confirmed: true,
-        record_id: None,
-    };
+    let args = args_again(&r)?;
     let req = match prepare(app, &win, &args).map_err(|e| e.message)? {
         Ok(req) => req,
         Err(_) => return Err("the search text needs confirming; start the research again".into()),
@@ -598,6 +606,7 @@ mod tests {
         let req = ResearchRequest {
             question: "what does HRESULT 0x80070005 mean for IIS when the app pool starts after a deploy?".into(),
             query: "HRESULT 0x80070005 IIS".into(),
+            confirmed: true,
             max_results: 3,
         };
         let s = spec("main", &req, Some("c-1"));
@@ -609,6 +618,16 @@ mod tests {
             (r["maxResults"].as_u64(), r["query"].as_str()),
             (Some(3), Some("HRESULT 0x80070005 IIS"))
         );
+        let again = args_again(&r).unwrap();
+        assert!(again.confirmed && again.query.as_deref() == Some("HRESULT 0x80070005 IIS"));
+        let not_asked = ResearchRequest {
+            confirmed: false,
+            ..req.clone()
+        };
+        let r = spec("main", &not_asked, None).request.unwrap();
+        assert!(!args_again(&r).unwrap().confirmed);
+        // A request without the text that was confirmed confirms nothing.
+        assert!(!args_again(&json!({"question": "q", "confirmed": true})).unwrap().confirmed);
         assert!(spec("main", &req, None).source.link.is_none());
         assert!(bounded("q", " ", 5).is_err() && bounded("q", "toolong", 3).is_err());
     }
