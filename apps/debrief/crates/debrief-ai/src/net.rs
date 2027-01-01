@@ -90,7 +90,7 @@ pub struct NetError {
     pub kind: NetKind,
     pub host: String,
     pub detail: String,
-    /// The server's `Retry-After` (whole seconds) on a 429/503, when it gave one.
+    /// The server's `Retry-After` (whole seconds) on a 403, 429 or 503, when it gave one.
     pub retry_after_secs: Option<u32>,
 }
 
@@ -141,7 +141,7 @@ impl fmt::Display for NetError {
                 if !self.detail.is_empty() {
                     write!(f, " ({})", self.detail)?;
                 }
-                if status == 403 {
+                if status == 403 && !self.is_throttle() {
                     f.write_str("; a proxy on your network may block the download: download the file manually or ask your IT department")?;
                 }
                 Ok(())
@@ -166,9 +166,13 @@ impl NetError {
         self
     }
 
-    /// The server asked to slow down (429 or 503): a segmented download uses fewer connections.
+    /// The server asked to slow down: 429, 503, or a 403 that says when to come back. A segmented download then uses fewer connections.
     pub fn is_throttle(&self) -> bool {
-        matches!(self.kind, NetKind::Http(429 | 503))
+        match self.kind {
+            NetKind::Http(429 | 503) => true,
+            NetKind::Http(403) => self.retry_after_secs.is_some(),
+            _ => false,
+        }
     }
 
     /// Worth retrying after a pause: timeouts, dropped networks, rate limits and server errors.
