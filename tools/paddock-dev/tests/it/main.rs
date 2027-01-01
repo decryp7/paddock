@@ -67,6 +67,7 @@ mod ci_isolation;
 mod ci_isolation_windows;
 mod ci_step;
 mod ci_step_switch;
+mod ci_variables;
 mod cli;
 mod cmd_registry;
 mod command_rules;
