@@ -440,8 +440,13 @@ impl PluginsDir {
                     Ok(inner) => {
                         for v in inner.iter().map(std::fs::DirEntry::path) {
                             let named = v.file_name().is_some_and(|n| n == r.folder.as_str() || n == "data");
-                            if v.is_dir() && !named {
-                                stays.extend(remove_folder(&v).err());
+                            if named {
+                                continue;
+                            }
+                            match std::fs::metadata(&v) {
+                                Ok(m) if m.is_dir() => stays.extend(remove_folder(&v).err()),
+                                Ok(_) => {}
+                                Err(e) => stays.push(unreadable(&v, &e)),
                             }
                         }
                     }
@@ -567,12 +572,8 @@ pub fn program_sha256(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn records_name_only_plain_paths() {
-        assert!(plain("v-1.0.0-abcd1234") && plain("kv.exe"));
-        assert!(!plain("../x") && !plain("a/b") && !plain("") && !plain(".."));
-        let d = PluginsDir::new("/plugins");
-        let mut r = InstallRecord {
+    fn a_record() -> InstallRecord {
+        InstallRecord {
             format: RECORD_FORMAT,
             id: "com.example.x".into(),
             version: "1.0.0".into(),
@@ -590,7 +591,15 @@ mod tests {
             granted: Vec::new(),
             enabled: true,
             installed_at_ms: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn records_name_only_plain_paths() {
+        assert!(plain("v-1.0.0-abcd1234") && plain("kv.exe"));
+        assert!(!plain("../x") && !plain("a/b") && !plain("") && !plain(".."));
+        let d = PluginsDir::new("/plugins");
+        let mut r = a_record();
         let home = d.home(&r).unwrap();
         assert!(home.program_dir.ends_with(Path::new("com.example.x/v-1.0.0-00000000/bin")));
         assert!(home.data_dir.ends_with(Path::new("com.example.x/data")));
@@ -648,6 +657,14 @@ mod tests {
             "{stays:?}"
         );
         assert!(plugin.join("data").is_dir());
+
+        // The same inside an installed plugin: an older version that can't be looked at.
+        let d = PluginsDir::new(t.path().join("third"));
+        d.save(&a_record()).unwrap();
+        let older = d.root().join("com.example.x").join("v-0.9.0-00000000");
+        std::os::unix::fs::symlink(&older, &older).unwrap();
+        let stays = d.cleanup();
+        assert!(matches!(&stays[..], [why] if why.contains("v-0.9.0-00000000")), "{stays:?}");
     }
 
     /// A plugin whose file another program holds is no longer installed; its folder stays until nobody holds it, and is named.
