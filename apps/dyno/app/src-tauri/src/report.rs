@@ -627,6 +627,11 @@ mod tests {
 
     /// Only the command that asks for a report ends the start; one without a file name says so and ends with 1.
     #[test]
+    fn a_test_reads_no_file_of_this_computers_helper() {
+        assert_eq!(helper_lifecycle(), None);
+    }
+
+    #[test]
     fn a_start_without_the_export_command_goes_on() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(export_cli(&args(&["--hidden"])), None);
