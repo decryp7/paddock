@@ -229,6 +229,18 @@ mod tests {
                 r#"{\"Authorization\": \"NTLM abc\"}"#,
                 r#"{\"Authorization\": ***"#,
             ),
+            (
+                r#"[{"name": "Authorization", "value": "Digest a"}, {"name": "Accept", "value": "x"}]"#,
+                r#"[{"name": "Authorization", "value": "***"}, {"name": "Accept", "value": "x"}]"#,
+            ),
+            (
+                r#"{"name":"Cookie","VALUE":17,"x":1}"#,
+                r#"{"name":"Cookie","VALUE":***"#,
+            ),
+            (
+                r#"{"name": "Authorization", "kind": "a", "value": "Digest a"}"#,
+                r#"{"name": "Authorization", "kind": ***"#,
+            ),
             ("proxy_authorization=NTLM abc", "proxy_authorization=***"),
             ("Authorization: \"cut off", "Authorization: \"***"),
             (
@@ -247,6 +259,7 @@ mod tests {
             "authorization failed: no right",
             "author: me",
             "Cookies: none",
+            r#"{"name": "Authorization", "value":"#,
         ] {
             assert_eq!(mask_sign_in(text, "***"), (text.to_string(), 0), "{text}");
         }
