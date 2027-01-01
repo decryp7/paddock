@@ -343,7 +343,9 @@ impl Manager {
             Plan::Replace(_) => Ok((!used_up || paid_tail) && !self.record.unwritable()),
             // It is up, or its attempts are used up: nothing is coming, whatever the OS says of the job.
             _ if answers || used_up => Ok(false),
-            _ => supervises(&inspection, self.backend.mechanism()).map(|_| false),
+            _ => supervises(&inspection, self.backend.mechanism())
+                .or(Ok(false))
+                .map(|_: bool| false),
         }
     }
 
