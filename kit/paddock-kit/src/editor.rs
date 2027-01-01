@@ -543,9 +543,11 @@ pub fn field(code: &Entity<Code>, label: impl Into<SharedString>, cx: &mut App) 
 pub(crate) fn surface(t: &Theme, kit: &mut KitTheme) {
     let mut look = HighlightTheme::clone(&kit.highlight_theme);
     let (c, none) = (&t.colors, gpui::transparent_black());
+    // Opaque: GPUI Kit draws it twice under the line numbers.
+    let active = c.surface_code.blend(c.hover);
     look.style = HighlightThemeStyle::default();
     (look.style.editor_background, look.style.editor_gutter_background) = (Some(none), Some(none));
-    (look.style.editor_foreground, look.style.editor_active_line) = (Some(c.text), Some(c.hover));
+    (look.style.editor_foreground, look.style.editor_active_line) = (Some(c.text), Some(active));
     (look.style.editor_line_number, look.style.editor_active_line_number) = (Some(c.text_subtle), Some(c.text));
     look.style.editor_invisible = Some(c.text_subtle);
     kit.highlight_theme = Arc::new(look);
