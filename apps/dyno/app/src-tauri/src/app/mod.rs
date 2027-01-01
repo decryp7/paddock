@@ -12,14 +12,14 @@ use crate::quit::Left;
 use crate::shell::TrayPixels;
 use crate::tray_edge::{self, Edge};
 use crate::window::Main;
-use crate::{ai_access, mcp, quit, CHANGELOG, LEGAL, VERSION};
+use crate::{ai_access, mcp, quit, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
 use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
-use paddock_desktop::about::{About, RecordStore};
+use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
@@ -164,8 +164,8 @@ pub fn start(
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
     start_settings(new.section(), cx)?;
     layout::start(cx);
-    menus(cx)?;
-    start_about(new, cx)?;
+    menus(&spec(), cx)?;
+    new.start(about(crate::BUILD_COMMIT)?, cx)?;
     let hub = Hub::default();
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
@@ -229,15 +229,8 @@ impl paddock_desktop::login::Item for StartAtLogin {
     }
 }
 
-/// Shows the main window, also when it was closed. The first time after an update "What's new" comes with it.
+/// Shows the main window, also when it was closed.
 pub fn show(cx: &mut App) -> Showing {
-    let showing = show_alone(cx);
-    drop(about::news_after_update(cx));
-    showing
-}
-
-/// The main window with nothing in front of it.
-fn show_alone(cx: &mut App) -> Showing {
     let sizes = Sizes {
         default: (1280.0, 800.0),
         min: (900.0, 600.0),
@@ -294,13 +287,9 @@ fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn start_about(new: NewVersions, cx: &mut App) -> Result<()> {
-    new.start(|records| about(crate::BUILD_COMMIT, records), cx)
-}
-
 /// What the About window says about a program that was built from `commit`.
-fn about(commit: Option<&str>, records: Arc<RecordStore>) -> Result<About> {
-    let mut facts = About::new(names::NAME, VERSION, records).build(commit, None).changelog(CHANGELOG);
+fn about(commit: Option<&str>) -> Result<About> {
+    let mut facts = About::new(names::NAME, VERSION).build(commit, None);
     for (id, title, text) in LEGAL {
         facts = facts.legal(id, title, text)?;
     }
@@ -598,10 +587,10 @@ fn quit_in_the_menu(macos: bool) -> String {
     }
 }
 
-fn menus(cx: &mut App) -> Result<()> {
+/// The menus of the program `spec`. "What's new" stands there only in a build that belongs to a release.
+fn menus(spec: &Spec, cx: &mut App) -> Result<()> {
     let name = names::NAME;
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
-    let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| engine_settings::show(None, cx)).keys("Mod+,");
     let quit = Command::quit(quit_in_the_menu(cfg!(target_os = "macos")), windows::quit);
     let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
@@ -610,9 +599,9 @@ fn menus(cx: &mut App) -> Result<()> {
             windows::ask_to_close(window, cx);
         }
     });
-    let app = [
-        Entry::from(about),
-        news.into(),
+    let mut app = vec![Entry::from(about)];
+    app.extend(about::news(spec).map(Entry::from));
+    app.extend([
         updates::command().into(),
         Entry::Separator,
         settings.into(),
@@ -620,7 +609,7 @@ fn menus(cx: &mut App) -> Result<()> {
         Entry::Separator,
         stop.into(),
         quit.into(),
-    ];
+    ]);
     let menus = vec![
         Menu::new("app", name, app),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
