@@ -182,6 +182,7 @@ pub mod locks;
 pub mod mutants_gate;
 pub mod plan_first;
 pub mod plan_graph;
+pub mod plan_notices;
 pub mod repo_model;
 pub mod run_scope;
 pub mod safe_remove;

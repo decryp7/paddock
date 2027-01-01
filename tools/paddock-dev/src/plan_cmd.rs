@@ -408,6 +408,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
     let reach_model = graph_reach(root, &history, &req, &graph);
+    // The files of the change, known only when there is a base and the model could be read.
+    let mut changed_since_base: Option<Vec<String>> = None;
     let planned = match &reach_model {
         Ok((world, reached)) => {
             let mut plan = crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases);
@@ -418,6 +420,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing && plan_app.is_none()) {
                 log(&format!("::notice::{line}"));
             }
+            changed_since_base = (!req.all).then_some(changed);
             plan
         }
         // The model could not be built: every project in full (fail closed), said in the log.
@@ -474,6 +477,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         Some(p) => only_app(&planned, p),
         None => planned.clone(),
     };
+    let mut resumed: Vec<String> = Vec::new();
     if plan_app.is_none()
         && !full_check
         && let Some(b) = req.base.as_deref()
@@ -482,7 +486,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             paddock_repo_graph::History::file_at(&history, b, p).map_err(|e| e.to_string())
         })
         .map_err(fail)?;
-        for a in crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps) {
+        resumed = crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps);
+        for a in &resumed {
             log(&format!(
                 "resumed: {a} is active here and was not at the base {}; it is planned in full",
                 asked_for.base.as_deref().unwrap_or(b)
@@ -490,6 +495,18 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         }
     }
     crate::active_apps::apply(&mut plan, &inactive);
+    // An app's licence list only when something it is made from has changed (crate::plan_notices). A plan of everything says nothing of it, and then
+    // every list is made.
+    if let Some(changed) = changed_since_base.filter(|_| plan["all"] != true && !full_os(env)) {
+        let apps = crate::plan_notices::apps_with_a_list(&plan, &graph);
+        if !apps.is_empty() {
+            let looked = crate::plan_notices::look(root, &history, &graph, &changed);
+            for line in crate::plan_notices::annotate(&mut plan, &apps, &resumed, &looked, asked_for.base.as_deref().unwrap_or("the base"))
+            {
+                log(&line);
+            }
+        }
+    }
     let plan = plan;
     let narrow = (event == "pull_request" && plan_app.is_none())
         || member_run(

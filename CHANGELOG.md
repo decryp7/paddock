@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An app's licence list is made only when something it is made from has changed (roadmap 2065)
+
+- The step "Check the notices" of an app's Linux job runs when its entry `notices-<app>` in `docs/generators.toml` is due, the same question as the push check's. Else the plan's log says
+  that the list was not looked at, and since which commit. A release, a tag, the nightly, a run without a base and everything that cannot be read make it as before.
+- The entries now name every file the list is made from: the `Cargo.toml` of the app, the shared crates and the kit, the accepted licences, the pinned Rust version, and the step itself. A
+  test follows the app's crates and the script's imports, and finds a file that an entry misses. So a push that changes one of them looks at the list too.
+
 ### A day that tested nothing hides no red test of the week (roadmap 2043)
 
 - `./dev ci fix-items --weekly` goes back over runs of `debrief.yml` that are known to have tested nothing, at most to the newest Sunday's run. Before, it read only the newest run, and now

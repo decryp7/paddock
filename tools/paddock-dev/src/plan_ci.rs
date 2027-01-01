@@ -320,7 +320,10 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
             leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
-            leg.insert("notices".into(), flag(linux && truthy(app.get("notices"))));
+            leg.insert(
+                "notices".into(),
+                flag(linux && truthy(app.get("notices")) && (opts.full_os || crate::plan_notices::is_due(plan, name))),
+            );
             leg.insert("process_patterns".into(), json!(join("processPatterns", "\n")));
             leg.insert("test_browser_prefix".into(), json!(text(&tb, "envPrefix")));
             leg.insert("test_browser_catalogue".into(), json!(text(&tb, "catalogue")));
@@ -1060,6 +1063,91 @@ mod tests {
         assert!(checked[0]["os"] == LINUX, "the Linux main leg");
         let none = matrix(&p, &graph_with(vec![("x", without)], Graph::new()), opts).unwrap();
         assert!(none.iter().all(|l| l["notices"] == "false"), "no block, no check");
+    }
+
+    /// Roadmap 2065: the list is left out only when the register was asked and says that nothing it is made from has changed.
+    #[test]
+    fn a_licence_list_is_left_out_only_when_the_register_says_that_nothing_of_it_changed() {
+        use crate::plan_notices::{Looked, annotate};
+        let app = || json!({"cargo": ".", "os": [LINUX, "windows-latest"], "notices": {"name": "X", "manifests": []}});
+        let graph = graph_with(vec![("x", app()), ("y", app())], Graph::new());
+        let looked = |due: &[&str], files: &[(&str, usize)]| {
+            Ok(Looked {
+                due: due.iter().map(|d| d.to_string()).collect(),
+                files: files.iter().map(|(id, n)| (id.to_string(), *n)).collect(),
+            })
+        };
+        let both = [("notices-x", 7), ("notices-y", 9)];
+        // What is known, whether the run is complete on every system, then: x makes its list, y makes its list, and a part of a line in the log.
+        type Row = (
+            &'static str,
+            Option<Result<Looked, String>>,
+            &'static [&'static str],
+            bool,
+            [bool; 2],
+            &'static str,
+        );
+        let table: Vec<Row> = vec![
+            (
+                "nothing of x changed",
+                Some(looked(&["notices-y"], &both)),
+                &[],
+                false,
+                [false, true],
+                "::notice::x: licence list not looked at: none of its 7 files",
+            ),
+            (
+                "a release, a tag, the nightly",
+                Some(looked(&[], &both)),
+                &[],
+                true,
+                [true, true],
+                "x: licence list not looked at",
+            ),
+            ("no base, or the plan says nothing", None, &[], false, [true, true], ""),
+            (
+                "x is in work again",
+                Some(looked(&[], &both)),
+                &["x"],
+                false,
+                [true, false],
+                "::notice::y: licence list not looked at: none of its 9 files",
+            ),
+            (
+                "the register can't be read",
+                Some(Err("no file".into())),
+                &[],
+                false,
+                [true, true],
+                "::warning::licence lists: docs/generators.toml cannot say which are due (no file)",
+            ),
+            (
+                "x has no entry",
+                Some(looked(&[], &both[1..])),
+                &[],
+                false,
+                [true, false],
+                "::warning::x: licence list made, because docs/generators.toml has no entry notices-x",
+            ),
+        ];
+        for (what, answer, resumed, full_os, want, line) in table {
+            let mut p = plan(&["x", "y"], json!({"x": ["rust"], "y": ["rust"]}), json!({}));
+            let apps = crate::plan_notices::apps_with_a_list(&p, &graph);
+            assert_eq!(apps, ["x", "y"]);
+            let resumed: Vec<String> = resumed.iter().map(|a| a.to_string()).collect();
+            let lines = answer.map(|a| annotate(&mut p, &apps, &resumed, &a, "abc")).unwrap_or_default();
+            assert!(lines.iter().any(|l| l.contains(line)) || line.is_empty(), "{what}: {lines:?}");
+            let legs = matrix(&p, &graph, MatrixOpts { narrow: false, full_os }).unwrap();
+            for (app, want) in ["x", "y"].iter().zip(want) {
+                let made: Vec<&Value> = legs
+                    .iter()
+                    .filter(|l| l["app"] == *app && l["notices"] == "true")
+                    .map(|l| &l["os"])
+                    .collect();
+                let expected: &[&str] = if want { &[LINUX] } else { &[] };
+                assert_eq!(made, expected, "{what}: {app}");
+            }
+        }
     }
 
     #[test]

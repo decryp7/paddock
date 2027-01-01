@@ -1263,3 +1263,89 @@ fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
         );
     }
 }
+
+/// CI makes an app's licence list only when its entry `notices-<app>` in `docs/generators.toml` is due (roadmap 2065), so a file that the list is made
+/// from and the entry doesn't know would leave a stale list unseen until the night. For each app with a `notices` block: every `Cargo.toml` its
+/// programs are built from, the lock file, what the block names, the accepted licences, the script with what it imports, and the step itself.
+#[test]
+fn tree_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
+    use paddock_dev::generators;
+    let reg = generators::load(&root()).unwrap_or_else(|e| panic!("{e:?}"));
+    let history = GitHistory::new(root());
+    let mut with = build_world(&root(), &history, graph(), None).unwrap().into_world();
+    generators::graph::with_generators(&mut with, &reg);
+    let modules = modules_behind("conformance/bin/paddock-notices.mjs");
+    assert!(modules.len() >= 5, "the generator and what it imports: {modules:?}");
+    let (mut apps, mut manifests, mut missing) = (0, 0, Vec::new());
+    for (app, contract) in graph().configs.iter().filter(|(_, c)| c.get("notices").is_some()) {
+        apps += 1;
+        let id = paddock_dev::plan_notices::entry_of(app);
+        let base = format!("apps/{app}");
+        let listed = |key: &str| -> Vec<String> {
+            let of = contract["notices"][key].as_array().into_iter().flatten().filter_map(Value::as_str);
+            of.map(|f| format!("{base}/{f}")).collect()
+        };
+        // The crates behind the programs, through every path dependency.
+        let mut open: Vec<String> = listed("manifests");
+        assert!(!open.is_empty(), "{app}: its notices block names no manifest");
+        let mut crates = std::collections::BTreeSet::new();
+        open.iter_mut().for_each(|m| *m = m.trim_end_matches("/Cargo.toml").to_string());
+        while let Some(dir) = open.pop() {
+            let node = graph().cargo.get(&dir).unwrap_or_else(|| panic!("{app}: no crate in {dir}"));
+            if crates.insert(dir) {
+                open.extend(node.deps.iter().cloned());
+            }
+        }
+        let workspaces = crates.iter().map(|d| graph().cargo.get(d).unwrap().workspace.clone());
+        let folders: std::collections::BTreeSet<String> = crates.iter().cloned().chain(workspaces).collect();
+        manifests += folders.len();
+        let mut files: Vec<String> = folders.iter().map(|d| format!("{d}/Cargo.toml")).collect();
+        files.extend(listed("components").into_iter().chain(listed("rustJson")));
+        let own_about = contract["notices"]["about"].as_str().unwrap_or("about.toml");
+        files.push(format!("{base}/{own_about}"));
+        files.extend(
+            [
+                "templates/repo/about.toml",
+                "rust-toolchain.toml",
+                ".gitea/actions/app-gates/action.yml",
+                "scripts/notices.sh",
+            ]
+            .map(str::to_string),
+        );
+        files.extend([format!("{base}/Cargo.lock"), format!("{base}/paddock.ci.json")]);
+        files.extend(modules.iter().cloned());
+        for f in files {
+            let due = generators::graph::due(&with, &reg, std::slice::from_ref(&f));
+            if !due.iter().any(|d| d.id == id) {
+                missing.push(format!("{id}: {f}"));
+            }
+        }
+    }
+    assert!(apps >= 3 && manifests > 30, "looked at {apps} apps and {manifests} manifests");
+    assert!(
+        missing.is_empty(),
+        "docs/generators.toml: these files change the licence list and don't make its entry due; add them to its `paths`:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// `file` and every module of the repository that it imports, by the relative paths behind `from`.
+fn modules_behind(file: &str) -> std::collections::BTreeSet<String> {
+    let (mut found, mut open) = (std::collections::BTreeSet::new(), vec![file.to_string()]);
+    while let Some(f) = open.pop() {
+        if !found.insert(f.clone()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(root().join(&f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        for line in text.lines().filter(|l| l.starts_with("import ") || l.starts_with("export ")) {
+            let Some(from) = line.rsplit_once(" from '").and_then(|(_, rest)| rest.split('\'').next()) else {
+                continue;
+            };
+            if from.starts_with('.') {
+                let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
+                open.push(paddock_repo_graph::join_normalized(folder, from).unwrap_or_else(|| panic!("{f} imports {from}")));
+            }
+        }
+    }
+    found
+}
