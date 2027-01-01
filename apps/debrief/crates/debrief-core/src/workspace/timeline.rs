@@ -6,8 +6,6 @@ use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
-const MAX_LANES: usize = 500;
-
 impl Workspace {
     pub fn timeline(&self, req: &TimelineRequest) -> Result<Timeline> {
         let cq = self.compile(&req.query)?;
@@ -103,8 +101,8 @@ impl Workspace {
             lane.sources.sort_unstable();
         }
         lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
-        let truncated_lanes = lanes.len().saturating_sub(MAX_LANES);
-        lanes.truncate(MAX_LANES);
+        let truncated_lanes = lanes.len().saturating_sub(req.lane_limit());
+        lanes.truncate(req.lane_limit());
 
         Ok(Timeline {
             from,
