@@ -27,7 +27,9 @@ pub(crate) type ProfResult<T> = crate::CmdResult<T>;
 
 /// Time an importer may take for one file. Imports of large captures take
 /// minutes, far more than the ordinary service budget; past this the import
-/// is abandoned (the plugin is marked hung) and the user gets an error.
+/// is abandoned (the plugin is marked hung) and the user gets an error. It
+/// holds only for an importer in this process: one in a process of its own is
+/// given up when it no longer works.
 pub(crate) const IMPORT_BUDGET: Duration = Duration::from_secs(600);
 
 /// Paths one `profiling_sniff` call accepts (one drop).

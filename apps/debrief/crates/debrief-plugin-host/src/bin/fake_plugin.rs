@@ -1,7 +1,7 @@
 //! A fake plugin for the host's supervision tests (never bundled): its importer misbehaves on demand.
 //!
-//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` never answers, `panic`
-//! panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
+//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` never answers, `spin` computes and
+//! never answers, `late` answers after half a second, `panic` panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
 //! (the last applied value of `level`), `echo` (its arguments) and `pid` (its process id). The annotator
 //! `fake.notes` marks the time range of the records it selects through the host's view. `--manifests` prints the manifest
 //! and exits, unless the binary's name ends in a mode: `-hang` writes its pid to `<name>.pid` and never exits, `-huge`
@@ -48,6 +48,13 @@ impl TextImporter for Fake {
             "hang" => loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             },
+            "spin" => loop {
+                std::hint::spin_loop();
+            },
+            "late" => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                Ok(Imported::default())
+            }
             "panic" => panic!("the fake importer panicked"),
             "fail" => bail!("a typed failure"),
             l if l.starts_with("many ") => {
