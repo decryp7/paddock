@@ -3,6 +3,7 @@
 //! They need the main thread. So a test program for them says `harness = false` and gives its tests to [`run`].
 
 use super::page::{find_in, missing};
+use super::shown;
 use crate::theme::Look;
 use gpui::{
     AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -90,8 +91,25 @@ impl Studio {
         self.find(window, name).is_some()
     }
 
-    /// Ends the test unless the window shows this element. A test that goes to a page asks for something that only this page has, before it
-    /// stores or compares a picture: a picture of another page would be stored like the right one.
+    /// Ends the test unless the window shows what is meant, so that no picture of another page is stored or compared. The program says itself
+    /// which page it shows ([`shown`]), and a window that has pages wants the name of one here.
+    pub fn is_meant(&mut self, window: AnyWindowHandle, meant: Meant) {
+        self.draws(window);
+        let shown = self.update(|cx| shown::of(window, cx));
+        match (meant, shown) {
+            (Meant::Page(page), shown) => assert_eq!(
+                shown.as_deref(),
+                Some(page),
+                "the page that the window shows, and the one that is meant"
+            ),
+            (Meant::Part(part), None) => self.expects(window, part),
+            (Meant::Part(part), Some(page)) => {
+                panic!("the window shows the page {page:?}: name the page that is meant, and not only its part {part:?}")
+            }
+        }
+    }
+
+    /// Ends the test unless the window shows this element.
     pub fn expects(&mut self, window: AnyWindowHandle, name: &str) {
         if !self.shows(window, name) {
             self.misses(window, name);
@@ -194,6 +212,15 @@ impl Drop for Studio {
             }
         });
     }
+}
+
+/// What a picture is to show.
+#[derive(Debug, Clone, Copy)]
+pub enum Meant<'a> {
+    /// The page with this name in the program's list.
+    Page(&'a str),
+    /// A window without a list of pages, by something in it.
+    Part(&'a str),
 }
 
 /// How many pixels differ; all of them for another size.

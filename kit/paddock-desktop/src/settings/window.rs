@@ -905,7 +905,9 @@ impl Render for View {
                     // Each section begins at its top.
                     .child(div().size_full().overflow_y_scrollbar().id(section).child(page)),
             );
+        let shown = if asked.is_empty() { self.section.clone() } else { "search".into() };
         Frame::new(t("settings-title"))
+            .page(shown)
             .status(div().debug_selector(move || said.to_string()).child(self.said.clone()), div())
             .child(
                 div()

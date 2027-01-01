@@ -55,7 +55,7 @@ use dyno_core::widgets::Metric;
 use dyno_core::widgets::{PopoverWidget, SurfaceEdit};
 use dyno_platform::counters::Entry;
 use dyno_platform::fake::{process, quiet_sample, Fake};
-use gpui::test_support::pictures::Studio;
+use gpui::test_support::pictures::{Meant, Studio};
 use gpui::theme::{Accent, Look, Scheme};
 use gpui::{px, size};
 use paddock_desktop::notices::{self, FakeToaster};
@@ -1153,7 +1153,7 @@ fn main() {
                     window
                 });
                 // What is in view asks for its values, and only a window that was drawn knows what is in view.
-                drop(studio.picture(window));
+                studio.is_meant(window, Meant::Page(section.unwrap_or(id)));
                 let id = id.replace('/', "-");
                 let id = own_width.map_or(id.clone(), |width| format!("{id}-{width}"));
                 let mut file = format!("{id}-{look}.png");

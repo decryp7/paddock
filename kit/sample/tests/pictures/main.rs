@@ -7,7 +7,7 @@ mod health;
 mod state;
 
 use gpui::test_support::image::RgbaImage;
-use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
+use gpui::test_support::pictures::{Meant, NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
 use gpui::{AnyWindowHandle, AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div, px, size};
 use jiff::tz::TimeZone;
@@ -63,6 +63,7 @@ fn main() {
             ("the_board_looks_as_stored", board::the_board_looks_as_stored),
             ("the_states_look_as_stored", state::the_states_look_as_stored),
             ("health_and_jobs_look_as_stored", health::health_and_jobs_look_as_stored),
+            ("a_picture_of_another_page_is_refused", a_picture_of_another_page_is_refused),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -106,14 +107,14 @@ fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
     for (name, look) in looks {
         let mut studio = Studio::new(look, gpui::assets::Assets);
         let window = studio.open(1200.0, 940.0, |window, cx| cx.new(|cx| Page::new(window, cx)));
-        is_as_stored(&mut studio, window, name, "colours")?;
+        is_as_stored(&mut studio, window, name, Meant::Part("colours"))?;
     }
     Ok(())
 }
 
-/// Draws the window and compares it with the stored picture, or stores it. `shows` is the name of something that only the meant page has.
-fn is_as_stored(studio: &mut Studio, window: AnyWindowHandle, name: &str, shows: &str) -> Result<(), NotMeasured> {
-    studio.expects(window, shows);
+/// Draws the window and compares it with the stored picture, or stores it. A window with pages names the page that is `meant`.
+fn is_as_stored(studio: &mut Studio, window: AnyWindowHandle, name: &str, meant: Meant) -> Result<(), NotMeasured> {
+    studio.is_meant(window, meant);
     let now = studio.picture(window)?;
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
     compare(&folder, Path::new(env!("CARGO_TARGET_TMPDIR")), name, &now, storing()).check(name)
@@ -160,7 +161,7 @@ fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
     let window = studio.open(480.0, 260.0, |_, cx| cx.new(|_| Bar));
     studio.picture(window)?;
     studio.click(window, "View");
-    is_as_stored(&mut studio, window, "menu", "menu-0")
+    is_as_stored(&mut studio, window, "menu", Meant::Part("menu-0"))
 }
 
 /// The four looks, and how a picture of each is called.
@@ -183,7 +184,7 @@ fn a_menu_of_a_table_looks_as_stored() -> Result<(), NotMeasured> {
         studio.picture(window)?;
         studio.click_with(MouseButton::Right, window, "title-size");
         studio.press(window, "down");
-        is_as_stored(&mut studio, window, &format!("table-menu{end}"), "menu-0")?;
+        is_as_stored(&mut studio, window, &format!("table-menu{end}"), Meant::Part("menu-0"))?;
     }
     Ok(())
 }
@@ -209,7 +210,7 @@ fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
             let events = events.get().unwrap().upgrade().unwrap();
             events.update(cx, |t, cx| t.select(Some(25_000_005), cx));
         });
-        is_as_stored(&mut studio, window, &format!("tables{end}"), "table-columns")?;
+        is_as_stored(&mut studio, window, &format!("tables{end}"), Meant::Part("table-columns"))?;
     }
     Ok(())
 }
@@ -223,7 +224,7 @@ fn the_editor_looks_as_stored() -> Result<(), NotMeasured> {
         // In the field of the line, above the button.
         studio.click(window, "new-setting-text");
         studio.press(window, "c o l o r space = space 7");
-        is_as_stored(&mut studio, window, &format!("editor{end}"), "new-setting-wrong")?;
+        is_as_stored(&mut studio, window, &format!("editor{end}"), Meant::Part("new-setting-wrong"))?;
     }
     Ok(())
 }
@@ -249,7 +250,7 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
             let _ = made.set(page.read(cx).dock().downgrade());
             page
         });
-        is_as_stored(&mut studio, window, &format!("workbench{end}"), "reset-panels")?;
+        is_as_stored(&mut studio, window, &format!("workbench{end}"), Meant::Part("reset-panels"))?;
         let mut act = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
             let dock = dock.get().unwrap();
             studio.update(|cx| {
@@ -262,7 +263,12 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
         };
         act(&|dock, window, cx| dock.put("sample.log", dock::Place::Hidden, window, cx));
         act(&|dock, window, cx| dock.show("sample.hints", window, cx));
-        is_as_stored(&mut studio, window, &format!("workbench-moved{end}"), "title-sample.hints")?;
+        is_as_stored(
+            &mut studio,
+            window,
+            &format!("workbench-moved{end}"),
+            Meant::Part("title-sample.hints"),
+        )?;
         let out = studio.update(|cx| {
             let dock = dock.get().unwrap().upgrade().unwrap();
             window
@@ -274,7 +280,7 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
         });
         let own = studio.update(|cx| out.read(cx).window("sample.files", cx)).unwrap();
         studio.update(|_| drop(out));
-        is_as_stored(&mut studio, own, &format!("panel-window{end}"), "panel-sample.files")?;
+        is_as_stored(&mut studio, own, &format!("panel-window{end}"), Meant::Part("panel-sample.files"))?;
     }
     Ok(())
 }
@@ -309,7 +315,8 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
         studio.picture(window)?;
         studio.click(window, "measuring.limit");
         studio.press(window, "secondary-a 5 enter");
-        is_as_stored(&mut studio, window, &format!("settings{end}"), "measuring.limit-wrong")?;
+        studio.expects(window, "measuring.limit-wrong");
+        is_as_stored(&mut studio, window, &format!("settings{end}"), Meant::Page("measuring"))?;
         studio.update(|cx| windows::close("settings", cx));
     }
     Ok(())
@@ -339,7 +346,8 @@ fn the_pages_of_the_settings_look_as_stored() -> Result<(), NotMeasured> {
             studio.update(|cx| updates::pretend(updates::Phase::Available { info }, cx));
             studio.update(|cx| drop(settings::show_at(section, cx)));
             let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
-            is_as_stored(&mut studio, window, &format!("settings-{name}{end}"), shows)?;
+            studio.expects(window, shows);
+            is_as_stored(&mut studio, window, &format!("settings-{name}{end}"), Meant::Page(section))?;
         }
         let install = updates::Failed::Install { version: "1.4.0".into() };
         let declined = updates::Error::Refused {
@@ -354,7 +362,13 @@ fn the_pages_of_the_settings_look_as_stored() -> Result<(), NotMeasured> {
             let failed = updates::Phase::Failed { work, error, info: None };
             studio.update(|cx| updates::pretend(failed, cx));
             let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
-            is_as_stored(&mut studio, window, &format!("settings-{name}-failed{end}"), shows)?;
+            studio.expects(window, shows);
+            is_as_stored(
+                &mut studio,
+                window,
+                &format!("settings-{name}-failed{end}"),
+                Meant::Page(updates::SECTION),
+            )?;
         }
         studio.update(|cx| windows::close("settings", cx));
     }
@@ -375,7 +389,7 @@ fn the_question_after_a_crash_looks_as_stored() -> Result<(), NotMeasured> {
             })
             .unwrap();
         let window = studio.update(|cx| windows::get(crash::NAME, cx)).unwrap();
-        is_as_stored(&mut studio, window, &format!("after-crash{end}"), "safe")?;
+        is_as_stored(&mut studio, window, &format!("after-crash{end}"), Meant::Part("safe"))?;
     }
     Ok(())
 }
@@ -398,7 +412,12 @@ fn the_question_when_the_disk_does_not_answer_looks_as_stored() -> Result<(), No
         clock.advance_clock(Duration::from_secs(10));
         clock.run_until_parked();
         let question = studio.update(|cx| blocking(main.window_id(), cx)).expect("the end asks");
-        is_as_stored(&mut studio, question, &format!("quit-unsaved{end}"), "Quit without saving")?;
+        is_as_stored(
+            &mut studio,
+            question,
+            &format!("quit-unsaved{end}"),
+            Meant::Part("Quit without saving"),
+        )?;
     }
     Ok(())
 }
@@ -417,7 +436,7 @@ fn about_looks_as_stored() -> Result<(), NotMeasured> {
         studio.picture(window)?;
         // "IBM Plex Sans".
         studio.click(window, "IBM Plex Sans");
-        is_as_stored(&mut studio, window, &format!("about{end}"), "copy-facts")?;
+        is_as_stored(&mut studio, window, &format!("about{end}"), Meant::Part("copy-facts"))?;
         studio.update(|cx| windows::close("about", cx));
     }
     Ok(())
@@ -468,7 +487,7 @@ fn the_report_of_a_problem_looks_as_stored() -> Result<(), NotMeasured> {
         ] {
             studio.update(|cx| drop(report::pretend(reply(), ended.cloned(), cx)));
             let window = studio.update(|cx| windows::get("report", cx)).unwrap();
-            is_as_stored(&mut studio, window, &format!("report{name}{end}"), shows)?;
+            is_as_stored(&mut studio, window, &format!("report{name}{end}"), Meant::Part(shows))?;
             studio.update(|cx| windows::close("report", cx));
         }
     }
@@ -498,7 +517,8 @@ fn the_window_with_pages_looks_as_stored() -> Result<(), NotMeasured> {
             if name == "pages-over" {
                 studio.click(window, "sidebar");
             }
-            is_as_stored(&mut studio, window, &format!("{name}{end}"), shows)?;
+            studio.expects(window, shows);
+            is_as_stored(&mut studio, window, &format!("{name}{end}"), Meant::Page("overview"))?;
         }
         // The command palette, as it opens and with a text.
         studio
@@ -512,7 +532,8 @@ fn the_window_with_pages_looks_as_stored() -> Result<(), NotMeasured> {
             ("palette-found", "t h e"),
         ] {
             studio.press(window, keys);
-            is_as_stored(&mut studio, window, &format!("{name}{end}"), "palette")?;
+            studio.expects(window, "palette");
+            is_as_stored(&mut studio, window, &format!("{name}{end}"), Meant::Page("overview"))?;
         }
         studio.update(|cx| windows::close("pages", cx));
     }
@@ -541,7 +562,7 @@ fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
         icon.send(Event::Click);
         studio.update(|_| {});
         let popover = studio.update(|cx| windows::get("tray", cx)).unwrap();
-        is_as_stored(&mut studio, popover, name, "show")?;
+        is_as_stored(&mut studio, popover, name, Meant::Part("show"))?;
         studio.update(tray::close_popover);
     }
     Ok(())
@@ -575,12 +596,12 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
         // The place "Messages", then "Save again" and "Show all" of the last message.
         studio.click(window, "Messages");
         studio.click(window, "Save again");
-        is_as_stored(&mut studio, window, &format!("messages{end}"), "notices")?;
+        is_as_stored(&mut studio, window, &format!("messages{end}"), Meant::Page("notices"))?;
         studio.click(window, "Show all");
         studio
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
             .unwrap();
-        is_as_stored(&mut studio, window, &format!("messages-narrow{end}"), "notices")?;
+        is_as_stored(&mut studio, window, &format!("messages-narrow{end}"), Meant::Page("notices"))?;
         studio.update(|cx| windows::close("main", cx));
     }
     Ok(())
@@ -613,7 +634,7 @@ fn the_past_messages_look_as_stored() -> Result<(), NotMeasured> {
             let _ = shown.set(past.downgrade());
             past
         });
-        is_as_stored(&mut studio, window, &format!("past-empty{end}"), "list-empty")?;
+        is_as_stored(&mut studio, window, &format!("past-empty{end}"), Meant::Part("list-empty"))?;
         for name in ["copied", "update", "space", "copied", "save", "copied"] {
             studio.update(|cx| paddock_sample::notices::post(name, cx));
             clock.advance_ms(47 * 60_000);
@@ -628,11 +649,11 @@ fn the_past_messages_look_as_stored() -> Result<(), NotMeasured> {
             }
         }
         studio.update(|cx| window.update(cx, |_, w, _| w.refresh())).unwrap();
-        is_as_stored(&mut studio, window, &format!("past{end}"), "list-clear")?;
+        is_as_stored(&mut studio, window, &format!("past{end}"), Meant::Part("list-clear"))?;
         studio
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
             .unwrap();
-        is_as_stored(&mut studio, window, &format!("past-narrow{end}"), "list-clear")?;
+        is_as_stored(&mut studio, window, &format!("past-narrow{end}"), Meant::Part("list-clear"))?;
     }
     Ok(())
 }
@@ -674,7 +695,7 @@ fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
             let _ = shown.set(charts.read(cx).axis().downgrade());
             charts
         });
-        is_as_stored(&mut studio, window, &format!("charts{end}"), "chart")?;
+        is_as_stored(&mut studio, window, &format!("charts{end}"), Meant::Part("chart"))?;
         studio.update(|cx| {
             let axis = axis.get().unwrap().upgrade().unwrap();
             axis.update(cx, |axis, cx| {
@@ -684,7 +705,7 @@ fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
                 cx.notify();
             });
         });
-        is_as_stored(&mut studio, window, &format!("charts-part{end}"), "chart")?;
+        is_as_stored(&mut studio, window, &format!("charts-part{end}"), Meant::Part("chart"))?;
     }
     Ok(())
 }
@@ -692,7 +713,7 @@ fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
 fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {
     let mut studio = Studio::new(look, gpui::assets::Assets);
     let main = studio.open(1200.0, 720.0, |window, cx| cx.new(|cx| Main::new(window, cx)));
-    is_as_stored(&mut studio, main, &format!("main-window{end}"), "Parts")?;
+    is_as_stored(&mut studio, main, &format!("main-window{end}"), Meant::Page("parts"))?;
     let question = Question {
         title: "Close the workspace?".into(),
         message: "Two files have changes that are not saved. Discard them, and they are gone.".into(),
@@ -703,8 +724,8 @@ fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {
     };
     let answer = studio.update(|cx| ask(main, question, cx));
     let dialog = studio.update(|cx| blocking(main.window_id(), cx)).unwrap();
-    is_as_stored(&mut studio, dialog, &format!("dialog{end}"), "discard")?;
-    is_as_stored(&mut studio, main, &format!("main-window-waits{end}"), "Parts")?;
+    is_as_stored(&mut studio, dialog, &format!("dialog{end}"), Meant::Part("discard"))?;
+    is_as_stored(&mut studio, main, &format!("main-window-waits{end}"), Meant::Page("parts"))?;
     // GPUI ends the test when a view is still held, and lets go of one only at the end of an update.
     studio.update(|cx| windows::close_window(dialog, cx));
     assert!(answer.is_ready(), "the dialog is still open");
@@ -725,6 +746,21 @@ fn a_test_that_ends_early_closes_its_dialog() -> Result<(), NotMeasured> {
     assert!(studio.update(|cx| blocking(main.window_id(), cx)).is_some());
     drop(studio);
     assert!(answer.is_ready(), "the dialog is still open");
+    Ok(())
+}
+
+/// The places of all pages stand in the bar at the left whichever is shown, so a word of them proves nothing.
+fn a_picture_of_another_page_is_refused() -> Result<(), NotMeasured> {
+    let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+    let main = studio.open(1200.0, 720.0, |window, cx| cx.new(|cx| Main::new(window, cx)));
+    studio.expects(main, "Messages");
+    studio.is_meant(main, Meant::Page("parts"));
+    for wrong in [Meant::Page("notices"), Meant::Part("Messages")] {
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| studio.is_meant(main, wrong)));
+        assert!(taken.is_err(), "{wrong:?}");
+    }
+    studio.click(main, "Messages");
+    studio.is_meant(main, Meant::Page("notices"));
     Ok(())
 }
 

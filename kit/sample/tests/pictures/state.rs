@@ -2,7 +2,7 @@
 
 use super::is_as_stored;
 use gpui::button::{Button, Kind};
-use gpui::test_support::pictures::{NotMeasured, Studio};
+use gpui::test_support::pictures::{Meant, NotMeasured, Studio};
 use gpui::theme::{Accent, Contrast, Look, Scheme, Theme};
 use gpui::{AppContext, Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use jiff::civil::date;
@@ -135,7 +135,7 @@ pub fn the_states_look_as_stored() -> Result<(), NotMeasured> {
     for (end, look) in looks {
         let mut studio = Studio::new(look, gpui::assets::Assets);
         let window = studio.open(1200.0, 1210.0, |_, cx| cx.new(|_| States));
-        is_as_stored(&mut studio, window, &format!("states{end}"), "waiting")?;
+        is_as_stored(&mut studio, window, &format!("states{end}"), Meant::Part("waiting"))?;
     }
     Ok(())
 }

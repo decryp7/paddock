@@ -114,6 +114,7 @@ impl Render for Main {
         Frame::new(self.title.clone())
             .with_menu()
             .sidebar(&self.sidebar)
+            .page(id)
             .status(self.faults.clone(), self.jobs.clone())
             .child(
                 div()
