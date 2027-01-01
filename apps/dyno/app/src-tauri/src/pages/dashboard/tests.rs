@@ -118,7 +118,10 @@ impl Shown {
         found.disk_trends = vec![trend("Archive"), trend("System")];
         let source = self.source(stage);
         let found = Found::History(Box::new(found));
+        stage.cx.update(|cx| source.update(cx, |s, cx| s.happens(&[Topic::History], cx)));
         stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(Topic::History, found, cx)));
+        stage.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_secs(2));
         stage.cx.run_until_parked();
     }
 
@@ -642,12 +645,17 @@ fn the_wheel_and_the_keys_move_the_events_before_the_board(cx: &mut TestAppConte
         alert
     };
     let source = dash.source(&stage);
+    stage
+        .cx
+        .update(|cx| source.update(cx, |s, cx| s.happens(&[Topic::Alerts, Topic::Activities], cx)));
     for (topic, found) in [
         (Topic::Alerts, Found::Alerts((1..=60).map(one).collect())),
         (Topic::Activities, Found::Activities(Vec::new())),
     ] {
         stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(topic, found, cx)));
     }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     stage.cx.run_until_parked();
     let top = || dash.page.bounds("board-widget-events").unwrap().top();
     let down = f32::from(top()) - 250.0;
@@ -1042,7 +1050,10 @@ fn is_this_normal_has_room_in_every_window(cx: &mut TestAppContext) {
         items: (1..=4).map(item).collect(),
     };
     let (source, found) = (dash.source(&stage), Found::Usual(Box::new(overview)));
+    stage.cx.update(|cx| source.update(cx, |s, cx| s.happens(&[Topic::Usual], cx)));
     stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(Topic::Usual, found, cx)));
+    stage.cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_secs(2));
     stage.cx.run_until_parked();
     for (width, height) in [(1300.0, 2600.0), (900.0, 600.0), (500.0, 1200.0)] {
         dash.page.resize(width, height);
@@ -1078,12 +1089,17 @@ fn an_event_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext)
     let mut alert = crate::testrig::alert("1");
     (alert.title, alert.detail) = ("The disk is nearly full".into(), "Only 11 GB of 1,000 GB are free. ".repeat(6));
     let source = dash.source(&stage);
+    stage
+        .cx
+        .update(|cx| source.update(cx, |s, cx| s.happens(&[Topic::Alerts, Topic::Activities], cx)));
     for (topic, found) in [
         (Topic::Alerts, Found::Alerts(vec![alert])),
         (Topic::Activities, Found::Activities(Vec::new())),
     ] {
         stage.cx.update(|cx| source.update(cx, |s, cx| s.plants(topic, found, cx)));
     }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     stage.cx.run_until_parked();
     dash.page.point_at("The disk is nearly full", 0.0, 0.0);
     stage.later(std::time::Duration::from_secs(1));

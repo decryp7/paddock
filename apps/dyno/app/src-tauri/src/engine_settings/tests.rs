@@ -24,6 +24,9 @@ fn at_the_agent(stage: &Stage) -> Settings {
 
 /// The settings window at this section, with the values of the agent.
 pub(crate) fn page(stage: &Stage, section: &'static str) -> Page {
+    stage.until("the first answer is there", || {
+        stage.cx.read(|cx| cx.global::<This>().0.read(cx).live.last_known().is_some())
+    });
     stage.cx.update(|cx| {
         show(None, cx);
         drop(settings::show_at(section, cx));
@@ -89,6 +92,8 @@ fn a_change_from_elsewhere_shows(cx: &mut TestAppContext) {
     stage.until("the window shows it", || page.shows(row));
     // That of another program is seen when the window is opened again.
     another_program(&stage, |s| s.alerts.low_disk_percent = Settings::default().alerts.low_disk_percent);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     stage.cx.run_until_parked();
     assert!(page.shows(row));
     stage.cx.update(|cx| show(None, cx));
@@ -122,6 +127,8 @@ fn settings_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext) {
         let failed = data::said(Err(crate::dto::CommandError::internal("The disk is full.")), cx);
         cx.global::<This>().0.clone().update(cx, |known, cx| known.came(failed, cx));
     });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     assert!(!page.shows(row));
     page.click("elsewhere-again");
     stage.until("they are there again", || page.shows(row));
@@ -165,6 +172,8 @@ fn a_change_that_was_made_already_shows(cx: &mut TestAppContext) {
     let page = page(&stage, "energy");
     stage.until("the settings are there", || page.shows("energy.power.energy.wattsOn"));
     another_program(&stage, |s| s.power.energy.watts_on = Some(12.5));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     assert!(!page.shows("reset-energy.power.energy.wattsOn"));
     write(&page, "energy.power.energy.wattsOn", "12.5");
     let known = || {
@@ -216,6 +225,8 @@ fn after_a_save_that_failed_the_settings_are_read_again(cx: &mut TestAppContext)
     let row = "alerts.alerts.lowDiskPercent";
     stage.until("the settings are there", || page.shows(row));
     another_program(&stage, |s| s.alerts.enabled = !s.alerts.enabled);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stage.cx.run_until_parked();
     assert!(!page.shows("reset-alerts.alerts.enabled"));
     // No system writes a file over a folder with something in it.
     let file = stage.settings_file();
