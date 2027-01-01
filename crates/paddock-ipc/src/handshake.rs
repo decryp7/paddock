@@ -693,6 +693,7 @@ fn refusal_error(error: RemoteError) -> IpcError {
     }
 }
 
+/// It holds the function, not its four callers: one that takes [`HANDSHAKE_TIMEOUT`] itself again is not noticed here.
 #[cfg(test)]
 #[test]
 fn a_program_waits_10_seconds_for_a_handshake_and_a_test_as_long_as_the_hang_guard() {
