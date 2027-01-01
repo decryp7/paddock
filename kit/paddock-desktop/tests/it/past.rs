@@ -758,6 +758,7 @@ fn a_narrow_window_has_room_for_the_words_and_the_buttons_over_the_list(cx: &mut
         words.size.width >= gpui::px(200.0) && words.size.height <= gpui::px(60.0),
         "{words:?}"
     );
+    assert!(words.left() >= gpui::px(0.0) && words.right() <= frame.size.width, "{words:?}");
 }
 
 #[gpui::test]

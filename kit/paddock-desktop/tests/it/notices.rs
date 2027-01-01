@@ -232,7 +232,8 @@ fn a_narrow_window_has_one_line_for_each_message(cx: &mut TestAppContext) {
     let later = NoticeAction::new("later");
     app.post(report("report").body("The server gave no reason.").secondary(later));
     let card = app.main().bounds("notice-card-1").unwrap();
-    assert!(card.size.height < gpui::px(48.0) && card.right() <= gpui::px(420.0), "{card:?}");
+    assert!(card.size.height < gpui::px(48.0), "{card:?}");
+    assert!(card.left() >= gpui::px(0.0) && card.right() <= gpui::px(420.0), "{card:?}");
     // What has no room stands behind "Show all".
     assert!(!app.main().shows("notice-primary-1") && !app.main().shows("notice-body-1"));
     app.main().click("notice-whole-1");

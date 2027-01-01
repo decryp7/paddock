@@ -486,7 +486,7 @@ fn the_popover_stands_at_the_icon(cx: &mut TestAppContext) {
         let popover = app.opened();
         let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
         let icon = app.icon.place.get().unwrap().rect;
-        assert_eq!((window.size.width, card.size.width), (px(300.0), px(300.0)));
+        assert_eq!((window.size.width, card.left(), card.right()), (px(300.0), px(0.0), px(300.0)));
         assert!(card.size.height < px(200.0), "{card:?}");
         let at = |y| f64::from(f32::from(window.top() + y));
         let gap = if at_the_top {
@@ -505,7 +505,7 @@ fn high_content_scrolls_in_the_popover(cx: &mut TestAppContext) {
         let app = App::make(cx, Rc::default(), Some(|cx| cx.new(|_| Tall).into())).at_the_edge(at_the_top);
         let popover = app.opened();
         let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
-        assert_eq!(card.size.height, window.size.height);
+        assert_eq!((card.top(), card.bottom()), (px(0.0), window.size.height));
         popover.scroll("popover", 0.0, -5000.0);
         assert!(popover.bounds("last").unwrap().bottom() <= card.bottom());
     }

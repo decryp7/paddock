@@ -673,7 +673,8 @@ fn a_heading_takes_the_whole_row_and_has_no_menu(cx: &mut TestAppContext) {
     let page = Page::new("heading", window.into(), &cx);
     assert!(page.shows("name-1") && page.shows("size-1") && page.shows("more-1"));
     assert!(page.shows("name-0") && !page.shows("size-0") && !page.shows("more-0"));
-    assert!(page.bounds("name-0").unwrap().size.width > page.bounds("name-1").unwrap().size.width);
+    let [heading, last] = ["name-0", "size-1"].map(|cell| page.bounds(cell).unwrap());
+    assert!(heading.right() >= last.right(), "{heading:?} {last:?}");
     page.click("name-0").press("shift-f10").press("down");
     assert_eq!(window.read_with(&cx, |t, _| t.selected().copied()).unwrap(), Some(1));
 }

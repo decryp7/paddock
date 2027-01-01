@@ -364,7 +364,7 @@ impl Bench {
     }
 
     fn width(&self, name: &str) -> f32 {
-        self.page.bounds(name).unwrap().size.width.into()
+        size_of(self, name).0
     }
 }
 
@@ -1096,7 +1096,8 @@ fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppCont
         "tab-sample.counter#two",
     );
     assert_eq!(gap(&b.page, title, "panel-sample.counter").1, 0.0);
-    assert_eq!(b.width(title), b.width("panel-sample.counter"), "over the whole width");
+    let sides = |name| b.page.bounds(name).map(|at| (at.left(), at.right())).unwrap();
+    assert_eq!(sides(title), sides("panel-sample.counter"), "over the whole width");
     assert!(!b.page.shows("tabs-below"), "one tool has no tab");
     b.show(TWO);
     assert!(b.page.shows(title_two) && !b.page.shows(title), "the title of the one in front");
@@ -1228,7 +1229,7 @@ fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
     let long = format!("sample.draft#clean-{}", "long-name-".repeat(20));
     b.show(&long);
     assert!(b.width(&format!("tab-{long}")) <= 200.0);
-    assert!(b.page.bounds(&format!("tab-{COUNTER}")).is_some());
+    assert!(b.width(&format!("tab-{COUNTER}")) > 20.0);
 }
 
 /// The numbers of xorshift: the same ones in every run.
@@ -1635,9 +1636,14 @@ fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
     open_with(&cx, parts, saved)
 }
 
+/// The width and height of something that a person sees whole. What has no room keeps its size too, but stands beyond the window's edge.
 fn size_of(b: &Bench, name: &str) -> (f32, f32) {
-    let size = b.page.bounds(name).unwrap_or_else(|| panic!("{name} is on the screen")).size;
-    (size.width.into(), size.height.into())
+    let at = b.page.bounds(name).unwrap_or_else(|| panic!("{name} is on the screen"));
+    let window = b.page.frame().size;
+    let is_whole =
+        at.left() >= px(-1.0) && at.top() >= px(-1.0) && at.right() <= window.width + px(1.0) && at.bottom() <= window.height + px(1.0);
+    assert!(is_whole, "{name} stands beyond the edge of the window of {window:?}: {at:?}");
+    (at.size.width.into(), at.size.height.into())
 }
 
 fn is_near(a: f32, b: f32) -> bool {
@@ -1722,14 +1728,10 @@ fn docks(b: &Bench, what: &str, over: &str, guide: &str) {
     b.page.release();
 }
 
-/// Both have their least width, and the middle ends inside the window: one that has no room is still drawn 100 wide, but beyond the edge.
-fn side_and_middle_fit(b: &Bench, window: f32) {
+/// Both have their least width.
+fn side_and_middle_fit(b: &Bench) {
     let (side, middle) = (size_of(b, "panel-sample.wide").0, size_of(b, "panel-sample.counter").0);
-    let ends = f32::from(b.page.bounds("panel-sample.counter").unwrap().right());
-    assert!(
-        side >= 178.0 && middle >= 98.0 && ends <= window,
-        "side {side}, middle {middle}, which ends at {ends}"
-    );
+    assert!(side >= 178.0 && middle >= 98.0, "{side} {middle}");
 }
 
 /// Puts the log below the wide panel, as a group of its own.
@@ -1772,7 +1774,7 @@ fn sizes_come_back_and_a_window_that_was_small_forgets_none(cx: &mut TestAppCont
     let b = measured(cx, 0.0, None);
     b.page.drag("divider-left", 100.0, 0.0);
     b.page.resize(360.0, 500.0);
-    side_and_middle_fit(&b, 360.0);
+    side_and_middle_fit(&b);
     let saved = b.save();
     b.page.resize(1100.0, 760.0);
     assert!(
@@ -1813,7 +1815,7 @@ fn a_side_that_comes_into_a_small_window_leaves_the_middle_its_room(cx: &mut Tes
     b.put(WIDE, Place::Hidden);
     b.page.resize(360.0, 500.0);
     b.put(WIDE, Place::Docked);
-    side_and_middle_fit(&b, 360.0);
+    side_and_middle_fit(&b);
 }
 
 /// The group that comes back brings its old height along, and in a small window that leaves the other one too little.
