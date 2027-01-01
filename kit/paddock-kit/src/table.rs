@@ -651,11 +651,17 @@ impl<R: Rows> Table<R> {
         // Another density keeps the same row at the top.
         self.scroll.top *= row / self.scroll.row;
         self.scroll.row = row;
-        let shown = self.fitted();
+        let (shown, below) = (self.fitted(), self.below());
         // A wider view or a column less can leave less to scroll.
         self.across.row = shown.iter().map(|(_, width)| f64::from(*width)).sum();
-        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(0.0));
+        // At least one pixel, as for the widths: without any, no column would be in view.
+        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(1.0));
         self.across.to(self.across.top);
+        if self.below() != below {
+            // The page that gives it its whole height asked for that before this was known.
+            let table = cx.weak_entity();
+            window.defer(cx, move |_, cx| crate::if_there(table.update(cx, |_, cx| cx.notify())));
+        }
         self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD - self.below()).max(0.0));
         self.settle();
         if self.centres && self.scroll.view > 0.0 {

@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TestAppContext, Window, WindowOptions, div, px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 const MANY: u64 = 50_000_000;
@@ -889,6 +889,56 @@ fn a_key_shows_the_next_column_whole(cx: &mut TestAppContext) {
         page.press("left");
         assert_eq!(whole(id), (PAD, PAD + EACH), "{id}");
     }
+}
+
+/// In a window without room for a column, moved to where a later one begins.
+#[gpui::test]
+fn a_table_without_any_room_shows_the_column_at_its_edge(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, true, None);
+    page.click("row-1").press("end");
+    while !page.shows("title-f") {
+        page.press("right");
+    }
+    page.press("left");
+    let first = titles(&page)[0].0;
+    assert_ne!(first, "a");
+    page.resize(46.0, 348.0);
+    assert_eq!(titles(&page), [(first, PAD)]);
+}
+
+/// A page that scrolls itself, with all of the table in it. It notes how high it makes the table.
+struct Whole(Entity<Table<Wide>>, Rc<Cell<gpui::Pixels>>);
+
+impl gpui::Render for Whole {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let high = self.0.read(cx).whole_height(cx);
+        self.1.set(high);
+        div().child(div().h(high).child(self.0.clone()))
+    }
+}
+
+/// Whether there is a scroll bar below is known only once the table was drawn, and then the page makes room for it by itself.
+#[gpui::test]
+fn the_whole_height_has_room_for_the_bar_below(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let (high, seen) = (Rc::new(Cell::new(px(0.0))), Rc::new(OnceCell::new()));
+    let (given, made) = (high.clone(), seen.clone());
+    let window = open(&cx, move |cx| {
+        let columns = WIDE.map(|id| Column::new(id, id).width(Width::Fixed(200.0)));
+        let table = cx.new(|cx| Table::new(Wide { tree: None }, columns.to_vec(), cx).sideways());
+        drop(made.set(table.downgrade()));
+        Whole(table, given)
+    });
+    let wants = || cx.read(|cx| seen.get().unwrap().upgrade().unwrap().read(cx).whole_height(cx));
+    let mut hand = gpui::VisualTestContext::from_window(window.into(), &cx);
+    hand.simulate_resize(gpui::size(px(2000.0), px(600.0)));
+    cx.run_until_parked();
+    let without = high.get();
+    assert_eq!(without, wants());
+    hand.simulate_resize(gpui::size(px(600.0), px(600.0)));
+    cx.run_until_parked();
+    assert_eq!(high.get(), wants());
+    assert!(high.get() > without);
 }
 
 /// In a tree the arrows fold, and with Shift they move to the columns.
