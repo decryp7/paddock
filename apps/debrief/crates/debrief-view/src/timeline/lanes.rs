@@ -92,6 +92,8 @@ struct Page {
     version: u64,
     /// A newer order came for it while the hand was there.
     waits: bool,
+    /// Something newer came for it, if only the number of lanes: it is asked for again when the hand is gone.
+    behind: bool,
 }
 
 /// The list.
@@ -177,9 +179,9 @@ impl Lanes {
         seen.start / PAGE..=(end - 1) / PAGE
     }
 
-    /// The first of these pages that isn't there, or else the first one that is old. One whose new order waits is old as soon as the hand is gone.
+    /// The first of these pages that isn't there, or else the first one that is old. One for which something newer came is old as soon as the hand is gone.
     pub fn lacks(&self, pages: RangeInclusive<u64>, hand: Hand) -> Option<u64> {
-        let is_old = |p: &Page| p.change < self.change || p.version != self.version || p.waits && !hand.is_there();
+        let is_old = |p: &Page| p.change < self.change || p.version != self.version || p.behind && !hand.is_there();
         let old = |page: &u64| self.pages.get(page).is_none_or(is_old);
         let missing = pages.clone().find(|page| !self.pages.contains_key(page));
         missing.or_else(|| pages.clone().find(old))
@@ -219,7 +221,9 @@ impl Lanes {
         match self.pages.get_mut(&page) {
             Some(old) if hand.is_there() && old.version == self.version && (old.lanes != lanes || others) => {
                 // The same lanes need no wait, but with the new order taken in here the other pages would have to follow at once.
-                (old.change, old.waits) = (asked, old.lanes != lanes);
+                old.change = asked;
+                old.waits = old.lanes != lanes;
+                old.behind = old.waits || (self.found, self.all, self.version) != (Some(list.found), list.all, list.version);
                 return Ok(new);
             }
             Some(_) => {}
@@ -231,6 +235,7 @@ impl Lanes {
             change: asked,
             version: list.version,
             waits: false,
+            behind: false,
         };
         self.pages.insert(page, taken);
         while self.pages.len() > PAGES {
@@ -443,6 +448,25 @@ mod tests {
         assert_eq!(lanes.lacks(0..=1, hand), Some(1));
         ask(&mut lanes, 1, second(3, "y"));
         assert_eq!(lanes.place(&LaneKey("y".into())), Some(PAGE));
+    }
+
+    #[test]
+    fn how_many_there_are_is_asked_again_when_the_hand_is_gone() {
+        let all: Vec<String> = (0..PAGE).map(|n| n.to_string()).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let first = |found| list(1, &all, found);
+        let mut lanes = Lanes::default();
+        take(&mut lanes, 0, first(PAGE + 1)).unwrap();
+        take(&mut lanes, 1, list(1, &["a"], PAGE + 1)).unwrap();
+        lanes.outdate();
+        let hand = Hand { over: true, held: false };
+        let (wanted, now) = (lanes.wanted(1, 0), lanes.now());
+        lanes.take(&wanted, now, first(PAGE + 2), hand).unwrap();
+        assert!(!lanes.waits(), "no lane changes its place");
+        assert_eq!(lanes.lacks(0..=0, hand), None);
+        assert_eq!(lanes.lacks(0..=0, Hand::default()), Some(0));
+        take(&mut lanes, 0, first(PAGE + 2)).unwrap();
+        assert_eq!((lanes.found(), lanes.lacks(0..=0, Hand::default())), (Some(PAGE + 2), None));
     }
 
     #[test]
