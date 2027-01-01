@@ -1807,6 +1807,19 @@ fn a_side_that_comes_into_a_small_window_leaves_the_middle_its_room(cx: &mut Tes
     assert!(side >= 178.0 && middle >= 98.0, "{side} {middle}");
 }
 
+/// The group that comes back brings its old height along, and in a small window that leaves the other one too little.
+#[gpui::test]
+fn a_group_that_comes_back_into_a_small_window_leaves_the_other_its_room(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -400.0);
+    b.put("sample.log", Place::Hidden);
+    b.page.resize(1100.0, 400.0);
+    b.put("sample.log", Place::Docked);
+    let (upper, lower) = heights(&b);
+    assert!(upper >= 220.0 && lower > 40.0, "{upper} {lower}");
+}
+
 /// A dock with the middle and these sides, each with its panels.
 fn with_sides(cx: &TestAppContext, sides: &[(Area, f32, &[&'static str])]) -> Bench {
     let mut parts = parts();
