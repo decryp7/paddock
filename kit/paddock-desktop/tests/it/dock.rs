@@ -12,6 +12,7 @@ use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Counts the clicks on it.
 struct Counter {
@@ -71,25 +72,39 @@ impl Focusable for Text {
 
 impl Content for Text {}
 
-/// What the drafts of a test know: whether they can be saved, and the names of those that were.
+/// What the drafts of a test know: whether they can be saved, whether that takes [`A_WHILE`], and the names of those that were.
 #[derive(Default)]
 struct Disk {
     refuses: bool,
+    slow: bool,
     saved: Vec<String>,
 }
 
 impl Global for Disk {}
 
-/// A text with something unsaved in it, until it is written.
+const A_WHILE: Duration = Duration::from_millis(100);
+
+/// A text with something unsaved in it, until it is written or given up. Each click on it types an "x".
 struct Draft {
     name: String,
+    text: String,
     changed: bool,
     focus: FocusHandle,
 }
 
 impl Render for Draft {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().track_focus(&self.focus).child("draft")
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = cx.listener(|draft, _, _, cx| {
+            draft.text.push('x');
+            draft.changed = true;
+            cx.notify();
+        });
+        let name = format!("text-{}-{}", self.name, self.text);
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, typed)
+            .child(div().debug_selector(move || name).child("draft"))
     }
 }
 
@@ -100,20 +115,35 @@ impl Focusable for Draft {
 }
 
 impl Content for Draft {
+    fn save(&self, _: &App) -> Value {
+        if self.changed { json!({ "draft": self.text }) } else { Value::Null }
+    }
+
     fn unsaved(&self, _: &App) -> bool {
         self.changed
     }
 
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.text.clear();
+        self.changed = false;
+        cx.notify();
+    }
+
     fn write(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        let (text, slow) = (self.text.clone(), cx.global::<Disk>().slow);
         // As with a real file: not at once.
         cx.spawn(async move |draft, cx| {
+            if slow {
+                cx.background_executor().timer(A_WHILE).await;
+            }
             let write = |draft: &mut Self, cx: &mut Context<Self>| {
                 let disk = cx.global_mut::<Disk>();
                 if disk.refuses {
                     return false;
                 }
                 disk.saved.push(draft.name.clone());
-                draft.changed = false;
+                // What was typed since isn't in the file.
+                draft.changed = draft.text != text;
                 true
             };
             draft.update(cx, write).unwrap()
@@ -140,10 +170,12 @@ fn kinds() -> Vec<Kind> {
             })
         }),
         // One that begins with "clean" has nothing to lose.
-        Kind::new("sample.draft", "Draft", IconName::File, |key, _, _, cx| {
+        Kind::new("sample.draft", "Draft", IconName::File, |key, saved, _, cx| {
             let name = key.unwrap_or("none").to_owned();
+            let draft = saved["draft"].as_str();
             cx.new(|cx| Draft {
-                changed: !name.starts_with("clean"),
+                text: draft.unwrap_or_default().to_owned(),
+                changed: draft.is_some() || !name.starts_with("clean"),
                 name,
                 focus: cx.focus_handle(),
             })
@@ -574,7 +606,7 @@ fn every_way_to_close_asks_once_for_what_is_unsaved(cx: &mut TestAppContext) {
             start.cx.clone().update(|cx| {
                 cx.set_global(Disk {
                     refuses,
-                    saved: Vec::new(),
+                    ..Disk::default()
                 })
             });
             let b = open(&start.cx, None);
@@ -621,6 +653,175 @@ fn every_way_to_close_asks_once_for_what_is_unsaved(cx: &mut TestAppContext) {
             b.cx.run_until_parked();
         }
     }
+}
+
+const CLEAN: &str = "sample.draft#clean";
+
+/// A document that had nothing unsaved when the person was asked about another one. It stands in a window of its own, and the person types in
+/// it before the answer. It is asked about too, and with "no" everything is as it was.
+#[gpui::test]
+fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for name in [
+        "all documents",
+        "the first arrangement",
+        "the X of the main window",
+        "the end of the program",
+    ] {
+        let b = open(&start.cx, None);
+        b.show(ONE);
+        let out = b.popped_out(CLEAN);
+        let main = b.page.window();
+        let go = || match name {
+            "all documents" => b.act(|dock, window, cx| dock.close(&[ONE.into(), CLEAN.into()], window, cx)),
+            "the first arrangement" => b.act(|dock, window, cx| dock.reset(window, cx)),
+            "the X of the main window" => assert!(!b.page.click_close(), "{name}"),
+            _ => {
+                b.cx.clone()
+                    .update(|cx| windows::end(cx, move |cx| windows::close_window(main, cx)));
+                b.cx.run_until_parked();
+            }
+        };
+        go();
+        let first = b.question(main).unwrap_or_else(|| panic!("{name}: no question"));
+        out.click("text-clean-");
+        first.click("discard-panels");
+        b.cx.run_until_parked();
+        let second = b.question(main).unwrap_or_else(|| panic!("{name}: what was typed is lost"));
+        second.press("escape");
+        b.cx.run_until_parked();
+        assert_eq!([ONE, CLEAN].map(|id| b.place(id)), [Place::Docked, Place::PoppedOut], "{name}");
+        assert!(out.shows("text-clean-x"), "{name}");
+        // Only that one has something unsaved now.
+        go();
+        b.question(main)
+            .unwrap_or_else(|| panic!("{name}: no question the next time"))
+            .click("discard-panels");
+        b.cx.run_until_parked();
+        let windows = b.cx.windows();
+        assert!(!windows.contains(&out.window()), "{name}");
+        if windows.contains(&main) {
+            assert!(b.question(main).is_none(), "{name}");
+            assert_eq!([ONE, CLEAN].map(|id| b.place(id)), [Place::Closed; 2], "{name}");
+            b.close();
+        } else {
+            assert!(name.starts_with("the X") || name.starts_with("the end"), "{name}");
+        }
+    }
+}
+
+/// Saving takes a while, and nothing keeps the person from typing meanwhile.
+#[gpui::test]
+fn what_is_typed_while_it_is_saved_is_asked_about_too(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.cx.clone().update(|cx| cx.global_mut::<Disk>().slow = true);
+    b.show(ONE).put(ONE, Place::Closed);
+    let main = b.page.window();
+    b.question(main).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.question(main).is_none() && b.saved_drafts().is_empty(), "it is being saved");
+    b.page.click("text-one-");
+    b.cx.executor().advance_clock(A_WHILE);
+    b.cx.run_until_parked();
+    assert_eq!((b.saved_drafts().len(), b.place(ONE)), (1, Place::Docked));
+    b.question(main).expect("what was typed since is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    b.cx.executor().advance_clock(A_WHILE);
+    b.cx.run_until_parked();
+    assert_eq!((b.saved_drafts().len(), b.place(ONE)), (2, Place::Closed));
+}
+
+/// Nobody was asked about it.
+#[gpui::test]
+fn a_panel_that_opens_during_the_question_stays(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).act(|dock, window, cx| dock.reset(window, cx));
+    let question = b.question(b.page.window()).expect("it is unsaved");
+    b.show(OTHER);
+    question.click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!(
+        [ONE, OTHER, COUNTER].map(|id| b.place(id)),
+        [Place::Closed, Place::Docked, Place::Docked]
+    );
+    assert!(b.question(b.page.window()).is_none());
+}
+
+/// It closed by itself or with "reset", and the program ended in between or not.
+#[gpui::test]
+fn a_closed_panel_opens_with_what_was_in_it(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for resets in [false, true] {
+        for restart in [false, true] {
+            let case = format!("reset: {resets}, restart: {restart}");
+            let mut b = open(&start.cx, None);
+            b.show(TWO).page.click("clickstwo-0");
+            if resets {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+            } else {
+                b.put(TWO, Place::Closed);
+            }
+            assert_eq!(b.place(TWO), Place::Closed, "{case}");
+            if restart {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(saved));
+            }
+            b.show(TWO);
+            assert!(b.page.shows("clickstwo-1"), "{case}");
+            b.close();
+        }
+    }
+    // One of the first arrangement, which comes back with "reset".
+    start.page.click("clicks-0");
+    start.put(COUNTER, Place::Closed).act(|dock, window, cx| dock.reset(window, cx));
+    assert!(start.page.shows("clicks-1"));
+}
+
+/// A log-off and a crash ask nobody. What the person gave up is really gone.
+#[gpui::test]
+fn a_draft_is_saved_until_it_is_given_up(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).page.click("text-one-");
+    let again = open(&b.cx, Some(b.save()));
+    again.show(ONE);
+    assert!(again.page.shows("text-one-x"));
+    again.put(ONE, Place::Closed);
+    again
+        .question(again.page.window())
+        .expect("a draft is unsaved")
+        .click("discard-panels");
+    again.cx.run_until_parked();
+    assert_eq!(again.place(ONE), Place::Closed);
+    again.show(ONE);
+    assert!(again.page.shows("text-one-"));
+}
+
+#[gpui::test]
+fn a_panel_that_cant_be_saved_comes_to_the_front(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.cx.clone().update(|cx| cx.global_mut::<Disk>().refuses = true);
+    b.show(ONE).show(CLEAN);
+    assert!(!b.page.shows("text-one-"));
+    b.put(ONE, Place::Closed);
+    b.question(b.page.window()).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.page.shows("text-one-"));
+}
+
+/// The command comes from the window of the panel, and the dock is in another one.
+#[gpui::test]
+fn the_keys_close_a_panel_in_its_own_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let out = b.popped_out("sample.files");
+    out.click("panel-sample.files");
+    let closes = b.cx.clone().update_window(out.window(), |_, window, cx| {
+        b.dock.update(cx, |dock, cx| dock.close_current(window, cx))
+    });
+    assert!(closes.unwrap().unwrap());
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(!b.cx.windows().contains(&out.window()));
 }
 
 #[gpui::test]
@@ -923,7 +1124,7 @@ fn only_so_many_panels_get_a_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn reset_gives_the_first_arrangement_and_keeps_what_is_in_the_panels(cx: &mut TestAppContext) {
     let bench = bench(cx);
-    let start = bench.save();
+    let mut first = bench.save();
     bench.page.click("clicks-0");
     bench.popped_out(COUNTER);
     bench.put("sample.files", Place::Hidden).put("sample.log", Place::Closed);
@@ -931,8 +1132,14 @@ fn reset_gives_the_first_arrangement_and_keeps_what_is_in_the_panels(cx: &mut Te
     bench.act(|dock, window, cx| dock.reset(window, cx));
     assert!(bench.page.shows("clicks-1"));
     assert_eq!(bench.cx.windows(), [bench.page.window()]);
-    let clicked = start.to_string().replace("\"clicks\":0", "\"clicks\":1");
-    assert_eq!(bench.save().to_string(), clicked);
+    let mut now = bench.save();
+    // The one that isn't part of it is remembered without a place.
+    let closed = now["closed"].take();
+    first["closed"].take();
+    assert_eq!(closed.as_array().map(Vec::len), Some(1), "{closed}");
+    assert_eq!((&closed[0]["id"], &closed[0]["state"]), (&json!(TWO), &json!({ "clicks": 0 })));
+    let clicked = first.to_string().replace("\"clicks\":0", "\"clicks\":1");
+    assert_eq!(now.to_string(), clicked);
 }
 
 /// The middle as a split of the counter (left) and `#two` (right).

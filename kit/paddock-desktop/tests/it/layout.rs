@@ -287,6 +287,26 @@ fn an_arrangement_of_an_older_form_gives_the_first_one_and_is_kept(cx: &mut Test
     }
 }
 
+/// The program of today doesn't have one of its panels. The rest is used, and the whole stays for the program that has it.
+#[gpui::test]
+fn an_arrangement_with_a_foreign_panel_is_used_and_kept(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    run.hide();
+    run.quit();
+    let text = std::fs::read_to_string(&file).unwrap().replace("sample.two", "sample.gone");
+    std::fs::write(&file, &text).unwrap();
+    let before = stored(&file).pointer("/values/panels:main").cloned();
+    assert!(before.as_ref().is_some_and(|b| b.to_string().contains("sample.gone")));
+    for _ in 0..2 {
+        // The second start finds nothing foreign any more, and the first one's word stays.
+        let run = Run::new(cx, &file);
+        assert!(run.is_hidden());
+        run.quit();
+        assert_eq!(stored(&file).pointer("/values/unread:panels:main"), before.as_ref());
+    }
+}
+
 /// Counts the clicks on it.
 struct Counter(FocusHandle, u32);
 

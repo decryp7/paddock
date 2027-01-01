@@ -21,21 +21,40 @@ use std::rc::Rc;
 ///
 /// Call `cx.notify()` when what it saves or its title changes. It is asked soon after that, not only at the end.
 pub trait Content: Render + Focusable {
-    /// What it needs to look the same after a new start. All panels of a window together may be 1 MiB; more isn't stored, and the person is told.
+    /// What it needs to look the same when it opens again, after a new start and after it was closed. What the person typed and didn't save is
+    /// part of it: a log-off, a shutdown and a crash ask nobody. It is stored within 3 seconds after a change, and what opens the panel
+    /// ([`Kind::new`]) gets it back.
+    ///
+    /// All panels of a window together may be 1 MiB; more isn't stored, and the person is told. Of the closed panels the last one keeps it, and
+    /// the ones before it do as long as there are no more than 64 and they take no more than half of that room together.
     fn save(&self, _: &App) -> Value {
         Value::Null
     }
 
-    /// Whether something in it would be lost when it closes, such as what the person typed into a file. They are asked then, once for all panels
-    /// that close. What [`Content::save`] gives doesn't count: it is stored without a question.
+    /// Whether something in it isn't yet where it belongs, such as in the file that it shows. The person is asked about that before it closes,
+    /// once for all panels that close, and again about what changes while they answer. [`Content::save`] has it all the same. A panel whose text
+    /// belongs nowhere else has nothing unsaved: it closes without a question and opens with its text.
     fn unsaved(&self, _: &App) -> bool {
         false
     }
 
-    /// The person wants to save that before the panel closes. Whoever has [`Content::unsaved`] has this too. False: it couldn't be saved, and the panel stays. The person must hear why from
-    /// the panel itself.
+    /// The person wants to save that before the panel closes. Whoever has [`Content::unsaved`] has this too. False: it couldn't be saved, and
+    /// the panel stays and comes to the front. The person must hear why from the panel itself.
     fn write(&mut self, _: &mut Context<Self>) -> Task<bool> {
+        log::error!(
+            "{} says that it has something unsaved, and can't save it",
+            std::any::type_name::<Self>()
+        );
         Task::ready(false)
+    }
+
+    /// The person gives that up. Whoever has [`Content::unsaved`] has this too: after it nothing is unsaved, and [`Content::save`] has nothing
+    /// of it any more. Else it would be there again when the panel opens.
+    fn discard(&mut self, _: &mut Context<Self>) {
+        log::error!(
+            "{} says that it has something unsaved, and can't give it up",
+            std::any::type_name::<Self>()
+        );
     }
 
     /// Its title when that isn't the one of its kind, such as the name of a file.
@@ -91,6 +110,7 @@ pub(super) trait Body {
     fn save(&self, cx: &App) -> Value;
     fn unsaved(&self, cx: &App) -> bool;
     fn write(&self, cx: &mut App) -> Task<bool>;
+    fn discard(&self, cx: &mut App);
     fn title(&self, cx: &App) -> Option<SharedString>;
     fn focus(&self, cx: &App) -> FocusHandle;
     fn observe(&self, cx: &mut Context<DockPanel>) -> Subscription;
@@ -111,6 +131,10 @@ impl<V: Content> Body for Entity<V> {
 
     fn write(&self, cx: &mut App) -> Task<bool> {
         self.update(cx, |content, cx| content.write(cx))
+    }
+
+    fn discard(&self, cx: &mut App) {
+        self.update(cx, |content, cx| content.discard(cx));
     }
 
     fn title(&self, cx: &App) -> Option<SharedString> {
@@ -223,14 +247,19 @@ impl DockPanel {
         self.body.unsaved(cx)
     }
 
-    /// What saves what is unsaved in it. It is called on its own: what is in the panel may ask the panel.
+    /// What saves what is unsaved in it, or gives it up. It is called on its own: what is in the panel may ask the panel.
     pub(super) fn body(&self) -> Rc<dyn Body> {
         self.body.clone()
     }
 
+    /// What is in it, to open it again.
+    pub(super) fn state(&self, cx: &App) -> Value {
+        self.body.save(cx)
+    }
+
     /// Its part of a saved layout.
     pub(super) fn save(&self, cx: &App) -> Value {
-        json!({ "id": self.id.as_ref(), "state": self.body.save(cx) })
+        json!({ "id": self.id.as_ref(), "state": self.state(cx) })
     }
 }
 

@@ -101,7 +101,7 @@ impl PopOut {
         let handle = window.window_handle();
         // Its button closes the panel too, and that closes the window. The dock speaks for all its panels when the program ends.
         let (home, id) = (dock.clone(), panel.read(cx).id.clone());
-        windows::ask_before_close(window, false, cx, move |window, cx| {
+        windows::ask_before_close(window, windows::Whose::PopOut, cx, move |window, cx| {
             home.upgrade()?;
             super::go(&home, &id, Place::Closed, window, cx);
             Some(Task::ready(false))
