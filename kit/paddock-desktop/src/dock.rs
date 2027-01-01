@@ -139,6 +139,8 @@ pub struct Dock {
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
     host: AnyWindowHandle,
+    /// How often the keyboard came into a panel: the newest count is the panel used last.
+    uses: u64,
     _changes: Subscription,
 }
 
@@ -237,6 +239,7 @@ impl Dock {
             closed: Vec::new(),
             flyout: None,
             host: window.window_handle(),
+            uses: 0,
             _changes: changes,
         };
         let loaded = saved.map(|saved| dock.load(saved, window, cx));
@@ -289,7 +292,7 @@ impl Dock {
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
         (self.area, self._changes, self.closed) = (area, changes, saved.closed);
         for panel in self.docked(cx) {
-            self.adopt(&panel, cx);
+            self.adopt(&panel, window, cx);
         }
         for away in saved.away {
             let Some(panel) = DockPanel::open(away.id(), &away.panel["state"], window, cx) else {
@@ -306,7 +309,7 @@ impl Dock {
         match place {
             Some(place) => self.put_out(panel, place, was, window, cx),
             None => {
-                self.adopt(&panel, cx);
+                self.adopt(&panel, window, cx);
                 self.dock(&panel, &was, window, cx);
             }
         }
@@ -351,7 +354,7 @@ impl Dock {
             let open = known.iter().find(|p| p.read(cx).id == id).cloned();
             let panel = open.or_else(|| DockPanel::open(id, &Value::Null, window, cx));
             match &panel {
-                Some(panel) => self.adopt(panel, cx),
+                Some(panel) => self.adopt(panel, window, cx),
                 None => log::error!("the program has no panel {id}, but its first arrangement does"),
             }
             panel
@@ -434,9 +437,36 @@ impl Dock {
         })
     }
 
-    fn adopt(&self, panel: &Entity<DockPanel>, cx: &mut Context<Self>) {
-        let dock = cx.entity().downgrade();
-        panel.update(cx, |panel, _| panel.dock = dock);
+    fn adopt(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let (dock, weak) = (cx.entity().downgrade(), panel.downgrade());
+        let used = cx.on_focus_in(&panel.focus_handle(cx), window, move |dock, _, cx| {
+            dock.uses += 1;
+            let now = dock.uses;
+            // One that closed just now needs no count.
+            gpui::if_there(weak.update(cx, |panel, _| panel.used = now));
+        });
+        panel.update(cx, |panel, _| {
+            panel.dock = dock;
+            panel.heard = Some(used);
+        });
+    }
+
+    /// The panel in the dock that the person used last. None in a part that is folded away: it would stay unseen.
+    fn last_used(&self, cx: &App) -> Option<Entity<DockPanel>> {
+        let area = self.area.read(cx);
+        let is_open = |panel: &Entity<DockPanel>| {
+            let part = Area::of(panel.entity_id().into(), area).map(Area::placement);
+            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part))
+        };
+        let used = self.docked(cx).into_iter().filter(|p| p.read(cx).used > 0 && is_open(p));
+        used.max_by_key(|p| p.read(cx).used)
+    }
+
+    /// Shows a panel of the dock in front of its tabs and gives it the keyboard.
+    fn select(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = PanelId::from(panel.entity_id());
+        self.area.update(cx, |area, cx| area.select_panel(id, window, cx));
+        window.focus(&panel.focus_handle(cx), cx);
     }
 
     fn docked(&self, cx: &App) -> Vec<Entity<DockPanel>> {
@@ -511,9 +541,8 @@ impl Dock {
                     if part != DockPlacement::Center && !area.is_dock_open(part) {
                         area.toggle_dock(part, window, cx);
                     }
-                    area.select_panel(pid, window, cx);
                 });
-                window.focus(&panel.focus_handle(cx), cx);
+                self.select(&panel, window, cx);
             }
             Place::Hidden => {
                 self.flyout = Some(id.to_owned().into());
@@ -592,13 +621,19 @@ impl Dock {
         id.is_some()
     }
 
-    /// The panels are gone after this, and where they were is remembered.
+    /// The panels are gone after this, and where they were is remembered. When the keyboard was in one of them, the panel used before gets it.
     fn let_go(&mut self, ids: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {
+        let has_keyboard = |p: Entity<DockPanel>| ids.contains(&p.read(cx).id) && p.focus_handle(cx).contains_focused(window, cx);
+        let had_keyboard = self.panels(cx).any(has_keyboard);
         for id in ids {
             let away = self.out(id, cx).map(|out| out.place.clone());
             let Some((_, anchor)) = self.take(id, window, cx) else { continue };
             let id = id.to_string();
             self.closed.push(Closed { id, away, anchor });
+        }
+        // After GPUI Kit, which has given the keyboard to a neighbour.
+        if let Some(before) = self.last_used(cx).filter(|_| had_keyboard) {
+            self.select(&before, window, cx);
         }
         rule::forget_oldest(&mut self.closed);
         cx.emit(Changed);
@@ -631,8 +666,8 @@ impl Dock {
         }
     }
 
-    fn put_out(&mut self, panel: Entity<DockPanel>, place: Away, anchor: Anchor, window: &Window, cx: &mut Context<Self>) {
-        self.adopt(&panel, cx);
+    fn put_out(&mut self, panel: Entity<DockPanel>, place: Away, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.adopt(&panel, window, cx);
         if let Away::PoppedOut { bounds, display } = &place {
             window::open(&panel, *bounds, display.as_deref(), window, cx);
         }

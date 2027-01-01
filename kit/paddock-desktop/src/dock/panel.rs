@@ -182,6 +182,10 @@ pub(super) struct DockPanel {
     pub(super) kind: Kind,
     body: Rc<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
+    /// The dock's count when the keyboard last came into it. 0: never.
+    pub(super) used: u64,
+    /// What tells the dock of that.
+    pub(super) heard: Option<Subscription>,
     menu: menu::Open,
     /// Where the button of its menu stands.
     button: Rc<Cell<Bounds<Pixels>>>,
@@ -201,6 +205,8 @@ impl DockPanel {
             menu: None,
             button: Rc::default(),
             dock: WeakEntity::new_invalid(),
+            used: 0,
+            heard: None,
         }))
     }
 

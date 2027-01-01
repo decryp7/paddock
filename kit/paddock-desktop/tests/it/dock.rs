@@ -674,6 +674,23 @@ fn the_others_close_and_this_one_stays(cx: &mut TestAppContext) {
     assert_eq!(places()[2], Place::Closed);
 }
 
+/// Not its neighbour in the tabs, which GPUI Kit would take.
+#[gpui::test]
+fn the_panel_used_before_gets_the_keyboard(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two, three] = ["one", "two", "three"].map(|key| format!("sample.draft#clean-{key}"));
+    for id in ["sample.log", &one, &two, &three, "sample.log", &two] {
+        b.show(id);
+    }
+    b.page.click(&format!("menu-{two}")).press("up up up enter");
+    assert_eq!(b.place(&two), Place::Closed);
+    // `close_current` closes the one that has the keyboard.
+    for next in ["sample.log", &three, &one] {
+        b.act(|dock, window, cx| assert!(dock.close_current(window, cx), "no panel has the keyboard before {next}"));
+        assert_eq!(b.place(next), Place::Closed, "another panel had the keyboard");
+    }
+}
+
 /// A title may be as long as a path.
 #[gpui::test]
 fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
