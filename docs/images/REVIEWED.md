@@ -13,9 +13,9 @@ One row per image under `docs/images` that passed an independent review. A chang
 | src/icons/sighter.svg | ab71dc5d8983205f54a7f231a115a591b413b44004aaf8d7308cb2b12a73bc9e | small-icons poster review (Opus) | 2026-11-03 |
 | src/icons/spotter.svg | bb7619dff9eae64b84759fa336724dab6e71c1a8237c61b2815f8b22f48adadf | small-icons poster review (Opus) | 2026-11-03 |
 | src/icons/recce-placeholder.svg | 927fe52447104f6b7d0af72fdd53e2c96ff5cd90c217e80862a24f4bfb7ba415 | placeholder review only, not a final icon (Opus) | 2026-11-04 |
-| paddock-ecosystem.svg | 735d3961e05e71db9a6660c1caa2fe3da30718522e24af13f30b21c8a64e5e3e | independent reviewer (agent), 2027-01-01: Dyno's status mark and the line "Written in Rust" only | 2027-01-01 |
-| paddock-ecosystem-light.png | 203d5a749309caec735c509bdff0b9a218401d417ed374fda7551e5484512501 | independent reviewer (agent), 2027-01-01: Dyno's status mark and the line "Written in Rust" only | 2027-01-01 |
-| paddock-ecosystem-dark.png | 276284bd2af2c57278a1c1e64a80a37da42227e37f9e1efdfebca6ffac4df157 | independent reviewer (agent), 2027-01-01: Dyno's status mark and the line "Written in Rust" only | 2027-01-01 |
+| paddock-ecosystem.svg | 30e6c405aa15bb2e42329d46bd43a8dd135964e9241340a8d16322242acfa467 | independent reviewer (agent), 2027-01-01: Dyno's status mark (1.2.1) only, read as text | 2027-01-01 |
+| paddock-ecosystem-light.png | c9eb49d4e05cefdd34bae1587f8fc5db507fabdfe7b5b5b0c86f6a5e5c292592 | independent reviewer (agent), 2027-01-01: Dyno's status mark (1.2.1) only | 2027-01-01 |
+| paddock-ecosystem-dark.png | c16cc3aa53811f6e941d08273620323b8202cea065be3d5420dd9f62d052b5e8 | independent reviewer (agent), 2027-01-01: Dyno's status mark (1.2.1) only | 2027-01-01 |
 | paddock-integrations.svg | 169abd9ab0c3625ec6114e1fdde8640b1ffcc33e8ca9e739eb3af188a6d25252 | independent reviewer (agent), 2026-11-07 | 2026-11-07 |
 | paddock-integrations-light.png | b166f32d342293adca4e077987722c8ff54a9024d4d8a9b0efffd682b63d935b | independent reviewer (agent), 2026-11-07 | 2026-11-07 |
 | paddock-integrations-dark.png | cb959d0238a9f17c2575d761d911ed44d9e6fa8ae334f09668b089ce893f63a6 | independent reviewer (agent), 2026-11-07 | 2026-11-07 |
