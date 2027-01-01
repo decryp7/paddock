@@ -67,5 +67,4 @@ text{font-family:-apple-system,"SF Pro Display","SF Pro Text","Segoe UI Variable
 </svg><text class="name" x="164" y="136" style="font-size:34px">Dyno</text>
 <text class="h1" x="72" y="268" style="font-size:50px">See why your PC</text><text class="h1" x="72" y="330" style="font-size:50px">is slow.</text>
 <text class="sub" x="72" y="404" style="font-size:20px">Measures your computer and explains the cause</text><text class="sub" x="72" y="434" style="font-size:20px">in plain words, with the evidence.</text>
-<rect x="72" y="549" width="99" height="38" rx="19" class="accfill"/><circle cx="90" cy="568" r="4" class="accline"/><text class="pilltxt" x="104" y="574">v1.2.1</text>
 </svg>
