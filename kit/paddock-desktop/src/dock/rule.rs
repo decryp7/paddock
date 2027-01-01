@@ -2,7 +2,7 @@
 //! program has. A file is brought to that before anything is opened ([`keep`]).
 
 use super::drafts::{Drafts, Fate, Typed, Way, fate, size};
-use super::panel::NAME;
+use super::panel::{Before, NAME};
 use super::tree::Anchor;
 use super::{Away, MOST_CLOSED, MOST_IN_CLOSED, VERSION};
 use gpui::Axis;
@@ -147,10 +147,13 @@ impl Taker<'_> {
     /// Takes a panel as it is in a file. What was typed in one that the program doesn't have stays with the drafts, until a program has it.
     fn panel(&mut self, panel: &Value) -> bool {
         let id = id_of(panel);
-        if let Some(id) = id.filter(|id| !(self.known)(id) && Id::parse(id).is_ok())
-            && fate(Way::LeftOut, typed_in(panel)) == Fate::Keep
-        {
-            self.drafts.keep(id, panel["state"].clone());
+        if let Some(id) = id.filter(|id| !(self.known)(id) && Id::parse(id).is_ok()) {
+            // Whether it belongs into a file isn't known here. It is nowhere else.
+            let typed = Before::read(panel).typed.map_or(Typed::Nothing, Typed::OnlyHere);
+            match (fate(Way::LeftOut, &typed), typed) {
+                (Fate::Keep, Typed::Unsaved(text) | Typed::OnlyHere(text)) => self.drafts.keep(id, text),
+                (Fate::Keep | Fate::Go | Fate::Ask, _) => {}
+            }
         }
         self.take(id)
     }
@@ -232,14 +235,6 @@ fn is_container(name: &str) -> bool {
 
 fn id_of(panel: &Value) -> Option<&str> {
     panel.get("id")?.as_str()
-}
-
-/// What the person typed in this panel of a file.
-fn typed_in(panel: &Value) -> Typed {
-    panel.get("typed").map_or(Typed::Nothing, |typed| {
-        // conformance: dropped-error — a word of a newer program: something was typed, and that is kept
-        Typed::deserialize(typed).unwrap_or(Typed::OnlyHere)
-    })
 }
 
 /// Brings a saved arrangement to the rule. What is in the dock counts before what is outside it, and what is open before what was closed.
@@ -376,31 +371,28 @@ mod tests {
         );
     }
 
-    /// In the dock and beside it, with changes, with text of its own, and with a word of a newer program. A closed one is among the drafts
-    /// already. Once the program has the panel, nothing is foreign, and they are still there.
+    /// In the dock and beside it, and also what is no text. A closed one is among the drafts already. Once the program has the panel,
+    /// nothing is foreign, and they are still there.
     #[test]
     fn what_was_typed_in_a_foreign_panel_stays() {
         let with = |id: &str, typed: Value| {
             let mut one = panel(id);
-            one["info"]["panel"] = json!({ "id": id, "state": id, "typed": typed });
+            one["info"]["panel"]["typed"] = typed;
             one
         };
         let four = [
-            with("old.a#1", json!("unsaved")),
-            with("old.a#2", json!("newer")),
+            with("old.a#1", json!("one")),
+            with("old.a#2", json!({ "b": 2 })),
             panel("old.a#3"),
             panel("a.a"),
         ];
-        let group = json!({
-            "panel_name": TABS, "children": four,
-            "info": { "tabs": { "active_index": 3 } }
-        });
+        let group = json!({ "panel_name": TABS, "children": four, "info": { "tabs": { "active_index": 3 } } });
         let mut whole = saved(split(&[group], &[1.0]), Value::Null, &["old.b"], &["old.c"]);
-        whole.away[0].panel = json!({ "id": "old.b", "state": "old.b", "typed": "onlyHere" });
-        whole.drafts.keep("old.c", "old.c".into());
+        whole.away[0].panel = json!({ "id": "old.b", "state": null, "typed": "three" });
+        whole.drafts.keep("old.c", "four".into());
         let (now, out) = kept(whole);
         assert!(!out.is_whole());
-        let all = json!({ "old.a#1": "old.a#1", "old.a#2": "old.a#2", "old.b": "old.b", "old.c": "old.c" });
+        let all = json!({ "old.a#1": "one", "old.a#2": "{\"b\":2}", "old.b": "three", "old.c": "four" });
         assert_eq!(json!(now.drafts), all);
         let (again, out) = kept(read(&json!(now)).unwrap());
         assert_eq!((json!(again.drafts), out), (all, LeftOut::default()));

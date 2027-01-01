@@ -95,7 +95,9 @@ const A_WHILE: Duration = Duration::from_millis(100);
 
 /// A text with something unsaved in it, until it is written or given up. Each click on it types an "x". A memo is in no file.
 struct Draft {
-    typed: Typed,
+    in_file: bool,
+    /// How often it was saved: a state that is another one at each look, as in a panel that shows something live.
+    looks: Cell<u32>,
     name: String,
     text: String,
     changed: bool,
@@ -126,11 +128,16 @@ impl Focusable for Draft {
 
 impl Content for Draft {
     fn save(&self, _: &App) -> Value {
-        if self.changed { json!({ "draft": self.text }) } else { Value::Null }
+        self.looks.set(self.looks.get() + 1);
+        json!({ "looks": self.looks.get() })
     }
 
     fn typed(&self, _: &App) -> Typed {
-        if self.changed { self.typed } else { Typed::Nothing }
+        match (self.changed, self.in_file) {
+            (false, _) => Typed::Nothing,
+            (true, true) => Typed::Unsaved(self.text.clone()),
+            (true, false) => Typed::OnlyHere(self.text.clone()),
+        }
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
@@ -170,14 +177,15 @@ const TWO: &str = "sample.counter#two";
 
 const MEMO: &str = "sample.memo";
 
-fn draft(id: &'static str, typed: Typed) -> Kind {
+fn draft(id: &'static str, in_file: bool) -> Kind {
     Kind::new(id, "Draft", IconName::File, move |key, saved, _, cx| {
         let name = key.unwrap_or("none").to_owned();
-        let draft = saved["draft"].as_str();
+        let draft = saved.typed.clone();
         cx.new(|cx| Draft {
-            typed,
-            text: draft.unwrap_or_default().to_owned(),
-            changed: draft.is_some() || typed == Typed::Unsaved && !name.starts_with("clean"),
+            in_file,
+            looks: Cell::default(),
+            changed: draft.is_some() || in_file && !name.starts_with("clean"),
+            text: draft.unwrap_or_default(),
             name,
             focus: cx.focus_handle(),
         })
@@ -188,7 +196,7 @@ fn kinds() -> Vec<Kind> {
     let text = |id, title: &'static str| Kind::new(id, title, IconName::Info, |_, _, _, cx| cx.new(|cx| Text(cx.focus_handle())));
     vec![
         Kind::new(COUNTER, "Counter", IconName::Info, |key, saved, _, cx| {
-            let (name, clicks) = (key.map(str::to_owned), saved["clicks"].as_u64().unwrap_or(0));
+            let (name, clicks) = (key.map(str::to_owned), saved.state["clicks"].as_u64().unwrap_or(0));
             cx.new(|cx| Counter {
                 clicks,
                 name,
@@ -196,8 +204,8 @@ fn kinds() -> Vec<Kind> {
             })
         }),
         // One that begins with "clean" has nothing to lose.
-        draft("sample.draft", Typed::Unsaved).document(),
-        draft(MEMO, Typed::OnlyHere),
+        draft("sample.draft", true).document(),
+        draft(MEMO, false),
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
@@ -861,7 +869,7 @@ fn text_of_its_own_outlives_the_limit_of_closed_panels(cx: &mut TestAppContext) 
 fn text_without_room_is_asked_about(cx: &mut TestAppContext) {
     let first = bench(cx);
     let mut saved = first.save();
-    saved["drafts"] = json!({ "sample.memo#long": { "draft": "x".repeat(512 * 1024) } });
+    saved["drafts"] = json!({ "sample.memo#long": "x".repeat(512 * 1024) });
     let b = open(&first.cx, Some(saved));
     let main = b.page.window();
     b.show(MEMO).page.click("text-none-");

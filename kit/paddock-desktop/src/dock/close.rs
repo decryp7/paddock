@@ -11,7 +11,6 @@ use super::panel::DockPanel;
 use crate::dialogs::{self, Choice, Question};
 use gpui::text::t;
 use gpui::{AnyWindowHandle, App, Entity, SharedString, Task};
-use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,21 +23,22 @@ const NAMED: usize = 5;
 /// it out ([`carry_out`](Self::carry_out)). Whoever closes them holds this on the way there, so when the closing is called off it is gone,
 /// and the text is still in its panel.
 #[derive(Clone, Default)]
-pub(crate) struct Agreed(Rc<RefCell<Vec<(Entity<DockPanel>, Value)>>>);
+pub(crate) struct Agreed(Rc<RefCell<Vec<(Entity<DockPanel>, Typed)>>>);
 
 impl Agreed {
-    /// Whether the person was asked about just this. What they typed since is something else.
-    fn covers(&self, panel: &Entity<DockPanel>, state: &Value) -> bool {
-        self.0.borrow().iter().any(|(p, s)| p == panel && s == state)
+    /// Whether the person was asked about just this text. What they typed since is another one. What else changes in the panel doesn't
+    /// count.
+    fn covers(&self, panel: &Entity<DockPanel>, typed: &Typed) -> bool {
+        self.0.borrow().iter().any(|(p, t)| p == panel && t == typed)
     }
 
     /// Call it in the step in which the panels go, or in which the program ends and nothing can call that off. Says whether there was
     /// anything.
     pub(crate) fn carry_out(&self, cx: &mut App) -> bool {
         let mut any = false;
-        for (panel, state) in self.0.take() {
+        for (panel, typed) in self.0.take() {
             let body = panel.read(cx).body();
-            if body.save(cx) != state {
+            if body.typed(cx) != typed {
                 continue;
             }
             body.discard(cx);
@@ -56,34 +56,32 @@ impl Agreed {
 /// step. Else the answer holds for what was there when it was asked, and for that alone: **whoever closes them looks again after it**, with
 /// the same `agreed`, for the person can go on typing in another window, and while it is being saved.
 ///
-/// `room`: so many bytes of what is kept there is a place for. The question stands over the window `over`. With "no", when nobody could be
-/// asked, and when one of them couldn't be saved, all stay.
+/// `room`: so many bytes of what is kept there is a place for; `None`: there is no file. The question stands over the window `over`. With
+/// "no", when nobody could be asked, and when one of them couldn't be saved, all stay.
 pub(super) fn may_close(
     panels: &[Entity<DockPanel>],
     way: Way,
-    mut room: usize,
+    room: Option<usize>,
     over: AnyWindowHandle,
     agreed: &Agreed,
     cx: &mut App,
 ) -> Option<Task<bool>> {
+    let has_file = room.is_some();
+    let mut room = room.unwrap_or(0);
     let (mut unsaved, mut homeless) = (Vec::new(), Vec::new());
     for panel in panels {
         let body = panel.read(cx).body();
         let typed = body.typed(cx);
-        if fate(way, typed) == Fate::Go {
+        if agreed.covers(panel, &typed) {
             continue;
         }
-        let state = body.save(cx);
-        if agreed.covers(panel, &state) {
-            continue;
-        }
-        let takes = size(&state);
-        let fits = fate(way, typed) != Fate::Keep || takes <= room;
-        match fate(if fits { way } else { Way::Nowhere }, typed) {
+        let takes = typed.text().map_or(0, |text| size(&text));
+        let fits = fate(way, &typed) != Fate::Keep || has_file && takes <= room;
+        match fate(if fits { way } else { Way::Nowhere }, &typed) {
             Fate::Go => {}
             Fate::Keep => room -= takes,
-            Fate::Ask if typed == Typed::Unsaved => unsaved.push((panel.clone(), state)),
-            Fate::Ask => homeless.push((panel.clone(), state)),
+            Fate::Ask if matches!(typed, Typed::Unsaved(_)) => unsaved.push((panel.clone(), typed)),
+            Fate::Ask => homeless.push((panel.clone(), typed)),
         }
     }
     // What can be saved comes first. The next look asks about the others.
@@ -96,7 +94,10 @@ pub(super) fn may_close(
     let (title, message) = if can_save {
         (t("dock-unsaved-title"), t("dock-unsaved"))
     } else {
-        (t("dock-nowhere-title"), t("dock-nowhere"))
+        (
+            t("dock-nowhere-title"),
+            if has_file { t("dock-nowhere") } else { t("dock-no-file") },
+        )
     };
     let save = can_save.then(|| Choice::new(SAVE, t("dock-unsaved-save")));
     let discard = Choice::new(DISCARD, t("dock-unsaved-discard")).destroys();

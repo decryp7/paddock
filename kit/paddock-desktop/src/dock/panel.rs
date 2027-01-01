@@ -22,20 +22,20 @@ use std::rc::Rc;
 ///
 /// Call `cx.notify()` when what it saves or its title changes. It is asked soon after that, not only at the end.
 pub trait Content: Render + Focusable {
-    /// What it needs to look the same when it opens again, after a new start and after it was closed. What the person typed and didn't save is
-    /// part of it: a log-off, a shutdown and a crash ask nobody. It is stored within 3 seconds after a change, and what opens the panel
-    /// ([`Kind::new`]) gets it back.
+    /// What it needs to look the same when it opens again, after a new start and after it was closed, such as how far it was scrolled. What
+    /// the person typed isn't part of it: [`Content::typed`] has that. Both are stored within 3 seconds after a change, for a log-off, a
+    /// shutdown and a crash ask nobody, and what opens the panel ([`Kind::new`]) gets them back.
     ///
-    /// All panels of a window together may be 1 MiB; more isn't stored, and the person is told. What the person typed ([`Content::typed`])
-    /// is kept until the panel opens again. Of the rest, such as how far it was scrolled, the last closed panel keeps it, and the ones
-    /// before it do as long as there are no more than 64 and they take no more than a quarter of that room together.
+    /// All panels of a window together may be 1 MiB; more isn't stored, and the person is told. What was typed is kept until the panel
+    /// opens again. This here the last closed panel keeps, and the ones before it do as long as there are no more than 64 and they take no
+    /// more than a quarter of that room together.
     fn save(&self, _: &App) -> Value {
         Value::Null
     }
 
-    /// What the person typed here that isn't saved anywhere else. Every panel answers this, tools and documents alike; one in which nobody
-    /// can type says [`Typed::Nothing`]. What is in [`Content::save`] and isn't named here counts as little as the place of a scroll bar, and
-    /// is forgotten with it one day.
+    /// What the person typed here that isn't saved anywhere else, with the text. Every panel answers this, tools and documents alike; one
+    /// in which nobody can type says [`Typed::Nothing`]. Several fields can be written as one text, such as JSON. Nothing in it changes by
+    /// itself: when it changes, the person is asked again.
     ///
     /// With [`Typed::Unsaved`] the person is asked before the panel closes, once for all panels that close, and again about what changes
     /// while they answer. With [`Typed::OnlyHere`] it closes without a question and opens with its text. Only when there is no room left to
@@ -53,8 +53,7 @@ pub trait Content: Render + Focusable {
     }
 
     /// The person gives that up, and the panel closes in this step. Whoever has [`Content::typed`] has this too: after it that is
-    /// [`Typed::Nothing`], and [`Content::save`] has nothing of it any more. What it still has is kept. Its dock is changing just now, so don't
-    /// call that from here.
+    /// [`Typed::Nothing`]. What it still says is kept. Its dock is changing just now, so don't call that from here.
     fn discard(&mut self, _: &mut Context<Self>) {
         log::error!(
             "{} says that the person typed something, and can't give it up",
@@ -68,7 +67,31 @@ pub trait Content: Render + Focusable {
     }
 }
 
-type Open = Rc<dyn Fn(Option<&str>, &Value, &mut Window, &mut App) -> Rc<dyn Body>>;
+/// What a panel was when it closed or the program ended.
+#[derive(Debug, Clone, Default)]
+pub struct Before {
+    /// What [`Content::save`] gave, or null. It comes from a file, so it can be anything.
+    pub state: Value,
+    /// The text of [`Content::typed`] that nobody has saved yet. From now on the panel has it, and says so there: nobody else does.
+    pub typed: Option<String>,
+}
+
+impl Before {
+    /// As it is in a saved layout. What was typed is never lost there: if it isn't a text, it comes as the JSON that it is.
+    pub(super) fn read(saved: &Value) -> Self {
+        let typed = match saved.get("typed") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) => Some(other.to_string()),
+        };
+        Self {
+            state: saved.get("state").cloned().unwrap_or_default(),
+            typed,
+        }
+    }
+}
+
+type Open = Rc<dyn Fn(Option<&str>, &Before, &mut Window, &mut App) -> Rc<dyn Body>>;
 
 /// A kind of panel that the program offers.
 #[derive(Clone)]
@@ -83,19 +106,19 @@ pub struct Kind {
 
 impl Kind {
     /// `id` has a dot, such as `files.tree`. `open` gets the key of the panel, for a kind of which there are many (`files.text#notes.md`), and
-    /// what [`Content::save`] gave, or null. It checks both: they come from a file.
+    /// what was in it before. It checks both: they come from a file.
     pub fn new<V: Content>(
         id: &'static str,
         title: impl Into<SharedString>,
         icon: IconName,
-        open: impl Fn(Option<&str>, &Value, &mut Window, &mut App) -> Entity<V> + 'static,
+        open: impl Fn(Option<&str>, &Before, &mut Window, &mut App) -> Entity<V> + 'static,
     ) -> Self {
         Self {
             id,
             title: title.into(),
             icon,
             is_document: false,
-            open: Rc::new(move |key, state, window, cx| Rc::new(open(key, state, window, cx))),
+            open: Rc::new(move |key, before, window, cx| Rc::new(open(key, before, window, cx))),
         }
     }
 }
@@ -179,7 +202,7 @@ pub fn start(kinds: Vec<Kind>, cx: &mut App) {
             _ => Value::Null,
         };
         let id = saved["id"].as_str().unwrap_or_default();
-        match DockPanel::open(id, &saved["state"], window, cx) {
+        match DockPanel::open(id, &Before::read(&saved), window, cx) {
             Some(panel) => panel_handle(panel),
             // `rule::keep` has looked at the whole arrangement before.
             None => unreachable!("a saved panel that the program doesn't have was not left out"),
@@ -223,9 +246,9 @@ pub(super) struct DockPanel {
 
 impl DockPanel {
     /// Opens the panel `id` with what was in it. `None`: the program has no such panel.
-    pub(super) fn open(id: &str, state: &Value, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+    pub(super) fn open(id: &str, before: &Before, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let (kind, parsed) = kind_of(id, cx)?;
-        let body = (kind.open)(parsed.key(), state, window, cx);
+        let body = (kind.open)(parsed.key(), before, window, cx);
         Some(cx.new(|cx| Self {
             _changes: body.observe(cx),
             id: id.to_owned().into(),
@@ -257,17 +280,17 @@ impl DockPanel {
         self.body.clone()
     }
 
-    /// What is in it, to open it again.
+    /// How it looks, to open it again.
     pub(super) fn state(&self, cx: &App) -> Value {
         self.body.save(cx)
     }
 
-    /// Its part of a saved layout. It says too what the person typed, for a program that has no such panel ([`Way::LeftOut`]).
+    /// Its part of a saved layout. What the person typed stands beside the rest: it stays also in a program that has no such panel.
     pub(super) fn save(&self, cx: &App) -> Value {
         let mut saved = json!({ "id": self.id.as_ref(), "state": self.state(cx) });
         let typed = self.typed(cx);
-        if fate(Way::Unasked, typed) == Fate::Keep {
-            saved["typed"] = json!(typed);
+        if fate(Way::Unasked, &typed) == Fate::Keep {
+            saved["typed"] = json!(typed.text());
         }
         saved
     }

@@ -10,7 +10,6 @@ use gpui::{
     Window, div, px,
 };
 use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start, Typed};
-use serde_json::{Value, json};
 
 /// The panel to write in.
 pub const NOTES: &str = "sample.notes";
@@ -43,7 +42,7 @@ pub fn start(cx: &mut App) {
         })
     };
     let notes = Kind::new(NOTES, "Notes", IconName::File, |_, saved, window, cx| {
-        let words = saved["text"].as_str().unwrap_or(FIRST).to_owned();
+        let words = saved.typed.clone().unwrap_or_else(|| FIRST.to_owned());
         let field = cx.new(|cx| TextareaState::new(window, cx).default_value(words));
         cx.new(|cx| {
             // Not at everything that happens in the field: its cursor blinks.
@@ -177,20 +176,13 @@ impl Focusable for Notes {
 }
 
 impl Content for Notes {
-    fn save(&self, cx: &App) -> Value {
-        if self.given_up {
-            return Value::Null;
-        }
-        json!({ "text": self.field.read(cx).value().as_ref() })
-    }
-
     /// The notes are in no file, so the panel keeps them.
     fn typed(&self, cx: &App) -> Typed {
-        if self.given_up || self.field.read(cx).value().as_ref() == FIRST {
-            Typed::Nothing
-        } else {
-            Typed::OnlyHere
+        let text = self.field.read(cx).value();
+        if self.given_up || text.as_ref() == FIRST {
+            return Typed::Nothing;
         }
+        Typed::OnlyHere(text.as_ref().to_owned())
     }
 
     fn discard(&mut self, _: &mut Context<Self>) {
