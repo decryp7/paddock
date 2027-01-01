@@ -1,0 +1,93 @@
+# A question to our CI server, for the release part (plan release-branch-2027-01-02, part 1). Never lands.
+# Can a job with its own token read the files of another run? Each job asks the same and prints only the answer's number and size.
+# It reads. It names no secret, writes nothing to the server but one small file of its own run, and deletes nothing.
+name: release-files-try
+on:
+  push:
+    branches: [measure/release-files]
+permissions: {}
+env:
+  # A finished run with one small file (the results of a test run).
+  OTHER_RUN: "15552"
+  API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+  ASK: |
+    set -euo pipefail
+    d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+    # get <label> <file> <url> [token]: the answer's number and size. The address of a redirect is shown without its signature.
+    get() {
+      local auth=(); [ -z "${4:-}" ] || auth=(-H "Authorization: token $4")
+      curl -sS --max-time 60 ${auth[@]+"${auth[@]}"} -D "$d/head" -o "$2" -w "ANSWER $1: %{http_code}, %{size_download} bytes\n" "$3" || echo "ANSWER $1: not known, curl ended with $?"
+      sed -n 's/^[Ll]ocation: *\([^?]*\).*/ANSWER   goes on to \1/p' "$d/head" | tr -d '\r'
+    }
+    # files <label> <run> [token]: lists a run's files, then takes the first one in both steps.
+    files() {
+      get "$1, list of run $2" "$d/list" "$API/actions/runs/$2/artifacts" "${3:-}"
+      local id; id=$(jq -r '.artifacts[0].id // empty' "$d/list" 2>/dev/null || true)
+      echo "ANSWER $1, files in the list: $(jq -er '.artifacts | arrays | length' "$d/list" 2>/dev/null || echo "not known, the answer is no list")"
+      [ -n "$id" ] || { echo "ANSWER $1, file: not asked, the list gave no number"; return 0; }
+      get "$1, file $id" "$d/zip" "$API/actions/artifacts/$id/zip" "${3:-}"
+      local to; to=$(sed -n 's/^[Ll]ocation: *//p' "$d/head" | tr -d '\r' | tail -1)
+      case "$to" in
+        "") ;;
+        "$GITHUB_SERVER_URL"/*) get "$1, file $id without the token" "$d/zip" "$to" ;;
+        *) echo "ANSWER $1, file $id: goes to another server, not followed" ;;
+      esac
+      echo "ANSWER $1, begins as a zip: $([ "$(head -c 2 "$d/zip")" = PK ] && echo yes || echo no)"
+    }
+jobs:
+  with-read:
+    name: with actions read
+    runs-on: ubuntu-latest
+    container: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: A small file of this run
+        run: |
+          mkdir -p "$RUNNER_TEMP/own"
+          echo "a try" > "$RUNNER_TEMP/own/try.txt"
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: release-files-try
+          path: ${{ runner.temp }}/own
+          retention-days: 1
+      - name: Ask
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$ASK" > "$RUNNER_TEMP/ask.sh"
+          . "$RUNNER_TEMP/ask.sh"
+          files "read, another run" "$OTHER_RUN" "$TOKEN"
+          files "read, own run" "$GITHUB_RUN_ID" "$TOKEN"
+          get "read, a file that isn't there" "$d/none" "$API/actions/artifacts/999999999/zip" "$TOKEN"
+          get "read, a run that isn't there" "$d/none" "$API/actions/runs/999999999/artifacts" "$TOKEN"
+          # A tag with a message, and a commit's number in its place.
+          get "read, tags" "$d/tags" "$API/git/refs/tags" "$TOKEN"
+          tag=$(jq -r '[.[].object | select(.type == "tag") | .sha] | last // empty' "$d/tags" 2>/dev/null || true)
+          if [ -n "$tag" ]; then get "read, text of tag $tag" "$d/tag" "$API/git/tags/$tag" "$TOKEN"; else echo "ANSWER read, text of a tag: not asked, no tag with a message in the list"; fi
+          get "read, a commit in a tag's place" "$d/tag" "$API/git/tags/$GITHUB_SHA" "$TOKEN"
+  without-read:
+    name: without actions read
+    runs-on: ubuntu-latest
+    container: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Ask
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$ASK" > "$RUNNER_TEMP/ask.sh"
+          . "$RUNNER_TEMP/ask.sh"
+          files "contents only, another run" "$OTHER_RUN" "$TOKEN"
+          # The repository is public: what does somebody without any token get?
+          files "no token, another run" "$OTHER_RUN"
