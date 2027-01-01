@@ -5,7 +5,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=5ce6180d -->
+<!-- paddock:block rules rev=92894f41 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -269,7 +269,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
     a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
     catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
-    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
+    <id>` shows the plan; only `ci.yml` takes it, every other workflow starts again whole); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test

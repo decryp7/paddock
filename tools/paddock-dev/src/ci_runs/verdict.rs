@@ -14,7 +14,7 @@
 //!   the run declared has a job of its name in the run, and none was skipped or cancelled ([`run_scope::check_ran`]: a skipped or
 //!   cancelled one makes it partial, a missing one not measured; a failed one is the run's own red).
 //! - The declared scope decides for every producer (decision 932 of 2026-12-23: the report-only phase and its register of first green scope
-//!   runs are gone). The earlier line (`plan mode: full=`) states the scope for the rerun planner only and proves nothing here.
+//!   runs are gone). The line of before (`plan mode: full=`) is written by nobody any more; in an old run it proves nothing.
 //! - Gitea's in-place "rerun failed jobs" keeps the run id: a deciding run with `run_attempt > 1` reads its earlier attempts,
 //!   and any failed job there is red (an unreadable attempt is not measured). One exception (user decision 137, 2026-11-28): a job of an
 //!   earlier attempt that is a proven lost report does not count. The proof is read from that attempt, never assumed: the job's own step
