@@ -829,7 +829,7 @@ impl Dock {
     fn title(&self, panel: &Entity<DockPanel>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let panel = panel.read(cx);
         let (dock, id) = (cx.entity().downgrade(), panel.id.clone());
-        let to = |to, icon, off| away_button(&dock, &id, to, icon, off);
+        let to = |to, icon, off| away_button(&dock, &id, to, icon, off).small();
         skin::title_row(&id, panel.name(cx), Vec::new(), cx)
             .child(to(Place::PoppedOut, IconName::ExternalLink, self.is_full()))
             .child(to(Place::Docked, IconName::PanelLeft, false))

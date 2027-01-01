@@ -1105,6 +1105,11 @@ fn the_buttons_of_a_tool_are_as_big_as_those_of_a_document(cx: &mut TestAppConte
     for own in ["larger-sample.log", "menu-sample.log"] {
         assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
     }
+    // One that slides in has such a title too.
+    b.put("sample.log", Place::Hidden).show("sample.log");
+    for own in ["dock-sample.log", "pop-out-sample.log"] {
+        assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
+    }
 }
 
 /// A line stands between two parts, and nothing else.
