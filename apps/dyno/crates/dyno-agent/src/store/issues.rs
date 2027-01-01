@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS baseline_startup (id TEXT PRIMARY KEY, at INTEGER NOT
 /// The `meta` key holding which times of the logs were read.
 const READ_KEY: &str = "issues-read";
 /// The `meta` key holding when the baseline started.
-pub(crate) const SINCE_KEY: &str = "unusual.since";
+const SINCE_KEY: &str = "unusual.since";
 /// The `meta` key holding the parts of the list of startup entries that were never read. Without it, nor was the list.
 const STARTUP_KEY: &str = "unusual.startup-read";
 

@@ -18,18 +18,7 @@ fn without_removed_job(data: &str) -> String {
 impl Store {
     /// The schedules, by id. A row that this Dyno does not understand is left out, so that others can still be added.
     pub fn wake_schedules(&self) -> Result<Vec<WakeSchedule>> {
-        self.wake_schedules_in("main")
-    }
-
-    /// Those of the earlier Dyno, whose database is attached as `old` ([`crate::old_history`]).
-    pub(crate) fn earlier_wake_schedules(&self) -> Result<Vec<WakeSchedule>> {
-        self.wake_schedules_in("old")
-    }
-
-    fn wake_schedules_in(&self, database: &str) -> Result<Vec<WakeSchedule>> {
-        let mut st = self
-            .conn
-            .prepare(&format!("SELECT id, data FROM {database}.wake_schedules ORDER BY id"))?;
+        let mut st = self.conn.prepare("SELECT id, data FROM wake_schedules ORDER BY id")?;
         let rows = st.query_map([], |r| {
             let id = r.get(0)?;
             let schedule = parse(&without_removed_job(&r.get::<_, String>(1)?));

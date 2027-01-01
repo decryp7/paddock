@@ -34,7 +34,6 @@ pub mod login;
 mod made_times;
 pub mod mcp;
 pub mod mcp_readings;
-pub mod old_app_folders;
 pub mod pages;
 pub mod per_machine;
 pub mod popover;

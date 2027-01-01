@@ -110,6 +110,7 @@ use serde::{Deserialize, Serialize};
 /// `StartupEntry.impact` is gone: nothing ever measured what a start costs.
 /// `Reply::AlarmList` holds the alarms that were asked for, and why some may be missing. `Reply::WolCandidates` says what it left out.
 /// `Overhead.agent` says that the agent did not measure itself, or why, where it said 0 before.
+/// `OldHistory` and `OldHistorySeen` are gone: this Dyno takes over nothing of an earlier one.
 pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The major version the IPC handshake carries between the app (or the command line) and the agent: [`PROTOCOL_VERSION`], so a
@@ -703,11 +704,6 @@ pub enum Request {
         /// Which.
         id: u32,
     },
-    /// What became of the history of the Dyno that was installed before. Appended.
-    OldHistory,
-    /// The user has seen what stayed behind or is switched off. Answers [`Reply::OldHistory`], or `BadRequest` when nothing was copied.
-    /// Appended.
-    OldHistorySeen,
     /// The countdown that ends at `deadline` stands in an open window of Dyno. Without this no action is carried out by which open work can
     /// be lost. Answers [`Reply::Power`]. Appended.
     PowerCountdownShown {
@@ -1069,8 +1065,6 @@ pub enum Reply {
     WolReadiness(Box<crate::wol::ThisPcWol>),
     /// The scheduled wakes.
     PowerWakes(Box<crate::power::schedule::WakesView>),
-    /// The answer to [`Request::OldHistory`] and [`Request::OldHistorySeen`]. Appended.
-    OldHistory(Box<crate::old_history::OldHistory>),
 }
 
 /// The inventory report that was written.
@@ -1164,7 +1158,6 @@ impl Reply {
             Reply::WolCandidates(x) => v(x),
             Reply::WolReadiness(x) => v(x),
             Reply::PowerWakes(x) => v(x),
-            Reply::OldHistory(x) => v(x),
         }
     }
 }

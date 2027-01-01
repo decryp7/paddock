@@ -1,7 +1,6 @@
 //! How the computer is, as a number with its reasons, and what starts when somebody signs in.
 
 use super::dashboard;
-use super::earlier::Earlier;
 use super::lines::{answered, fixed, list, wide, Holds, List};
 use super::parts::{column, heading, row, said, title};
 use super::source::source;
@@ -16,8 +15,8 @@ use gpui::number::Region;
 use gpui::table::{Order, Sort};
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window,
+    div, px, AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window,
 };
 use paddock_desktop::layout;
 use paddock_desktop::state::Instead;
@@ -117,13 +116,12 @@ pub struct Health {
     days: Entity<Asked<LastDays>>,
     startup: Entity<Asked<Startup>>,
     entries: List,
-    earlier: Entity<Earlier>,
     _asks: [Task<()>; 2],
     _hears: [Subscription; 4],
 }
 
 /// Asks this, or the same again when the page is opened once more.
-pub(super) fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
+fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut App) {
     asked.update(cx, |asked, cx| {
         if asked.chosen() == Some(&question) {
             asked.again_quietly(cx);
@@ -134,7 +132,7 @@ pub(super) fn asks<Q: Question>(asked: &Entity<Asked<Q>>, question: Q, cx: &mut 
 }
 
 /// Asks this again so often while the page is open.
-pub(super) fn looks<V: 'static, Q: Question>(each: Duration, of: fn(&V) -> &Entity<Asked<Q>>, cx: &Context<V>) -> Task<()> {
+fn looks<V: 'static, Q: Question>(each: Duration, of: fn(&V) -> &Entity<Asked<Q>>, cx: &Context<V>) -> Task<()> {
     cx.spawn(async move |page, cx| loop {
         cx.background_executor().timer(each).await;
         let again = |page: &mut V, cx: &mut Context<V>| of(page).clone().update(cx, Asked::again_quietly);
@@ -167,7 +165,6 @@ impl Health {
         asks(&startup, Startup(filter), cx);
         let mut page = Self {
             entries: list(columns, Some(by_name), "", cx),
-            earlier: cx.new(Earlier::new),
             _asks: [looks(EACH, |page: &Self| &page.now, cx), looks(DAYS, |page: &Self| &page.days, cx)],
             _hears: [
                 cx.observe(&now, |_, _, cx| cx.notify()),
@@ -272,7 +269,6 @@ impl Render for Health {
             .size_full()
             .p(t.space.s4)
             .child(heading("Health", about, cx).flex_none())
-            .child(self.earlier.clone())
             .child(parts)
     }
 }

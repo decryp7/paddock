@@ -35,7 +35,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Largest `intel-lists.json` read.
-pub(crate) const MAX_FILE: u64 = (MAX_TEXT_BYTES as u64) * 4;
+const MAX_FILE: u64 = (MAX_TEXT_BYTES as u64) * 4;
 /// What stands in the name of a file that was put aside.
 const DAMAGED: &str = "damaged";
 /// The job phase of the index build.
