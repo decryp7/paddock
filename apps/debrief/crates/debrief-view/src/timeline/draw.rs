@@ -13,6 +13,8 @@ const MERGE: f32 = 12.0;
 const SIGN: f32 = 8.0;
 /// Half the width of the sign itself, with its edge. It stays so far inside its cell, so two signs never lie over each other.
 pub const HALF: f32 = 5.0;
+/// So far beside the middle of a mark the pointer still means it, in points.
+const NEAR: f32 = 12.0;
 /// The least height of the part of a bar that says "warnings", in points.
 const PART: f32 = 1.0;
 /// The least height of a bar with an error, and of its part that says "errors". The first error of a lane is often the one that matters, and a
@@ -68,6 +70,15 @@ pub struct LanePicture {
     pub unknown: Vec<(f32, f32)>,
     /// The tiles that were looked up.
     pub looked: usize,
+}
+
+impl LanePicture {
+    /// The sign that a pointer at this place means: the nearest one, when one is near enough for a hand.
+    pub fn sign_at(&self, x: f32) -> Option<&Sign> {
+        let far = |sign: &&Sign| (sign.x - x).abs();
+        let near = self.signs.iter().filter(|sign| far(sign) <= NEAR);
+        near.min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
 }
 
 /// How lanes are drawn.
@@ -404,6 +415,35 @@ mod tests {
         assert_eq!((errors, picture.warnings.len()), (vec![(13.0, 14.0)], 0));
         assert!(picture.gaps.is_empty() && picture.blocks.iter().all(|b| !b.rough));
         assert!(picture.blocks[0].high < picture.blocks[1].high && picture.blocks[1].high == 15.0);
+    }
+
+    #[test]
+    fn a_hand_finds_the_nearest_mark() {
+        let sign = |x| Sign {
+            x,
+            kind: 0,
+            n: 1,
+            more: false,
+            says: false,
+            at: 0,
+        };
+        let picture = |places: &[f32]| LanePicture {
+            signs: places.iter().copied().map(sign).collect(),
+            ..LanePicture::default()
+        };
+        let cases: [(&[f32], f32, Option<f32>); 8] = [
+            (&[100.0], 100.0, Some(100.0)),
+            (&[100.0], 112.0, Some(100.0)),
+            (&[100.0], 87.9, None),
+            (&[100.0, 112.0], 105.0, Some(100.0)),
+            (&[100.0, 112.0], 107.0, Some(112.0)),
+            (&[100.0, 112.0], 124.0, Some(112.0)),
+            (&[], 5.0, None),
+            (&[100.0], f32::NAN, None),
+        ];
+        for (signs, x, want) in cases {
+            assert_eq!(picture(signs).sign_at(x).map(|sign| sign.x), want, "{signs:?} at {x}");
+        }
     }
 
     #[test]
