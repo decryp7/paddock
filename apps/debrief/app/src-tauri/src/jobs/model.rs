@@ -5,6 +5,7 @@
 //!
 //! The types go to the UI as camelCase JSON. Saved jobs use the same shape.
 
+use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -172,7 +173,7 @@ pub enum JobLink {
     /// An event of the window's logs.
     Event {
         #[serde(rename = "recordId")]
-        record_id: u32,
+        record_id: EventId,
     },
     /// A time range (epoch ms).
     Range { from: i64, to: i64 },
@@ -645,7 +646,7 @@ mod tests {
         };
         assert!(big.bounded().is_none());
         assert!(JobResult::workspace().bounded().is_some());
-        let link = serde_json::to_value(JobLink::Event { record_id: 4 }).unwrap();
+        let link = serde_json::to_value(JobLink::Event { record_id: EventId(4) }).unwrap();
         assert_eq!(link, serde_json::json!({"type": "event", "recordId": 4}));
         assert_eq!(JobId(7).to_string(), "7");
     }

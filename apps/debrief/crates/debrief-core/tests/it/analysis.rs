@@ -1,11 +1,13 @@
 //! Analysis module: synthetic scenarios mirroring /samples plus the real samples.
 
 use debrief_core::analysis::{
-    compare_windows, correlate, detect, field_stats, request_durations, spans, waterfall, Anomaly, AnomalyConfig, AnomalyKind,
-    CompareConfig,
+    compare_windows, correlate, detect, field_stats, last_words_of, request_durations, spans, waterfall, Anomaly, AnomalyConfig,
+    AnomalyKind, CompareConfig,
 };
+use debrief_core::batch::EventId;
 use debrief_core::model::{Level, Record};
 use debrief_core::query::group_key;
+use debrief_core::row::OwnedRow;
 use debrief_core::{Profile, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -612,7 +614,7 @@ fn correlate_orders_by_time() {
         with(rec(4, None, Level::Information), "CorrelationId", json!("abc")),
         rec(5, Some(T0), Level::Information),
     ];
-    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), vec![1, 3, 4]);
+    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), [1, 3, 4].map(EventId));
     assert!(correlate(recs.iter(), "CorrelationId", "nope").is_empty());
     assert!(correlate(recs.iter(), "Missing", "abc").is_empty());
 }
@@ -627,7 +629,7 @@ fn correlate_orders_events_at_the_same_time_by_source_and_line_not_by_id() {
         r
     };
     let recs = [at(1, 1, 5), at(2, 0, 9), at(3, 1, 2), at(4, 0, 3)];
-    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), vec![4, 2, 3, 1]);
+    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), [4, 2, 3, 1].map(EventId));
 }
 
 #[test]
@@ -699,7 +701,7 @@ fn plain_span(id: &str, parent: Option<&str>, start: i64) -> debrief_core::analy
         duration_ms: 1.0,
         events: 1,
         errors: 0,
-        first_id: 0,
+        first_id: EventId(0),
     }
 }
 
@@ -885,4 +887,25 @@ fn waterfall_of_a_long_chain_is_linear() {
     assert_eq!(rows.len(), n as usize);
     assert_eq!(rows.last().unwrap().depth, n - 1);
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_analysis_names_events_beyond_u32_with_their_own_ids() {
+    // The store numbers events far beyond u32; a number that is cut to u32 would open another event.
+    let big = [EventId(4_294_967_296), EventId((1 << 53) - 1)];
+    let rows: Vec<OwnedRow> = big
+        .iter()
+        .map(|&id| {
+            let mut r = with(rec(0, Some(T0), Level::Fatal), "MachineName", json!("WEB02"));
+            r.message = "out of memory".into();
+            OwnedRow {
+                id,
+                rec: r,
+                source: "a.log".into(),
+            }
+        })
+        .collect();
+    assert_eq!(correlate(rows.iter(), "MachineName", "WEB02"), big);
+    let words = last_words_of(rows.iter().map(|r| (r, "WEB02")), &AnomalyConfig::default());
+    assert!(words[0].sample_ids.iter().all(|id| big.contains(id)), "{:?}", words[0].sample_ids);
 }

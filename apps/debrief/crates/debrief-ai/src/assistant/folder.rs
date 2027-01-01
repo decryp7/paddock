@@ -406,7 +406,7 @@ fn sample_around(store: StoreRef<'_>, sampled: &Sampled, message: &str) -> Optio
         .iter()
         .find(|e| e.rec.message.starts_with(message.trim_end_matches('…')))?;
     let req = ContextRequest {
-        record_id: e.rec.id,
+        record_id: e.id,
         before: SAMPLE_RADIUS,
         after: SAMPLE_RADIUS,
     };

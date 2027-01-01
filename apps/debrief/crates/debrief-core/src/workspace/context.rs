@@ -13,7 +13,7 @@ impl Workspace {
     pub fn source_context(&self, req: &ContextRequest) -> Result<SourceContext> {
         let record = self
             .records
-            .get(req.record_id as usize)
+            .get(req.record_id.get() as usize)
             .ok_or_else(|| anyhow!("no event #{}", req.record_id))?;
         let source = self
             .sources

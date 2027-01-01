@@ -13,6 +13,7 @@ pub mod resolve;
 #[cfg(test)]
 mod tests;
 
+use crate::batch::EventId;
 use crate::chart::ChartDef;
 use crate::redact::RuleHits;
 use crate::time_span::TimeSpan;
@@ -108,7 +109,7 @@ pub enum Block {
     Events {
         #[serde(default)]
         caption: String,
-        ids: Vec<u32>,
+        ids: Vec<EventId>,
     },
     /// A chart: its definition and the SVG the UI rendered.
     Chart {
@@ -268,7 +269,7 @@ pub fn tolerant_reports<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventLine {
-    pub id: u32,
+    pub id: EventId,
     pub ts: Option<i64>,
     pub level: String,
     pub source: String,

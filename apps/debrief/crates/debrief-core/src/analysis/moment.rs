@@ -7,6 +7,7 @@ use crate::api::{
     ActivityItem, Finding, FindingAction, FindingKind, MetricWindow, MomentInstance, MomentSummary, Severity, SourceInfo, TraceSummary,
     UnrecognizedFile, UserCount,
 };
+use crate::batch::EventId;
 use crate::exceptions::ExceptionGroup;
 use crate::model::Level;
 use crate::patterns::{MinerConfig, PatternMiner};
@@ -21,11 +22,6 @@ const MAX_ACTIVITY: usize = 200;
 /// Most traces summarised.
 pub const MAX_TRACES: usize = 200;
 
-/// An event's id as the DTOs carry it (saturating until 6c widens them).
-fn sid(r: &dyn RowRef) -> u32 {
-    u32::try_from(r.id()).unwrap_or(u32::MAX)
-}
-
 /// The first of `fields` with a non-empty value on `r`, with the field's name.
 fn first_present_field<'f>(r: &dyn RowRef, fields: &'f [String]) -> Option<(&'f str, String)> {
     fields
@@ -37,7 +33,7 @@ struct InstanceAcc {
     events: usize,
     warnings: usize,
     errors: usize,
-    first_error: Option<u32>,
+    first_error: Option<EventId>,
     miner: PatternMiner,
 }
 
@@ -87,7 +83,7 @@ impl<'c> MomentBuilder<'c> {
             inst.warnings += usize::from(r.level() == Level::Warning);
             if r.level() >= Level::Error {
                 inst.errors += 1;
-                inst.first_error = inst.first_error.or(Some(sid(r)));
+                inst.first_error = inst.first_error.or(Some(r.id()));
             }
             inst.miner.add(r);
         }
@@ -98,7 +94,7 @@ impl<'c> MomentBuilder<'c> {
         let action = first_present_field(r, &self.activity_cfg.action).map(|(_, v)| v);
         if (user.is_some() || action.is_some()) && self.activity.len() < MAX_ACTIVITY {
             self.activity.push(ActivityItem {
-                id: sid(r),
+                id: r.id(),
                 ts: r.ts().unwrap_or(self.span.from()),
                 instance: key.to_string(),
                 user,
@@ -517,7 +513,7 @@ mod tests {
         assert_eq!((m.total, m.levels[&Level::Error], m.levels[&Level::Warning]), (4, 1, 1));
         let inst = &m.instances[0];
         assert_eq!((inst.key.as_str(), inst.events, inst.warnings, inst.errors), ("WEB01", 4, 1, 2));
-        assert_eq!(inst.first_error, Some(3), "the first error, not the first fatal");
+        assert_eq!(inst.first_error, Some(EventId(3)), "the first error, not the first fatal");
         assert_eq!((m.users[0].value.as_str(), m.users[0].count), ("ann", 2));
         assert_eq!(m.activity.len(), 2, "events with a user are activity");
         // Average 20 against 10 in the window before: +100%.

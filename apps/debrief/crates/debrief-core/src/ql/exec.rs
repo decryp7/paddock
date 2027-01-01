@@ -224,7 +224,7 @@ fn finish<'a, R: RowRef>(
     }
     Ok(match state {
         State::Events { items, fields } => QlResult::Events {
-            ids: items.iter().map(|r| u32::try_from(r.id()).unwrap_or(u32::MAX)).collect(),
+            ids: items.iter().map(|r| r.id()).collect(),
             fields,
         },
         State::Table { columns, rows } => QlResult::Table { columns, rows },

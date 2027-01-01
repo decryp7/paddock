@@ -1,6 +1,7 @@
 //! Request and response types of the store API. Their serde names are the wire
 //! format the UI depends on.
 
+use crate::batch::EventId;
 use crate::chart::ChartDef;
 use crate::model::Level;
 use crate::query::Query;
@@ -189,7 +190,7 @@ pub struct WorkspaceSummary {
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextRequest {
-    pub record_id: u32,
+    pub record_id: EventId,
     #[serde(default = "default_radius")]
     pub before: usize,
     #[serde(default = "default_radius")]
@@ -360,7 +361,7 @@ pub struct MomentInstance {
     pub errors: usize,
     pub patterns: Vec<crate::patterns::Pattern>,
     /// First error or fatal event in the window.
-    pub first_error: Option<u32>,
+    pub first_error: Option<EventId>,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -383,7 +384,7 @@ pub struct MetricWindow {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityItem {
-    pub id: u32,
+    pub id: EventId,
     pub ts: i64,
     pub instance: String,
     pub user: Option<String>,
@@ -446,9 +447,9 @@ pub use debrief_plugin_api::problems::Severity;
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FindingAction {
     /// Zoom to a time range and select an event.
-    Zoom { span: TimeSpan, record_id: Option<u32> },
+    Zoom { span: TimeSpan, record_id: Option<EventId> },
     /// Show the events of an exception group.
-    Exception { fingerprint: String, record_id: Option<u32> },
+    Exception { fingerprint: String, record_id: Option<EventId> },
     /// Open the format wizard for a file.
     SetupFormat { path: String },
     /// Open a panel (e.g. "plugins", "pipeline").
@@ -632,7 +633,7 @@ pub struct MarkerCluster {
     pub kind: String,
     pub bucket: usize,
     pub ts: i64,
-    pub id: u32,
+    pub id: EventId,
     pub count: u32,
     pub message: String,
 }
@@ -718,7 +719,7 @@ pub struct LifecycleEvent {
     pub kind: String,
     pub ts: i64,
     pub group: String,
-    pub id: u32,
+    pub id: EventId,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -757,7 +758,7 @@ pub struct ExtractSpan {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractSample {
-    pub record_id: u32,
+    pub record_id: EventId,
     pub text: String,
     pub spans: Vec<ExtractSpan>,
     pub values: Map<String, Value>,

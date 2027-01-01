@@ -1,5 +1,6 @@
 //! PDF smoke tests: a valid document whose text can be extracted.
 
+use debrief_core::batch::EventId;
 use debrief_core::redact::RuleHits;
 use debrief_core::report::{AnnotationItem, EventLine, ReportRenderer, ResolvedBlock, ResolvedReport, ResolvedSection, Theme};
 use debrief_core::time_span::TimeSpan;
@@ -23,8 +24,8 @@ fn report() -> ResolvedReport {
                     ResolvedBlock::Events {
                         caption: "Bookmarked events".into(),
                         events: vec![
-                            EventLine { id: 1, ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
-                            EventLine { id: 2, ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
+                            EventLine { id: EventId(1), ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
+                            EventLine { id: EventId(2), ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
                         ],
                         missing: 1,
                     },

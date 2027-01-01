@@ -5,6 +5,7 @@
 use crate::analysis::{EventStream, MAX_ANALYSED};
 use crate::sql::{expr_sql, order_by, row_columns, Columns, FROM};
 use crate::Inner;
+use debrief_core::batch::EventId;
 use debrief_core::ports::{Analyzed, Filter, StoreError, StoreResult};
 use debrief_core::query::{group_key_in, CompiledQuery};
 use debrief_core::row::{OwnedRow, RowRef};
@@ -19,24 +20,24 @@ fn invalid(e: anyhow::Error) -> StoreError {
 
 impl Inner {
     /// The events `ids` (all columns but `raw`).
-    fn events_by_id(&self, ids: &[u64]) -> StoreResult<HashMap<u64, OwnedRow>> {
+    fn events_by_id(&self, ids: &[EventId]) -> StoreResult<HashMap<EventId, OwnedRow>> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let cq = CompiledQuery::new(&Filter::default(), &ctx.default_group_by, &ctx.marker_kinds).map_err(invalid)?;
-        let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let list: Vec<String> = ids.iter().map(|id| id.get().to_string()).collect();
         let sql = format!(
             "SELECT {} FROM {FROM} WHERE e.id IN ({})",
             row_columns(&self.schema, &Columns::all()),
             list.join(", ")
         );
         let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
-        let rows: HashMap<u64, OwnedRow> = stream.by_ref().map(|r| (r.id, r)).collect();
+        let rows: HashMap<EventId, OwnedRow> = stream.by_ref().map(|r| (r.id, r)).collect();
         stream.finish()?;
         Ok(rows)
     }
 
     pub(crate) fn propose_span_rule(&self, req: &SpanRuleRequest) -> StoreResult<SpanProposal> {
-        let ids: Vec<u64> = req.examples.iter().flat_map(|e| [e.start.0, e.end.0]).collect();
+        let ids: Vec<EventId> = req.examples.iter().flat_map(|e| [e.start, e.end]).collect();
         if ids.is_empty() {
             return Err(StoreError::Invalid(
                 "pick at least one start event and the end event that belongs to it".into(),
@@ -45,9 +46,9 @@ impl Inner {
         let rows = self.events_by_id(&ids)?;
         let mut pairs: Vec<(&dyn RowRef, &dyn RowRef)> = Vec::new();
         for e in &req.examples {
-            match (rows.get(&e.start.0), rows.get(&e.end.0)) {
+            match (rows.get(&e.start), rows.get(&e.end)) {
                 (Some(a), Some(b)) => pairs.push((a, b)),
-                _ => return Err(StoreError::NotFound(format!("the example events {} and {}", e.start.0, e.end.0))),
+                _ => return Err(StoreError::NotFound(format!("the example events {} and {}", e.start, e.end))),
             }
         }
         let profile = self.profile();

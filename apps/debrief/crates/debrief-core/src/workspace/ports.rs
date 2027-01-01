@@ -304,7 +304,7 @@ impl Analysis for WorkspaceStore {
         })
     }
     fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
-        let ids: Vec<EventId> = self.read().correlate(req).into_iter().map(|i| EventId(u64::from(i))).collect();
+        let ids: Vec<EventId> = self.read().correlate(req);
         let n = ids.len() as u64;
         Ok(Analyzed {
             result: ids,

@@ -45,7 +45,7 @@ impl Inner {
             order_by(false)
         );
         for_each_batch(conn, &sql, &self.schema, &mut |batch| {
-            ctx.each_match(&batch, cq, f.exact, &mut |row| ids.push(row.id()));
+            ctx.each_match(&batch, cq, f.exact, &mut |row| ids.push(row.id().get()));
             ControlFlow::Continue(())
         })?;
         Ok(ids)

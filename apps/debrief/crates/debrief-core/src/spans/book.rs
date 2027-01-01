@@ -32,7 +32,7 @@ pub fn feed_one(r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Class
             Per::Field(f) => r.field_text(f, source).map(|v| v.into_owned()),
         };
         let edge = classify.edge(r);
-        pairer.feed(lane, value.as_deref(), edge, r.id, ts, || r.message.clone());
+        pairer.feed(lane, value.as_deref(), edge, r.id.into(), ts, || r.message.clone());
     }
 }
 

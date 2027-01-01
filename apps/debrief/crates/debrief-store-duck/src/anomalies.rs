@@ -13,11 +13,11 @@
 use crate::engine;
 use crate::sql::{double, lit, number_expr, text_expr, Fields, FROM};
 use debrief_core::analysis::anomaly::{
-    sample_id, says_ended, says_stopped, BucketCount, CountedMedian, Ending, Gaps, Instance, InstanceRange, Latency, Layout, OutlierBucket,
-    Trigger,
+    says_ended, says_stopped, BucketCount, CountedMedian, Ending, Gaps, Instance, InstanceRange, Latency, Layout, OutlierBucket, Trigger,
 };
 use debrief_core::analysis::trend::counter_place;
 use debrief_core::analysis::{AnomalyInputs, GrowthSeries, TrendConfig};
+use debrief_core::batch::EventId;
 use debrief_core::model::Level;
 use debrief_core::ports::{StoreError, StoreResult};
 use duckdb::arrow::array::{Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray, UInt64Array};
@@ -124,11 +124,8 @@ fn values(rows: impl IntoIterator<Item = String>, columns: &str) -> Option<Strin
 }
 
 /// Comma-separated ids (as `string_agg` gives them) parsed.
-fn ids(text: &str) -> Vec<u32> {
-    text.split(',')
-        .filter_map(|s| s.trim().parse::<u64>().ok())
-        .map(sample_id)
-        .collect()
+fn ids(text: &str) -> Vec<EventId> {
+    text.split(',').filter_map(|s| s.trim().parse::<u64>().ok()).map(EventId).collect()
 }
 
 fn column<T: 'static>(rb: &RecordBatch, i: usize) -> StoreResult<&T> {
@@ -240,7 +237,7 @@ impl<'c> SqlInputs<'c> {
     /// For each of `count` requests, the first `n` ids of `events` ordered by the columns `order` (the last ones
     /// when `last`), where `events` selects the request `r`, `id` and those columns. A top-n per request (no sort
     /// of the events, no window).
-    fn first_ids(&self, count: usize, events: &str, order: &[&str], last: bool, n: usize) -> StoreResult<Vec<Vec<u32>>> {
+    fn first_ids(&self, count: usize, events: &str, order: &[&str], last: bool, n: usize) -> StoreResult<Vec<Vec<EventId>>> {
         let mut out = vec![Vec::new(); count];
         if count == 0 {
             return Ok(out);
@@ -328,7 +325,7 @@ impl AnomalyInputs for SqlInputs<'_> {
         })
     }
 
-    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> StoreResult<Vec<Vec<u32>>> {
+    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> StoreResult<Vec<Vec<EventId>>> {
         let Some(v) = values(
             ranges
                 .iter()
@@ -409,7 +406,7 @@ impl AnomalyInputs for SqlInputs<'_> {
         let message = |id: u64| messages.get(&id).cloned().unwrap_or_default();
         let mut out: Vec<Ending> = (0..self.events.len())
             .map(|_| Ending {
-                last_id: 0,
+                last_id: None,
                 stopped: false,
                 ended: false,
                 trigger: None,
@@ -417,7 +414,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             .collect();
         for (i, id) in last {
             if let Some(e) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
-                e.last_id = sample_id(id);
+                e.last_id = Some(EventId(id));
                 e.stopped = says_stopped(&message(id));
                 e.ended = says_ended(&message(id));
             }
@@ -426,7 +423,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             if let Some(e) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
                 e.trigger = Some(Trigger {
                     ts,
-                    id: sample_id(id),
+                    id: EventId(id),
                     level: Level::ALL[usize::from(level).min(5)],
                     message: message(id),
                 });
@@ -435,7 +432,7 @@ impl AnomalyInputs for SqlInputs<'_> {
         Ok(out)
     }
 
-    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> StoreResult<Vec<Vec<u32>>> {
+    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> StoreResult<Vec<Vec<EventId>>> {
         let Some(v) = values(instances.iter().enumerate().map(|(r, i)| format!("{r}, {i}")), "r, i") else {
             return Ok(Vec::new());
         };
@@ -581,7 +578,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             .collect())
     }
 
-    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> StoreResult<Vec<Vec<u32>>> {
+    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> StoreResult<Vec<Vec<EventId>>> {
         let Some(v) = values(runs.iter().enumerate().map(|(r, (a, z))| format!("{r}, {a}, {z}")), "r, a, z") else {
             return Ok(Vec::new());
         };
@@ -655,7 +652,7 @@ impl AnomalyInputs for SqlInputs<'_> {
                     if let Some((_, series)) = &mut current {
                         for (s, v) in series.iter_mut().zip(&vs) {
                             if !v.is_null(row) {
-                                s.points.push((ts.value(row), v.value(row), sample_id(id.value(row))));
+                                s.points.push((ts.value(row), v.value(row), EventId(id.value(row))));
                             }
                         }
                     }
@@ -720,7 +717,7 @@ impl AnomalyInputs for SqlInputs<'_> {
                     current = Some((key, series));
                 }
                 if let Some((_, s)) = &mut current {
-                    s.points.push((ts.value(row), v.value(row), sample_id(id.value(row))));
+                    s.points.push((ts.value(row), v.value(row), EventId(id.value(row))));
                 }
             }
             Ok(())
@@ -740,7 +737,7 @@ mod tests {
     fn helpers_build_values_and_parse_id_lists() {
         assert_eq!(values(Vec::<String>::new(), "a"), None);
         assert_eq!(values(["1, 2".to_string()], "a, b").as_deref(), Some("(VALUES (1, 2)) AS v(a, b)"));
-        assert_eq!(ids("3,4, x,99999999999"), vec![3, 4, u32::MAX]);
+        assert_eq!(ids("3,4, x,99999999999"), [3, 4, 99_999_999_999].map(EventId));
         assert!(ids("").is_empty());
     }
 

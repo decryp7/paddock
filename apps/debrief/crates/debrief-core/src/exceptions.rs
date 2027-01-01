@@ -6,6 +6,7 @@
 //!
 //! Frames are always ordered top of stack first. For chained exceptions `inner` is the cause.
 
+use crate::batch::EventId;
 use crate::row::RowRef;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -63,7 +64,7 @@ pub struct ExceptionGroup {
     pub instances: Vec<(String, usize)>,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
-    pub sample_ids: Vec<u32>,
+    pub sample_ids: Vec<EventId>,
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +608,7 @@ impl Grouper {
             a.group.last_ts = Some(a.group.last_ts.map_or(ts, |t| t.max(ts)));
         }
         if a.group.sample_ids.len() < MAX_SAMPLES {
-            a.group.sample_ids.push(u32::try_from(r.id()).unwrap_or(u32::MAX));
+            a.group.sample_ids.push(r.id());
         }
     }
 

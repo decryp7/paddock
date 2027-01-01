@@ -194,7 +194,7 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         instances: vec![],
         first_ts: None,
         last_ts: None,
-        sample_ids: vec![7, 9],
+        sample_ids: vec![crate::batch::EventId(7), crate::batch::EventId(9)],
     }
 }
 

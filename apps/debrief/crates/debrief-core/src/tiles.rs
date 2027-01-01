@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(tile_query(&tile, &base).unwrap().time, base.time);
         assert_eq!(
             first_value(QlResult::Events {
-                ids: vec![1, 2],
+                ids: vec![crate::batch::EventId(1), crate::batch::EventId(2)],
                 fields: None
             })
             .1,

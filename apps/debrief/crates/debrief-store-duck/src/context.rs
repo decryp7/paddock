@@ -96,7 +96,7 @@ impl Inner {
         let found: Option<EventPlace> = conn
             .query_row(
                 "SELECT e.source, e.line, e.byte_offset, e.raw, s.name, s.path, s.file_kind FROM events e JOIN sources s ON s.id = e.source WHERE e.id = ?",
-                params![u64::from(req.record_id)],
+                params![req.record_id.get()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .ok();

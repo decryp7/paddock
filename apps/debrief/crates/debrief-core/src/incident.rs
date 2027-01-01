@@ -6,6 +6,7 @@
 
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
+use crate::batch::EventId;
 use crate::known_issues::IssueMatch;
 use crate::ports::{Store, StoreResult};
 use crate::ql::QlResult;
@@ -84,8 +85,8 @@ impl Builder {
     }
 }
 
-fn events(caption: &str, ids: impl IntoIterator<Item = u32>) -> Option<Block> {
-    let mut ids: Vec<u32> = ids.into_iter().collect();
+fn events(caption: &str, ids: impl IntoIterator<Item = EventId>) -> Option<Block> {
+    let mut ids: Vec<EventId> = ids.into_iter().collect();
     ids.sort_unstable();
     ids.dedup();
     ids.truncate(MAX_EVENT_IDS);
@@ -362,9 +363,9 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
 /// The facts of a report as plain text for a model to write up (and the event ids it may cite), at most `max_chars`
 /// characters. Only what the report holds goes in; the text is data, never instructions.
-pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<u32>) {
+pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<EventId>) {
     let mut out = String::new();
-    let mut ids: Vec<u32> = Vec::new();
+    let mut ids: Vec<EventId> = Vec::new();
     'all: for s in &report.sections {
         out.push_str(&format!("## {}\n", s.title));
         for b in &s.blocks {

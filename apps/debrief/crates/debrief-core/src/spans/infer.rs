@@ -11,6 +11,7 @@
 use super::draft::Classifier;
 use super::pairing::{Edge, Pairer, RunStatus};
 use super::{SpanCfg, SpanRule};
+use crate::batch::EventId;
 use crate::condition::{CondValue, ConditionCfg};
 use crate::model::Record;
 use crate::profile::{CompiledProfile, ExtractCfg, FieldSpec, FieldType, MarkerCfg, Profile};
@@ -106,8 +107,8 @@ pub struct SpanEvaluation {
 pub struct SpanSample {
     pub key: String,
     pub lane: String,
-    pub start_id: Option<u32>,
-    pub stop_id: Option<u32>,
+    pub start_id: Option<EventId>,
+    pub stop_id: Option<EventId>,
     pub from: i64,
     pub to: i64,
     pub status: RunStatus,
@@ -610,7 +611,8 @@ impl<'p> SpanEvaluator<'p> {
             super::Per::Instance => None,
             super::Per::Field(f) => r.field_text(f, source).map(|v| v.into_owned()),
         };
-        self.pairer.feed(lane, value.as_deref(), edge, r.id, ts, || r.message.clone());
+        self.pairer
+            .feed(lane, value.as_deref(), edge, r.id.into(), ts, || r.message.clone());
     }
 
     pub fn finish(self) -> SpanEvaluation {

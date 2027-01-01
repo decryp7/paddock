@@ -8,6 +8,7 @@ use crate::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, QueryRequest, RequestsRequest,
     TraceRequest, TraceSummary,
 };
+use crate::batch::EventId;
 use crate::exceptions::{self, ExceptionGroup};
 use crate::model::Record;
 use crate::patterns::Pattern;
@@ -154,7 +155,7 @@ impl Workspace {
     }
 
     /// Ids (time order) of every event carrying `field = value`, across all sources.
-    pub fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    pub fn correlate(&self, req: &CorrelateRequest) -> Vec<EventId> {
         let mut ids = analysis::correlate(self.records.iter().map(|r| self.row(r)), &req.field, &req.value);
         ids.truncate(MAX_CORRELATED);
         ids

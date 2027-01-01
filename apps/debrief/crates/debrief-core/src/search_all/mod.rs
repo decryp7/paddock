@@ -329,7 +329,7 @@ fn exceptions(store: &(impl SearchSource + ?Sized), plan: &Plan) -> KindHits<Exc
                 fingerprint: g.fingerprint.clone(),
                 type_name: g.type_name.clone(),
                 count: g.count as u64,
-                sample: g.sample_ids.first().copied().map(|id| crate::batch::EventId(u64::from(id))),
+                sample: g.sample_ids.first().copied(),
                 snippet: snippet(&format!("{}: {}", g.type_name, g.message), &plan.needles),
             });
         }

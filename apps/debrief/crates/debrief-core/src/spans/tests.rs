@@ -1,6 +1,7 @@
 use super::config::{self, check_toml, Per, SpanCfg, SpanField};
 use super::draft;
 use super::*;
+use crate::batch::EventId;
 use crate::profile::{CompiledProfile, Profile};
 
 const S: Edge = Edge::Start;
@@ -11,7 +12,7 @@ const O: Edge = Edge::Other;
 fn pair(restart: bool, events: &[(&str, Option<&str>, Edge, i64)]) -> Pairer {
     let mut p = Pairer::new(restart);
     for (i, (lane, value, edge, ts)) in events.iter().enumerate() {
-        p.feed(lane, *value, *edge, i as u32, *ts, || format!("msg {i}"));
+        p.feed(lane, *value, *edge, EventId(i as u64), *ts, || format!("msg {i}"));
     }
     p
 }
@@ -48,8 +49,11 @@ fn interleaved_instances_in_one_file_pair_per_lane() {
         ]
     );
     let runs = p.runs();
-    assert_eq!(runs[0].start.as_ref().map(|e| (e.id, e.message.as_str())), Some((0, "msg 0")));
-    assert_eq!(runs[0].stop.as_ref().map(|e| e.id), Some(5));
+    assert_eq!(
+        runs[0].start.as_ref().map(|e| (e.id, e.message.as_str())),
+        Some((EventId(0), "msg 0"))
+    );
+    assert_eq!(runs[0].stop.as_ref().map(|e| e.id), Some(EventId(5)));
     assert!(runs[2].stop.is_none());
 }
 
@@ -124,16 +128,16 @@ fn consecutive_starts_and_stops_are_one() {
         shape(&p),
         vec![run("A", RunStatus::Closed, 1, 5), run("A", RunStatus::NoStart, 7, 7)]
     );
-    assert_eq!(runs[0].start.as_ref().map(|e| e.id), Some(0), "the first start is kept");
-    assert_eq!(runs[0].stop.as_ref().map(|e| e.id), Some(4), "the last stop is kept");
+    assert_eq!(runs[0].start.as_ref().map(|e| e.id), Some(EventId(0)), "the first start is kept");
+    assert_eq!(runs[0].stop.as_ref().map(|e| e.id), Some(EventId(4)), "the last stop is kept");
 }
 
 #[test]
 fn caps_drop_the_oldest_runs_and_ignore_extra_groups() {
     let mut p = Pairer::new(true);
     for i in 0..(MAX_RUNS_PER_LANE as i64 + 5) {
-        p.feed("A", None, Edge::Start, 0, i * 10, String::new);
-        p.feed("A", None, Edge::Stop, 0, i * 10 + 1, String::new);
+        p.feed("A", None, Edge::Start, EventId(0), i * 10, String::new);
+        p.feed("A", None, Edge::Stop, EventId(0), i * 10 + 1, String::new);
     }
     let runs = p.runs();
     assert_eq!(runs.len(), MAX_RUNS_PER_LANE);
@@ -142,9 +146,9 @@ fn caps_drop_the_oldest_runs_and_ignore_extra_groups() {
 
     let mut p = Pairer::new(true);
     for i in 0..=MAX_GROUPS {
-        p.feed("A", Some(&i.to_string()), Edge::Start, 0, 1, String::new);
+        p.feed("A", Some(&i.to_string()), Edge::Start, EventId(0), 1, String::new);
     }
-    p.feed("B", None, Edge::Other, 0, 2, String::new);
+    p.feed("B", None, Edge::Other, EventId(0), 2, String::new);
     assert_eq!(p.ignored_events, 2);
     assert_eq!(p.runs().len(), MAX_GROUPS);
 }
@@ -152,7 +156,7 @@ fn caps_drop_the_oldest_runs_and_ignore_extra_groups() {
 #[test]
 fn long_messages_are_cut() {
     let mut p = Pairer::new(true);
-    p.feed("A", None, Edge::Start, 0, 1, || "x".repeat(1000));
+    p.feed("A", None, Edge::Start, EventId(0), 1, || "x".repeat(1000));
     assert_eq!(p.runs()[0].start.as_ref().unwrap().message.chars().count(), pairing::MESSAGE_CHARS);
 }
 
@@ -174,7 +178,7 @@ fn feeding_in_batches_equals_feeding_at_once() {
     for cut in [1, 50, 99, 150] {
         let mut p = Pairer::new(true);
         for (i, (lane, value, edge, ts)) in events.iter().enumerate() {
-            p.feed(lane, *value, *edge, i as u32, *ts, || format!("msg {i}"));
+            p.feed(lane, *value, *edge, EventId(i as u64), *ts, || format!("msg {i}"));
             if i == cut {
                 let _ = p.runs(); // reading in between changes nothing
             }

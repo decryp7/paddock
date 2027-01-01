@@ -127,7 +127,7 @@ pub enum ProcessRef {
 pub struct NoticeLink {
     pub window: Option<String>,
     pub job_id: Option<u64>,
-    pub record_id: Option<u32>,
+    pub record_id: Option<debrief_core::batch::EventId>,
     pub plugin_id: Option<String>,
     pub path: Option<String>,
 }

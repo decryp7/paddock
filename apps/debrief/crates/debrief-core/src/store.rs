@@ -118,7 +118,7 @@ pub trait LogStore: Send + Sync {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats>;
 
     /// Ids of every event with `field = value`, across all sources.
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32>;
+    fn correlate(&self, req: &CorrelateRequest) -> Vec<crate::batch::EventId>;
 
     /// Traces (no trace id) or one trace's waterfall.
     fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)>;
@@ -423,7 +423,7 @@ impl LogStore for Workspace {
         Workspace::field_stats(self, req)
     }
 
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    fn correlate(&self, req: &CorrelateRequest) -> Vec<crate::batch::EventId> {
         Workspace::correlate(self, req)
     }
 

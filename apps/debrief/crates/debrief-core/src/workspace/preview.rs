@@ -61,7 +61,7 @@ impl<'e> ExtractPreviewer<'e> {
                         })
                         .collect();
                     out.samples.push(ExtractSample {
-                        record_id: r.id,
+                        record_id: r.id.into(),
                         values: ex.convert(&caps).into_iter().collect(),
                         text,
                         spans,

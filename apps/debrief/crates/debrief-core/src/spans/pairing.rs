@@ -17,6 +17,7 @@
 //! gives a separate run. Bounded: at most [`MAX_RUNS_PER_LANE`] runs per lane
 //! (the oldest are dropped first) and [`MAX_GROUPS`] groups.
 
+use crate::batch::EventId;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 
@@ -53,7 +54,7 @@ pub enum RunStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunEvent {
-    pub id: u32,
+    pub id: EventId,
     pub ts: i64,
     pub message: String,
 }
@@ -106,7 +107,7 @@ impl Pairer {
     }
 
     /// Feeds one timed event, in time order. `message` is read only for starts and stops.
-    pub fn feed(&mut self, lane: &str, value: Option<&str>, edge: Edge, id: u32, ts: i64, message: impl FnOnce() -> String) {
+    pub fn feed(&mut self, lane: &str, value: Option<&str>, edge: Edge, id: EventId, ts: i64, message: impl FnOnce() -> String) {
         let value = value.unwrap_or("");
         if !self.groups.get(lane).is_some_and(|g| g.contains_key(value)) {
             if self.group_count >= MAX_GROUPS {

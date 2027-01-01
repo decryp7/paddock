@@ -234,7 +234,7 @@ mod tests {
             kind: kind.into(),
             bucket,
             ts,
-            id: 0,
+            id: crate::batch::EventId(0),
             count,
             message: String::new(),
         }

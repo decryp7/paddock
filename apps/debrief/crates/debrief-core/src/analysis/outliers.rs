@@ -6,6 +6,7 @@
 //! is bounded: fields checked, values per field, outliers returned and the evidence per outlier.
 
 use crate::api::FacetRequest;
+use crate::batch::EventId;
 use crate::ports::{Analyzed, Coverage, PageQuery, Query as QueryPort, StoreError, StoreResult};
 use crate::query::Query;
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,7 @@ pub struct Outlier {
     /// The filter that selects the subset events with this value (the UI opens it as the view).
     pub query: String,
     /// Up to [`EVIDENCE_EVENTS`] events of the subset with the value.
-    pub sample_ids: Vec<u32>,
+    pub sample_ids: Vec<EventId>,
 }
 
 /// The outliers of a window.
@@ -315,7 +316,7 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
 }
 
 /// The first few events of the subset that carry the value; empty when the store cannot answer the query.
-fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> Vec<u32> {
+fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> Vec<EventId> {
     let q = narrowed(window, filter);
     match store.page(&PageQuery {
         query: q,
@@ -324,7 +325,7 @@ fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> Vec<u32> {
         descending: false,
         anchor: None,
     }) {
-        Ok(p) => p.rows.iter().map(|r| crate::analysis::anomaly::sample_id(r.id.0)).collect(),
+        Ok(p) => p.rows.iter().map(|r| r.id).collect(),
         Err(_) => Vec::new(),
     }
 }

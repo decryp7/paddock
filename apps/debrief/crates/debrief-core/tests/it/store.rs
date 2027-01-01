@@ -9,6 +9,7 @@ use debrief_core::api::{
     PageRequest, ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest,
     TraceSummary, WorkspaceState, WorkspaceSummary,
 };
+use debrief_core::batch::EventId;
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::patterns::Pattern;
 use debrief_core::ql::{Completion, QlError, QlResult};
@@ -54,7 +55,7 @@ fn workspace_answers_context_progress_and_tail_options_through_the_trait() {
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: 2,
+            record_id: EventId(2),
             before: 1,
             after: 1,
         })
@@ -200,7 +201,7 @@ impl LogStore for Minimal {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats> {
         self.0.field_stats(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    fn correlate(&self, req: &CorrelateRequest) -> Vec<EventId> {
         self.0.correlate(req)
     }
     fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {

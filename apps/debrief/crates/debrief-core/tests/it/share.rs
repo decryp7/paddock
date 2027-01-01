@@ -2,6 +2,7 @@
 //! reports and `.debriefz` bundles, end to end through the store.
 
 use debrief_core::api::{ContextRequest, ExportRequest, FacetRequest, PageRequest, QueryRequest};
+use debrief_core::batch::EventId;
 use debrief_core::bundle::{self, BundleContent, BundleOptions};
 use debrief_core::dashboard::{TileCfg, TileData, TileRequest};
 use debrief_core::project::ProjectFile;
@@ -103,7 +104,7 @@ fn the_redacted_view_masks_pages_facets_and_context() {
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: 1,
+            record_id: EventId(1),
             before: 1,
             after: 1,
         })

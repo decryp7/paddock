@@ -2,11 +2,12 @@
 //! detectors read of each, see [`Slim`]) and sorted by time.
 
 use super::anomaly::{
-    is_crash_trigger, sample_id, says_ended, says_stopped, AnomalyConfig, AnomalyInputs, BucketCount, Ending, Gaps, Instance,
-    InstanceRange, Layout, OutlierBucket, Trigger,
+    is_crash_trigger, says_ended, says_stopped, AnomalyConfig, AnomalyInputs, BucketCount, Ending, Gaps, Instance, InstanceRange, Layout,
+    OutlierBucket, Trigger,
 };
 use super::trend::{growth_series, GrowthSeries, TrendConfig};
 use super::util::{median_sorted, sorted};
+use crate::batch::EventId;
 use crate::model::Level;
 use crate::row::RowRef;
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use std::convert::Infallible;
 /// messages that say the instance stopped) and the few fields the latency and growth detectors use, only
 /// those the event has (texts shared between events: machine and process names repeat millions of times).
 pub(crate) struct Slim<'n> {
-    id: u64,
+    id: EventId,
     ts: i64,
     level: Level,
     exception: bool,
@@ -96,7 +97,7 @@ impl SlimNames {
 }
 
 impl RowRef for Slim<'_> {
-    fn id(&self) -> u64 {
+    fn id(&self) -> EventId {
         self.id
     }
     fn ts(&self) -> Option<i64> {
@@ -154,7 +155,7 @@ pub(crate) struct EventInputs<'n> {
     /// The last field whose values were sorted ([`AnomalyInputs::value_count`] then `values_at`).
     values: Option<(String, Vec<f64>)>,
     /// The first ids of each bucket of a layout, in instance then time order.
-    bucket_ids: Option<(Layout, usize, Vec<Vec<u32>>)>,
+    bucket_ids: Option<(Layout, usize, Vec<Vec<EventId>>)>,
 }
 
 impl<'n> EventInputs<'n> {
@@ -243,14 +244,14 @@ impl AnomalyInputs for EventInputs<'_> {
         Ok(out)
     }
 
-    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> Result<Vec<Vec<u32>>, Infallible> {
+    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> Result<Vec<Vec<EventId>>, Infallible> {
         Ok(ranges
             .iter()
             .map(|r| {
                 self.events(r.instance)
                     .iter()
                     .filter(|(ts, e)| is_error(e) && r.span.contains(*ts))
-                    .map(|(_, e)| sample_id(e.id))
+                    .map(|(_, e)| e.id)
                     .take(n)
                     .collect()
             })
@@ -283,7 +284,7 @@ impl AnomalyInputs for EventInputs<'_> {
             .map(|(_, events)| {
                 let Some((last_ts, last)) = events.last() else {
                     return Ending {
-                        last_id: 0,
+                        last_id: None,
                         stopped: false,
                         ended: false,
                         trigger: None,
@@ -296,12 +297,12 @@ impl AnomalyInputs for EventInputs<'_> {
                     .find(|(_, r)| is_crash_trigger(r.level, r.exception))
                     .map(|(ts, r)| Trigger {
                         ts: *ts,
-                        id: sample_id(r.id),
+                        id: r.id,
                         level: r.level,
                         message: r.message.to_string(),
                     });
                 Ending {
-                    last_id: sample_id(last.id),
+                    last_id: Some(last.id),
                     stopped: says_stopped(last.message()),
                     ended: says_ended(last.message()),
                     trigger,
@@ -310,7 +311,7 @@ impl AnomalyInputs for EventInputs<'_> {
             .collect())
     }
 
-    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> Result<Vec<Vec<u32>>, Infallible> {
+    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> Result<Vec<Vec<EventId>>, Infallible> {
         Ok(instances
             .iter()
             .map(|&i| {
@@ -318,7 +319,7 @@ impl AnomalyInputs for EventInputs<'_> {
                     .iter()
                     .rev()
                     .filter(|e| is_error(&e.1))
-                    .map(|e| sample_id(e.1.id))
+                    .map(|e| e.1.id)
                     .take(n)
                     .collect()
             })
@@ -355,20 +356,20 @@ impl AnomalyInputs for EventInputs<'_> {
                 g.peak = g.peak.max(v);
                 g.single &= g.first_instance == i;
                 if g.ids.len() < super::anomaly::MAX_SAMPLES {
-                    g.ids.push(sample_id(r.id));
+                    g.ids.push(r.id);
                 }
             }
         }
         Ok(by_bucket.into_values().collect())
     }
 
-    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> Result<Vec<Vec<u32>>, Infallible> {
+    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> Result<Vec<Vec<EventId>>, Infallible> {
         if self.bucket_ids.as_ref().is_none_or(|(l, m, _)| l != layout || *m != n) {
-            let mut ids: Vec<Vec<u32>> = vec![Vec::new(); layout.buckets];
+            let mut ids: Vec<Vec<EventId>> = vec![Vec::new(); layout.buckets];
             for (ts, r) in self.instances.iter().flat_map(|(_, v)| v) {
                 let b = &mut ids[layout.index(*ts)];
                 if b.len() < n {
-                    b.push(sample_id(r.id));
+                    b.push(r.id);
                 }
             }
             self.bucket_ids = Some((*layout, n, ids));
@@ -443,7 +444,7 @@ mod tests {
             },
             1_234,
         );
-        assert_eq!((slim.id(), slim.ts(), slim.level()), (7, Some(1_234), Level::Error));
+        assert_eq!((slim.id(), slim.ts(), slim.level()), (EventId(7), Some(1_234), Level::Error));
         assert_eq!(slim.message(), "request failed", "errors keep their message");
         assert_eq!(slim.exception(), Some(""), "only whether there is an exception is kept");
         // What no detector reads is gone, not guessed.
@@ -486,7 +487,7 @@ mod tests {
                     5
                 )
                 .unwrap(),
-            vec![Vec::<u32>::new()]
+            vec![Vec::<EventId>::new()]
         );
         assert_eq!(inputs.values_at("ElapsedMs", &[0, 9]).unwrap(), Vec::<f64>::new());
         let layout = Layout {
@@ -495,7 +496,7 @@ mod tests {
             bucket: 10,
             buckets: 1,
         };
-        assert_eq!(inputs.bucket_ids(&layout, &[(0, 3)], 5).unwrap(), vec![Vec::<u32>::new()]);
+        assert_eq!(inputs.bucket_ids(&layout, &[(0, 3)], 5).unwrap(), vec![Vec::<EventId>::new()]);
     }
 
     #[test]
@@ -516,11 +517,12 @@ mod tests {
             bucket: 10,
             buckets: 3,
         };
+        let ids = |ids: &[u64]| ids.iter().copied().map(EventId).collect::<Vec<_>>();
         let first = inputs.bucket_ids(&layout, &[(0, 0), (1, 2)], 3).unwrap();
-        assert_eq!(first, vec![vec![0, 1], vec![2, 3, 4]]);
+        assert_eq!(first, vec![ids(&[0, 1]), ids(&[2, 3, 4])]);
         // The same layout and size again is answered from the cache, whatever buckets are asked for.
-        assert_eq!(inputs.bucket_ids(&layout, &[(2, 2)], 3).unwrap(), vec![vec![4, 5]]);
+        assert_eq!(inputs.bucket_ids(&layout, &[(2, 2)], 3).unwrap(), vec![ids(&[4, 5])]);
         // Another size is a new answer.
-        assert_eq!(inputs.bucket_ids(&layout, &[(0, 2)], 1).unwrap(), vec![vec![0]]);
+        assert_eq!(inputs.bucket_ids(&layout, &[(0, 2)], 1).unwrap(), vec![ids(&[0])]);
     }
 }

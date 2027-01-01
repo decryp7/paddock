@@ -501,7 +501,7 @@ impl Iterator for EventStream<'_> {
                     if self.yielded < self.limit as u64 {
                         self.yielded += 1;
                         return Some(OwnedRow {
-                            id: r.id().0,
+                            id: r.id(),
                             rec: to_record(&r),
                             source,
                         });
@@ -830,7 +830,7 @@ impl Inner {
         let mut stream = EventStream::new(conn, &sql, self.schema.clone(), ctx, cq, false, usize::MAX)?;
         let mut ids = self.hits.writer().map_err(|e| StoreError::Io(format!("{e:#}")))?;
         for r in stream.by_ref() {
-            ids.push(r.id).map_err(|e| StoreError::Io(format!("{e:#}")))?;
+            ids.push(r.id.get()).map_err(|e| StoreError::Io(format!("{e:#}")))?;
         }
         stream.finish()?;
         let matched = ids.len();
@@ -1449,7 +1449,7 @@ impl Inner {
                     kind: ctx.marker_kinds[m.trailing_zeros() as usize].clone(),
                     ts: r.ts().unwrap_or_default(),
                     group: cq.group_key_of(&r),
-                    id: u32::try_from(r.id).unwrap_or(u32::MAX),
+                    id: r.id,
                 });
                 if lifecycle.len() >= MAX_LIFECYCLE {
                     break;

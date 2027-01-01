@@ -2,6 +2,7 @@
 //! on the DuckDB store.
 
 use crate::common;
+use debrief_core::batch::EventId;
 
 use common::{samples, TempDir};
 use debrief_core::api::ContextRequest;
@@ -161,7 +162,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         .cloned()
         .unwrap_or_else(|| page.rows[0].clone());
     let req = ContextRequest {
-        record_id: u32::try_from(event.id.0).unwrap(),
+        record_id: event.id,
         before: 3,
         after: 3,
     };
@@ -198,7 +199,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     assert_eq!(line.text, live.lines.iter().find(|l| l.line == event.line).unwrap().text);
     assert!(matches!(
         opened.source_context(&ContextRequest {
-            record_id: u32::MAX,
+            record_id: EventId(u64::from(u32::MAX)),
             before: 1,
             after: 1
         }),

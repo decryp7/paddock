@@ -67,7 +67,7 @@ impl Workspace {
                 kind: self.marker_kinds[(r.markers & lifecycle_mask).trailing_zeros() as usize].clone(),
                 ts: r.ts.unwrap(),
                 group: cq.group_key(r, self.source_name(r.source)),
-                id: r.id,
+                id: r.id.into(),
             })
             .collect();
 

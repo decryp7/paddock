@@ -66,7 +66,7 @@ fn check_lifecycle(e: &SpanEvaluation) {
     assert!(
         e.samples
             .iter()
-            .any(|s| s.key == "A1" && s.status == RunStatus::Closed && s.start_id == Some(0) && s.stop_id == Some(3)),
+            .any(|s| s.key == "A1" && s.status == RunStatus::Closed && s.start_id == Some(0.into()) && s.stop_id == Some(3.into())),
         "{:#?}",
         e.samples
     );

@@ -7,6 +7,7 @@ use super::proposals::Proposal;
 use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
+use debrief_core::batch::EventId;
 use debrief_core::ports::Store;
 use debrief_core::ports::{EventsRequest, StoreError};
 use debrief_core::ql::QlResult;
@@ -65,15 +66,15 @@ pub fn clip_json(v: &Value, l: &ToolLimits, depth: usize) -> Value {
 }
 
 /// Record ids mentioned in a tool result (what the answer may cite).
-pub fn collect_ids(v: &Value, out: &mut Vec<u32>) {
+pub fn collect_ids(v: &Value, out: &mut Vec<EventId>) {
     const KEYS: &[&str] = &["id", "ids", "sampleIds", "firstError", "recordId", "record_id", "sample_ids"];
     match v {
         Value::Object(o) => {
             for (k, x) in o {
                 if KEYS.contains(&k.as_str()) {
                     match x {
-                        Value::Number(n) => out.extend(n.as_u64().and_then(|n| u32::try_from(n).ok())),
-                        Value::Array(a) => out.extend(a.iter().filter_map(Value::as_u64).filter_map(|n| u32::try_from(n).ok())),
+                        Value::Number(n) => out.extend(n.as_u64().and_then(|n| EventId::new(n).ok())),
+                        Value::Array(a) => out.extend(a.iter().filter_map(Value::as_u64).filter_map(|n| EventId::new(n).ok())),
                         _ => {}
                     }
                 }
@@ -88,7 +89,7 @@ pub fn collect_ids(v: &Value, out: &mut Vec<u32>) {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
-    pub record_ids: Vec<u32>,
+    pub record_ids: Vec<EventId>,
     /// Query-language queries the tools ran (the chat shows each as an editable chip).
     pub queries: Vec<String>,
     /// SQL texts `run_sql` ran (shown read-only in the same chip, so the user sees the assistant used SQL).
@@ -165,7 +166,7 @@ pub struct EngineTools<'a> {
     limits: ToolLimits,
     /// What each event the model saw looked like (id → content hash), to re-check citations at the end of a
     /// turn: the store may change between tool calls (live tail) and ids may shift when it re-sorts.
-    seen: RefCell<HashMap<u32, u64>>,
+    seen: RefCell<HashMap<EventId, u64>>,
     /// The workspace's name book, when the app attached it (see [`EngineTools::with_names`]).
     names: Option<std::sync::Arc<debrief_core::names::Names>>,
 }
@@ -223,7 +224,7 @@ struct MomentArg {
 
 #[derive(Deserialize)]
 struct IdsArg {
-    ids: Vec<u32>,
+    ids: Vec<EventId>,
 }
 
 #[derive(Deserialize)]
@@ -235,7 +236,7 @@ struct FieldArg {
 
 #[derive(Deserialize)]
 struct NeighbourArg {
-    record_id: u32,
+    record_id: EventId,
     #[serde(default)]
     before: Option<usize>,
     #[serde(default)]
@@ -382,11 +383,11 @@ impl<'a> EngineTools<'a> {
     }
 
     /// One-line description of an event for grounding ("Error 10:42:01 Failed to capture payment").
-    pub fn event_summary(&self, id: u32) -> Option<String> {
+    pub fn event_summary(&self, id: EventId) -> Option<String> {
         self.store.with(|s| self.summary_in(s, id))
     }
 
-    fn summary_in(&self, s: &dyn Store, id: u32) -> Option<String> {
+    fn summary_in(&self, s: &dyn Store, id: EventId) -> Option<String> {
         let v = self.event_in(s, id)?;
         let level = v.get("level").and_then(Value::as_str).unwrap_or("?");
         let ts = v
@@ -421,9 +422,9 @@ impl<'a> EngineTools<'a> {
         })
     }
 
-    fn event_in(&self, s: &dyn Store, id: u32) -> Option<Value> {
+    fn event_in(&self, s: &dyn Store, id: EventId) -> Option<Value> {
         let req = EventsRequest {
-            ids: vec![debrief_core::batch::EventId(u64::from(id))],
+            ids: vec![id],
             group_by: Vec::new(),
         };
         let row = s.events(&req).ok()?.into_iter().next()?;
@@ -446,7 +447,7 @@ impl<'a> EngineTools<'a> {
             )),
             Err(e) => ToolOutcome::err(format!("the query cannot run: {e}")),
             Ok(QlResult::Events { ids, .. }) => {
-                let shown: Vec<u32> = ids.iter().copied().take(limit).collect();
+                let shown: Vec<EventId> = ids.iter().copied().take(limit).collect();
                 let sample: Vec<Value> = shown
                     .iter()
                     .take(5.min(self.limits.max_items))
@@ -494,7 +495,7 @@ impl<'a> EngineTools<'a> {
             Ok(r) => {
                 // Remember what the model saw, to re-check its citations at the end of the turn.
                 for h in r.hits.iter().take(10) {
-                    if let Ok(id) = u32::try_from(h.id) {
+                    if let Ok(id) = EventId::new(h.id) {
                         self.event_in(s, id);
                     }
                 }
@@ -540,10 +541,10 @@ impl<'a> EngineTools<'a> {
             out.push(v);
         }
         let shown = out.len();
-        let found_ids: Vec<u32> = out
+        let found_ids: Vec<EventId> = out
             .iter()
             .filter_map(|v| v.get("id").and_then(Value::as_u64))
-            .filter_map(|n| u32::try_from(n).ok())
+            .filter_map(|n| EventId::new(n).ok())
             .collect();
         let mut o = self.finish(
             json!({"events": out, "requested": requested, "returned": shown}),

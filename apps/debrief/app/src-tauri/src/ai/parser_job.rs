@@ -6,6 +6,7 @@ use super::commands::sample_of;
 use super::error::{AiCmdError, AiResult as Ai};
 use debrief_ai::StoreRef;
 use debrief_core::api::{ContextRequest, SourceInfo};
+use debrief_core::batch::EventId;
 use debrief_core::parser::verify::{zone, FileFacts};
 use std::io::Read;
 use std::path::Path;
@@ -68,7 +69,7 @@ pub(crate) fn source_input(source: &SourceInfo, all: &[SourceInfo]) -> Option<Pa
 /// The input for a generation: the source's file (by id, or the source of `record_id`), else the sample.
 pub(crate) fn parser_input(
     store: StoreRef<'_>,
-    record_id: Option<u32>,
+    record_id: Option<EventId>,
     source_id: Option<u32>,
     sample: Option<String>,
     file_name: Option<String>,

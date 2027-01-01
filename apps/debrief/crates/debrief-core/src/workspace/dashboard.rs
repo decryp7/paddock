@@ -126,7 +126,7 @@ impl Workspace {
                     .iter()
                     .take(limit)
                     .map(|&id| {
-                        let r = &self.records[id as usize];
+                        let r = &self.records[id.get() as usize];
                         vec![
                             r.ts.map(Value::from).unwrap_or(Value::Null),
                             Value::from(r.level.as_str()),

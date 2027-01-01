@@ -4,6 +4,7 @@
 use crate::common;
 use common::*;
 use debrief_ai::assistant::*;
+use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 
 fn tools(limits: ToolLimits) -> EngineTools<'static> {
@@ -71,7 +72,7 @@ fn events_stats_and_neighbours() {
     let e = call("get_events", json!({"ids": [id, id, 4_000_000]}));
     let v = parsed(&e);
     assert_eq!((v["requested"].as_u64(), v["returned"].as_u64()), (Some(2), Some(1)));
-    assert_eq!(v["events"][0]["id"], id);
+    assert_eq!(v["events"][0]["id"], id.get());
     assert_eq!(e.evidence.record_ids, [id]);
     // at most 50 ids are looked at, and the output is cut to the budget
     let many: Vec<u32> = (0..200).collect();
@@ -134,19 +135,22 @@ fn unknown_tools_and_helpers() {
         &mut ids,
     );
     ids.sort();
-    assert_eq!(ids, [3, 4, 5, 7, 9]);
+    assert_eq!(ids, [3, 4, 5, 7, 9].map(EventId));
     let mut e = Evidence::default();
     e.merge(&Evidence {
-        record_ids: vec![1, 2],
+        record_ids: [1, 2].map(EventId).to_vec(),
         queries: vec!["q".into()],
         sql: vec![],
     });
     e.merge(&Evidence {
-        record_ids: vec![2, 3],
+        record_ids: [2, 3].map(EventId).to_vec(),
         queries: vec!["q".into(), "r".into()],
         sql: vec![],
     });
-    assert_eq!((e.record_ids, e.queries), (vec![1, 2, 3], vec!["q".to_string(), "r".to_string()]));
+    assert_eq!(
+        (e.record_ids, e.queries),
+        ([1, 2, 3].map(EventId).to_vec(), vec!["q".to_string(), "r".to_string()])
+    );
     assert_eq!(
         Proposal::Query(QueryProposal {
             ql: "x".into(),
@@ -180,8 +184,15 @@ fn citations_are_rechecked_by_content_after_the_store_changed() {
     let access = Swappable(std::sync::Mutex::new(workspace("serilog-text")));
     let mut t = EngineTools::new(&access as &dyn debrief_ai::StoreAccess, ToolLimits::for_context(8192));
     let o = t.call("get_events", &json!({"ids": [0, 1]}));
-    assert_eq!(o.evidence.record_ids, [0, 1]);
-    let cite = |ids: &[u32]| -> Vec<Citation> { ids.iter().map(|id| Citation::Record { id: *id, verified: true }).collect() };
+    assert_eq!(o.evidence.record_ids, [0, 1].map(EventId));
+    let cite = |ids: &[u64]| -> Vec<Citation> {
+        ids.iter()
+            .map(|id| Citation::Record {
+                id: EventId(*id),
+                verified: true,
+            })
+            .collect()
+    };
     // Nothing changed: still verified.
     let mut c = cite(&[0, 1]);
     assert_eq!(t.recheck_citations(&mut c), 0);

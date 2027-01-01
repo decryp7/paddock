@@ -1,13 +1,14 @@
 //! Resolving a report for export: events looked up by id (through any store), snapshots re-sanitised, and
 //! every text redacted when asked.
 
+use crate::batch::EventId;
 use crate::model::Record;
 use crate::redact::{hits_of, Counts, Redactor};
 use crate::report::{cell_text, Block, EventLine, Report, ResolvedBlock, ResolvedReport, ResolvedSection, StoredBlock};
 use anyhow::Result;
 
 /// Looks up events by id: for each id, the event and its source's name, or `None` when it is gone.
-pub type Lookup<'a> = dyn FnMut(&[u32]) -> Result<Vec<Option<(Record, String)>>> + 'a;
+pub type Lookup<'a> = dyn FnMut(&[EventId]) -> Result<Vec<Option<(Record, String)>>> + 'a;
 
 /// Resolves a report with its events looked up in a store (at most a page of ids per events block).
 pub fn resolve_in(store: &dyn crate::ports::Query, report: &Report, redactor: Option<&Redactor>) -> Result<ResolvedReport> {
@@ -15,14 +16,14 @@ pub fn resolve_in(store: &dyn crate::ports::Query, report: &Report, redactor: Op
         let mut found = std::collections::HashMap::new();
         for chunk in ids.chunks(crate::ports::MAX_PAGE_ROWS) {
             let req = crate::ports::EventsRequest {
-                ids: chunk.iter().map(|&i| crate::batch::EventId(u64::from(i))).collect(),
+                ids: chunk.to_vec(),
                 group_by: Vec::new(),
             };
             for e in store.events(&req).map_err(|e| anyhow::anyhow!("{e}"))? {
-                found.insert(e.id.0, (e.to_record(), e.source_name.clone()));
+                found.insert(e.id, (e.to_record(), e.source_name.clone()));
             }
         }
-        Ok(ids.iter().map(|&i| found.get(&u64::from(i)).cloned()).collect())
+        Ok(ids.iter().map(|i| found.get(i).cloned()).collect())
     })
 }
 

@@ -8,6 +8,7 @@
 
 use super::{hits_of, Counts, RedactCfg, Redactor, RuleHits, Salt};
 use crate::api::{Facet, FacetValue, SourceContext};
+use crate::batch::EventId;
 use crate::dashboard::TileData;
 use crate::model::Record;
 use crate::ports::{EventView, Filter, PageReply, Query, StoreError, StoreResult};
@@ -53,7 +54,7 @@ fn default_samples() -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactionSample {
-    pub record_id: u32,
+    pub record_id: EventId,
     pub before: String,
     pub after: String,
 }
@@ -263,7 +264,7 @@ pub(crate) fn sample(before: &Record, after: &Record) -> RedactionSample {
         )
     };
     RedactionSample {
-        record_id: before.id,
+        record_id: before.id.into(),
         before: b,
         after: a,
     }
@@ -411,7 +412,7 @@ mod tests {
         assert_eq!(rows[0], vec![json!("<email>"), json!("10.0.0.1"), json!(4)]);
         assert_eq!(rows[1][0], json!(["<email>"]));
         let mut ids = QlResult::Events {
-            ids: vec![1],
+            ids: vec![crate::batch::EventId(1)],
             fields: None,
         };
         r.view_ql(&mut ids);

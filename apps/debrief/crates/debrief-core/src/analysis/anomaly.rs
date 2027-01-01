@@ -8,6 +8,7 @@
 use super::anomaly_events::{EventInputs, SlimNames};
 use super::trend::{judge_series, GrowthSeries, TrendConfig};
 use super::util::{fmt_clock, fmt_duration, fmt_num, mad, median, truncate};
+use crate::batch::EventId;
 use crate::chart::nice_bucket;
 use crate::model::Level;
 use crate::row::RowRef;
@@ -81,7 +82,7 @@ pub struct Anomaly {
     pub score: f64,
     pub message: String,
     /// Up to five event ids that show the problem.
-    pub sample_ids: Vec<u32>,
+    pub sample_ids: Vec<EventId>,
 }
 
 /// An instance whose last events hold a fatal event or an exception, and what the log shows of its end.
@@ -103,7 +104,7 @@ pub struct LastWords {
     pub restart: Option<i64>,
     /// The longest time between two events of the instance (ms). Not looked at when the end is known without it.
     pub longest_gap: i64,
-    pub sample_ids: Vec<u32>,
+    pub sample_ids: Vec<EventId>,
 }
 
 /// What is known of an instance that logged a fatal event or an exception.
@@ -265,11 +266,6 @@ fn after_program<'a>(words: &'a [&'static str]) -> Option<&'a [&'static str]> {
     }
 }
 
-/// An event's id as the DTOs carry it (saturating until 6c widens them).
-pub fn sample_id(id: u64) -> u32 {
-    u32::try_from(id).unwrap_or(u32::MAX)
-}
-
 /// Whether a message says its instance stopped on purpose (so its last event is no silence).
 pub fn says_stopped(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
@@ -417,8 +413,8 @@ pub fn median_of_counts(n: u64, runs: impl IntoIterator<Item = (f64, u64)>) -> f
 /// How an instance's events end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ending {
-    /// Its last event (in time order).
-    pub last_id: u32,
+    /// Its last event (in time order). `None`: no event was seen.
+    pub last_id: Option<EventId>,
     /// Whether the last event's message says it stopped ([`says_stopped`]).
     pub stopped: bool,
     /// Whether the last event's message says that the process ended ([`says_ended`]).
@@ -431,7 +427,7 @@ pub struct Ending {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trigger {
     pub ts: i64,
-    pub id: u32,
+    pub id: EventId,
     pub level: Level,
     pub message: String,
 }
@@ -447,7 +443,7 @@ pub struct OutlierBucket {
     pub first_instance: usize,
     pub single: bool,
     /// The first ids, in instance order, then time order.
-    pub ids: Vec<u32>,
+    pub ids: Vec<EventId>,
 }
 
 /// What the detectors read of the events (the matching events with a timestamp, grouped into instances).
@@ -463,7 +459,7 @@ pub trait AnomalyInputs {
     fn bucket_counts(&mut self, layout: &Layout) -> Result<Vec<BucketCount>, Self::Error>;
 
     /// For each range, the ids of its instance's first `n` error events in it, in time order.
-    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> Result<Vec<Vec<u32>>, Self::Error>;
+    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> Result<Vec<Vec<EventId>>, Self::Error>;
 
     /// For each of `instances` (indexes), the gaps between its consecutive events: their median and those of
     /// at least `at_least` ms.
@@ -473,7 +469,7 @@ pub trait AnomalyInputs {
     fn endings(&mut self, crash_window: i64) -> Result<Vec<Ending>, Self::Error>;
 
     /// For each of `instances`, the ids of its last `n` error events, newest first.
-    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> Result<Vec<Vec<u32>>, Self::Error>;
+    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> Result<Vec<Vec<EventId>>, Self::Error>;
 
     /// How many events have a number in `field`.
     fn value_count(&mut self, field: &str) -> Result<usize, Self::Error>;
@@ -525,7 +521,7 @@ pub trait AnomalyInputs {
     fn outliers(&mut self, field: &str, above: f64, at_least: f64, layout: &Layout) -> Result<Vec<OutlierBucket>, Self::Error>;
 
     /// For each run of buckets `(first, last)`, the first `n` event ids in bucket, instance, then time order.
-    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> Result<Vec<Vec<u32>>, Self::Error>;
+    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> Result<Vec<Vec<EventId>>, Self::Error>;
 
     /// Calls `f` with each growth series ([`TrendConfig`]: the instances' growth fields and the PerfMon
     /// counters), its points in time order (then instance order for counters).
@@ -720,7 +716,7 @@ fn words_of<I: AnomalyInputs + ?Sized>(inputs: &mut I, instances: &[Instance], e
     let mut out = Vec::new();
     for ((i, trigger, ending), errors) in found.into_iter().zip(latest.into_iter().chain(std::iter::repeat_with(Vec::new))) {
         let inst = &instances[i];
-        let mut ids: Vec<u32> = vec![trigger.id, ending.last_id];
+        let mut ids: Vec<EventId> = std::iter::once(trigger.id).chain(ending.last_id).collect();
         ids.extend(errors);
         let mut seen = Vec::new();
         ids.retain(|id| {
@@ -928,8 +924,6 @@ mod tests {
         assert!(is_crash_trigger(Level::Fatal, false));
         assert!(is_crash_trigger(Level::Error, true) && !is_crash_trigger(Level::Error, false));
         assert!(!is_crash_trigger(Level::Warning, true));
-        assert_eq!(sample_id(7), 7);
-        assert_eq!(sample_id(u64::MAX), u32::MAX);
     }
 
     #[test]
