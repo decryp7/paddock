@@ -6,8 +6,8 @@
 # When it stops (the script is COUNT below; the limit and the faults are in tests/it/guard.rs):
 # - One width can't be built: nothing is started at all.
 # - For each runtime first one small group, then the others, then what a call costs, one test at a time. A red one ends that runtime.
-# - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So at most one entry of
-#   that kind can come into the event log.
+# - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So the event log
+#   gets at most one fault of ours. .NET and Windows may each write an entry about it.
 # - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
 # - It also counts the entries about our library or our sample in the event log since the run began. An error among them, or more of them than
 #   starts, ends everything. It only reads, and nothing of the log's text is printed or kept. When it can't read the log, it says so and goes on.
@@ -65,7 +65,7 @@ env:
       echo "== $1"
       ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --test-threads 1 --success-output immediate $NEXTEST -E "$2"
     }
-    group "Without .NET" 'not test(build_and_check_on_)' || { echo "::error::a test without .NET is red or could not look, so no .NET was started"; exit 1; }
+    group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::a test of what guards the run is red or could not look, so no .NET was started"; exit 1; }
     red=0
     for on in modern_dotnet framework_with_64_bits framework_with_32_bits; do
       of="test(/::build_and_check_on_$on\$/)"
@@ -81,6 +81,8 @@ env:
         break
       fi
     done
+    # Last, because they say nothing about the run: one of them being red must not stop it.
+    group "The library's unit tests" 'kind(lib)' || red=1
     echo "STARTS with .NET Framework in all: $(cat "$run/entries" 2>/dev/null | wc -l)"
     exit $red
 
