@@ -160,6 +160,9 @@ pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
 
 /// Where the structured part of `line` begins, when the quoted name of a sign-in header stands in it: at the first brace, or at the start of the
 /// line when such a name is a field's value (`"name": "Cookie"`) and no brace stands before it.
+///
+/// A text that only ends in such a name counts too, on purpose: `error: "no such cookie"` goes whole. A name and a sentence can't be told apart
+/// here, and hiding too much is the safe side.
 fn structure_with_a_name(line: &str) -> Option<usize> {
     let brace = line.find('{');
     line.match_indices(['"', '\'']).find_map(|(at, _)| {
