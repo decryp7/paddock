@@ -16,10 +16,11 @@ use debrief_core::api::{
 use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
+use debrief_core::limits::{FieldPath, Selection, KEPT_FIELDS};
 use debrief_core::model::Level;
 use debrief_core::ports::page::{PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
 use debrief_core::ports::{
-    BarsReply, BarsRequest, Bounded, EventsReply, EventsRequest, Filter, LanesReply, LanesRequest, Query, StoreResult, SummaryReply,
+    BarsReply, BarsRequest, Bounded, Cut, EventsReply, EventsRequest, Filter, LanesReply, LanesRequest, Query, StoreResult, SummaryReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
@@ -37,6 +38,8 @@ const MAX_DISTINCT: usize = debrief_core::analysis::field_stats::MAX_DISTINCT;
 /// Field list and instance key, computed once per generation of the events.
 pub(crate) struct Derived {
     fields: Vec<FieldInfo>,
+    /// Some file of the store has more fields than it keeps numbers of.
+    may_miss_fields: bool,
     default_group_by: Vec<String>,
     key_scopes: Arc<KeyScopes>,
 }
@@ -266,9 +269,11 @@ impl Inner {
         let cache_key =
             serde_json::to_string(&(&profile.profile.instance, &profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
         if let Some(value) = self.cache_get(conn, "fields", &cache_key)? {
-            if let Ok((fields, default_group_by, key_scopes)) = serde_json::from_str::<(Vec<FieldInfo>, Vec<String>, KeyScopes)>(&value) {
+            type Kept = (Vec<FieldInfo>, bool, Vec<String>, KeyScopes);
+            if let Ok((fields, may_miss_fields, default_group_by, key_scopes)) = serde_json::from_str::<Kept>(&value) {
                 let d = Arc::new(Derived {
                     fields,
+                    may_miss_fields,
                     default_group_by,
                     key_scopes: Arc::new(key_scopes),
                 });
@@ -354,10 +359,11 @@ impl Inner {
         let (default_group_by, key_scopes) = self.instance_key(conn, &profile, &infos)?;
         let d = Arc::new(Derived {
             fields: infos,
+            may_miss_fields: crate::stats::may_miss_fields(conn).map_err(engine)?,
             default_group_by,
             key_scopes: Arc::new(key_scopes),
         });
-        if let Ok(value) = serde_json::to_string(&(&d.fields, &d.default_group_by, &*d.key_scopes)) {
+        if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields, &d.default_group_by, &*d.key_scopes)) {
             self.cache_put(conn, "fields", &cache_key, &value)?;
         }
         *crate::lock(&self.derived) = Some((generation, d.clone()));
@@ -581,6 +587,14 @@ impl Inner {
             sources.push(row.map_err(engine)?);
         }
         source_problems(&conn, &mut sources)?;
+        let missing = derived.may_miss_fields.then(|| {
+            Cut::maybe(
+                &KEPT_FIELDS,
+                FieldPath::lit("fields"),
+                derived.fields.len() as u64,
+                Selection::First { from: 0 },
+            )
+        });
         let profile = self.profile();
         Ok(SummaryReply {
             total: total as usize,
@@ -590,7 +604,7 @@ impl Inner {
             levels,
             sources,
             unrecognized: self.unrecognized(),
-            fields: derived.fields.clone(),
+            fields: Bounded::with(derived.fields.clone(), missing),
             default_group_by: derived.default_group_by.clone(),
             marker_kinds: profile.markers.iter().map(|m| m.kind.clone()).collect(),
             profile_name: profile.profile.name.clone(),

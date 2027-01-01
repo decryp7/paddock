@@ -46,7 +46,7 @@ impl<P: LlmProvider> Assistant<P> {
         }
         let fields: Vec<String> = store.with(|s| {
             s.summary()
-                .map(|s| s.fields)
+                .map(|s| s.fields.into_result())
                 .unwrap_or_default()
                 .iter()
                 .take(40)

@@ -244,7 +244,7 @@ fn timeline_shows_the_crash_and_restart() {
 fn extracted_metrics_chart() {
     let ws = workspace(sample_profile());
     let s = ws.summary();
-    let cpu = s.fields.iter().find(|f| f.name == "CpuPercent").unwrap();
+    let cpu = s.fields.result().iter().find(|f| f.name == "CpuPercent").unwrap();
     assert!(cpu.numeric && cpu.derived);
     let chart = ws
         .chart(&ChartRequest {
@@ -309,7 +309,7 @@ fn process_monitor_output_has_dotnet_runtime_counters() {
         assert!(stats.iter().all(|r| r.fields.contains_key(field)), "{field}");
     }
     let s = ws.summary();
-    let gc = s.fields.iter().find(|f| f.name == "DotnetTimeInGcPercent").unwrap();
+    let gc = s.fields.result().iter().find(|f| f.name == "DotnetTimeInGcPercent").unwrap();
     assert!(gc.numeric);
     // The app pool recycle: an exit (warning, RestartedAs) and the restart.
     let exit = ws

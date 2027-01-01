@@ -256,7 +256,12 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
         ("instance key".into(), j(&summary.default_group_by)),
         (
             "fields".into(),
-            j(summary.fields.iter().map(|f| (&f.name, f.count, f.distinct)).collect::<Vec<_>>()),
+            j(summary
+                .fields
+                .result()
+                .iter()
+                .map(|f| (&f.name, f.count, f.distinct))
+                .collect::<Vec<_>>()),
         ),
         ("sources".into(), Value::Array(sources)),
     ];

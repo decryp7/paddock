@@ -62,7 +62,7 @@ impl<P: LlmProvider> Assistant<P> {
         }
         let fields: Vec<String> = store.with(|s| {
             s.summary()
-                .map(|s| s.fields.into_iter().take(40).map(|f| f.name).collect())
+                .map(|s| s.fields.into_result().into_iter().take(40).map(|f| f.name).collect())
                 .unwrap_or_default()
         });
         let notes: String = knowledge

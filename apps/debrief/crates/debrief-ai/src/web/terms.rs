@@ -205,7 +205,17 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                     }
                 }
             }
-            let hostish = summary.fields.iter().filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
+            let hostish = summary
+                .fields
+                .result()
+                .iter()
+                .filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
+            if !summary.fields.is_complete() {
+                because(
+                    &mut not_checked,
+                    "your logs have more fields than Debrief can list, and names in the others can't be read",
+                );
+            }
             if needles.len() > MAX_WORDS {
                 because(&mut not_checked, format!("it has more than {MAX_WORDS} different words"));
             } else {

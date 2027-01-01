@@ -12,7 +12,7 @@ use debrief_core::ql::{self, Completion, QlError, QlResult, QueryControl, RunErr
 
 impl Inner {
     fn field_names(&self) -> StoreResult<Vec<String>> {
-        Ok(self.summary()?.fields.into_iter().map(|f| f.name).collect())
+        Ok(self.summary()?.fields.into_result().into_iter().map(|f| f.name).collect())
     }
 
     pub(crate) fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult> {

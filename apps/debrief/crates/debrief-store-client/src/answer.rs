@@ -1,8 +1,7 @@
 //! What an answer of the store may be (Debrief ADR 0065; roadmap 2047): a [`Bounded`] value, which says what was left out of it, or
 //! a type that is named here with the reason why it needs no such note. So a new row in the port table that answers with a
 //! bare `Vec` doesn't compile.
-//!
-//! The old forms are named here too, until commit 6b of roadmap 2047 changes them. [`ANSWERS`] says which rows still have one.
+//! [`ANSWERS`] lists every row with what its answer tells.
 
 use crate::port_table::ty::*;
 use debrief_core::analysis::run::GroupsReply;
@@ -16,8 +15,6 @@ pub enum Tells {
     Cuts,
     /// In another way, or nothing can be left out: how, or why.
     Otherwise(&'static str),
-    /// Not everywhere. It gets its new form in commit 6b.
-    NotYet,
 }
 
 /// An answer of the store.
@@ -56,7 +53,7 @@ answers! {
     Tells::Otherwise("its number is a `Total`, which says when it can be more") => PartialMatches;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => SummaryReply;
+    Tells::Otherwise("`fields` says when some can be missing; its other lists name everything that was read, and no limit ends them") => SummaryReply;
 }
 
 /// One row of the port table and what its answer tells.
@@ -131,14 +128,6 @@ mod tests {
         assert!(!Probe::<AnalysisRun<Vec<u8>>>(PhantomData).is_answer(), "nor inside a kept result");
         assert!(Probe::<Bounded<Vec<u8>>>(PhantomData).is_answer());
         assert!(Probe::<AnalysisRun<Bounded<Vec<u8>>>>(PhantomData).is_answer());
-    }
-
-    #[test]
-    fn each_row_that_does_not_tell_yet_is_named_here() {
-        // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
-        const NOT_YET: &[&str] = &["Summary"];
-        let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
-        assert_eq!(found, NOT_YET);
     }
 
     #[test]
