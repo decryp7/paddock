@@ -553,6 +553,7 @@ Options:
       --must-look                Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
       --may-not-look <TEST=WHY>  As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine can't show what it checks. The step then passes whatever reason the test gives: the page of the run is what shows a new one. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once
       --obey-file-rights         The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
+      --beside <NAME=COMMAND>    A second command that runs at the same time as the first, as `<name>=<command>`: its words are parted at spaces, and no shell reads them. Both results count, each has a record of its own, a stop ends both, and what the second one prints comes after the first one's
   -h, --help                     Print help
 
 === ci stable-workspace
