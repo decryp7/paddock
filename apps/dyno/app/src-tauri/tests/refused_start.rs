@@ -14,7 +14,7 @@ fn a_refused_folder_ends_the_program_with_its_own_exit_code() {
     std::fs::create_dir(&data).unwrap();
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o777)).unwrap();
     // It gets no variable of a display from this.
-    let out = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno"))
+    let out = TestCommand::new(env!("CARGO_BIN_EXE_dyno-app"))
         .env(names::DATA_VARIABLE, &data)
         .output()
         .unwrap();

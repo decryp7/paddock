@@ -673,7 +673,7 @@ jobs:
           # Puts the file $2 on the release $1 under the name $3 and prints the number that the server gives it.
           put() {
             local answer name
-            # A package's name has a space, which stands in an address as %20.
+            # A name can hold what an address can't, such as a space; that stands there as %20.
             name=$(jq -rn --arg name "$3" '$name | @uri')
             answer=$(ask POST "releases/$1/assets?name=$name" -F "attachment=@$2")
             if [ "$(jq -r .size <<< "$answer")" != "$(wc -c < "$2" | tr -d ' ')" ]; then

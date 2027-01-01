@@ -110,7 +110,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
         .any(|w| w[0].len() > 4 && w[0].ends_with(".app") && w[1] == "Contents" && w[2] == "MacOS" && !w[3].is_empty());
     if in_bundle {
         return Err(
-            "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
+            "this dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
              (System Settings > General > Login Items, or Dyno's settings, Start at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
@@ -122,6 +122,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
 impl Service {
     /// The service for the current user and OS, pointing at `exe`.
     pub fn for_current_user(exe: PathBuf) -> Result<Service, String> {
+        dyno_core::places::installed_only()?;
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)

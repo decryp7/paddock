@@ -11,11 +11,7 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const MOVING: &str = "paddock-dyno-latest";
-const FILES: [&str; 3] = [
-    "Paddock Dyno_1.2.3_amd64.deb",
-    "Paddock Dyno_1.2.3_amd64.deb.sig",
-    "Paddock Dyno_1.2.3_x64-setup.exe.sig",
-];
+const FILES: [&str; 3] = ["Dyno_1.2.3_amd64.deb", "Dyno_1.2.3_amd64.deb.sig", "Dyno_1.2.3_x64-setup.exe.sig"];
 
 struct Asset {
     id: u64,
@@ -43,7 +39,7 @@ struct State {
     answers: Option<usize>,
     /// The server keeps only the first byte of a file.
     loses: bool,
-    /// The server keeps a file under a name without spaces.
+    /// The server keeps a file under another name than the one it was given.
     renames: bool,
 }
 
@@ -139,7 +135,7 @@ impl State {
                 }
                 let mut name = name.strip_prefix("name=").unwrap().to_string();
                 if self.renames {
-                    name = name.replace(' ', ".");
+                    name = name.replace('_', ".");
                 }
                 self.releases[at].assets.push(Asset { id, name, bytes });
                 let release = &self.releases[at];

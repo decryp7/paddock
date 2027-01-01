@@ -6,7 +6,7 @@ use paddock_jobs::FakeClock;
 use paddock_mcp::{AuditEntry, AuditLog, AuditSink, KeyStore, MemoryKeys, MemorySettings, Server, ToolDef, ToolOutput, MAX_KEYS};
 use paddock_mcp::{KeyEntry, KeyListStore, KeysLoad};
 
-const DYNO: &str = "/made/up/Paddock Dyno/dyno";
+const DYNO: &str = "/made/up/Dyno/dyno";
 
 /// The settings at the page, over a real control whose files are in memory.
 struct Stage {

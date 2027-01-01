@@ -1,5 +1,5 @@
 //! The disk test's scratch folder (ADR 0030 section 1): made by the agent inside a folder Dyno owns (the temp folder for the
-//! system drive, `<mount>/.paddock-dyno-bench-<run>` for another drive), recorded with its identity before the child starts, and removed
+//! system drive, `<mount>/.dyno-bench-<run>` for another drive), recorded with its identity before the child starts, and removed
 //! when the kind ends, whatever the child did, unless the child may still run. If the agent itself dies mid-run, the next start removes a folder only when it
 //! holds the record's own number (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
@@ -387,7 +387,7 @@ mod tests {
     fn a_folder_is_made_only_on_the_chosen_drive_and_none_stays_when_the_drive_changed_meanwhile() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-1");
+        let p = d.path().join(".dyno-bench-1");
         let not_there = || io::Error::other("the drive is gone");
         // What the drive says before and after the folder is made, and whether the folder was made at all.
         let cases: [(&[Option<&str>], bool); 4] = [
@@ -432,12 +432,12 @@ mod tests {
         assert_eq!(
             folder_path(Path::new("/"), true, root, "7"),
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            Path::new("/tmp/.paddock-dyno-bench-7")
+            Path::new("/tmp/.dyno-bench-7")
         );
         assert_eq!(
             folder_path(Path::new("/Volumes/USB"), false, root, "7"),
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            Path::new("/Volumes/USB/.paddock-dyno-bench-7")
+            Path::new("/Volumes/USB/.dyno-bench-7")
         );
     }
 
@@ -445,7 +445,7 @@ mod tests {
     fn a_folder_is_recorded_when_made_and_removed_and_forgotten_when_dropped() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-1");
+        let p = d.path().join(".dyno-bench-1");
         let f = made(&p, &rec).unwrap();
         assert!(p.is_dir());
         assert_eq!(read_records(&rec).len(), 1);
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn a_folder_that_exists_is_never_taken_over() {
         let d = paddock_testkit::private_tempdir().unwrap();
-        let p = d.path().join(".paddock-dyno-bench-1");
+        let p = d.path().join(".dyno-bench-1");
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("theirs"), b"x").unwrap();
         assert!(made(&p, &d.path().join("rec.json")).is_err());
@@ -474,7 +474,7 @@ mod tests {
     fn restart_cleanup_removes_a_folder_whose_identity_matches() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-2");
+        let p = d.path().join(".dyno-bench-2");
         // The agent died: the folder and its record stay (forget = no drop).
         std::mem::forget(made(&p, &rec).unwrap());
         std::fs::write(p.join("leftover"), b"x").unwrap();
@@ -510,7 +510,7 @@ mod tests {
     fn restart_cleanup_leaves_a_folder_whose_identity_does_not_match() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-3");
+        let p = d.path().join(".dyno-bench-3");
         std::mem::forget(made(&p, &rec).unwrap());
         // Someone removed it and made another folder under the same name: not ours any more.
         std::fs::remove_dir_all(&p).unwrap();
@@ -529,7 +529,7 @@ mod tests {
     fn a_folder_whose_number_is_missing_or_cant_be_read_is_left_and_stays_in_the_list() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-3");
+        let p = d.path().join(".dyno-bench-3");
         std::mem::forget(made(&p, &rec).unwrap());
         std::fs::write(p.join("inside"), b"x").unwrap();
         std::fs::remove_file(p.join(MARK)).unwrap();
@@ -547,7 +547,7 @@ mod tests {
     fn at_the_end_of_a_test_another_folder_with_the_name_is_left() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-10");
+        let p = d.path().join(".dyno-bench-10");
         let folder = made(&p, &rec).unwrap();
         std::fs::rename(&p, d.path().join("moved")).unwrap();
         std::fs::create_dir(&p).unwrap();
@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn a_link_in_the_place_of_a_folder_is_never_followed() {
         let d = paddock_testkit::private_tempdir().unwrap();
-        let (theirs, link) = (d.path().join("theirs"), d.path().join(".paddock-dyno-bench-11"));
+        let (theirs, link) = (d.path().join("theirs"), d.path().join(".dyno-bench-11"));
         std::fs::create_dir(&theirs).unwrap();
         std::fs::write(theirs.join("document"), b"x").unwrap();
         std::os::unix::fs::symlink(&theirs, &link).unwrap();
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn what_is_gone_before_its_turn_does_not_stop_the_removal() {
         let d = paddock_testkit::private_tempdir().unwrap();
-        let p = d.path().join(".paddock-dyno-bench-12");
+        let p = d.path().join(".dyno-bench-12");
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("scratch"), b"x").unwrap();
         remove_contents(&p, |entry| {
@@ -588,7 +588,7 @@ mod tests {
     fn a_folder_is_recognised_when_the_system_calls_it_something_else() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-6");
+        let p = d.path().join(".dyno-bench-6");
         std::mem::forget(made(&p, &rec).unwrap());
         // The same contents in another folder, while the first is still there: so the two can't have the same number.
         let first = d.path().join("first");
@@ -604,7 +604,7 @@ mod tests {
     fn a_folder_that_is_removed_only_in_part_keeps_its_number() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-8");
+        let p = d.path().join(".dyno-bench-8");
         std::mem::forget(made(&p, &rec).unwrap());
         // So many that the system doesn't list the number after all of them.
         for n in 0..20 {
@@ -631,7 +631,7 @@ mod tests {
     fn a_folder_of_an_earlier_dyno_is_removed_only_with_the_identity_that_it_had() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".paddock-dyno-bench-9");
+        let p = d.path().join(".dyno-bench-9");
         std::fs::create_dir(&p).unwrap();
         let list = |identity: &str| serde_json::json!([{ "path": p, "identity": identity }]).to_string();
         std::fs::write(&rec, list("0:0")).unwrap();
@@ -649,7 +649,7 @@ mod tests {
         let rec = d.path().join("rec.json");
         let mount = d.path().join("USB");
         std::fs::create_dir(&mount).unwrap();
-        let folder = made(&mount.join(".paddock-dyno-bench-5"), &rec).unwrap();
+        let folder = made(&mount.join(".dyno-bench-5"), &rec).unwrap();
         std::fs::rename(&mount, d.path().join("out")).unwrap();
         drop(folder);
         assert_eq!(read_records(&rec).len(), 1);
@@ -661,7 +661,7 @@ mod tests {
         let rec = d.path().join("rec.json");
         // Where the drive is plugged in, and where its contents are while it is out.
         let (mount, out) = (d.path().join("USB"), d.path().join("out"));
-        let p = mount.join("chosen").join(".paddock-dyno-bench-4");
+        let p = mount.join("chosen").join(".dyno-bench-4");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let drive_of = |folder: &Path| {
             std::fs::metadata(folder)?;
@@ -730,11 +730,11 @@ mod tests {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
         // Cut in the middle, as by a crash while it was written.
-        let damaged = r#"[{"path":"/Volumes/USB/.paddock-dyno-bench-7","ident"#;
+        let damaged = r#"[{"path":"/Volumes/USB/.dyno-bench-7","ident"#;
         std::fs::write(&rec, damaged).unwrap();
         assert!(cleanup_leftovers(&rec, &same_drive).is_empty());
         assert_eq!(std::fs::read_to_string(&rec).unwrap(), damaged, "the clean-up wrote over it");
-        let p = d.path().join(".paddock-dyno-bench-1");
+        let p = d.path().join(".dyno-bench-1");
         let folder = made(&p, &rec).unwrap();
         assert_eq!(read_records(&rec).len(), 1);
         drop(folder);

@@ -1717,6 +1717,45 @@ fn a_folder_that_cannot_lock_still_runs_the_agent_but_says_so_in_the_log_and_the
     running.stop();
 }
 
+/// Nobody takes over the files of Dyno 1.1.0. When they lie in the data folder all the same, they are read like its own.
+#[test]
+fn a_start_on_files_of_dyno_1_1_0_goes_well_and_keeps_them() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    paddock_env::create_private_dir_all(dirs.root()).unwrap();
+    let settings = r#"{"version":1,"launchAtLogin":true,"sampling":{"intervalMs":700},"retention":{"rawHours":48},
+        "alarms":{"quiet":{"criticalBypass":false}}}"#;
+    std::fs::write(dirs.settings(), settings).unwrap();
+    let old = rusqlite::Connection::open(dirs.database()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema', '1'), ('firstSeen', '1000');",
+    )
+    .unwrap();
+    drop(old);
+
+    let running = start_on(&dirs).unwrap();
+    let (peer, _) = connect(&dirs).unwrap();
+    let Reply::Settings(taken) = ask(&peer, Request::Settings).unwrap() else {
+        panic!("settings")
+    };
+    assert_eq!(
+        (taken.launch_at_login, taken.sampling.interval_ms, taken.retention.raw_hours),
+        (true, 700, 48)
+    );
+    running.stop();
+
+    assert!(dirs.settings().is_file());
+    let first_seen: String = rusqlite::Connection::open(dirs.database())
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'firstSeen'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(first_seen, "1000", "it is the same database");
+    let names = std::fs::read_dir(dirs.root()).unwrap().map(|e| e.unwrap().file_name());
+    let aside: Vec<_> = names.filter(|name| name.to_string_lossy().contains("damaged")).collect();
+    assert!(aside.is_empty(), "{aside:?}");
+}
+
 #[test]
 fn agents_on_different_data_folders_run_side_by_side() {
     let tmp = paddock_testkit::private_tempdir().unwrap();

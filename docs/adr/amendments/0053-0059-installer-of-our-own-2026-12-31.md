@@ -39,7 +39,7 @@
 ## What changes in ADR 0059
 
 The installer steps that an app declares for its services stand in `bundle.toml`. Dyno is the first with some: `[windows.helper]` names the program and
-its service. Its helper runs from a protected copy in a folder of its own and keeps its data in `%ProgramData%\Paddock Dyno\Helper`.
+its service. Its helper runs from a protected copy in a folder of its own and keeps its data in `%ProgramData%\Dyno\Helper`.
 
 - **Install and update:** when the service is there, the new program is called with `refresh` after the files are in place. Any code but 0 goes into
   `setup.log`, and the install goes on: the app runs with the older helper and offers the update again.

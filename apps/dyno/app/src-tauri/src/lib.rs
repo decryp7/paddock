@@ -34,7 +34,6 @@ pub mod login;
 mod made_times;
 pub mod mcp;
 pub mod mcp_readings;
-pub mod old_app_folders;
 pub mod pages;
 pub mod per_machine;
 pub mod popover;
@@ -74,7 +73,7 @@ pub const IDENTIFIER: &str = dyno_core::names::ID;
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=dyno-v";
-/// The feed the updater reads. It is not the older Dyno's, which would offer this Dyno as its own update.
+/// The feed the updater reads. It is not the one that Dyno 1.1.0 reads, because that one can't install this version.
 pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
 pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");
@@ -95,8 +94,7 @@ pub const LEGAL: [(&str, &str, &str); 3] = [
 
 /// The window's own data folder, with the marker of the first run. `None` when the system does not say where.
 pub(crate) fn window_data_dir() -> Option<std::path::PathBuf> {
-    let known = dyno_agent::paths::app_id();
-    match paddock_env::AppDirs::for_app(&known) {
+    match dyno_core::places::window() {
         Ok(folders) => Some(folders.data().to_path_buf()),
         Err(e) => {
             logging::warn(&format!("the window's data folder is not known: {e}"));
@@ -130,6 +128,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_test_gets_no_folder_of_the_installed_dyno() {
+        assert_eq!(window_data_dir(), None);
+    }
+
     /// Installed copies read this file, so whoever changes the address cuts them off.
     #[test]
     fn the_update_feed_is_the_moving_release_and_not_the_older_dynos() {
@@ -137,6 +140,9 @@ mod tests {
             UPDATE_FEED.strip_prefix(HOMEPAGE),
             Some("/releases/download/paddock-dyno-latest/latest.json")
         );
-        assert!(!UPDATE_FEED.contains("/dyno-latest/"), "the installed Dyno reads that one");
+        assert!(
+            !UPDATE_FEED.contains("/dyno-latest/"),
+            "Dyno 1.1.0 reads that one, and can't install this version"
+        );
     }
 }

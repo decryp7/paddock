@@ -347,14 +347,14 @@ fn a_foreign_entry_in_the_folder_that_the_helper_really_uses_is_refused() {
     if let Security::Windows(d) = &mut evil.security {
         d.owner = "S-1-5-21-111-222-333-1001".into();
     }
-    m.put("C:\\ProgramData\\Paddock Dyno", inherited_from_program_data());
-    m.put("C:\\ProgramData\\Paddock Dyno\\Evil", evil);
+    m.put("C:\\ProgramData\\Dyno", inherited_from_program_data());
+    m.put("C:\\ProgramData\\Dyno\\Evil", evil);
     let (g, machine) = guard(m, HelperHost::Windows, None);
     let e = g.ensure_root(&data, OnUntrusted::Refuse).unwrap_err().to_string();
     assert!(e.to_lowercase().contains("evil") && e.contains("owner"), "{e}");
     assert!(calls(&machine).is_empty(), "{:?}", calls(&machine));
     g.ensure_root(&data, OnUntrusted::Purge).unwrap();
-    assert!(calls(&machine).contains(&"lock_dir C:\\ProgramData\\Paddock Dyno".to_string()));
+    assert!(calls(&machine).contains(&"lock_dir C:\\ProgramData\\Dyno".to_string()));
 }
 
 #[test]
@@ -613,16 +613,16 @@ fn unix_machine(owner: u32, mode: u32) -> FakePort {
             write_acl: false,
         },
     };
-    for d in ["/", "/var", "/var/lib", "/var/lib/paddock-dyno-helper"] {
+    for d in ["/", "/var", "/var/lib", "/var/lib/dyno-helper"] {
         p.put(d, dir(0, 0o755));
     }
-    p.put("/var/lib/paddock-dyno-helper/tools", dir(owner, mode));
+    p.put("/var/lib/dyno-helper/tools", dir(owner, mode));
     p
 }
 
 #[test]
 fn unix_folders_are_root_owned_0755_and_one_loose_or_somebody_elses_is_emptied() {
-    let tools = "/var/lib/paddock-dyno-helper/tools";
+    let tools = "/var/lib/dyno-helper/tools";
     let (g, machine) = guard(unix_machine(0, 0o755), HelperHost::Linux, None);
     g.ensure_root(Path::new(tools), OnUntrusted::Purge).unwrap();
     assert!(calls(&machine).contains(&format!("lock_dir {tools}")));
@@ -643,13 +643,13 @@ fn on_unix_a_program_behind_a_link_is_refused_except_the_os_s_own() {
     let (g, _m) = guard(
         unix_machine(0, 0o755),
         HelperHost::Macos,
-        Some("/private/var/lib/paddock-dyno-helper/tools/smartctl"),
+        Some("/private/var/lib/dyno-helper/tools/smartctl"),
     );
     let e = g
         .open_checked(
-            "/var/lib/paddock-dyno-helper/tools/smartctl",
+            "/var/lib/dyno-helper/tools/smartctl",
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            Some(Path::new("/var/lib/paddock-dyno-helper/tools")),
+            Some(Path::new("/var/lib/dyno-helper/tools")),
         )
         .err()
         .unwrap();

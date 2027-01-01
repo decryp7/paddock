@@ -37,8 +37,7 @@ use std::time::{Duration, Instant};
 use crate::bench_disk_target as disk_target;
 
 /// What the person sees when the runner is not in the installation (an older install, or a damaged one).
-pub const RUNNER_MISSING: &str =
-    "Benchmarks need the paddock-dyno-bench program, which this installation does not include. Install Dyno again.";
+pub const RUNNER_MISSING: &str = "Benchmarks need the dyno-bench program, which this installation does not include. Install Dyno again.";
 
 /// What the person is asked when a run starts on battery.
 pub const BATTERY_CONSENT: &str = "On battery. Results will be lower and the battery drains faster. Run anyway?";
@@ -1521,7 +1520,7 @@ mod tests {
         assert!(
             leftovers
                 .iter()
-                .all(|n| !n.to_string_lossy().contains("paddock-dyno-bench-") && n != "bench-scratch.json"),
+                .all(|n| !n.to_string_lossy().contains("dyno-bench-") && n != "bench-scratch.json"),
             "{leftovers:?}"
         );
         // The history survives a restart.
@@ -1822,7 +1821,7 @@ mod tests {
     fn a_crash_of_the_agent_is_cleaned_up_at_the_next_start_by_identity() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let drive = paddock_testkit::private_tempdir().unwrap();
-        let folder = drive.path().join(".paddock-dyno-bench-crashed");
+        let folder = drive.path().join(".dyno-bench-crashed");
         // An earlier agent made the folder and its record, then died (no drop).
         std::mem::forget(
             bench_scratch::ScratchFolder::create(

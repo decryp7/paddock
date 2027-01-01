@@ -51,14 +51,13 @@ pub fn run_mcp(args: &[String], env_key: Option<String>, err: &mut dyn Write) ->
         );
         return 2;
     };
-    let dirs =
-        match paddock_env::AppId::new(dyno_core::names::SHORT, dyno_core::names::NAME).and_then(|id| paddock_env::AppDirs::for_app(&id)) {
-            Ok(d) => d,
-            Err(e) => {
-                let _ = writeln!(err, "dyno mcp: cannot find Dyno's folders ({e})");
-                return 1;
-            }
-        };
+    let dirs = match dyno_core::places::window() {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = writeln!(err, "dyno mcp: cannot find Dyno's folders ({e})");
+            return 1;
+        }
+    };
     let file = paddock_mcp::listener::discovery_path(dirs.config());
     if let Some(text) = refuse_supplied_config(dirs.config(), dirs.source()) {
         let _ = writeln!(err, "dyno mcp: {text}");

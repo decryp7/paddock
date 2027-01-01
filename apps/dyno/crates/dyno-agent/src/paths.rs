@@ -1,8 +1,8 @@
 //! Where the agent keeps its files: the folder `agent` in each of the app's own (data, cache, logs), so that the window and the agent
 //! never write one file. A variable names another folder, which is how tests stay out of the real profile.
 
-use dyno_core::names::{self, AGENT_FOLDER};
-use paddock_env::{AppDirs, AppId, FolderNotKnown, Os, Part, ProcessVars, Source, Vars};
+use dyno_core::{names, places};
+use paddock_env::{AppDirs, Source, Vars};
 use std::path::{Path, PathBuf};
 
 /// The one check of the agent's folders before anything is opened or written in them (ADR 0092, revised 2026-11-12): the agent's `run`,
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub fn check_root(dirs: &Dirs) -> Result<(), String> {
     // The window writes its log in the app's own folders, which a variable for the agent alone doesn't move. When nobody knows where they
     // are (no home folder), the window can't write there either.
-    check_places(dirs, AppDirs::for_app(dirs.places.app()).ok().as_ref())
+    check_places(dirs, places::window().ok().as_ref())
 }
 
 /// [`check_root`] with the app's own folders passed in.
@@ -105,43 +105,31 @@ fn refusal_text(why: &str) -> String {
     )
 }
 
-/// What to do when no data folder can be used.
-fn next_step() -> String {
-    format!("Set HOME or {} to a folder you own", names::DATA_VARIABLE)
+/// What the person reads when there is no data folder, with what to do.
+fn no_folder(e: &paddock_env::EnvError) -> String {
+    if places::is_refusal(e) {
+        return e.to_string();
+    }
+    format!("{e}. Set HOME or {} to a folder you own", names::DATA_VARIABLE)
 }
 
 /// The reason an error gives, without the path (ER-27: no user paths in logs beyond what is already shown).
 pub fn why(e: &paddock_env::EnvError) -> &'static str {
     match e {
         paddock_env::EnvError::NoHome(_) => "no home folder is known",
+        e if places::is_refusal(e) => "a development build leaves the installed Dyno's folder alone",
         paddock_env::EnvError::Io { op, .. } if *op == "use folder" => "the fallback folder is not safe to use",
         paddock_env::EnvError::Io { .. } => "the fallback folder could not be made",
         _ => "the data folder could not be chosen",
     }
 }
 
-/// Whose folders these are.
-#[expect(clippy::expect_used, reason = "the names are constants, and a test turns them into an id")]
-pub fn app_id() -> AppId {
-    AppId::new(names::SHORT, names::NAME).expect("the names are valid folder names")
-}
-
-/// The rule for the agent's folders.
-fn part(app: &AppId) -> Part<'_> {
-    Part {
-        app,
-        name: AGENT_FOLDER,
-        variable: names::DATA_VARIABLE,
-    }
-}
+pub use dyno_core::places::app_id;
 
 /// The agent's files.
 #[derive(Debug, Clone)]
 pub struct Dirs {
     places: AppDirs,
-    /// The folder of the Dyno that was installed before, or why it isn't known. `None`: these are not the user's own folders, and whoever
-    /// runs on them has no business in that one (ER-14).
-    earlier: Option<Result<PathBuf, FolderNotKnown>>,
 }
 
 impl Dirs {
@@ -153,7 +141,7 @@ impl Dirs {
     /// Use [`Dirs::try_current`] to handle the error instead.
     pub fn current() -> Dirs {
         Dirs::try_current().unwrap_or_else(|e| {
-            eprintln!("dyno: {e}. {}", next_step());
+            eprintln!("dyno: {}", no_folder(&e));
             log::error!(Why = why(&e); "No usable data folder; stopping");
             std::process::exit(78)
         })
@@ -164,7 +152,7 @@ impl Dirs {
     /// # Errors
     /// No per-user folder is known and the private fallback cannot be made or is not safe to use.
     pub fn try_current() -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).current(), &ProcessVars)
+        Dirs::chosen(places::agent())
     }
 
     /// The same choice from an injected environment and temp folder (tests).
@@ -172,10 +160,10 @@ impl Dirs {
     /// # Errors
     /// See [`Dirs::try_current`].
     pub fn resolve(vars: &dyn Vars, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(part(&app_id()).resolve(vars, None, true, temp), vars)
+        Dirs::chosen(places::part(&app_id()).resolve(vars, None, true, temp))
     }
 
-    fn chosen(places: Result<AppDirs, paddock_env::EnvError>, vars: &dyn Vars) -> Result<Dirs, paddock_env::EnvError> {
+    fn chosen(places: Result<AppDirs, paddock_env::EnvError>) -> Result<Dirs, paddock_env::EnvError> {
         match &places {
             Ok(places) if places.source() == Source::Fallback => {
                 log::warn!("No home folder is known; using the private per-user fallback data folder")
@@ -183,36 +171,14 @@ impl Dirs {
             Ok(_) => {}
             Err(e) => log::error!(Why = why(e); "The data folder is not known"),
         }
-        let mut dirs = Dirs {
-            places: places?,
-            earlier: None,
-        };
-        if dirs.is_users_own() {
-            dirs.earlier = Some(crate::old_history::place::old_folder(Os::current(), vars));
-        }
-        Ok(dirs)
+        Ok(Dirs { places: places? })
     }
 
     /// A folder chosen by the caller.
     pub fn at(root: impl Into<PathBuf>) -> Dirs {
         Dirs {
             places: AppDirs::named(&app_id(), root),
-            earlier: None,
         }
-    }
-
-    /// These folders with a made-up one of an earlier Dyno.
-    #[cfg(test)]
-    pub(crate) fn with_earlier(self, folder: PathBuf) -> Dirs {
-        Dirs {
-            earlier: Some(Ok(folder)),
-            ..self
-        }
-    }
-
-    /// The folder of the Dyno that was installed before, when these are the user's own folders.
-    pub fn earlier(&self) -> Option<Result<&Path, &FolderNotKnown>> {
-        self.earlier.as_ref().map(|known| known.as_deref())
     }
 
     /// The folders by their kind.
@@ -526,8 +492,10 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_variable_that_is_read() {
-        let words = next_step();
-        assert!(words.contains("HOME") && words.contains(names::DATA_VARIABLE));
+        let words = no_folder(&paddock_env::EnvError::NoHome("home folder"));
+        assert!(words.contains("Set HOME") && words.contains(names::DATA_VARIABLE));
+        let refused = no_folder(&places::window().unwrap_err());
+        assert!(refused.contains("DYNO_HOME") && !refused.contains("Set HOME"), "{refused}");
         assert_eq!(why(&paddock_env::EnvError::NoHome("x")), "no home folder is known");
     }
 
@@ -543,24 +511,6 @@ mod tests {
         assert!(!of(&same).is_users_own() && !Dirs::at("/x").is_users_own());
         let moved = app_id().home_var();
         assert!(!of(&home.with(&moved, "/moved")).is_users_own());
-    }
-
-    /// Nobody but the user's own agent reads the history of the user's earlier Dyno (ER-14).
-    #[test]
-    fn only_the_users_own_folders_know_the_earlier_dyno() {
-        let home = MapVars::new()
-            .with("HOME", "/u")
-            .with("USERPROFILE", "C:\\u")
-            .with("LOCALAPPDATA", "C:\\u\\Local")
-            .with("APPDATA", "C:\\u\\Roaming");
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let of = |vars: &MapVars| Dirs::resolve(vars, Path::new("/none")).unwrap();
-        let expected = crate::old_history::place::old_folder(Os::current(), &home).unwrap();
-        assert_eq!(of(&home).earlier(), Some(Ok(expected.as_path())));
-        assert_ne!(of(&home).root(), expected);
-        assert_eq!(of(&home.clone().with(names::DATA_VARIABLE, "/named")).earlier(), None);
-        assert_eq!(of(&home.with(&app_id().home_var(), "/moved")).earlier(), None);
-        assert_eq!(Dirs::at("/x").earlier(), None);
     }
 
     #[test]
@@ -585,34 +535,16 @@ mod tests {
         assert!(d.intel_lists().starts_with(d.root()));
     }
 
+    /// No test meets the agent, the history or the settings of the Dyno that is installed on its computer.
     #[test]
-    fn the_current_user_gets_a_named_folder() {
-        let d = Dirs::current();
-        assert!(d.root().to_string_lossy().to_lowercase().contains("dyno"));
-    }
-
-    /// Both Dynos read the same environment, and this one writes in no folder of the one that was installed before it.
-    #[test]
-    fn nothing_is_written_in_a_folder_of_the_installed_dyno() {
-        let of = |name| paddock_testkit::path::abs(["home", name]);
-        let old_folder = of("old");
-        let home = MapVars::new()
-            .with("HOME", of("u"))
-            .with("USERPROFILE", of("u"))
-            .with("APPDATA", of("u").join("roaming"))
-            .with("LOCALAPPDATA", of("u").join("local"))
-            .with("DYNO_DATA_DIR", &old_folder);
-        let d = Dirs::resolve(&home, &of("none")).unwrap();
-        for one in [d.root().to_path_buf(), d.cache_folder(), d.logs()] {
-            assert!(
-                !one.starts_with(&old_folder),
-                "the installed Dyno's variable moves nothing here: {one:?}"
-            );
-            for part in one.components() {
-                let part = part.as_os_str().to_string_lossy().to_ascii_lowercase();
-                assert!(part != "dyno" && part != "net.decryptology.dyno", "{one:?}");
-            }
-        }
+    fn a_test_gets_no_folder_of_the_installed_dyno() {
+        let refused = Dirs::try_current().expect_err("this test has no folder of its own");
+        assert!(why(&refused).contains("development build"), "{refused}");
+        assert_eq!(
+            places::TEST_RUN_VARIABLE,
+            paddock_testkit::process::TEST_RUN_VAR,
+            "one name for the programs of a test"
+        );
     }
 
     /// The window writes its log into the app's own folders even when a variable names a private folder for the agent. When other accounts

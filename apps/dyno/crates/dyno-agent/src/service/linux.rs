@@ -28,7 +28,7 @@ pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send 
 pub fn spec() -> Result<ServiceSpec, String> {
     ServiceSpec::builder(LOGIN.service, names::SHORT, LOGIN.unit)
         .unit(LOGIN.unit)
-        .display_name("Paddock Dyno agent (measures and keeps your computer's history)")
+        .display_name("Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
         .args(["run", crate::cli::WAIT])
         .throttle_secs(5)
@@ -85,6 +85,7 @@ pub fn real_system() -> SystemFactory {
 
 /// The manager of this process's user: the real environment, Dyno's data folder, the real `systemctl`.
 pub fn real_manager(exe: &Path, version: &str, timings: Timings) -> Result<Manager, String> {
+    dyno_core::places::installed_only()?;
     manager(
         exe,
         &paddock_env::ProcessVars,

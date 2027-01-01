@@ -19,9 +19,9 @@ code.
 | Core | `crates/dyno-core` | library | Every decision, as pure functions over values (no I/O, no clock) |
 | Adapters | `crates/dyno-platform` | library | The core's ports per OS (Windows, macOS, Linux), plus fakes for tests |
 | IPC | `crates/paddock-ipc` (shared) | library | The one local IPC: length-prefixed postcard frames, token handshake |
-| Agent | `crates/dyno-agent` (`paddock-dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
+| Agent | `crates/dyno-agent` (`dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
-| App | `app/src-tauri` (`dyno-app`, the program `paddock-dyno`) | user process | The window and its pages (GPUI, on the family's kit in `kit/`), the start, the link to the agent, tray icons, their menu and popup, start at login, quit, commands, AI access (MCP) |
+| App | `app/src-tauri` (`dyno-app`) | user process | The window and its pages (GPUI, on the family's kit in `kit/`), the start, the link to the agent, tray icons, their menu and popup, start at login, quit, commands, AI access (MCP) |
 
 ## The pieces
 
@@ -158,8 +158,8 @@ service manager brings the new one back.
 
 ## State and files
 
-One folder per user (`PADDOCK_DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Paddock Dyno\agent`, `~/Library/Application Support/Paddock Dyno/agent`,
-`$XDG_DATA_HOME/paddock-dyno/agent` (`~/.local/share/paddock-dyno/agent`).
+One folder per user (`DYNO_DATA_DIR` overrides it): `%LOCALAPPDATA%\Dyno\agent`, `~/Library/Application Support/Dyno/agent`,
+`$XDG_DATA_HOME/dyno/agent` (`~/.local/share/dyno/agent`).
 
 | File | Content | Written by |
 | --- | --- | --- |
@@ -192,11 +192,11 @@ working in memory.
 
 ## Dyno's own overhead
 
-Dyno measures itself on every tick (`Overhead` in each `LiveUpdate`) and `paddock-dyno-agent bench [seconds]
+Dyno measures itself on every tick (`Overhead` in each `LiveUpdate`) and `dyno-agent bench [seconds]
 [none|tray|summary|processes]` reports it as JSON: `none` is nobody watching, `tray` the app with no window open (the menu
 bar icons: the system sample at the user's pace, the process table at the unwatched pace), `summary` a dashboard
 subscriber, `processes` the task manager open. The 2026-11-03 VM measurements of every process (agent, app, web view,
-window server) are in [performance.md](performance.md). Measured on the 14-core M4 Mac mini with `paddock-dyno-agent bench 25 …`:
+window server) are in [performance.md](performance.md). Measured on the 14-core M4 Mac mini with `dyno-agent bench 25 …`:
 
 | Scenario | CPU (share of **one** core) | Resident memory |
 | --- | --- | --- |

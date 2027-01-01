@@ -107,3 +107,9 @@ backup, and Dyno can copy too few rows without noticing. The two files hold noth
 
 Everything is copied in one transaction with the note that it is done. Checked by `dyno-agent/src/old_history/tests.rs`: the files
 are the same bytes afterwards, a second process that writes keeps all its rows, a stop at any table leaves nothing.
+
+## Amendment, proposed: no earlier Dyno's database is read (2027-01-01, roadmap 1694)
+
+It replaces the amendment above, after decision 1694 of 1 January 2027: Dyno 1.1.0 is uninstalled first, and Dyno begins anew. The code that read and
+copied the other database (`old_history`) is gone with its tests. A database of Dyno 1.1.0 that somebody puts into the agent's own folder is opened
+like Dyno's own, because the tables are the same.

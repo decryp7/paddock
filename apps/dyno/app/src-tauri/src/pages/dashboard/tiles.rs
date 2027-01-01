@@ -732,9 +732,13 @@ impl Place<'_> {
             let drive = model::drive(trend, Region::get(cx));
             column(t.space.s2)
                 .size_full()
-                .child(div().flex().child(status(drive.tone, drive.forecast, cx)))
-                .child(div().flex_1().min_h(px(110.0)).child(chart))
-                .child(muted(drive.free, cx))
+                .child(
+                    row(t.space.s2)
+                        .flex_wrap()
+                        .child(status(drive.tone, drive.forecast, cx))
+                        .child(muted(drive.free, cx).debug_selector(|| "drive-free".into())),
+                )
+                .child(div().flex_1().min_h(px(110.0)).debug_selector(|| "drive-chart".into()).child(chart))
         };
         column(t.space.s2)
             .size_full()

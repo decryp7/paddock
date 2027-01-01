@@ -242,10 +242,10 @@ mod tests {
         assert!(shown(&edge).len() == 32 && shown(&edge).iter().all(|i| i.ends_with(" 5 %")));
     }
 
-    /// The names of 1.1.0's icons began with `net.decryptology.dyno`; the kit makes the new ones from this.
+    /// Windows remembers by it which icons the person wants to see on the taskbar.
     #[test]
-    fn no_icon_id_of_the_preview_is_an_old_one() {
-        assert_eq!(PICTURES.id, "paddock-dyno");
+    fn the_icons_keep_the_id_that_the_taskbar_knows() {
+        assert_eq!(PICTURES.id, "dyno");
     }
 
     #[test]
@@ -253,7 +253,7 @@ mod tests {
         let (edge, _called) = Edge::new();
         edge.sync_items(&[spec("a")], &firsts(&["a"]));
         let (view, items) = edge.take();
-        assert_eq!((view.tooltip.as_str(), items.len()), ("Paddock Dyno", 1));
+        assert_eq!((view.tooltip.as_str(), items.len()), ("Dyno", 1));
         assert!(items[0].shape_only && *items[0].pictures[0].rgba == [7; 4]);
         for taskbar in [DARK, LIGHT] {
             assert!((PICTURES.picture)(taskbar).starts_with(b"\x89PNG"));

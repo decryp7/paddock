@@ -180,7 +180,7 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
-/// `paddock-dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
+/// `dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
 /// bug report names the exact build; without a commit (a local build) only the version.
 pub fn version_line(version: &str, commit: Option<&str>) -> String {
     let agent = names::AGENT;
@@ -479,7 +479,7 @@ fn view() -> Result<(), String> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "`paddock-dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
+    reason = "`dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
 )]
 fn once() -> Result<(), String> {
     let mut p = dyno_platform::platform(&std::env::temp_dir());
@@ -569,7 +569,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     reason = "the bench command's own scratch folder, removed when the command ends"
 )]
 fn tempfile_dir() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("paddock-dyno-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dyno-bench-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -698,9 +698,9 @@ mod tests {
 
     #[test]
     fn the_version_line_names_the_build_commit_when_there_is_one() {
-        assert_eq!(version_line("1.1.0", Some("abc1234")), "paddock-dyno-agent 1.1.0 (build abc1234)");
-        assert_eq!(version_line("1.1.0", Some(" ")), "paddock-dyno-agent 1.1.0");
-        assert_eq!(version_line("1.1.0", None), "paddock-dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", Some("abc1234")), "dyno-agent 1.1.0 (build abc1234)");
+        assert_eq!(version_line("1.1.0", Some(" ")), "dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", None), "dyno-agent 1.1.0");
     }
 
     #[test]

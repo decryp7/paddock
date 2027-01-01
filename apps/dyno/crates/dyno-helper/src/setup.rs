@@ -691,10 +691,7 @@ mod tests {
             (r"C:\Users\Pat O'Neil\x.exe: denied", r"C:\Users\…\x.exe: denied"),
             ("'/Users/ann' is there", "'/Users/…' is there"),
             ("'/Users/ann'", "'/Users/…'"),
-            (
-                r"C:\Program Files\Paddock Dyno Helper: é",
-                r"C:\Program Files\Paddock Dyno Helper: é",
-            ),
+            (r"C:\Program Files\Dyno Helper: é", r"C:\Program Files\Dyno Helper: é"),
         ] {
             assert_eq!(for_the_os_log(text), noted);
         }
@@ -742,8 +739,8 @@ mod tests {
         (paths, pc)
     }
 
-    const ABOVE: &str = r"C:\ProgramData\Paddock Dyno";
-    const DATA: &str = r"C:\ProgramData\Paddock Dyno\Helper";
+    const ABOVE: &str = r"C:\ProgramData\Dyno";
+    const DATA: &str = r"C:\ProgramData\Dyno\Helper";
 
     fn link() -> trust::Node {
         trust::Node {
@@ -852,12 +849,12 @@ mod tests {
     fn the_logs_folder_the_unit_made_goes_with_the_lifecycle_file_but_not_with_another_file() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let logs = dir.path().join("var-log").join("paddock-dyno-helper");
+        let logs = dir.path().join("var-log").join("dyno-helper");
         std::fs::create_dir_all(&logs).unwrap();
         paths.lifecycle = Some(logs.join("lifecycle.log"));
         std::fs::write(logs.join("lifecycle.log"), "t=1 stopped pid=1 version=1\n").unwrap();
         remove_data_folder_with(&paths, &|| {}, &mut RealTrust).unwrap();
-        assert!(!logs.exists(), "an empty paddock-dyno-helper logs folder is removed");
+        assert!(!logs.exists(), "an empty dyno-helper logs folder is removed");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("lifecycle.log"), "x").unwrap();
         std::fs::write(logs.join("someone-elses.log"), "keep").unwrap();
@@ -1005,7 +1002,7 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_listed_is_not_called_empty_and_an_empty_one_names_systemd() {
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let dir = Path::new("/var/lib/paddock-dyno-helper");
+        let dir = Path::new("/var/lib/dyno-helper");
         let err = std::io::Error::from_raw_os_error(30);
         let unlisted = why_it_stays(dir, &err, Err(std::io::Error::from_raw_os_error(13)));
         assert!(

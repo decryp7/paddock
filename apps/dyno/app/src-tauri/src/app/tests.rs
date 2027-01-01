@@ -241,7 +241,7 @@ impl Stage {
                 ..agent_start::Paces::default()
             },
             report: |_, agent| vec![Arc::new(AgentSays(agent))],
-            mcp_program: || Ok(crate::ai_access::Program::at("/made/up/Paddock Dyno/dyno")),
+            mcp_program: || Ok(crate::ai_access::Program::at("/made/up/Dyno/dyno")),
             #[cfg(windows)]
             setup_dir: None,
         };
@@ -1256,7 +1256,7 @@ fn start_at_login_switched_off_stays_off(cx: &mut TestAppContext) {
 }
 
 /// What stands at the switch when the system refuses the login item.
-const REFUSED: &str = "Your settings are saved, but Paddock Dyno could not be added to the login items: the system said no.";
+const REFUSED: &str = "Your settings are saved, but Dyno could not be added to the login items: the system said no.";
 
 /// Why it did not work stands at the switch. The next click tries it again, although Dyno's setting says "on" already.
 #[gpui::test]
@@ -1288,7 +1288,7 @@ fn ai_access_offers_dynos_tools_and_is_off(cx: &mut TestAppContext) {
 /// The menu bar of macOS names the whole app; the title bar elsewhere and the icon's menu say it with one text.
 #[test]
 fn quit_in_the_menu_is_named_as_each_system_does_it() {
-    assert_eq!(quit_in_the_menu(true), "Quit Paddock Dyno");
+    assert_eq!(quit_in_the_menu(true), "Quit Dyno");
     assert_eq!(quit_in_the_menu(false), "Quit Dyno");
 }
 
@@ -1323,7 +1323,7 @@ fn dyno_uses_all_of_the_kit_that_the_sample_uses() {
 fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestAppContext, Page) {
     use paddock_env::{AppDirs, AppId, MapVars, Os};
     let app = AppId::new(names::SHORT, names::NAME).unwrap();
-    let vars = MapVars::new().with("PADDOCK_DYNO_HOME", home);
+    let vars = MapVars::new().with("DYNO_HOME", home);
     let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
     let asked = paddock_desktop::instance::Asked {
         args: args.iter().map(ToString::to_string).collect(),
@@ -1348,6 +1348,20 @@ fn a_run(cx: &TestAppContext, home: &std::path::Path, args: &[&str]) -> (TestApp
 
 fn told(cause: &str, title: &'static str) -> NewNotice {
     NewNotice::new(cause, "test", NoticeSeverity::Info, title, NoticeScope::App)
+}
+
+/// Dyno 1.1.0 kept its own settings in a file of the same name and place, and its uninstaller may leave them there.
+#[test]
+fn a_settings_file_of_dyno_1_1_0_is_kept_aside_and_the_defaults_hold() {
+    let home = paddock_testkit::private_tempdir().unwrap();
+    let file = home.path().join("settings.json");
+    let theirs = r#"{"version":1,"launchAtLogin":true,"sampling":{"foregroundMs":1000},"retention":{"rawHours":24}}"#;
+    std::fs::write(&file, theirs).unwrap();
+    let settings = paddock_desktop::settings::store::Settings::open(file.clone());
+    let problem = settings.overview().problem.expect("the person is told");
+    let kept = problem.kept_as.expect("nothing is deleted");
+    assert_eq!(std::fs::read_to_string(home.path().join(&kept)).unwrap(), theirs);
+    assert!(!file.exists(), "the next save writes a new one");
 }
 
 /// What a person removed stays gone. A message about something that was under way ends with the program that did it.

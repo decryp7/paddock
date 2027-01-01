@@ -267,11 +267,22 @@ fn pct(v: f32) -> String {
 /// Why there is no diagnosis before the first sample.
 pub const NOT_MEASURED_YET: &str = "Dyno has only just begun to measure. The result comes in a moment.";
 
+/// So many seconds lie between the samples of about a minute.
+const A_MINUTE: std::ops::RangeInclusive<u32> = 50..=70;
+
+/// How many seconds lie between the first sample and the last.
+fn window_secs(samples: &[SystemSample]) -> u32 {
+    let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
+        return 0;
+    };
+    (last.at.since(first.at) / 1000).clamp(0, i64::from(u32::MAX)) as u32
+}
+
 /// Diagnoses the last minute. Without a sample nothing is known.
 pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
-    let (Some(first), Some(last)) = (input.samples.first(), input.samples.last()) else {
+    if input.samples.is_empty() {
         return Reading::unavailable(NOT_MEASURED_YET);
-    };
+    }
     let by_pid: HashMap<u32, &ProcessSample> = input.processes.iter().map(|p| (p.pid, p)).collect();
     let mut causes = Vec::new();
     cpu_causes(input, &by_pid, &mut causes);
@@ -287,7 +298,7 @@ pub fn diagnose(input: &Input<'_>) -> Reading<Diagnosis> {
     }
     Reading::Available(Diagnosis {
         at: input.now,
-        window_secs: (last.at.since(first.at) / 1000).clamp(0, i64::from(u32::MAX)) as u32,
+        window_secs: window_secs(input.samples),
         headline: causes[0].title.clone(),
         causes,
     })
@@ -391,8 +402,10 @@ fn cpu_causes(input: &Input<'_>, by_pid: &HashMap<u32, &ProcessSample>, out: &mu
         return;
     }
     let confidence = ((total - 40.0) / 50.0).clamp(0.0, 1.0) * (top.cpu_read() / 50.0).clamp(0.2, 1.0);
+    // Just after the start there is one sample, and with a slow pace there are minutes of them.
+    let a_minute = A_MINUTE.contains(&window_secs(input.samples));
     let mut evidence = vec![
-        Evidence::new("CPU (last minute)", pct(total)),
+        Evidence::new(if a_minute { "CPU (last minute)" } else { "CPU" }, pct(total)),
         Evidence::new(
             format!(
                 "{} ({} process{})",
@@ -829,6 +842,14 @@ mod tests {
             inv.first().map(|i| (i.name.as_str(), i.share.as_str())),
             Some(("Rust compiler", "63% CPU"))
         );
+        let label = |c: &Case| c.run().causes[0].evidence[0].label.clone();
+        assert_eq!(label(&c), "CPU (last minute)");
+        for (n, s) in c.samples.iter_mut().enumerate() {
+            s.at = Timestamp(n as i64 * 30_000);
+        }
+        assert_eq!(label(&c), "CPU", "minutes are not the last minute");
+        c.samples.truncate(1);
+        assert_eq!(label(&c), "CPU", "one moment is not a minute");
         assert!(inv.len() <= MAX_INVOLVED && inv.windows(2).all(|w| w[0].name != w[1].name));
         // Not an app: heat names nobody; one sample has no window.
         let mut c = Case::new();

@@ -244,11 +244,7 @@ impl Reports {
             });
             let alarms = model::alarms_not_known(report).map(|words| note("alarms-not-known", Tone::Info, words, cx));
             inside
-                .child(Instead::nothing(
-                    "nothing-to-report",
-                    "Nothing to report",
-                    "Dyno has no history and no alarms of this week.",
-                ))
+                .child(Instead::nothing("nothing-to-report", "Nothing to report", report.has_none()))
                 .children(crashes)
                 .children(alarms)
                 .children(hardware)

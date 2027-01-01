@@ -678,7 +678,7 @@ mod tests {
         bench_records::write(
             &file,
             &[UnitRecord {
-                unit: "paddock-dyno-bench-1-cpu".into(),
+                unit: "dyno-bench-1-cpu".into(),
                 invocation_id: mine.into(),
             }],
         )
@@ -687,19 +687,19 @@ mod tests {
         let control = FakeUnits {
             live: Ok(vec![
                 unit::LiveUnit {
-                    unit: "paddock-dyno-bench-1-cpu".into(),
+                    unit: "dyno-bench-1-cpu".into(),
                     invocation_id: Some(mine.into()),
                 },
                 unit::LiveUnit {
-                    unit: "paddock-dyno-bench-2-cpu".into(),
+                    unit: "dyno-bench-2-cpu".into(),
                     invocation_id: Some("ffffffffffffffffffffffffffffffff".into()),
                 },
             ]),
             stopped: Mutex::new(Vec::new()),
         };
         let d = cleanup_leftovers(&control, &file);
-        assert_eq!(d.stop, vec!["paddock-dyno-bench-1-cpu"]);
-        assert_eq!(*control.stopped.lock().unwrap(), vec!["paddock-dyno-bench-1-cpu"]);
+        assert_eq!(d.stop, vec!["dyno-bench-1-cpu"]);
+        assert_eq!(*control.stopped.lock().unwrap(), vec!["dyno-bench-1-cpu"]);
         assert!(!file.exists(), "the records are forgotten");
         // What a damaged list names is not known: nothing is stopped, and it stays.
         std::fs::write(&file, "{broken").unwrap();
@@ -717,7 +717,7 @@ mod tests {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let file = units_file(&dir.path().join("benchmarks.json"));
         let record = UnitRecord {
-            unit: "paddock-dyno-bench-1-cpu".into(),
+            unit: "dyno-bench-1-cpu".into(),
             invocation_id: "0123456789abcdef0123456789abcdef".into(),
         };
         let without_an_id = unit::LiveUnit {
