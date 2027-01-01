@@ -116,6 +116,7 @@ mod lessons_merge;
 mod lists_merge;
 mod locks;
 mod locks_guard;
+mod measure_locks_raise;
 mod measure_tag_audit;
 mod member_audits;
 mod merge_attributes;
