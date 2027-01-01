@@ -50,7 +50,7 @@ fn probe(stage: &Stage) -> Page {
 /// The agent stays connected, and none of its readings comes any more. Those of the test do.
 pub(crate) fn shut(stage: &Stage) {
     *stage.shell().shut.lock().unwrap() = true;
-    stage.cx.run_until_parked();
+    stage.rests();
 }
 
 /// The agent stays connected and measures nothing more.
@@ -61,7 +61,7 @@ pub(super) fn silence(stage: &Stage) -> SampleHold {
     stage.until("the last reading has come", || {
         *stage.newest.lock().unwrap() == stage.agent.fake.with(|f| f.last_sample.as_ref().map(|s| s.at))
     });
-    stage.cx.run_until_parked();
+    stage.rests();
     hold
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn tell(stage: &Stage, push: Push) {
         Push::Agent(status) => stage.shell().agent(status),
         push => stage.cx.read(|cx| link(cx).read(cx).front()).tell(push),
     }
-    stage.cx.run_until_parked();
+    stage.rests();
 }
 
 /// A reading of an agent that measures this often.
@@ -94,8 +94,7 @@ fn reading(used: f32, every: Duration) -> Push {
 
 fn pass(stage: &Stage, seconds: u64) {
     for _ in 0..seconds {
-        stage.cx.executor().advance_clock(LOOKS);
-        stage.cx.run_until_parked();
+        stage.later(LOOKS);
     }
 }
 
@@ -397,11 +396,10 @@ fn the_windows_are_drawn_again_without_news(cx: &mut TestAppContext) {
     let counts = drawn.clone();
     let show = move |cx: &mut App| windows::show("counts", WindowOptions::default(), cx, |_, cx| cx.new(|_| Counts(counts)));
     drop(stage.cx.update(show));
-    stage.cx.run_until_parked();
+    stage.rests();
     let before = *drawn.borrow();
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(*drawn.borrow(), before, "nothing else draws it");
-    stage.cx.executor().advance_clock(CLOCK);
-    stage.cx.run_until_parked();
+    stage.later(CLOCK);
     assert!(*drawn.borrow() > before);
 }

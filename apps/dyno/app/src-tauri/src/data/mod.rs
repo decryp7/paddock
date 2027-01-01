@@ -19,7 +19,6 @@ pub(crate) use live::made;
 pub use live::{all, reason, All, Answer, Counts, Earlier, Live, Of, Outcome, Shows, Standing, Taken};
 
 use crate::agent_start::Started;
-use crate::background;
 use crate::commands::Commands;
 use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::{Desk, Push};
@@ -41,9 +40,9 @@ use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
 use dyno_core::wol::WolView;
 use futures::channel::mpsc::UnboundedReceiver;
-use futures::channel::oneshot;
 use futures::StreamExt;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task};
+use paddock_desktop::beside::{self, NoAnswer};
 use paddock_desktop::notices;
 use paddock_desktop::state::Trouble;
 use std::rc::Rc;
@@ -166,11 +165,12 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
     .detach();
     cx.spawn(async move |cx| {
         while called.next().await.is_some() {
-            let heard = link.update(cx, |link, cx| {
-                let waiting = link.bridge.take();
-                link.hears(waiting, cx);
-            });
-            if heard.is_err() {
+            // Taken first: what comes while this stands at a test's gate isn't let in with it.
+            let Ok(waiting) = link.update(cx, |link, _| link.bridge.take()) else {
+                return;
+            };
+            beside::arrives(cx).await;
+            if link.update(cx, |link, cx| link.hears(waiting, cx)).is_err() {
                 return;
             }
         }
@@ -600,21 +600,12 @@ pub fn beside<T: Send + 'static>(
     cx: &App,
     work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
 ) -> Task<Result<T, CommandError>> {
-    let (tell, told) = oneshot::channel();
-    #[cfg(test)]
-    let under_way = background::in_test::UnderWay::begins();
-    let runs = background::run("dyno-ask", move || {
-        // Nobody listens when the page was closed meanwhile.
-        let _ = tell.send(work());
-        #[cfg(test)]
-        drop(under_way);
-    });
+    let answer = beside::beside(cx, "dyno-ask", work);
     cx.foreground_executor().spawn(async move {
-        told.await.unwrap_or_else(|_| {
-            Err(CommandError::internal(if runs {
-                "Dyno stopped before the answer came."
-            } else {
-                "The computer has no room for one more task. Close something and try again."
+        answer.await.unwrap_or_else(|none| {
+            Err(CommandError::internal(match none {
+                NoAnswer::Ended => "Dyno stopped before the answer came.",
+                NoAnswer::NotBegun => "The computer has no room for one more task. Close something and try again.",
             }))
         })
     })

@@ -153,9 +153,9 @@ pub(crate) mod tests {
         let shared = stage.agent.shared();
         let held = shared.core.lock().unwrap();
         stage.cx.update(|cx| why_slow::checks(cx).update(cx, why_slow::checks::Checks::run));
-        main.click("dashboard");
+        stage.meanwhile(|| main.click("dashboard"));
         assert!(stage.cx.read(why_slow::checks::is_asking), "it still runs");
-        runs(&stage, &main, "why slow");
+        stage.meanwhile(|| runs(&stage, &main, "why slow"));
         assert!(main.shows("page-dashboard"));
         drop(held);
     }
@@ -166,15 +166,16 @@ pub(crate) mod tests {
         let main = stage.main();
         // The agent can't answer as long as somebody else has its readings.
         let shared = stage.agent.shared();
+        stage.rests();
         let held = shared.core.lock().unwrap();
-        runs(&stage, &main, "export markdown");
+        stage.meanwhile(|| runs(&stage, &main, "export markdown"));
         assert!(main.shows("page-reports") && !main.shows("report-time"));
         assert!(!stage.cx.did_prompt_for_new_path(), "nothing is exported that is not there");
         drop(held);
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let wanted = tmp.path().join("week.md");
-        stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(wanted.clone())));
         stage.until("it is said where it is", || main.shows("file-saved"));
         assert!(std::fs::read_to_string(&wanted).unwrap().starts_with("# "));
         // Neither a later answer on the same page nor a later look at it exports by itself.
@@ -213,12 +214,13 @@ pub(crate) mod tests {
         let main = stage.main();
         // The agent can't answer as long as somebody else has its readings.
         let shared = stage.agent.shared();
+        stage.rests();
         let held = shared.core.lock().unwrap();
-        runs(&stage, &main, "export for debrief");
+        stage.meanwhile(|| runs(&stage, &main, "export for debrief"));
         assert!(main.shows("page-issues") && !stage.cx.did_prompt_for_new_path());
         drop(held);
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
-        stage.cx.simulate_new_path_selection(|_| None);
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
         let export = "Export for Debrief…";
         stage.until("nobody chose a place", || main.shows(export));
         // Neither a later answer on the same page nor a later look at it exports by itself. The button says it at once, before the system is asked.

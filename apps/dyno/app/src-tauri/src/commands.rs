@@ -13,6 +13,7 @@ use dyno_core::read_at::Wants;
 use dyno_core::report::ReportFormat;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
+use paddock_desktop::beside::asks_person;
 use paddock_widgets::{PreviewReply, PreviewRequest, Previews};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -149,7 +150,7 @@ impl Commands {
         if !https_only(url) {
             return Err(CommandError::bad("Only https addresses are opened."));
         }
-        self.desk.open_url(url).map_err(CommandError::internal)
+        asks_person(|| self.desk.open_url(url)).map_err(CommandError::internal)
     }
 
     /// One surface's widget layout, as the agent has it.
@@ -197,7 +198,7 @@ impl Commands {
     /// # Errors
     /// The place has a name that Dyno can't use.
     pub fn pick_folder(&self) -> Result<Option<String>, CommandError> {
-        let Some(path) = self.desk.pick_folder("Choose a folder to look in") else {
+        let Some(path) = asks_person(|| self.desk.pick_folder("Choose a folder to look in")) else {
             return Ok(None);
         };
         Ok(Some(self.picked.remember(&utf8_path(&path)?)))
@@ -208,7 +209,7 @@ impl Commands {
     /// # Errors
     /// The place has a name that Dyno can't use, or the agent could not write the file.
     pub fn export(&self, what: Export) -> Result<Option<Reply>, CommandError> {
-        let Some(path) = self.desk.save_as(&what.dialog()) else {
+        let Some(path) = asks_person(|| self.desk.save_as(&what.dialog())) else {
             return Ok(None);
         };
         self.agent.call(what.request(utf8_path(&path)?)).map(Some)

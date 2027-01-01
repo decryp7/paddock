@@ -740,12 +740,13 @@ mod page {
     fn details_that_come_late_are_not_shown_for_another_process(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, vec![process(10, "editor", 30.0), process(20, "player", 5.0)]);
         stage.until("the list is there", || main.shows(&row("Player", "5")));
+        stage.rests();
         stage.agent.fake.with(|s| {
             let mut d = details_of(process(20, "player", 5.0));
             d.signature = SignatureInfo::Unsigned;
             s.details.insert(d.process.reference(), d);
             // The computer answers nobody until this ends.
-            main.click("row-0").click("row-1");
+            stage.meanwhile(|| main.click("row-0").click("row-1"));
         });
         stage.until("the second one's details are there", || {
             main.shows("PID 20, tester") && main.shows("Not signed")
@@ -766,19 +767,19 @@ mod page {
             d.signature = SignatureInfo::Unsigned;
             s.details.insert(d.process.reference(), d);
         });
-        stage.cx.executor().advance_clock(OFTEN);
+        stage.later(OFTEN);
         stage.until("they are read again", || main.shows("Not signed"));
         assert!(!main.shows("process-details-above"));
         stage
             .agent
             .fake
             .fail(FakeOp::Details, PlatformError::Failed("The system did not answer.".into()));
-        stage.cx.executor().advance_clock(OFTEN);
+        stage.later(OFTEN);
         stage.until("it says that it is old", || {
             main.shows("process-details-above") && main.shows("process-details-reason")
         });
         stage.agent.fake.clear_failures();
-        stage.cx.executor().advance_clock(OFTEN);
+        stage.later(OFTEN);
         stage.until("it is of now again", || !main.shows("process-details-above"));
     }
 
@@ -825,7 +826,7 @@ mod page {
         main.click("clear-filter");
         assert!(main.shows(&row("editor", "30")));
         stage.cx.update(|cx| crate::pages::processes::find("20", cx));
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(!main.shows(&row("editor", "30")) && main.shows(&row("player", "5")));
     }
 

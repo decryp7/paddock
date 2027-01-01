@@ -705,11 +705,8 @@ mod tests {
         let held = shared.core.lock().unwrap();
         page.click("read-again");
         assert!(page.shows("alerts-reads") && !page.shows("alerts-above"));
-        assert_eq!(
-            (page.bounds("alerts-time"), page.bounds("3 alerts")),
-            (above, place),
-            "nothing moves"
-        );
+        let now = stage.meanwhile(|| (page.bounds("alerts-time"), page.bounds("3 alerts")));
+        assert_eq!(now, (above, place), "nothing moves");
         drop(held);
         stage.until("it is read", || !page.shows("alerts-reads"));
         assert!(page.shows("alerts-time"));
@@ -732,7 +729,7 @@ mod tests {
         change(&stage, &asked, |a, cx| a.ask(Alerts(5), cx));
         change(&stage, &asked, |a, cx| a.answer(Ok(100), cx));
         assert!(matches!(state(&stage, &asked), Shows::Then((), at) if at.as_second() == 1));
-        stage.cx.executor().advance_clock(LOOKS);
+        stage.later(LOOKS);
         stage.until(
             "it was asked again, and the agent has the new one",
             || matches!(state(&stage, &asked), Shows::Then((), at) if at.as_second() > 1),
@@ -1070,7 +1067,7 @@ mod tests {
             a.answer(Ok(SleepReport::at(Timestamp(1))), cx);
         });
         assert!(matches!(state(&stage, &asked), Shows::Then(..)) && page.shows("awake-reads"));
-        stage.cx.executor().advance_clock(LOOKS_BY_JOB);
+        stage.later(LOOKS_BY_JOB);
         assert!(!card(&tools) && page.shows("0 blockers"));
         drop(goes_on);
         stage.until("the newer one is there", || page.shows("1 blockers"));
@@ -1129,7 +1126,7 @@ mod tests {
         });
         page.click("both-again");
         stage.until("the reason is gone", || !page.shows("both-reason"));
-        stage.cx.run_until_parked();
+        stage.rests();
         assert_eq!(*came.borrow(), ["b"]);
         page.vanish();
     }

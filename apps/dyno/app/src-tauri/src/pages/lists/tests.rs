@@ -327,7 +327,7 @@ mod in_a_window {
         page.click_off("add-go");
         assert!(page.shows("No file is chosen.") && status(&stage).lists.is_empty());
         page.click("add-file");
-        stage.cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![file.clone()])));
         stage.until("the file stands there", || page.shows(file.to_str().unwrap()));
         std::fs::File::options().write(true).open(&file).unwrap().set_len(20 << 20).unwrap();
         page.click("add-go");
@@ -374,7 +374,7 @@ mod in_a_window {
             main.shows(&says[1]) && main.shows(&waits)
         });
         main.click_off("update-list-1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(main.shows("Update now"), "it waits for the hour");
         let Ok(Reply::Jobs(jobs)) = stage.link().call(Request::Jobs) else {
             panic!("the jobs")
@@ -514,7 +514,7 @@ mod in_a_window {
         assert!(page.shows("Remove"));
         page.press("escape");
         closes(&stage);
-        stage.cx.run_until_parked();
+        stage.rests();
         assert_eq!(status(&stage).lists.len(), 2);
         opened(&stage, "remove-list-1").click("remove");
         closes(&stage);
@@ -562,6 +562,16 @@ mod in_a_window {
         main.click("online-databases");
         stage.until("the reason is there", || main.shows("lists-says"));
         assert!(!status(&stage).geo.switches.location_databases);
+    }
+
+    /// The agent has a change before the page knows of it. A test that forgets to wait for the page is red at every run.
+    #[gpui::test]
+    fn the_page_never_knows_a_change_at_the_first_look(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        main.click("online-databases");
+        stage.until("the agent has it", || !status(&stage).geo.switches.location_databases);
+        assert!(!main.is_on("add-list"), "the change is still on its way to the page");
+        stage.until("the page knows it", || main.is_on("add-list"));
     }
 
     /// An update can end while the page waits for an answer that the agent gave before. Without a second question the page would show the
@@ -627,7 +637,7 @@ mod in_a_window {
         stage.agent_goes();
         stage.until("the lists are old", || main.shows("lists-above"));
         main.click_off("rename-list-1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(dialog(&stage).is_none(), "nobody would save it");
         std::fs::write(&file, "{ nope").unwrap();
         stage.next_agent();
@@ -635,7 +645,7 @@ mod in_a_window {
             main.shows("lists-lost") && !main.shows("Work")
         });
         typed(&stage, "Home", "1.1.1.1");
-        stage.cx.executor().advance_clock(EACH);
+        stage.later(EACH);
         stage.until("the new one is there", || main.shows("Home"));
         assert!(matches!(status(&stage).lists[0].source, ListSource::Manual));
     }
@@ -645,7 +655,7 @@ mod in_a_window {
     fn what_a_job_has_done_is_there_at_its_end(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
         typed(&stage, "Home", "1.1.1.1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(!main.shows("Home"), "nothing has told the page yet");
         let begun = stage.link().call(Request::StartJob {
             spec: JobSpec::RebuildIntel,

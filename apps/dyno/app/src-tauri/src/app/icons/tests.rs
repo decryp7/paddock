@@ -38,7 +38,7 @@ fn popup(stage: &Stage) -> Option<Page> {
 
 /// The person clicks the first item, some time after the popup was closed.
 fn opens(stage: &Stage) -> Page {
-    stage.cx.executor().advance_clock(Duration::from_secs(2));
+    stage.later(Duration::from_secs(2));
     let id = places(stage).remove(0);
     stage.icon.send(Event::ClickOn(id));
     popup(stage).expect("the popup is open")
@@ -70,7 +70,7 @@ fn the_popup_opens_at_the_item_that_was_clicked(cx: &mut TestAppContext) {
         stage.icon.send(Event::ClickOn(ids[n].clone()));
         let left = f32::from(popup(&stage).expect("the popup is open").frame().origin.x);
         stage.cx.update(paddock_desktop::tray::close_popover);
-        stage.cx.executor().advance_clock(Duration::from_secs(2));
+        stage.later(Duration::from_secs(2));
         left
     };
     let (first, third) = (left(0), left(2));
@@ -205,8 +205,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
     let held = stage.agent.fake.hold_samples();
-    stage.until("the icons say it", || {
-        stage.later(Duration::from_secs(1));
+    stage.until_later(Duration::from_secs(1), "the icons say it", || {
         stage
             .icon
             .items
@@ -216,7 +215,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     });
     // It opens after that.
     let page = opens(&stage);
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(page.shows("Nothing new") && page.shows("popup-notice"));
     assert!(stage.link().connected() && !page.shows("Monitoring"));
     let tips = || stage.icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
@@ -229,7 +228,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     stage.until("a new connection is there", || {
         stage.link().connection().is_some_and(|now| before.as_ref() != Some(&now))
     });
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(page.shows("popup-notice") && !page.shows("Monitoring"));
     drop(held);
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
@@ -277,6 +276,7 @@ fn the_menu_sends_the_main_window_to_its_page(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
     stage.shell().navigate(Navigate::Page(To::Power));
+    stage.rests();
     stage.icon.choose("Open Dyno");
     assert!(stage.main().shows("page-power"));
 }
@@ -370,7 +370,7 @@ fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
     stage.icon.send(Event::Gone);
     stage.cx.run_until_parked();
     stage.later(std::time::Duration::from_secs(9));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("health-status"), "a panel that starts anew has a moment for it");
     stage.later(std::time::Duration::from_secs(1));
     stage.until("the status bar says it", || main.shows("health-status"));
