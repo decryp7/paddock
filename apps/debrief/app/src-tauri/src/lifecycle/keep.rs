@@ -277,7 +277,7 @@ impl Lifecycle {
         // Whether one of these stores lies in it.
         let holds_one = |stores: &[PathBuf]| -> Result<bool, String> {
             let inside: Result<Vec<bool>, String> = stores.iter().map(|store| Ok(real(store)?.starts_with(&dir))).collect();
-            Ok(inside?.contains(&true))
+            Ok(inside.unwrap_or_default().contains(&true))
         };
         let (maker_may_run, beside) = match asks {
             Asks::Window(_) => (false, Ok(false)),
