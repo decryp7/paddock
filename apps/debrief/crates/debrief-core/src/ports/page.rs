@@ -107,7 +107,8 @@ impl PageQuery {
 pub enum Anchored {
     /// The anchor's row is `rows[n]`.
     Found(u32),
-    /// The event exists, but the filter hides it. `rows[n]` is the first row below its place.
+    /// The event exists, but the filter hides it. `n` rows stand above its place, so `rows[n]` is the first one below it. When
+    /// none stands below it, `n` is `rows.len()`, and there is no `rows[n]`.
     Hidden(u32),
 }
 
@@ -151,8 +152,9 @@ impl PageReply {
     }
 }
 
-/// Where reading ended before that side of the page was full, because the time was over. To go on, ask with this key.
-/// `None`: that side is as full as it can be.
+/// Where reading ended before that side of the page was full, because the time was over: the key of the **last event that was
+/// looked at**, whether it fits the filter or not. To go on, ask with [`PageAnchor::Key`] of it; the answer begins with the
+/// next event. `None`: that side is as full as it can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stopped {
@@ -168,9 +170,9 @@ pub struct Stopped {
 pub enum ScrollModel {
     /// Every place is known.
     Position { total: u64 },
-    /// The bar goes by time.
+    /// The bar goes by time. `from` and `to` are 0 when no event has a time; then the bar has only one place.
     Time { from: i64, to: i64, total: Total },
-    /// The bar goes by time while the store still counts: `found` events fit so far, and `looked` of `of` were looked at.
+    /// The bar goes by time, as in `Time`, while the store still counts: `found` events fit so far, and `looked` of `of` were looked at.
     Counting {
         from: i64,
         to: i64,

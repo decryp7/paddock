@@ -102,7 +102,7 @@ pub struct LanesReply {
     pub lanes: Bounded<Vec<LaneHead>>,
     /// All lanes, whatever the search: the 2,341 of "10 of 2,341".
     pub all: u64,
-    /// The whole time of the query.
+    /// The whole time of the query. When none of its events has a time there are no lanes: `all` is 0, and so are both of these.
     pub from: i64,
     pub to: i64,
     pub rule: LaneRule,
@@ -213,6 +213,16 @@ impl Step {
     pub fn ms(self) -> u64 {
         self.0
     }
+
+    /// Which step `ts` lies in. Steps are counted from the beginning of 1970 (UTC) and not from the range asked for, because
+    /// the store keeps its counts so.
+    fn number(self, ts: i64) -> i64 {
+        ts.div_euclid(self.signed())
+    }
+
+    fn signed(self) -> i64 {
+        i64::try_from(self.0).unwrap_or(i64::MAX)
+    }
 }
 
 impl From<Step> for u64 {
@@ -256,7 +266,7 @@ pub struct BarsRequest {
 }
 
 impl BarsRequest {
-    /// How many bars a lane can have: one for each step that begins at `from` or later and not after `to`.
+    /// How many bars a lane can have: one for each step between the one that `from` lies in and the one that `to` lies in.
     ///
     /// # Errors
     /// [`StoreError::Invalid`] when the range ends before it begins, or for more than [`MAX_BARS`] bars or
@@ -276,11 +286,13 @@ impl BarsRequest {
                 self.to, self.from
             )));
         }
-        let bars = self.to.abs_diff(self.from) / self.step.ms() + 1;
-        match u32::try_from(bars) {
-            Ok(n) if bars <= MAX_BARS => Ok(n),
+        // The bars after the first one. Compared before one is added: the whole range of an `i64` has no number for all its bars.
+        let more = self.step.number(self.to).abs_diff(self.step.number(self.from));
+        match u32::try_from(more) {
+            Ok(n) if more < MAX_BARS => Ok(n + 1),
             _ => Err(StoreError::Invalid(format!(
-                "a lane can have at most {MAX_BARS} bars, and this range has {bars}; choose a larger step or a shorter range"
+                "a lane can have at most {MAX_BARS} bars, and this range has {}; choose a larger step or a shorter range",
+                more.saturating_add(1)
             ))),
         }
     }
@@ -290,6 +302,7 @@ impl BarsRequest {
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct BarsReply {
+    /// The step and the beginning of the range, as they were asked for. [`BarsReply::begins`] says what time a bar stands for.
     pub step: Step,
     pub from: i64,
     /// One for each lane asked for, in that order.
@@ -299,6 +312,22 @@ pub struct BarsReply {
     #[serde(deserialize_with = "required")]
     pub since: Option<DataVersion>,
     pub version: DataVersion,
+}
+
+impl BarsReply {
+    /// The time at which `bar` of the row `lane` begins. It lasts one step: the coarser one where the row has
+    /// [`BarsState::Coarser`], else the one asked for. The first bar can begin before `from`, because steps are counted from 1970.
+    ///
+    /// The store places its bars so, and the window draws them so; both ask here.
+    pub fn begins(&self, lane: &LaneBars, bar: &Bar) -> i64 {
+        let step = match lane.state {
+            BarsState::Coarser(step) => step,
+            BarsState::Exact | BarsState::Counting { .. } | BarsState::NoSuchLane | BarsState::NotKnown(_) => self.step,
+        };
+        step.number(self.from)
+            .saturating_add(i64::from(bar.at))
+            .saturating_mul(step.signed())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,7 +349,7 @@ pub struct LaneBars {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum BarsState {
     Exact,
-    /// Counted in this larger step, because the asked one isn't there.
+    /// Counted in this larger step, because the asked one isn't there. Each [`Bar::at`] of the row counts in it too.
     Coarser(Step),
     /// `looked` of `of` events were looked at; bars can still grow.
     Counting {
@@ -337,7 +366,7 @@ pub enum BarsState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bar {
-    /// How many steps after [`BarsReply::from`].
+    /// How many steps after the one that [`BarsReply::from`] lies in, in the step of its row: see [`BarsReply::begins`].
     pub at: u32,
     /// By level, from Verbose to Fatal.
     pub levels: [u32; 6],
@@ -400,9 +429,11 @@ mod tests {
         assert_eq!(bars(200, 1_000, 0, 0), Ok(1));
         assert_eq!(bars(1, 1_000, -1_000, 999), Ok(2));
         assert_eq!(bars(1, 1_000, 0, 3_999_999), Ok(4_000));
+        assert_eq!(bars(1, 1_000, 999, 1_000), Ok(2), "two steps, though the range is shorter than one");
         let refused = [
             (1, 1_000, 0, 4_000_000, "at most 4000 bars, and this range has 4001"),
             (1, 1, i64::MIN, i64::MAX - 1, "at most 4000 bars"),
+            (1, 1, i64::MIN, i64::MAX, "at most 4000 bars"),
             (1, 1, 5, 4, "ends (4) before it begins (5)"),
             (201, 1_000, 0, 1, "at most 200 lanes at once, and these are 201"),
         ];
@@ -412,6 +443,37 @@ mod tests {
             };
             assert!(why.contains(words), "{why}");
         }
+    }
+
+    #[test]
+    fn a_bar_begins_at_a_whole_step_of_its_row() {
+        // 00:01:30.500, asked in steps of one second.
+        let reply = BarsReply {
+            step: Step(SECOND),
+            from: 90_500,
+            rows: Vec::new(),
+            since: None,
+            version: DataVersion::new(1),
+        };
+        let begins = |state, at| {
+            let lane = LaneBars {
+                lane: None,
+                state,
+                bars: Vec::new(),
+                marks: Bounded::with(Vec::new(), None),
+                sources: Bounded::with(Vec::new(), None),
+            };
+            reply.begins(&lane, &Bar { at, levels: [0; 6] })
+        };
+        assert_eq!(begins(BarsState::Exact, 0), 90_000, "the step that `from` lies in");
+        assert_eq!(begins(BarsState::Exact, 3), 93_000);
+        assert_eq!(begins(BarsState::Counting { looked: 1, of: 2 }, 3), 93_000);
+        assert_eq!(begins(BarsState::Coarser(Step(MINUTE)), 0), 60_000);
+        assert_eq!(
+            begins(BarsState::Coarser(Step(MINUTE)), 3),
+            240_000,
+            "three minutes on, not three seconds"
+        );
     }
 
     #[test]

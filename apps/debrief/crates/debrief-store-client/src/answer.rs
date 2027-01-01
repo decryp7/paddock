@@ -8,7 +8,8 @@ use crate::port_table::ty::*;
 use debrief_core::analysis::run::{AnalysisRun, TracesReply};
 use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
-use debrief_core::ports::Bounded;
+use debrief_core::ports::{Bounded, ImportReport};
+use debrief_core::workspace::ProgressSnapshot;
 
 /// How the one who reads an answer learns that something is missing in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub trait Answer {
     const TELLS: Tells;
 }
 
+/// It sees the list itself. A bare list inside `T` is not seen here: whoever writes `T` bounds that one too.
 impl<T> Answer for Bounded<T> {
     const TELLS: Tells = Tells::Cuts;
 }
@@ -47,14 +49,15 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => TracesReply, LanesReply, BarsReply;
+    Tells::Cuts => TracesReply, LanesReply;
+    Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
     Tells::Otherwise("nothing, or the handle of an import") => (), ImportSession;
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
-        ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, Option<u64>, PageReply, ParsePreview, ParserChange,
+        ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
+    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, ImportReport, Option<u64>, PageReply, ParsePreview, ParserChange,
         PartialMatches, QlResult, RedactionSummary, RunsReply, SearchReply, SegmentsPage, SourceContext, SpanPreview, SpanProposal,
         SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SuggestResult, SummaryReply, TailAppend, Timeline,
         Vec<Completion>, Vec<DiagnosticRow>, Vec<EventId>, Vec<EventView>, Vec<ParserUse>, Vec<SourceId>, Vec<TailFile>;
@@ -69,6 +72,22 @@ pub struct RowAnswer {
     pub tells: Tells,
 }
 
+/// The answers of the operations without a port method. One that is not here doesn't compile.
+macro_rules! session_answer {
+    (SessionProgress) => {
+        session_answer!(@ "SessionProgress", ProgressSnapshot)
+    };
+    (SessionCancel) => {
+        session_answer!(@ "SessionCancel", ())
+    };
+    (SessionWait) => {
+        session_answer!(@ "SessionWait", ImportReport)
+    };
+    (@ $op:literal, $t:ty) => {
+        RowAnswer { operation: $op, answer: stringify!($t), tells: <$t as Answer>::TELLS }
+    };
+}
+
 macro_rules! row_answers {
     ([]
      $( $trait:ident {
@@ -78,11 +97,11 @@ macro_rules! row_answers {
      ;
      wire_only { $( $wop:ident = server $ws:ident ; )* }
     ) => {
-        /// Every row of the port table with an answer, in the table's order.
+        /// Every row of the port table, in the table's order.
         pub const ANSWERS: &[RowAnswer] = &[ $(
             $( RowAnswer { operation: stringify!($pop), answer: stringify!($pr), tells: <$pr as Answer>::TELLS }, )*
             $( RowAnswer { operation: stringify!($cop), answer: stringify!($cr), tells: <$cr as Answer>::TELLS }, )*
-        )* ];
+        )* $( session_answer!($wop), )* ];
     };
 }
 
@@ -163,6 +182,7 @@ mod tests {
             "RedactionSummary",
             "SuggestOffsets",
             "TailFiles",
+            "SessionWait",
         ];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
@@ -170,8 +190,7 @@ mod tests {
 
     #[test]
     fn every_row_is_looked_at_and_no_list_is_called_one_value() {
-        let session = ["SessionProgress", "SessionCancel", "SessionWait"];
-        let rows: Vec<&str> = ANSWERS.iter().map(|r| r.operation).chain(session).collect();
+        let rows: Vec<&str> = ANSWERS.iter().map(|r| r.operation).collect();
         assert_eq!(rows, crate::port_table::wire_names());
         for row in ANSWERS.iter().filter(|r| matches!(r.tells, Tells::Otherwise(_))) {
             assert!(
