@@ -382,7 +382,7 @@ fn a_job_that_writes_is_known_as_a_publishing_one() {
         }
         (seen, out)
     };
-    let mut all = workflows();
+    let mut all = real();
     let (seen, out) = unknown(&all);
     assert!(out.is_empty(), "{out:?}");
     for known in ["dev-tool.yml publish", "dyno-release.yml publish", "publish.yml publish"] {
