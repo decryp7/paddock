@@ -124,7 +124,7 @@ release_folders() {
   if [ ! -e "$_note" ]; then
     for _old in "$1"/release-*; do
       [ -d "$_old" ] || continue
-      if [ -n "$(find "$_old" -maxdepth 0 -mmin +1440 2>/dev/null)" ]; then
+      if [ -n "$(find "$_old" -maxdepth 0 -mmin +1440)" ]; then
         rm -rf "${_old:?}" || echo "::warning::./dev: $_old of an earlier release cannot be removed whole; the next release tries again." >&2
       fi
     done

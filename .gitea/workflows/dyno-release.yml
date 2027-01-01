@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       as_tag:
-        description: "Build as a run for a tag does: in new, empty folders, without a compile cache, with a ./dev made in the same job. It takes longer. Once before the first tag after a change to that way"
+        description: "Build as a run for a tag does: in new, empty folders, without a compile cache, with a ./dev made in the same job. It takes longer. Once before the first tag after a change to that way. Only the jobs bundle and check do it; for the jobs that test, use './dev ci run-test --rehearsal'"
         type: boolean
         default: false
 

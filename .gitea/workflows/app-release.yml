@@ -30,7 +30,7 @@ on:
         type: boolean
         default: false
       as_tag:
-        description: "For a rehearsal: build as a run for a tag does (rule 78). On a tag it changes nothing"
+        description: "For a rehearsal: the jobs bundle and check build as in a run for a tag (rule 78), the other jobs as always. On a tag it changes nothing"
         type: boolean
         default: false
     secrets:

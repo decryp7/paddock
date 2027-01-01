@@ -3494,9 +3494,14 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
     let tool = || built_tool("ran", "{env:PADDOCK_DEV_HASH}");
     let f = ci_checkout();
     let scratch = tempfile::tempdir().unwrap();
+    let of_a_release = scratch.path().join("home/.paddock-ci/tools/release-1-bundle.a");
+    std::fs::create_dir_all(&of_a_release).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(99 * 3600);
+    std::fs::File::open(&of_a_release).unwrap().set_modified(then).unwrap();
     let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "ran");
+    assert!(of_a_release.try_exists().unwrap(), "only a release removes what releases left");
     let home = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
     assert!(
         home.join("bin").try_exists().unwrap(),
