@@ -66,6 +66,7 @@ pub(crate) mod test_dirs;
 pub mod text_format;
 pub mod threads;
 pub mod tiles;
+pub mod time_span;
 pub mod timestamp_issue;
 pub mod wait_log;
 pub mod watch;

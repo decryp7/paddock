@@ -5,6 +5,7 @@ use crate::instance::KeyScopes;
 use crate::model::{Level, MarkerMask, Record};
 use crate::ql::{Expr, TextSearch};
 use crate::row::{FieldKey, FieldKeys, RecordRow, RowRef};
+use crate::time_span::TimeSpan;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -38,6 +39,14 @@ pub struct Query {
     /// sources. Unknown ids simply match nothing; at most [`MAX_QUERY_SOURCES`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<u32>,
+}
+
+impl Query {
+    /// Only the events of this range from now on. [`Query::to`] is a last time that counts; nobody has to work it out.
+    pub fn during(&mut self, span: TimeSpan) {
+        self.from = Some(span.from());
+        self.to = Some(span.last());
+    }
 }
 
 /// How the search box text matches events.

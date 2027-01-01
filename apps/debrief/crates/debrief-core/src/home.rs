@@ -8,6 +8,7 @@ use crate::api::{QueryRequest, Timeline, TimelineRequest};
 use crate::model::Level;
 use crate::ports::{Analysis, Analyzed, Coverage, Query as QueryPort, StoreResult};
 use crate::query::Query;
+use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -104,6 +105,16 @@ pub struct HomeSummary {
     pub analysed: bool,
     /// How much of the data the analyses (anomalies, exceptions) covered.
     pub coverage: Coverage,
+}
+
+impl HomeSummary {
+    /// The time of all events, the last one in it. `None`: no event has a time.
+    ///
+    /// # Errors
+    /// [`NotASpan`] when the two times don't fit together; the numbers can't be trusted then.
+    pub fn span(&self) -> Result<Option<TimeSpan>, NotASpan> {
+        TimeSpan::of_log(self.from, self.to)
+    }
 }
 
 /// The result of an analysis that was not asked for: empty, covering nothing.
