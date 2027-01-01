@@ -2,15 +2,21 @@
 
 use super::*;
 
-/// How many rows around the view are remembered, for when none of those in it is left.
+/// How many rows on each side of the view are remembered.
 const NEAR: u64 = 200;
 
 /// The rows before a change, with their places.
 pub(super) struct Stood<K> {
     /// Those in view, from the top.
     seen: Vec<(u64, K)>,
-    /// Those around it, the nearest to the first one in view first.
-    near: Vec<(u64, K)>,
+    /// Those above it, the nearest first; `None` when the view begins at the first row.
+    above: Option<Vec<(u64, K)>>,
+    /// Those below it, the nearest first; `None` when the view ends at the last row.
+    below: Option<Vec<(u64, K)>>,
+    /// Whether all rows are here, so that one without a place is gone.
+    whole: bool,
+    /// The row that takes the others away, and stays itself.
+    folds: Option<K>,
 }
 
 /// Where the view goes.
@@ -26,43 +32,52 @@ enum Goes {
 
 impl<K> Stood<K> {
     fn goes(&self, place: impl Fn(&K) -> Option<u64>) -> Goes {
-        let left: Vec<_> = self.seen.iter().filter_map(|(was, key)| Some((*was, place(key)?))).collect();
-        // Rows that changed their order were sorted, such as by a number that rises and falls. Who follows one of them would be led through the
-        // whole list.
-        if !left.is_sorted_by_key(|(_, now)| *now) {
+        let now = |(was, key): &(u64, K)| Some((*was, place(key)?));
+        let left: Vec<_> = self.seen.iter().filter_map(now).collect();
+        // The nearest one that is left, on each side.
+        let [above, below] = [&self.above, &self.below].map(|side| side.as_ref().map(|rows| rows.iter().find_map(now)));
+        let Some(&(was, goes_to)) = left.first() else {
+            let Some(&(first, _)) = self.seen.first().filter(|_| self.whole) else {
+                return Goes::Stays;
+            };
+            let near = [above, below]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .min_by_key(|(was, _)| was.abs_diff(first));
+            let folds = || self.folds.as_ref().and_then(&place);
+            return near.map(|(_, now)| now).or_else(folds).map_or(Goes::Stays, Goes::To);
+        };
+        // A row that is sorted out of the view has to pass its neighbour. So these rows tell whether the list has another order, in which who
+        // follows a row would be led through the whole list. Without a neighbour nobody knows.
+        if above == Some(None) || below == Some(None) {
             return Goes::Stays;
         }
-        match left.first() {
-            Some(&(was, now)) => Goes::With(was, now),
-            None => self.near.iter().find_map(|(_, key)| place(key)).map_or(Goes::Stays, Goes::To),
+        let places = above.flatten().into_iter().chain(left).chain(below.flatten()).map(|(_, now)| now);
+        if places.is_sorted() {
+            Goes::With(was, goes_to)
+        } else {
+            Goes::Stays
         }
     }
 }
 
 impl<R: Rows> Table<R> {
-    /// To be asked before the rows change, for [`Self::stand`].
-    pub(super) fn stood(&self) -> Stood<R::Key> {
-        let view = self.scroll.visible();
-        let with_keys = |places: &mut dyn Iterator<Item = u64>| places.filter_map(|place| Some((place, self.rows.key(place)?))).collect();
+    /// To be asked before the rows change, for [`Self::stand`]. `folds`: this row takes those below it away.
+    pub(super) fn stood(&self, folds: Option<R::Key>) -> Stood<R::Key> {
+        let (view, count) = (self.scroll.visible(), self.scroll.count);
+        let key = |place| Some((place, self.rows.key(place)?));
         // At the top it stays at the top, where a list with the newest row first shows what is new.
-        if self.following || self.scroll.top <= 0.0 || view.is_empty() {
-            return Stood {
-                seen: Vec::new(),
-                near: Vec::new(),
-            };
+        let goes = !self.following && self.scroll.top > 0.0;
+        let above = view.start.saturating_sub(NEAR)..view.start;
+        let below = view.end..count.min(view.end.saturating_add(NEAR));
+        Stood {
+            above: (goes && !above.is_empty()).then(|| above.rev().filter_map(key).collect()),
+            below: (goes && !below.is_empty()).then(|| below.filter_map(key).collect()),
+            seen: if goes { view.filter_map(key).collect() } else { Vec::new() },
+            whole: self.rows.whole(),
+            folds,
         }
-        let seen: Vec<_> = with_keys(&mut view.clone());
-        // In a list that isn't whole, a row without a place may only be one that isn't loaded.
-        let near = if self.rows.whole() {
-            let around =
-                (view.start.saturating_sub(NEAR)..view.start).chain(view.end..self.scroll.count.min(view.end.saturating_add(NEAR)));
-            let mut near: Vec<_> = with_keys(&mut around.into_iter());
-            near.sort_by_key(|(place, _)| place.abs_diff(view.start));
-            near
-        } else {
-            Vec::new()
-        };
-        Stood { seen, near }
     }
 
     /// After the rows changed: the view goes with those that the person saw.
@@ -81,29 +96,56 @@ impl<R: Rows> Table<R> {
 mod tests {
     use super::*;
 
+    /// `c`, `d` and `e` are in view, at the places 12 to 14.
+    fn stood(above: Option<&[(u64, char)]>, below: Option<&[(u64, char)]>) -> Stood<char> {
+        Stood {
+            seen: vec![(12, 'c'), (13, 'd'), (14, 'e')],
+            above: above.map(Vec::from),
+            below: below.map(Vec::from),
+            whole: true,
+            folds: None,
+        }
+    }
+
     #[test]
     fn the_view_goes_with_the_first_row_that_is_left() {
-        let stood = Stood {
-            seen: vec![(10, 'a'), (11, 'b'), (12, 'c')],
-            near: vec![(9, 'z'), (13, 'd'), (8, 'y')],
-        };
-        for (now, want) in [
-            ("abc", Goes::With(10, 0)),
-            ("zzabc", Goes::With(10, 2)),
-            ("bc", Goes::With(11, 0)),
-            ("yc", Goes::With(12, 1)),
-            // Sorted anew.
-            ("bac", Goes::Stays),
-            ("cab", Goes::Stays),
-            // None of those in view is left: the nearest one.
-            ("yzd", Goes::To(1)),
-            ("yd", Goes::To(1)),
-            ("y", Goes::To(0)),
-            ("q", Goes::Stays),
-            ("", Goes::Stays),
+        let (above, below) = ([(11, 'b'), (10, 'a')], [(15, 'f'), (16, 'g')]);
+        let between = stood(Some(&above), Some(&below));
+        let at_the_end = stood(Some(&above), None);
+        let at_the_start = stood(None, Some(&below));
+        let place = |now: &'static str| move |key: &char| now.chars().position(|c| c == *key).map(|p| p as u64);
+        for (what, stood, now, want) in [
+            ("nothing changed", &between, "----------abcdef", Goes::With(12, 12)),
+            ("some came above", &between, "xxabcdefg", Goes::With(12, 4)),
+            ("some went above", &between, "bcdefg", Goes::With(12, 1)),
+            ("one came above, one went at the end", &between, "xabcdef", Goes::With(12, 3)),
+            ("the first row went", &between, "abdefg", Goes::With(13, 2)),
+            ("its neighbours went", &between, "acdeg", Goes::With(12, 1)),
+            ("the order changed", &between, "abdcefg", Goes::Stays),
+            ("the first row climbs", &between, "cabdefg", Goes::Stays),
+            ("the first row climbs, and another one comes", &between, "cxabdefg", Goes::Stays),
+            ("the last row falls", &between, "abcdfge", Goes::Stays),
+            ("one came above, and the order changed", &between, "xabdcefg", Goes::Stays),
+            ("no neighbour is left above", &between, "xcdefg", Goes::Stays),
+            ("no neighbour is left below", &between, "xabcde", Goes::Stays),
+            ("at the end, one came above", &at_the_end, "xabcde", Goes::With(12, 3)),
+            ("at the end, one came below", &at_the_end, "abcdex", Goes::With(12, 2)),
+            ("in the first rows, one came above", &at_the_start, "xcdefg", Goes::With(12, 1)),
+            ("none in view is left, and one above is the nearest", &between, "abg", Goes::To(1)),
+            ("none in view is left, and only one below", &between, "xf", Goes::To(1)),
+            ("none is left at all", &between, "x", Goes::Stays),
         ] {
-            let place = |key: &char| now.chars().position(|c| c == *key).map(|p| p as u64);
-            assert_eq!(stood.goes(place), want, "{now:?}");
+            assert_eq!(stood.goes(place(now)), want, "{what}");
         }
+        let folded = Stood {
+            folds: Some('z'),
+            ..stood(Some(&above), Some(&below))
+        };
+        assert_eq!(folded.goes(place("xz")), Goes::To(1), "what was folded");
+        let not_whole = Stood {
+            whole: false,
+            ..stood(Some(&above), Some(&below))
+        };
+        assert_eq!(not_whole.goes(place("ab")), Goes::Stays, "those in view may only not be loaded");
     }
 }

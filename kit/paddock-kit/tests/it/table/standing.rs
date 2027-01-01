@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Rows with a number each.
-struct Few(Vec<u64>);
+/// Rows with a number each. Row 0 holds as many rows below it as the second number says.
+struct Few(Vec<u64>, u64);
 
 impl Rows for Few {
     type Key = u64;
@@ -19,7 +19,6 @@ impl Rows for Few {
     fn text(&self, place: u64, column: &'static str, _: &App) -> SharedString {
         format!("{column} {}", self.0[place as usize]).into()
     }
-    /// Row 0 holds the 99 rows below it.
     fn branch(&self, place: u64) -> Option<Branch> {
         Some(Branch {
             level: 0,
@@ -28,7 +27,8 @@ impl Rows for Few {
         })
     }
     fn toggle(&mut self, _: u64, _: &mut App) {
-        self.0.retain(|key| !(1..100).contains(key));
+        let held = self.1;
+        self.0.retain(|key| !(1..=held).contains(key));
     }
 }
 
@@ -41,8 +41,12 @@ struct Stands {
 impl Stands {
     /// 1,000 rows, with row 300 at the top, 8 pixels of it cut off.
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::that_holds(99, cx)
+    }
+
+    fn that_holds(held: u64, cx: &mut TestAppContext) -> Self {
         let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
-        let window = open(&cx, |cx| Table::new(Few((0..1_000).collect()), columns(), cx));
+        let window = open(&cx, move |cx| Table::new(Few((0..1_000).collect(), held), columns(), cx));
         let table = cx.update(|cx| window.entity(cx)).unwrap();
         let page = Page::new("table", window.into(), &cx);
         page.resize(600.0, 28.0 + 320.0);
@@ -98,6 +102,37 @@ fn another_order_moves_the_rows_and_not_the_view(cx: &mut TestAppContext) {
     s.change(|rows| rows.reverse());
     // The list begins with 300 and then 999 now.
     assert_eq!(s.at(700), Some(-8.0));
+}
+
+#[gpui::test]
+fn a_row_that_climbs_takes_nobody_along(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.change(|rows| {
+        let first = rows.remove(300);
+        rows.insert(5, first);
+        rows.push(5_000);
+    });
+    assert_eq!((s.at(300), s.at(301)), (None, Some(24.0)));
+}
+
+/// The newest row comes first, and the oldest one goes, so there are as many rows as before.
+#[gpui::test]
+fn a_full_list_leaves_the_view_at_its_rows(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    s.change(|rows| {
+        rows.insert(0, 5_000);
+        rows.pop();
+    });
+    assert_eq!(s.at(300), Some(-8.0));
+}
+
+#[gpui::test]
+fn what_is_folded_with_all_that_is_in_view_is_shown(cx: &mut TestAppContext) {
+    let s = Stands::that_holds(900, cx);
+    let down = 300.0 * 32.0 + 8.0;
+    s.page.scroll("table-rows", 0.0, down).click("row-0");
+    s.page.scroll("table-rows", 0.0, -down).press("left");
+    assert_eq!(s.at(0), Some(0.0));
 }
 
 #[gpui::test]

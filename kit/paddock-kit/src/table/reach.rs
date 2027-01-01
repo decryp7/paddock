@@ -38,6 +38,17 @@ pub struct To<K> {
     pub by: i64,
 }
 
+/// How a way to a row begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// The row is here, and is chosen.
+    Here,
+    /// The program brings it.
+    OnItsWay,
+    /// It is not in this list.
+    NotInList,
+}
+
 /// A question for the texts of chosen rows, to copy them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask<K> {
@@ -126,9 +137,10 @@ impl<R: Rows> Table<R> {
         self.hand.has(key, &|a, b| self.rows.order(a, b))
     }
 
-    /// Goes to a row, chooses it and shows it, whether it is loaded or not.
-    pub fn go(&mut self, to: To<R::Key>, cx: &mut Context<Self>) {
-        self.way(to, How::Only, cx);
+    /// Goes to a row, chooses it and shows it, whether it is loaded or not. When it isn't in this list, nothing is chosen, and the program says so
+    /// in its own words.
+    pub fn go(&mut self, to: To<R::Key>, cx: &mut Context<Self>) -> Found {
+        self.way(to, How::Only, cx)
     }
 
     /// The row that [`Rows::go`] was asked for is here, at this place. When the person did something else meanwhile, nothing happens.
@@ -151,7 +163,7 @@ impl<R: Rows> Table<R> {
             self.said = Some(Said::Words(t("table-not-there")));
             cx.notify();
         } else {
-            self.way(to, going.how, cx);
+            self.seek(to, going.how, cx);
         }
     }
 
@@ -183,8 +195,16 @@ impl<R: Rows> Table<R> {
         was
     }
 
+    /// A way that the person begins. When the row isn't in this list, they are told.
+    pub(super) fn seek(&mut self, to: To<R::Key>, how: How, cx: &mut Context<Self>) {
+        if self.way(to, how, cx) == Found::NotInList {
+            self.said = Some(Said::Words(t("table-not-there")));
+            cx.notify();
+        }
+    }
+
     /// Goes to a row and chooses it, as `how` says.
-    pub(super) fn way(&mut self, mut to: To<R::Key>, how: How, cx: &mut Context<Self>) {
+    fn way(&mut self, mut to: To<R::Key>, how: How, cx: &mut Context<Self>) -> Found {
         // Another step while the row isn't here yet goes on from there.
         if let (Some(going), Origin::Row(key)) = (&self.going, &to.from)
             && self.focused() == Some(key)
@@ -210,28 +230,30 @@ impl<R: Rows> Table<R> {
         };
         if let Some(at) = here {
             self.stop_going(cx);
-            return self.reach(at, how, cx);
+            self.reach(at, how, cx);
+            return Found::Here;
         }
         if self.rows.go(&to, cx) {
             let before = self.going.take().map(|going| going.work);
             let work = before.unwrap_or_else(|| Work::new(|table| table.going.as_mut().map(|g| &mut g.work), cx));
             self.said = None;
             self.going = Some(Going { to, how, work });
-            return cx.notify();
+            cx.notify();
+            return Found::OnItsWay;
         }
         self.stop_going(cx);
-        // What is here is all there is, so the way ends at its edge. A row that is gone leads nowhere: then it begins at what is in view.
-        let Some(last) = last else { return };
+        // What is here is all there is, so the way ends at its edge. Steps from a row that is gone begin at what is in view. Without steps it is
+        // that row itself that is wanted, and no other one.
         let at = match begins {
-            Some(begins) => begins.saturating_add_signed(to.by).min(last),
-            None => self.scroll.visible().start.min(last),
+            Some(begins) => Some(begins.saturating_add_signed(to.by)),
+            None => (to.by != 0).then(|| self.scroll.visible().start),
         };
-        if self.rows.key(at).is_some() {
-            self.reach(at, how, cx);
-        } else {
-            self.said = Some(Said::Words(t("table-not-there")));
-            cx.notify();
-        }
+        let at = at.zip(last).map(|(at, last)| at.min(last));
+        let Some(at) = at.filter(|at| self.rows.key(*at).is_some()) else {
+            return Found::NotInList;
+        };
+        self.reach(at, how, cx);
+        Found::Here
     }
 
     /// Chooses the row at a place, and shows it.

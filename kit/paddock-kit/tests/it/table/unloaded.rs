@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::Task;
-use gpui::table::{Ask, COPY_AT_ONCE, Lines, Origin, To};
+use gpui::table::{Ask, COPY_AT_ONCE, Found, Lines, Origin, To};
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::time::Duration;
@@ -338,6 +338,21 @@ fn the_keys_act_when_the_row_with_the_focus_is_not_loaded(cx: &mut TestAppContex
     s.rows(|r| r.loaded = 0..1);
     s.page.press("down");
     assert_eq!(s.selected(), Some(0));
+}
+
+/// Such as from a finding to its line, which a filter hides.
+#[gpui::test]
+fn a_program_that_goes_to_a_row_hears_whether_it_is_there(cx: &mut TestAppContext) {
+    let s = far(cx);
+    let goes = |place| s.update(|t, cx| t.go(way(Origin::Row(place), 0), cx));
+    assert_eq!((goes(7), s.selected()), (Found::Here, Some(7)));
+    assert_eq!((goes(PAGE + 5), s.selected()), (Found::OnItsWay, Some(7)));
+    s.rows(|r| r.more = false);
+    assert_eq!((goes(PAGE + 5), s.selected()), (Found::NotInList, Some(7)));
+    assert!(
+        !s.page.shows("table-said") && !s.page.shows("table-cancel"),
+        "the program says it in its own words"
+    );
 }
 
 #[gpui::test]

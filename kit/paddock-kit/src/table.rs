@@ -11,7 +11,7 @@ mod stand;
 pub use choice::{Choice, Part};
 pub use columns::{Column, Order, PAD, Width, fit, side_by_side};
 pub use mark::{Dragged, Mark};
-pub use reach::{Ask, COPY_AT_ONCE, Lines, Origin, To};
+pub use reach::{Ask, COPY_AT_ONCE, Found, Lines, Origin, To};
 pub use scroll::{Scroll, THUMB};
 
 use crate::button::{Button, IconButton, Kind, focus_ring};
@@ -363,11 +363,12 @@ impl<R: Rows> Table<R> {
         &self.rows
     }
 
-    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there. Any other stays at the rows that are in it, also
-    /// when others come or go above them, unless they have another order now. When none of them is left, it goes to the nearest row. In a list that
-    /// isn't [whole](Rows::whole) that last step is the program's, with [`Table::go`]: only it knows which rows there are.
+    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there. Any other stays at the rows that are in it
+    /// when others come or go above them. When the rows have another order now, it stays at its place. When none in view is left, it shows the
+    /// nearest row. For both it remembers the 200 rows on each side; when none of those is left, it stays at its place. In a list that isn't
+    /// [whole](Rows::whole) the nearest row is the program's matter, with [`Table::go`]: only it knows which rows there are.
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
-        let stood = self.stood();
+        let stood = self.stood(None);
         let result = f(&mut self.rows);
         self.stand(&stood);
         cx.notify();
@@ -460,7 +461,7 @@ impl<R: Rows> Table<R> {
             };
             // Without a program that brings it, the way would end here again.
             if !self.rows.whole() {
-                self.way(to, how, cx);
+                self.seek(to, how, cx);
             }
             return;
         };
@@ -631,12 +632,12 @@ impl<R: Rows> Table<R> {
             },
             _ => return,
         };
-        self.way(to, if held.shift { How::UpTo } else { How::Only }, cx);
+        self.seek(to, if held.shift { How::UpTo } else { How::Only }, cx);
         cx.stop_propagation();
     }
 
     fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
-        let stood = self.stood();
+        let stood = self.stood(self.rows.key(place));
         self.rows.toggle(place, cx);
         self.stand(&stood);
         cx.notify();
