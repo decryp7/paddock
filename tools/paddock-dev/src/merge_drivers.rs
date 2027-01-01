@@ -3,7 +3,7 @@
 //!
 //! Git falls back silently to its text merge when a driver named in `.gitattributes` is not configured, so a clone that never ran
 //! `./dev hooks install` conflicted on files the drivers merge cleanly (`conformance/paddock.ci.json`, the generated lists). Every merge
-//! the tool makes ([`crate::git::merge_tree_args`] for `git merge-tree`; [`merge_prefix`] for `git merge` in a checkout: `./dev land`,
+//! the tool makes ([`crate::git::Git::merge_probe`] for `git merge-tree`; [`merge_prefix`] for `git merge` in a checkout: `./dev land`,
 //! the trials) reads this table, not the clone's configuration.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

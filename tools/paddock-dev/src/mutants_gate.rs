@@ -1033,9 +1033,8 @@ pub fn command_plan(root: Option<PathBuf>, base: &str) -> Result<Report, CliErro
     let root = crate::repo_root::repo_root(root.as_deref())?;
     // The run's own folder under the job's temp folder (or the system's), with an owner record, removed through `safe_remove` as the gate's is.
     let parent = scratch_parent(&root, &crate::process_env::var)?.join("plan");
-    let scratch = parent.join(format!("run-{}-{}", std::process::id(), started_stamp()));
-    std::fs::create_dir_all(&scratch)
-        .map_err(|e| CliError::failure(format!("the scratch folder {} cannot be made: {e}", scratch.display())))?;
+    let scratch = paddock_env::new_folder(&parent, "run-")
+        .map_err(|e| CliError::failure(format!("a scratch folder in {} cannot be made: {e}", parent.display())))?;
     crate::disk::record::write(
         &scratch,
         &crate::disk::record::Record::new(crate::disk::record::Kind::Scratch, "dev:mutants-plan"),
@@ -1092,9 +1091,8 @@ pub fn command_gate(root: Option<PathBuf>, base: &str, shard: Option<&str>) -> R
         .known_commit("HEAD")
         .map_err(|why| CliError::failure(format!("{} has no HEAD commit: {why}", root.display())))?;
     let parent = scratch_parent(&root, &crate::process_env::var)?;
-    let scratch = parent.join(format!("run-{}-{}", std::process::id(), started_stamp()));
-    std::fs::create_dir_all(&scratch)
-        .map_err(|e| CliError::failure(format!("the scratch folder {} cannot be made: {e}", scratch.display())))?;
+    let scratch = paddock_env::new_folder(&parent, "run-")
+        .map_err(|e| CliError::failure(format!("a scratch folder in {} cannot be made: {e}", parent.display())))?;
     crate::disk::record::write(
         &scratch,
         &crate::disk::record::Record::new(crate::disk::record::Kind::Scratch, "dev:mutants-gate"),
@@ -1134,12 +1132,6 @@ fn remove_scratch(parent: &Path, scratch: &Path) {
             scratch.display()
         );
     }
-}
-
-fn started_stamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

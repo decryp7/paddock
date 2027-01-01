@@ -36,6 +36,7 @@
 //! - [`RepeatedFailure`]: a failure that comes back at every look is said once per cause.
 //! - [`fronts`]: which folder on `PATH` holds fronts instead of the tools themselves.
 //! - [`tauri_folders()`]: where Tauri kept an app's files, for whoever reads what an old app left.
+//! - [`new_folder()`]: a folder that nobody else has, for work that is thrown away or renamed into place.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -65,6 +66,7 @@ pub mod hang_guard;
 pub mod held_lock;
 pub mod home_guard;
 pub mod lifeline;
+mod new_folder;
 mod nobody_waits;
 pub mod not_measured;
 pub mod patience;
@@ -98,6 +100,7 @@ pub use folder::{
     FolderFacts, Links, Refusal, check_data_folder, check_folder, check_folder_with,
     check_own_folder, create_private_dir_all, current_uid, decide, read_folder,
 };
+pub use new_folder::{new_folder, new_private_folder};
 pub use nobody_waits::nobody_waits;
 pub use private::{
     PrivateDir, PrivateError, PrivateFile, check_temp_parent, private_fallback_dir,

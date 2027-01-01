@@ -74,6 +74,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
 }
 
+/// The command tree, for the completion ([`crate::completion`]): only `cli` may name [`Cli`].
+pub(crate) fn tree() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
+}
+
 /// Every visible subcommand path of `./dev` (`ci run`, `gates check`, ...), read from the command tree this module defines: what the gate
 /// register's `dev` rows are checked against. It lives here because only `cli` may name `Cli` without importing every command
 /// the other way round (`gates::command` is handed the set, so conformance C155 sees no edge from it to `cli`).

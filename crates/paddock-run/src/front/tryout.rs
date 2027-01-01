@@ -21,8 +21,8 @@ impl Drop for Room {
 /// What it did wrong.
 pub fn works(copy: &Path, rules: Option<&str>) -> Result<(), String> {
     let beside = copy.parent().unwrap_or(copy);
-    let room = Room(beside.join(format!(".front-check-{}", std::process::id())));
     let said = |e: std::io::Error| e.to_string();
+    let room = Room(paddock_env::new_folder(beside, ".front-check-").map_err(said)?);
     // The place of a copy of the rules: this folder is a repository for the time of the question.
     let devkit = room.0.join(".git/devkit");
     std::fs::create_dir_all(&devkit).map_err(said)?;

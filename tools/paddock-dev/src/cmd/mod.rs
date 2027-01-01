@@ -39,6 +39,7 @@ mod branches;
 mod bundle;
 mod check;
 mod ci;
+mod completion;
 mod conformance;
 mod coverage_gate;
 mod coverage_profiles;

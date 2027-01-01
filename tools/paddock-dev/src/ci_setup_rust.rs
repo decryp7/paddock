@@ -753,13 +753,16 @@ impl Step<'_> {
 
     /// Downloads, checks and places the pinned release: `Ok(false)` when the download failed (a warning, the job goes on).
     fn download(&mut self, pin: Pin, dest: &Path, bin: &Path) -> Result<bool, i32> {
-        let dl = self.temp_base().join(format!("paddock-sccache-{}-{}", std::process::id(), nanos()));
-        if let Err(e) = std::fs::create_dir_all(&dl) {
-            return Err(self.fail(error_line(
-                &format!("cannot make the download folder {}: {e}.", dl.display()),
-                "check the job's temp folder.",
-            )));
-        }
+        let temp = self.temp_base();
+        let dl = match paddock_env::new_folder(&temp, "paddock-sccache-") {
+            Ok(dl) => dl,
+            Err(e) => {
+                return Err(self.fail(error_line(
+                    &format!("cannot make the download folder in {}: {e}.", temp.display()),
+                    "check the job's temp folder.",
+                )));
+            }
+        };
         let r = self.fetch_and_place(pin, &dl, dest, bin);
         let deleted = crate::safe_remove::delete_folder(&dl);
         self.or_say(deleted, &format!("the download folder {} may stay", dl.display()));

@@ -29,6 +29,7 @@ pub mod hook;
 pub mod input;
 pub mod lex;
 pub mod loops;
+mod no_blind_search;
 mod no_foreign_containers;
 mod no_foreign_kill;
 mod no_hook_bypass;
@@ -118,6 +119,11 @@ pub trait See {
     ///
     /// Which of these is not so, or is not known.
     fn process(&self, pid: u32, root: &str) -> Result<(), String>;
+
+    /// Whether the command runs on macOS, where some programs do other things than elsewhere.
+    fn is_macos(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
 }
 
 /// A rule that is code. It says what it saw and why that does harm, in words that fit every project; what to do instead stands in the
@@ -133,6 +139,7 @@ const NAMED: &[&str] = &["no-protected-config", "no-loose-scratch-files"];
 /// The rule of this crate called `id`, with the project's `names`.
 fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
     Some(match id {
+        "no-blind-search" => Box::new(no_blind_search::NoBlindSearch),
         "no-force-push" => Box::new(no_push_harm::NoPushHarm(push::Harm::Force)),
         "no-foreign-containers" => Box::new(no_foreign_containers::NoForeignContainers),
         "no-foreign-kill" => Box::new(no_foreign_kill::NoForeignKill),
@@ -275,6 +282,10 @@ pub(crate) mod try_out {
 
         fn process(&self, _: u32, _: &str) -> Result<(), String> {
             Err("it cannot be read".into())
+        }
+
+        fn is_macos(&self) -> bool {
+            true
         }
     }
 

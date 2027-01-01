@@ -174,6 +174,7 @@ fn rules() -> Rules {
 }
 
 const CODED: &[&str] = &[
+    "no-blind-search",
     "no-force-push",
     "no-foreign-containers",
     "no-foreign-kill",
@@ -205,5 +206,8 @@ impl See for NotHere {
     }
     fn process(&self, _: u32, _: &str) -> Result<(), String> {
         Err("not here".into())
+    }
+    fn is_macos(&self) -> bool {
+        true
     }
 }

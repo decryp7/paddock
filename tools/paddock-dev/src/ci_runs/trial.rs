@@ -44,12 +44,6 @@ pub fn valid_branch(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
-/// The arguments of the trial's `git merge-tree`: [`crate::git::merge_tree_args`], the one definition the merge check reads git's own
-/// merge through too (so the trial and the check judge one merge, decisions 337 and 408).
-pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) -> Vec<String> {
-    crate::git::merge_tree_args(exe, target_sha, branch_sha, &["--write-tree", "--name-only", "--no-messages"])
-}
-
 fn git(g: &ToolClone, kind: Child, args: &[&str]) -> Result<String, String> {
     let (ok, out) = g.run_git(kind, args)?;
     if ok {
@@ -165,31 +159,22 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     let branch_sha = g.asked(Child::Local, |run| {
         git_ask::known_commit(run, &format!("refs/remotes/origin/{branch}"))
     })?;
-    // Git's own merge, in memory: exit 1 is a conflict and lists the files.
-    // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
-    let exe = crate::git::driver_exe();
-    let args = merge_tree_args(exe.as_deref(), &target_sha, &branch_sha);
-    let (clean, out) = g.ask(Child::Local, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    if !clean {
-        let files: Vec<String> = out
-            .lines()
-            .skip(1)
-            .map(str::trim)
-            .take_while(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
+    // Git's own merge, in memory: the one that the merge check reads too, so that both judge one merge (decisions 337 and 408).
+    let merged = crate::git::Git::new(&g.root).merge_probe(&target_sha, &branch_sha)?;
+    if !merged.clean {
+        let mut files: Vec<String> = merged.conflicted.into_iter().collect();
+        files.sort();
         if files.is_empty() {
-            return Err("git merge-tree found a conflict and named no file".to_string());
+            return Err("git found a conflict and named no file".to_string());
         }
         // A branch that is sent back keeps no trial ref from an earlier, cleaner trial.
         delete(g, &format!("trial/{branch}"))?;
         return Ok(Outcome::Conflict { target, files });
     }
-    let tree = out.lines().next().unwrap_or("").trim().to_string();
     let tree = if activate.is_empty() {
-        tree
+        merged.tree
     } else {
-        crate::ci_runs::rule54::active_tree(g, &tree, activate)?
+        crate::ci_runs::rule54::active_tree(g, &merged.tree, activate)?
     };
     // The trial's merge carries the same trailers as a landing's, written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.
@@ -1163,7 +1148,7 @@ mod tests {
         let g = open(&w);
         for (code, answer) in [(0, Some(true)), (1, Some(false)), (2, None), (128, None), (129, None)] {
             let alias = format!("alias.say=!echo out; echo why >&2; exit {code}");
-            let said = g.ask(Child::Local, &["-c", &alias, "say"]);
+            let said = g.asked(Child::Local, |run| git_ask::yes_no(run, &["-c", &alias, "say"]));
             match answer {
                 Some(yes) => assert_eq!(said.unwrap(), (yes, "out\n".to_string()), "{code}"),
                 None => {

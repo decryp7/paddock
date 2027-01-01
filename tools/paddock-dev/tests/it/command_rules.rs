@@ -72,6 +72,10 @@ impl See for Machine {
             _ => Err(format!("no process {pid} is found")),
         }
     }
+
+    fn is_macos(&self) -> bool {
+        true
+    }
 }
 
 fn unescape(text: &str) -> String {

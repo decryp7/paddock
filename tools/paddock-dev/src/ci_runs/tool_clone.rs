@@ -305,12 +305,6 @@ impl ToolClone {
         self.run_in(None, kind, args).map(|(ok, out)| (ok, self.redact(&out)))
     }
 
-    /// A question to git in the clone that exit 0 answers with yes and exit 1 with no (an ancestor, a merge without a conflict), and its
-    /// standard output. Any other end is no answer ([`git_ask`]).
-    pub fn ask(&self, kind: Child, args: &[&str]) -> Result<(bool, String), String> {
-        self.asked(kind, |run| git_ask::yes_no(run, args))
-    }
-
     /// Asks one of the questions of [`git_ask`] in the clone (the token redacted).
     pub fn asked<T>(&self, kind: Child, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
         question(&mut |args: &[&str]| {

@@ -215,7 +215,9 @@ fn deps(json: &str) -> Result<Vec<String>, String> {
     deps.iter().map(print).collect()
 }
 
-fn day(time: SystemTime) -> u64 {
+/// The day of `time`: days since 1 January 1970 (UTC).
+#[must_use]
+pub fn day(time: SystemTime) -> u64 {
     // A time before 1970 is the first day.
     time.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() / DAY.as_secs())

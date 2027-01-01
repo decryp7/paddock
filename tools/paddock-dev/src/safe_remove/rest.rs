@@ -24,13 +24,7 @@ pub(super) struct Away(PathBuf);
 impl Away {
     /// Makes the folder.
     pub(super) fn new(tt: &Path) -> Result<Away, (PathBuf, std::io::Error)> {
-        let now = std::time::SystemTime::now();
-        let nanos = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let at = tt.join(format!("{REMOVING}{}-{nanos}", std::process::id()));
-        match std::fs::create_dir_all(tt).and_then(|()| std::fs::create_dir(&at)) {
-            Ok(()) => Ok(Away(at)),
-            Err(e) => Err((at, e)),
-        }
+        paddock_env::new_folder(tt, REMOVING).map(Away).map_err(|e| (tt.to_path_buf(), e))
     }
 
     pub(super) fn path(&self) -> &Path {
