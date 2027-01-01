@@ -1,0 +1,48 @@
+[package]
+name = "debrief-exact"
+license.workspace = true
+repository.workspace = true
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Exact counts of calls and objects in a .NET program that Debrief starts: the library .NET loads, and the reader of its results"
+
+[lib]
+# The library that .NET loads (`cdylib`) and an ordinary one: tests and Debrief's reader use the pure modules.
+crate-type = ["cdylib", "rlib"]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[lints]
+workspace = true
+
+# The library that the tests load into .NET.
+[[example]]
+name = "exact_for_checks"
+crate-type = ["cdylib"]
+
+[dependencies]
+# It runs inside somebody's program: nothing here but our own code and Rust's standard library.
+debrief-nettrace-writer = { path = "../debrief-nettrace-writer" }
+
+[dev-dependencies]
+# This crate with the planted faults: its tests need them, and nobody else gets them.
+debrief-exact = { path = ".", features = ["red-proof"] }
+# Starts the samples and ends one that hangs.
+paddock-proc = { path = "../../../../crates/paddock-proc" }
+# `not_measured!`: a test that can't look says so (rule 109).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+proptest.workspace = true
+tempfile.workspace = true
+
+[features]
+default = ["runtime"]
+# The part that talks to .NET, with the exported entry point. Debrief's reader leaves it out.
+runtime = []
+# Faults that the checker plants, to see that each check can go red. Only the tests switch it on (the dev-dependency on this crate itself), so a
+# plain `cargo build` has none of it.
+red-proof = ["runtime"]
+
+[package.metadata.paddock]
+# `tests/it/runtimes.rs` finds .NET (`DEBRIEF_DOTNET`, `HOME`) and compiles the samples into a temporary folder: no file of the repository but its own.
+test-reads = []

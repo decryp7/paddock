@@ -1527,6 +1527,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "debrief-exact"
+version = "0.1.0"
+dependencies = [
+ "debrief-exact",
+ "debrief-nettrace-writer",
+ "paddock-proc",
+ "paddock-testkit",
+ "proptest",
+ "tempfile",
+]
+
+[[package]]
 name = "debrief-example-annotator"
 version = "0.1.0"
 dependencies = [
