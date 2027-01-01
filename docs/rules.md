@@ -881,4 +881,4 @@ calls `rests()`. (d) The clock moves only with `later` or `until_later`. (e) In 
 picture test names the page that it means (`Meant::Page`), and the program says which one it shows. *Why:* Dyno's window tests failed now and then, each
 time at another place, because an answer came a moment later than the test thought ([lessons.md](lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
 Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
-both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041).
+both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).

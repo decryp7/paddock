@@ -171,7 +171,7 @@ The app reads untrusted, possibly huge files and renders their content:
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 <!-- /paddock:block working-practices -->
 
-<!-- paddock:block rules rev=9dfa82bb -->
+<!-- paddock:block rules rev=85676add -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -1044,5 +1044,5 @@ calls `rests()`. (d) The clock moves only with `later` or `until_later`. (e) In 
 picture test names the page that it means (`Meant::Page`), and the program says which one it shows. *Why:* Dyno's window tests failed now and then, each
 time at another place, because an answer came a moment later than the test thought ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
 Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
-both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041).
+both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).
 <!-- /paddock:block rules -->

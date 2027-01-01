@@ -5,7 +5,7 @@ that to local AI over MCP. The stack follows the Paddock family: a Rust core and
 **No product code exists yet**; the design is `docs/proposal.md` (open questions pending) and the structure is in
 `docs/architecture-direction.md`. Read both and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=9dfa82bb -->
+<!-- paddock:block rules rev=85676add -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -878,7 +878,7 @@ calls `rests()`. (d) The clock moves only with `later` or `until_later`. (e) In 
 picture test names the page that it means (`Meant::Page`), and the program says which one it shows. *Why:* Dyno's window tests failed now and then, each
 time at another place, because an answer came a moment later than the test thought ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
 Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
-both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041).
+both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).
 <!-- /paddock:block rules -->
 
 ## Pacenotes-specific rules
