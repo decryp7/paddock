@@ -33,6 +33,11 @@ fn show_system_notification(cx: &App, notification: gpui::SystemNotification) {
 }
 
 #[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn advance_clock(cx: &gpui::BackgroundExecutor) {
+    cx.advance_clock(std::time::Duration::ZERO);
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
 fn application() {
     drop(gpui::application());
 }
