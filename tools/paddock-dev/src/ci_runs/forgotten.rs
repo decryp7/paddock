@@ -5,6 +5,9 @@
 //! whole server, and nothing said so: runs 15278 to 15282 stood still beside free runners. Gitea has no repair of its own yet (their change 41092
 //! looks every five minutes). [`forgotten`] decides whether one run stands still, [`server_state`] what that means for the server, and both get
 //! everything as arguments.
+//!
+//! Not seen: a job that waited for a place in a concurrency group (`pending`) when the queues stopped. Nobody can tell it from one that waits
+//! there rightly, so such a run counts as one that goes on.
 
 use super::client::{Client, JobTimes, RunInfo};
 use super::time::ts;
@@ -141,7 +144,7 @@ pub fn sentence(run: u64, since: i64, waits: &[String], works: bool) -> String {
         format!("The server works again. End it: `./dev ci cancel {run} --force`. It then counts as cancelled, not as passed.")
     } else {
         format!(
-            "Not known yet whether the server starts any waiting job. Start one small run, `./dev ci run-test` on Linux. If it ends, end this one: `./dev ci cancel {run} --force`. If it stands still too, tell the user: save Gitea's log, then restart Gitea."
+            "Not known yet whether the server starts any waiting job. If a part of it is said to fail, its repair comes first. Then start one small run, `./dev ci run-test` on Linux. If it ends, end this one: `./dev ci cancel {run} --force`. If it stands still too, tell the user: save Gitea's log, then restart Gitea."
         )
     };
     format!(

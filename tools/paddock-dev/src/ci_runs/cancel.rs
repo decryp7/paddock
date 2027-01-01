@@ -95,7 +95,7 @@ fn end_of(run: &Value) -> Option<String> {
 /// Why [`force_run`] did not end the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotForced {
-    /// Nothing was sent, because the run may not be ended this way; the reason.
+    /// The run may not be ended this way; the reason. It says so when the ordinary cancel was sent already.
     Refused(String),
     /// Something could not be read or sent, or the run still isn't ended.
     NotMeasured(String),
@@ -134,7 +134,7 @@ pub fn force_run(
                 fails(&parts)
             )));
         }
-        Healthz::Unknown(why) => return Err(Refused(format!("whether the CI server works is not known: {why}"))),
+        Healthz::Unknown(why) => return Err(NotMeasured(format!("whether the CI server works is not known: {why}"))),
     }
     let api = format!("{}/api/v1/repos/{}/actions", on.server.trim_end_matches('/'), on.repo);
     let address = format!("{api}/runs/{id}");
@@ -154,7 +154,14 @@ pub fn force_run(
     }
     http.post_json(&cancel, on.token, &serde_json::json!({})).map_err(NotMeasured)?;
     pause(SETTLES);
-    match stands(http, on, id, now())? {
+    if end_of(&http.get_json(&address, on.token).map_err(NotMeasured)?).is_some() {
+        return Ok(Cancelled::Sent { run: id });
+    }
+    let after = stands(http, on, id, now()).map_err(|e| match e {
+        Refused(why) => Refused(format!("the ordinary cancel was sent, and nothing more: {why}")),
+        other => other,
+    })?;
+    match after {
         Standing::Still { .. } => {}
         Standing::No => return Ok(Cancelled::GoesOn { run: id }),
         Standing::Unknown(why) => {

@@ -155,7 +155,7 @@ fn whoever_waits_is_told_what_to_do() {
     assert_eq!(
         first,
         format!(
-            "{begin}Not known yet whether the server starts any waiting job. Start one small run, `./dev ci run-test` on Linux. If it ends, end this one: `./dev ci cancel 15278 --force`. If it stands still too, tell the user: save Gitea's log, then restart Gitea."
+            "{begin}Not known yet whether the server starts any waiting job. If a part of it is said to fail, its repair comes first. Then start one small run, `./dev ci run-test` on Linux. If it ends, end this one: `./dev ci cancel 15278 --force`. If it stands still too, tell the user: save Gitea's log, then restart Gitea."
         )
     );
     let second = told_at(&mut served(&[GREEN]), late).unwrap();
