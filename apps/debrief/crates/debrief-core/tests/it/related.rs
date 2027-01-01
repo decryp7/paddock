@@ -93,6 +93,7 @@ impl Query for Port {
                     source: SourceId(r.source),
                     source_name: r.source_name.to_string(),
                     line: r.line,
+                    ordinal: u64::from(r.line),
                     byte_offset: 0,
                     group: r.group,
                     markers: vec![],

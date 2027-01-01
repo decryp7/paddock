@@ -4,9 +4,56 @@ use std::fmt;
 
 /// A stable event identity: assigned once by the store's writer, never reused or renumbered.
 /// It is not the event's position in time order.
+///
+/// Ids stay below [`EventId::LIMIT`] (API design 2.1). [`EventId::new`] and reading an id from JSON refuse the rest. Until
+/// commit 6b of roadmap 2047 the number is public, so `EventId(n)` still goes around that check: use `new` and `get`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "u64", try_from = "u64")
+)]
 pub struct EventId(pub u64);
+
+/// A number that can't be an event's id: it is [`EventId::LIMIT`] or more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{0} can't be the number of an event: event numbers stay below {limit}", limit = EventId::LIMIT)]
+pub struct IdOutOfRange(pub u64);
+
+impl EventId {
+    /// The first number that can't be an id (2^53).
+    pub const LIMIT: u64 = 1 << 53;
+
+    /// The id with this number.
+    ///
+    /// # Errors
+    /// [`IdOutOfRange`] from [`EventId::LIMIT`] on.
+    pub fn new(number: u64) -> Result<EventId, IdOutOfRange> {
+        if number < Self::LIMIT {
+            Ok(EventId(number))
+        } else {
+            Err(IdOutOfRange(number))
+        }
+    }
+
+    /// The number.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<EventId> for u64 {
+    fn from(id: EventId) -> u64 {
+        id.0
+    }
+}
+
+impl TryFrom<u64> for EventId {
+    type Error = IdOutOfRange;
+    fn try_from(number: u64) -> Result<EventId, IdOutOfRange> {
+        EventId::new(number)
+    }
+}
 
 impl fmt::Display for EventId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -115,6 +162,20 @@ mod tests {
             assert_eq!(TsState::from_code(s.code()), Some(s));
         }
         assert_eq!(TsState::from_code(3), None);
+    }
+
+    #[test]
+    fn an_event_id_stays_below_its_limit() {
+        for n in [0, 1, u64::from(u32::MAX), 4_294_967_296, (1 << 53) - 1] {
+            assert_eq!(EventId::new(n).map(EventId::get), Ok(n));
+        }
+        for n in [1 << 53, (1 << 53) + 1, u64::MAX] {
+            assert_eq!(EventId::new(n), Err(IdOutOfRange(n)));
+        }
+        assert_eq!(
+            EventId::new(9_007_199_254_740_992).unwrap_err().to_string(),
+            "9007199254740992 can't be the number of an event: event numbers stay below 9007199254740992"
+        );
     }
 
     #[test]

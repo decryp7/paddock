@@ -31,6 +31,7 @@ pub mod known_issues;
 pub mod lens;
 pub mod live;
 pub mod names;
+pub mod ordinal;
 pub mod overwrite;
 pub mod package;
 pub mod parser;

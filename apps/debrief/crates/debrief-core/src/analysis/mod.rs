@@ -11,6 +11,7 @@ pub mod compare;
 pub mod field_stats;
 pub mod moment;
 pub mod outliers;
+pub mod run;
 pub mod trace;
 pub mod trend;
 

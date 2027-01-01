@@ -5,7 +5,7 @@
 //! oversized frame) is a failure of the worker process.
 
 pub use crate::port_table::{ty, wire_names, WIRE_VERSION};
-use debrief_core::batch::SourceId;
+use debrief_core::batch::{EventId, SourceId};
 use debrief_core::ports::StoreError;
 use debrief_core::Profile;
 use debrief_ipc::RemoteError;
@@ -387,6 +387,12 @@ pub enum WireError {
     Locked {
         message: String,
     },
+    EventGone {
+        id: EventId,
+    },
+    PlaceNotKnown,
+    ResultGone,
+    RuleChanged,
 }
 
 impl From<&StoreError> for WireError {
@@ -410,6 +416,10 @@ impl From<&StoreError> for WireError {
             StoreError::Engine(m) => WireError::Engine { message: m.clone() },
             StoreError::Damaged(m) => WireError::Damaged { message: m.clone() },
             StoreError::Locked(m) => WireError::Locked { message: m.clone() },
+            StoreError::EventGone(id) => WireError::EventGone { id: *id },
+            StoreError::PlaceNotKnown => WireError::PlaceNotKnown,
+            StoreError::ResultGone => WireError::ResultGone,
+            StoreError::RuleChanged => WireError::RuleChanged,
         }
     }
 }
@@ -440,6 +450,10 @@ impl From<WireError> for StoreError {
             WireError::Engine { message } => StoreError::Engine(message),
             WireError::Damaged { message } => StoreError::Damaged(message),
             WireError::Locked { message } => StoreError::Locked(message),
+            WireError::EventGone { id } => StoreError::EventGone(id),
+            WireError::PlaceNotKnown => StoreError::PlaceNotKnown,
+            WireError::ResultGone => StoreError::ResultGone,
+            WireError::RuleChanged => StoreError::RuleChanged,
         }
     }
 }
@@ -478,7 +492,7 @@ mod tests {
             "AppendTail",
             "SetSourceEncoding",
         ];
-        assert_eq!(WIRE_VERSION, 4, "4: Query::catalogue_status inside the Query rows");
+        assert_eq!(WIRE_VERSION, 5, "5: the number in the source in each event, and the new errors");
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");
         let unique: std::collections::HashSet<_> = names.iter().collect();
@@ -552,6 +566,10 @@ mod tests {
             StoreError::Cancelled,
             StoreError::Io("disk".into()),
             StoreError::Engine("x".into()),
+            StoreError::EventGone(EventId::new((1 << 53) - 1).unwrap()),
+            StoreError::PlaceNotKnown,
+            StoreError::ResultGone,
+            StoreError::RuleChanged,
             StoreError::Query(debrief_core::ql::QlError {
                 message: "unknown field".into(),
                 offset: 3,

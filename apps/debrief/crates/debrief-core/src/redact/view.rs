@@ -298,6 +298,7 @@ mod tests {
             source: SourceId(0),
             source_name: "s".into(),
             line: 1,
+            ordinal: 1,
             byte_offset: 0,
             group: String::new(),
             markers: Vec::new(),
