@@ -200,8 +200,8 @@ fn connection((app, remote, port, state): (Option<u32>, &str, u16, SocketState))
 fn lists(agent: &testrig::InProcess) {
     let shared = agent.shared();
     let add = |name: &str, source| IntelEdit::AddList { name: name.into(), source };
-    let typed = "198.51.100.7\n198.51.100.8\n203.0.113.0/24\nnot an address!\n".into();
-    let file = "198.51.100.40\n198.51.100.41\n".into();
+    let typed = "9.9.9.20\n9.9.9.21\n149.112.113.0/24\nnot an address!\n".into();
+    let file = "9.9.9.30\n9.9.9.31\n".into();
     for edit in [
         add("Typed at work", NewSource::Manual { text: typed }),
         add(
