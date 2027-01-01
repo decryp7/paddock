@@ -510,12 +510,17 @@ impl Tool for Opener {
     }
 }
 
-/// Grants one path and canonicalises it to another.
+/// The one path that is granted. Only an absolute one reaches the grants, and on Windows one without a drive isn't.
+const CHOSEN: &str = if cfg!(windows) { "C:/chosen.log" } else { "/chosen.log" };
+/// A path nobody chose.
+const OTHER: &str = if cfg!(windows) { "C:/other.log" } else { "/other.log" };
+
+/// Grants [`CHOSEN`] and canonicalises it to another.
 struct Grant;
 
 impl PathPolicy for Grant {
     fn check(&self, path: &str, _: PathKind, _: PathAccess) -> std::result::Result<PathBuf, String> {
-        if path == "/chosen.log" {
+        if path == CHOSEN {
             Ok(PathBuf::from("/canonical/chosen.log"))
         } else {
             Err(format!("{path} was not chosen"))
@@ -526,7 +531,7 @@ impl PathPolicy for Grant {
 #[test]
 fn path_arguments_must_be_granted_and_arrive_canonical() {
     let (_r, host) = host_with(Arc::new(Opener));
-    let args = json!({ "file": "/chosen.log" });
+    let args = json!({ "file": CHOSEN });
     // Without grants every path is refused, and the error names the tool and the operation.
     let e = host.invoke("opener", "open", args.clone(), &ctx()).unwrap_err();
     assert!(matches!(e, ToolError::PathRefused { .. }), "{e:?}");
@@ -536,8 +541,6 @@ fn path_arguments_must_be_granted_and_arrive_canonical() {
         host.invoke("opener", "open", args, &granted).unwrap(),
         json!({ "file": "/canonical/chosen.log" })
     );
-    let e = host
-        .invoke("opener", "open", json!({ "file": "/other.log" }), &granted)
-        .unwrap_err();
-    assert!(e.to_string().contains("/other.log was not chosen"), "{e}");
+    let e = host.invoke("opener", "open", json!({ "file": OTHER }), &granted).unwrap_err();
+    assert!(e.to_string().contains(&format!("{OTHER} was not chosen")), "{e}");
 }
