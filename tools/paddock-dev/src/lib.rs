@@ -74,6 +74,7 @@ pub mod ci_server;
 pub mod ci_setup_rust;
 pub mod ci_setup_windows;
 pub mod ci_tool;
+pub mod clippy_forms;
 pub mod cmd;
 pub mod cmd_scan;
 pub mod completion;

@@ -13,6 +13,8 @@ pub(super) fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, m
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
         stress: Some(stress),
+        clippy: false,
+        package: Vec::new(),
         rehearsal: false,
         own_tool: false,
         git_ref: git_ref.into(),
@@ -28,7 +30,7 @@ fn ok_args() -> RunTestArgs {
 }
 
 /// What the Mac may run of the request's workspace, in the repository of `new`'s tests.
-fn may_run_of(r: &Request) -> MayRun {
+pub(super) fn may_run_of(r: &Request) -> MayRun {
     let d = super::new::tests::repo();
     MayRun::of(r.os, &crate::git::Git::new(d.path()), "fix/x", &r.workspace).unwrap()
 }
@@ -52,7 +54,8 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("tool_hash", "ab12"),
             ("own_tool", ""),
             ("may_run", ""),
-            ("may_run_at", "")
+            ("may_run_at", ""),
+            ("clippy", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
@@ -393,7 +396,7 @@ fn the_command_line_names_the_flags_the_brief_gives() {
     );
 }
 
-fn tree<'a>(files: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
+pub(super) fn tree<'a>(files: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
     move |p: &str| Ok(files.iter().find(|(n, _)| *n == p).map(|(_, t)| t.to_string()))
 }
 
@@ -545,7 +548,7 @@ fn the_recorders_trim_keeps_what_the_stress_reader_needs() {
     );
 }
 
-fn served(log: &str, conclusion: &str, artifact: bool) -> Fake {
+pub(super) fn served(log: &str, conclusion: &str, artifact: bool) -> Fake {
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
     let mut f = Fake::default();
     f.json(
@@ -572,7 +575,7 @@ fn served(log: &str, conclusion: &str, artifact: bool) -> Fake {
     f
 }
 
-fn client(f: &mut Fake) -> Client<'_> {
+pub(super) fn client(f: &mut Fake) -> Client<'_> {
     Client::new(f, "https://gitea.invalid", "example/paddock", "t")
 }
 
@@ -845,7 +848,7 @@ fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
 
 /// Run 7 while its page isn't made: the page job stands first in the list, and the run goes on. `test_job` is how the test job stands there:
 /// its name, its status and its conclusion; `None`: the server lists no such job.
-fn page_waits(mut f: Fake, test_job: Option<(&str, &str, &str)>) -> Fake {
+pub(super) fn page_waits(mut f: Fake, test_job: Option<(&str, &str, &str)>) -> Fake {
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
     let page = json!({"id": 71, "name": "run page", "status": "queued", "conclusion": null, "runner_id": 0});
     let mut jobs = vec![page];
@@ -887,7 +890,7 @@ fn with_results(mut f: Fake, second_fails: bool) -> Fake {
     f
 }
 
-const ON_LINUX: &str = "run-test (ubuntu-latest)";
+pub(super) const ON_LINUX: &str = "run-test (ubuntu-latest)";
 
 /// Roadmap 2002: the verdict is the test job's. The page job, which comes after it, is never taken for it and is never waited for.
 #[test]
@@ -956,7 +959,7 @@ fn a_test_job_whose_results_are_not_there_yet_is_no_answer() {
 }
 
 /// A clock whose time goes on only while somebody waits on it.
-struct Looks(Duration);
+pub(super) struct Looks(pub(super) Duration);
 impl crate::wait::Clock for Looks {
     fn elapsed(&self) -> Duration {
         self.0
@@ -1037,7 +1040,8 @@ fn another_reason_why_the_tests_cannot_be_read_is_said_too() {
     use crate::wait::{OnServer, RunLook};
     let mut f = page_waits(served(GREEN, "success", false), Some((ON_LINUX, "completed", "success")));
     let run = json!({"id": 7, "status": "in_progress"});
-    let mut over = super::watch::TestsOver::new(2);
+    let ask = |c: &mut Client<'_>, info: &RunInfo| reading(c, info, 2);
+    let mut over = super::watch::JobOver::new("the tests", &ask);
     let mut look = |f: &mut Fake| {
         let on = OnServer {
             http: f,

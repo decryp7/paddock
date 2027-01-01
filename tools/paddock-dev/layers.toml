@@ -18,6 +18,7 @@ modules = [
     "child_env",
     "ci_files",
     "ci_server",
+    "clippy_forms",
     "cmd_scan",
     "curl_config",
     "facts",

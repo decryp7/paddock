@@ -3,7 +3,10 @@
 //! under the `ci` profile with no retry, and the artifact has the name the report looks for. Read through the YAML parser, not text
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, TEST_JOB, WORKFLOW};
+use paddock_dev::ci_runs::run_test::{
+    ARTIFACT, INPUTS, TEST_JOB, WORKFLOW,
+    clippy::{LOOKS, MEMBERS},
+};
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -92,7 +95,12 @@ fn problems(text: &str) -> Vec<String> {
             ));
         }
         let env = &job["env"];
-        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
+        for (input, var) in [
+            ("workspace", "WORKSPACE"),
+            ("filter", "FILTER"),
+            ("stress", "STRESS"),
+            ("clippy", "CLIPPY"),
+        ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -334,6 +342,82 @@ fn a_test_that_could_not_look_is_asked_for_and_read() {
     ] {
         assert_eq!(not_measured_problems(&broken).len(), 1, "without {what}");
     }
+}
+
+/// What is wrong with the step that looks with Clippy (roadmap 2086).
+fn clippy_problems(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let of = |name: &str| {
+        steps
+            .iter()
+            .find(|s| s["name"].as_str() == Some(name))
+            .expect("a step of that name")
+    };
+    let (look, tests, collect) = (of("Clippy"), of("Tests"), of("Collect the results"));
+    let script = look["run"].as_str().unwrap();
+    let when = |s: &Yaml| s["if"].as_str().unwrap_or_default().to_string();
+    let wanted = [
+        (
+            "its looks are not the push check's",
+            script.contains("ci clippy-args --workspace \"$WORKSPACE\" --packages \"$CLIPPY\""),
+        ),
+        (
+            "the packages are not where the command reads them",
+            script.contains(&format!(
+                "cargo metadata --locked --no-deps --format-version 1 > \"$results/{MEMBERS}\" || exit 1"
+            )),
+        ),
+        (
+            "the looks are not where the command reads them",
+            script.contains(&format!("> \"$results/{LOOKS}\" || exit 1")),
+        ),
+        (
+            "an answer is not where the command reads it",
+            script.contains("> \"$results/$look.json\" < /dev/null || red=1"),
+        ),
+        (
+            "the results are not in the artifact's folder",
+            script.contains("results=\"$RUNNER_TEMP/run-test-results\""),
+        ),
+        ("a red look ends green", script.trim_end().ends_with("exit \"$red\"")),
+        (
+            "a build script sees a credential",
+            look["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() == Some("")
+                && script.contains("env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"$dev\" ci step "),
+        ),
+        ("it runs for tests too", when(look).contains("success() && inputs.clippy != ''")),
+        (
+            "the tests run for it too",
+            when(tests).contains("inputs.clippy == ''") && when(collect).contains("inputs.clippy == ''"),
+        ),
+    ];
+    wanted
+        .iter()
+        .filter(|(_, right)| !right)
+        .map(|(what, _)| what.to_string())
+        .collect()
+}
+
+#[test]
+fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command() {
+    let w = workflow();
+    assert_eq!(clippy_problems(&w), Vec::<String>::new());
+    for (part, without) in [
+        ("ci clippy-args --workspace", "ci other-args --workspace"),
+        (LOOKS, "x.txt"),
+        (MEMBERS, "x.json"),
+        ("$look.json\" < /dev/null || red=1", "$look.json\" < /dev/null"),
+        ("exit \"$red\"", "exit 0"),
+        ("\"$dev\" ci step --name \"Clippy", "X=1 \"$dev\" ci step --name \"Clippy"),
+        ("success() && inputs.clippy != ''", "success()"),
+        ("success() && inputs.clippy == '' && env", "success() && env"),
+    ] {
+        assert!(w.contains(part), "{part}: the file moved on");
+        assert_eq!(clippy_problems(&w.replace(part, without)).len(), 1, "{part}");
+    }
+    let check = step_script(&w, Some("run-test"), "Check the inputs").unwrap();
+    assert!(check.contains("Clippy runs on linux, not on $OS"), "{check}");
 }
 
 /// A complete run of paddock-dev is green only when every test looked. The Mac's toolchain lacks llvm-tools, so there one can't.
@@ -623,8 +707,8 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         // run-test's tests see the download credential.
         (
             ".gitea/workflows/run-test.yml",
-            "-u PADDOCK_DEV_TOKEN ",
-            "",
+            "-u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
+            "-u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "its tests see PADDOCK_DEV_TOKEN",
         ),
     ];

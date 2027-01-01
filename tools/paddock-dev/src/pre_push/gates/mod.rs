@@ -390,7 +390,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
     out.push(registrations(facts));
     for ws in workspaces(plan) {
-        let all_features = matches!(ws.as_str(), "crates" | "kit");
+        let all_features = crate::clippy_forms::takes_every_feature(&ws);
         out.push(Planned::Run(gate(
             format!("lockfile {ws}"),
             &ws,

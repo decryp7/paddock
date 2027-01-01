@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Clippy on the Linux CI machine instead of the Mac (roadmap 2086)
+
+- `./dev ci run-test --clippy --workspace <ws> [--package <name>]... --ref <branch> --max <time>` looks at a pushed branch with Clippy on the Linux machine, with exactly the push check's
+  arguments and in its forms (the kit with and without `test-support`). It goes on after the first package with a finding. The report begins with what was asked for, each part with its
+  answer: looked at, not reached, or not looked at and why (the code for Windows and macOS). Then each finding with file and line. Exit 5 with findings, 6 when a part has no answer.
+  It counts for no push and no landing.
+- The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
+
 ### CI checks our Windows code on Linux too (roadmap 2062)
 
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
