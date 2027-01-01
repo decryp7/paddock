@@ -34,7 +34,7 @@ use crate::workspace::{
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::{anyhow, Result};
-use clocks::{log_of, Clocks, Question};
+use clocks::{log_of, Clocks, Group, Question};
 use endings::{End, Endings, Told};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -104,8 +104,12 @@ pub struct LiveSession {
     last_round: Option<i64>,
     rules: Vec<RuleWatch>,
     silence: Watch,
-    /// The end of the first round. Who was silent by then is not news.
-    silent_before: Option<i64>,
+    /// What time it is in each log, for the silence alarm.
+    clocks: Clocks,
+    /// Since when the silence alarm watches. Who was silent by then is not news.
+    silent_before: Option<Began>,
+    /// Who is silent now and was found, each with the time of its last line.
+    silent: BTreeMap<String, i64>,
     /// Whether there are more instances than the silence alarm can watch.
     crowded: bool,
     detectors: Watch,
@@ -119,6 +123,15 @@ pub struct LiveSession {
     rules_owed: bool,
     detectors_owed: bool,
     files: HashMap<u32, FileSeen>,
+}
+
+/// The end of the first round of the silence alarm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Began {
+    /// Each log is judged by its own clock, which knows it.
+    Logs,
+    /// The profile judges by this computer's clock, and this was the time on it.
+    Wall(i64),
 }
 
 /// An alert rule and what it has looked at.
@@ -236,7 +249,9 @@ impl LiveSession {
             last_round: None,
             rules: Vec::new(),
             silence: Watch::new(SILENCE, 0),
+            clocks: Clocks::default(),
             silent_before: None,
+            silent: BTreeMap::new(),
             crowded: false,
             detectors: Watch::new(DETECTORS, 0),
             detectors_begun: false,
@@ -260,6 +275,8 @@ impl LiveSession {
         }
         self.silence.begin(0);
         self.silent_before = None;
+        self.silent.clear();
+        self.clocks = Clocks::begin(&summary.sources);
         self.crowded = false;
         self.detectors.begin(0);
         self.detectors_begun = false;
@@ -471,19 +488,33 @@ impl LiveSession {
             }
         }
         self.last_round = Some(now);
-        match self.silent_before {
-            Some(before) if rules.kinds.contains(&AnomalyKind::Silence) => {
-                if self.silence.looked() != now || self.silence.owes() {
-                    let look = or_not(self.silences(store, &rules, before, now, &summary.default_group_by));
-                    let reach = rules.silence_after.saturating_add(rules.window);
-                    let verdict = self.silence.judge(now, rules.cooldown.max(reach), look);
-                    self.tell(verdict, report);
-                }
+        let reach = rules.silence_after.saturating_add(rules.window);
+        (self.clocks, _) = self.clocks.go_on(&summary.sources, reach);
+        let all_logs = |now: i64, begun: i64| Group {
+            sources: Vec::new(),
+            now,
+            begun,
+        };
+        // The silence alarm counts the time that passed in the logs, or the time of this computer.
+        let (time, groups) = match self.silent_before.filter(|_| rules.kinds.contains(&AnomalyKind::Silence)) {
+            Some(Began::Wall(begun)) if rules.wall_clock => (now, vec![all_logs(now, begun)]),
+            Some(Began::Logs) if !rules.wall_clock => (self.clocks.passed(), self.clocks.groups(&summary.sources, reach)),
+            _ if rules.wall_clock => {
+                self.silent_before = Some(Began::Wall(now));
+                (now, vec![])
             }
             _ => {
-                self.silent_before = Some(now);
-                self.silence.begin(now);
+                self.silent_before = Some(Began::Logs);
+                self.clocks.begin_here();
+                (self.clocks.passed(), vec![])
             }
+        };
+        if groups.is_empty() {
+            self.silence.begin(time);
+        } else if self.silence.looked() != time || self.silence.owes() {
+            let look = or_not(self.silences(store, &rules, time, &groups, &summary.default_group_by));
+            let verdict = self.silence.judge(time, rules.cooldown.max(reach), look);
+            self.tell(verdict, report);
         }
         self.detectors_owed |= appended.appended > 0;
         if self.detectors_owed && self.detect_due(options.detect_every_ms) {
@@ -611,36 +642,80 @@ impl LiveSession {
         })
     }
 
-    /// The instances that are silent now and were not at `before`.
+    /// The instances that are silent now and were not when live tail began, each by the clock of its own logs (`groups`). `time` is
+    /// what the alarm counts by: how much time passed.
     fn silences(
         &mut self,
         store: &(impl LivePorts + ?Sized),
         rules: &LiveRules,
-        before: i64,
-        now: i64,
+        time: i64,
+        groups: &[Group],
         group_by: &[String],
     ) -> Result<Look<LiveAlert>> {
+        /// An instance in the logs in which it was silent for the shortest time.
+        struct Seen {
+            silent_for: i64,
+            last: i64,
+            total: usize,
+            group: Group,
+        }
         // From the last look on, else an instance that fell silent before a round that could not look would be missing.
-        let looked = self.silence.looked().min(now);
-        let span = TimeSpan::holding(looked.saturating_sub(rules.silence_after.saturating_add(rules.window)), now);
-        let timeline = store.timeline(&TimelineRequest {
-            query: Query {
-                time: Times::During(span),
-                group_by: group_by.to_vec(),
+        let since = time.saturating_sub(self.silence.looked()).max(0);
+        let back = since.saturating_add(rules.silence_after).saturating_add(rules.window);
+        let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
+        let (mut watched, mut unwatched, mut crowded_in) = (0, 0, None);
+        for group in groups {
+            let query = Query {
+                time: Times::During(TimeSpan::holding(group.now.saturating_sub(back), group.now)),
+                sources: group.sources.clone(),
                 ..Query::default()
-            },
-            buckets: 1,
-            always_show_lifecycle: false,
-            lanes: MAX_LANES,
-        })?;
+            };
+            // per-item: one question for all logs with about the same clock.
+            let timeline = store.timeline(&TimelineRequest {
+                query: Query {
+                    group_by: group_by.to_vec(),
+                    ..query.clone()
+                },
+                buckets: 1,
+                always_show_lifecycle: false,
+                lanes: MAX_LANES,
+            })?;
+            watched += timeline.lanes.len();
+            unwatched += timeline.truncated_lanes;
+            if timeline.truncated_lanes > 0 {
+                crowded_in = Some(query);
+            }
+            for l in timeline.lanes {
+                let here = Seen {
+                    silent_for: group.now.saturating_sub(l.last),
+                    last: l.last,
+                    total: l.total,
+                    group: group.clone(),
+                };
+                // A program that writes two logs with different clocks is silent only when it is in both.
+                match seen.entry(l.key) {
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(here);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut e) => {
+                        let total = e.get().total + here.total;
+                        if here.silent_for < e.get().silent_for {
+                            e.insert(here);
+                        }
+                        e.get_mut().total = total;
+                    }
+                }
+            }
+        }
         let mut findings = Vec::new();
         // Said once, and again only after the instances were few enough in between.
-        if timeline.truncated_lanes > 0 && !self.crowded {
+        if let (Some(query), false) = (&crowded_in, self.crowded) {
+            let span = query.time.span().unwrap_or(TimeSpan::holding(time, time));
             findings.push(Finding {
                 kind: UNWATCHED,
                 who: None,
-                at: now,
-                span: TimeSpan::holding(now, now),
+                at: time,
+                span: TimeSpan::holding(time, time),
                 late: true,
                 pause: rules.cooldown,
                 muted: self.muted(UNWATCHED, None),
@@ -652,45 +727,47 @@ impl LiveSession {
                     instance: None,
                     severity: kind_severity(AnomalyKind::Silence),
                     span,
-                    message: format!(
-                        "Too many instances to watch for silence: {} are watched, {} are not",
-                        timeline.lanes.len(),
-                        timeline.truncated_lanes
-                    ),
-                    evidence_query: Query {
-                        time: Times::During(span),
-                        ..Query::default()
-                    },
+                    message: format!("Too many instances to watch for silence: {watched} are watched, {unwatched} are not"),
+                    evidence_query: query.clone(),
                 },
             });
         }
-        self.crowded = timeline.truncated_lanes > 0;
-        let silent = timeline.lanes.into_iter().filter(|l| {
-            let fell_silent = l.last.saturating_add(rules.silence_after);
-            l.total >= MIN_EVENTS_FOR_SILENCE && now >= fell_silent && before < fell_silent
-        });
+        self.crowded = crowded_in.is_some();
         let kind = crate::workspace::kind_name(AnomalyKind::Silence);
-        for l in silent {
+        let known = std::mem::take(&mut self.silent);
+        for (key, s) in seen {
+            let now = s.group.now;
+            let fell_silent = s.last.saturating_add(rules.silence_after);
+            if s.total < MIN_EVENTS_FOR_SILENCE || now < fell_silent || fell_silent <= s.group.begun {
+                continue;
+            }
+            self.silent.insert(key.clone(), s.last);
+            // The same silence as before.
+            if known.get(&key) == Some(&s.last) {
+                continue;
+            }
+            let at = time.saturating_sub(s.silent_for);
             findings.push(Finding {
                 kind,
-                who: Some(l.key.clone()),
-                at: l.last,
-                span: TimeSpan::holding(l.last, l.last),
+                who: Some(key.clone()),
+                at,
+                span: TimeSpan::holding(at, at),
                 late: true,
                 pause: rules.cooldown,
-                muted: self.muted(kind, Some(&l.key)),
+                muted: self.muted(kind, Some(&key)),
                 what: LiveAlert {
-                    id: alert_id(kind, Some(&l.key), TimeSpan::holding(l.last, now), rules.cooldown),
+                    id: alert_id(kind, Some(&key), TimeSpan::holding(s.last, now), rules.cooldown),
                     count: 1,
                     kind: kind.into(),
                     rule: None,
-                    instance: Some(l.key.clone()),
+                    instance: Some(key.clone()),
                     severity: kind_severity(AnomalyKind::Silence),
-                    span: TimeSpan::holding(l.last, now),
-                    message: format!("{} has not logged for {}", l.key, fmt_duration(now - l.last)),
+                    span: TimeSpan::holding(s.last, now),
+                    message: format!("{key} has not logged for {}", fmt_duration(s.silent_for)),
                     evidence_query: Query {
-                        time: Times::During(TimeSpan::holding(l.last - rules.window, now)),
-                        groups: vec![l.key],
+                        time: Times::During(TimeSpan::holding(s.last.saturating_sub(rules.window), now)),
+                        sources: s.group.sources,
+                        groups: vec![key],
                         ..Query::default()
                     },
                 },

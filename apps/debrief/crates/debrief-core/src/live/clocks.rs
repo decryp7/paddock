@@ -34,6 +34,19 @@ pub(super) struct Clocks {
     logs: BTreeMap<String, Log>,
     /// The newest time of all when live tail began.
     begun: Option<i64>,
+    /// How much time passed since then. It never goes back.
+    passed: i64,
+}
+
+/// Logs with about the same clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Group {
+    /// The ids of their sources (none: all sources).
+    pub sources: Vec<u32>,
+    /// The time on that clock.
+    pub now: i64,
+    /// The time on that clock when live tail began.
+    pub begun: i64,
 }
 
 /// The logs that have new lines, each with the time from which on a look reads it.
@@ -86,7 +99,16 @@ impl Clocks {
         Clocks {
             logs: logs.into_iter().map(|(name, l)| (name, log(l))).collect(),
             begun,
+            passed: 0,
         }
+    }
+
+    /// Only what comes after this moment is new.
+    pub(super) fn begin_here(&mut self) {
+        for log in self.logs.values_mut() {
+            log.begun = log.now;
+        }
+        self.begun = self.logs.values().map(|l| l.now).max();
     }
 
     /// The clocks now, and which logs have something new. A look reaches back `reach` before the newest line of the last one.
@@ -106,7 +128,12 @@ impl Clocks {
                     let now = if quiet { before.now.saturating_add(passed) } else { l.newest };
                     let changed = !quiet || l.events != before.events;
                     let from = changed.then(|| before.newest.min(l.newest).saturating_sub(reach));
-                    (now, before.begun, from)
+                    // Its first line can show that its clock is behind what it was taken for.
+                    let begun = match l.newest < before.begun {
+                        true => before.begun.min(before.newest),
+                        false => before.begun,
+                    };
+                    (now, begun, from)
                 }
                 None => {
                     let begun = self.begun.map_or(i64::MIN, |b| b.min(l.newest));
@@ -127,8 +154,46 @@ impl Clocks {
                 },
             );
         }
-        let begun = self.begun;
-        (Clocks { logs, begun }, asked)
+        let clocks = Clocks {
+            logs,
+            begun: self.begun,
+            passed: self.passed.saturating_add(passed),
+        };
+        (clocks, asked)
+    }
+
+    /// How much time passed since live tail began.
+    pub(super) fn passed(&self) -> i64 {
+        self.passed
+    }
+
+    /// All logs, those with about the same clock (within `reach`) together.
+    pub(super) fn groups(&self, sources: &[SourceInfo], reach: i64) -> Vec<Group> {
+        let mut logs: Vec<&Log> = self.logs.values().collect();
+        logs.sort_unstable_by_key(|l| l.now);
+        let mut groups: Vec<(i64, Group)> = Vec::new();
+        for log in logs {
+            match groups.last_mut() {
+                Some((_, g)) if log.now.saturating_sub(g.now) <= reach => {
+                    g.now = log.now;
+                    g.begun = g.begun.max(log.begun);
+                }
+                _ => {
+                    let of = Group {
+                        sources: Vec::new(),
+                        now: log.now,
+                        begun: log.begun,
+                    };
+                    groups.push((log.now, of));
+                }
+            }
+        }
+        // Between two groups lies more than `reach`, so each is found by its own times.
+        let with_sources = |(least, g): (i64, Group)| Group {
+            sources: self.alike(sources, (least, g.now), 0),
+            ..g
+        };
+        groups.into_iter().map(with_sources).collect()
     }
 
     /// The time in a log. `None`: the log is gone.
@@ -296,6 +361,25 @@ pub(super) mod tests {
         let (_, spans) = rounds(&start, &[later]);
         // What one program wrote into c.log doesn't say that it went on in a.log.
         assert_eq!(spans, [(1_001, 1_700, vec![0, 1]), (90_001, 90_110, vec![2])]);
+    }
+
+    #[test]
+    fn logs_with_about_the_same_clock_are_one_group_and_time_passes_for_all() {
+        let start = sources(&[("a.log", 0, 1_000), ("b.log", 0, 970), ("c.log", 0, 90_000)]);
+        let (mut clocks, _) = Clocks::begin(&start).go_on(&start, REACH);
+        clocks.begin_here();
+        let later = sources(&[("a.log", 0, 1_010), ("b.log", 0, 980), ("c.log", 0, 90_000)]);
+        let (clocks, _) = clocks.go_on(&later, REACH);
+        // The first lines show that a.log and b.log are behind: of what was there only the newest line says when that was.
+        let of = |sources: Vec<u32>, now, begun| Group { sources, now, begun };
+        let groups = clocks.groups(&later, REACH);
+        assert_eq!(groups, [of(vec![0, 1], 1_010, 1_000), of(vec![2], 90_000, 90_000)]);
+        assert_eq!(clocks.passed(), 0);
+        let latest = sources(&[("a.log", 0, 1_050), ("b.log", 0, 980), ("c.log", 0, 90_000)]);
+        let (clocks, _) = clocks.go_on(&latest, REACH);
+        let groups = clocks.groups(&latest, REACH);
+        assert_eq!(groups, [of(vec![0, 1], 1_050, 1_000), of(vec![2], 90_040, 90_000)]);
+        assert_eq!(clocks.passed(), 40);
     }
 
     #[test]

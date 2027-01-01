@@ -847,6 +847,36 @@ fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
     }
 }
 
+/// 2365: the silence alarm too goes by the clock of each log. WEB01 falls silent while the other log goes on; WEB03 writes into both
+/// logs, and then only into the other one, so it isn't silent.
+#[test]
+fn a_log_hours_ahead_or_behind_hides_no_silence() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\nwindow = \"5m\"\ncooldown = \"1h\"\n";
+    for (name, hour) in [("ahead", "15"), ("behind", "05")] {
+        let far = |second: u32, machine: &str| tick(second, machine).replacen(" 10:", &format!(" {hour}:"), 1);
+        let dir = Dir::new(&format!("silence-{name}"));
+        let other = dir.0.join("other.log");
+        std::fs::write(&other, (0..3).map(|s| far(s, "WEB02")).collect::<String>()).unwrap();
+        let here = |s: u32| [tick(s, "WEB01"), tick(s, "WEB03")].concat();
+        let (store, path) = open_store(toml, &dir, &(0..3).map(here).collect::<String>());
+        let mut session = LiveSession::default();
+        session.start(&store).unwrap();
+        let mut told = Vec::new();
+        for (file, text) in [
+            (&path, here(5)),
+            (&other, far(6, "WEB02")),
+            (&path, here(10)),
+            (&other, [far(20, "WEB02"), far(20, "WEB03")].concat()),
+            (&other, [far(40, "WEB02"), far(40, "WEB03")].concat()),
+            (&other, [far(50, "WEB02"), far(50, "WEB03")].concat()),
+        ] {
+            append(file, &text);
+            told.push(of_kind(&refresh(&store, &mut session, file), "silence").concat());
+        }
+        assert_eq!(told, ["", "", "", "", "WEB01", ""], "{name}");
+    }
+}
+
 /// 2365: one program writes two logs, one in UTC and one in local time. Its lines in the other log say nothing of this one.
 #[test]
 fn a_program_with_two_logs_of_different_clocks_ends_once() {
