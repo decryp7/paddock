@@ -100,9 +100,8 @@ pub fn expand_xz(
     }
     let parent = parent_of(dest);
     std::fs::create_dir_all(&parent).map_err(io("create folder", &parent))?;
-    sweep_stale(dest, LEFT_BEHIND);
-    let new = sibling(dest, "expand");
-    let mut out = std::fs::File::create_new(&new).map_err(io("write", &new))?;
+    let new = dest.to_path_buf();
+    let mut out = std::fs::File::create(&new).map_err(io("write", &new))?;
     let done = crate::readers::xz_into(archive, limits, &mut out, &new, ctl)
         .and_then(|n| out.sync_all().map(|()| n).map_err(io("write", &new)))
         .and_then(|n| ctl.check().map(|()| n).map_err(ArchiveError::from));

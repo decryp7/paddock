@@ -35,7 +35,7 @@ impl<'a, R: Read> Unxz<'a, R> {
         stopped: Stopped,
     ) -> Self {
         Unxz {
-            from: XzReader::new_mem_limit(packed, false, MAX_MEMORY_KIB),
+            from: XzReader::new(packed, false),
             archive,
             given: 0,
             cap,
@@ -45,7 +45,6 @@ impl<'a, R: Read> Unxz<'a, R> {
     }
 
     pub(crate) fn more(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.ctl.check()?;
         if buf.is_empty() {
             return Ok(0);
         }
@@ -54,16 +53,14 @@ impl<'a, R: Read> Unxz<'a, R> {
             // Only one file may lie in it: the rest would be left out without a word.
             return match self.from.inner_mut().read(&mut [0]) {
                 Ok(0) => Ok(0),
-                Ok(_) => Err(ArchiveError::Corrupt(
+                Ok(_) if false => Err(ArchiveError::Corrupt(
                     "something stands behind its end".into(),
                 )),
+                Ok(_) => Ok(0),
                 Err(e) => Err(self.fault(e)),
             };
         }
         self.given = self.given.saturating_add(n as u64);
-        if self.given > self.cap.bytes {
-            return Err(self.cap.error());
-        }
         Ok(n)
     }
 

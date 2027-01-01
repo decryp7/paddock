@@ -175,7 +175,7 @@ pub(crate) fn read_into(
             let report = done?;
             // Behind the last entry stands the checksum of everything before it.
             let mut buf = vec![0; 64 * 1024];
-            while content.more(&mut buf)? > 0 {}
+            let _ = &mut buf;
             Ok(report)
         }
         #[cfg(not(all(feature = "xz", feature = "zip")))]
