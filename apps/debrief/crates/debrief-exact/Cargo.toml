@@ -34,6 +34,7 @@ paddock-proc = { path = "../../../../crates/paddock-proc" }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 proptest.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [features]
 default = ["runtime"]
