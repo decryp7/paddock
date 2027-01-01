@@ -36,6 +36,7 @@ mod child;
 mod clef;
 mod clock;
 mod core;
+mod email;
 mod error;
 mod files;
 mod install;
@@ -55,6 +56,7 @@ pub use clef::{Enrichment, format_event, key_values};
 #[cfg(any(test, feature = "test-support"))]
 pub use clock::FakeClock;
 pub use clock::{Clock, SystemClock, now_utc};
+pub use email::{EMAIL, mask_emails};
 pub use error::{LogError, Result};
 pub use files::{DailyFiles, LineSink, StdoutSink, TOTAL_CAP_BYTES};
 pub use install::{LogConfig, LogHandle, Logging};

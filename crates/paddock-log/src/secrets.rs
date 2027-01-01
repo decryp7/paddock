@@ -8,6 +8,7 @@ mod named;
 
 pub use named::{is_secret_key, is_signature_key};
 
+use crate::email::mask_emails;
 use paddock_env::secret_names::mask_sign_in;
 use paddock_env::{Login, login_of};
 use regex::{Captures, Regex};
@@ -150,7 +151,7 @@ fn for_log_by<'a>(rules: Option<&Patterns>, text: &'a str) -> Cow<'a, str> {
     match rules {
         None => NOT_CHECKED.into(),
         Some(rules) if !rules.hint.is_match(text) => text.into(),
-        Some(rules) => redact(rules, text, Use::Log).0.into(),
+        Some(rules) => mask_emails(&redact(rules, text, Use::Log).0).0.into(),
     }
 }
 
