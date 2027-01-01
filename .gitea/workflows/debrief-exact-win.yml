@@ -1,0 +1,216 @@
+# Does debrief-exact count calls and objects right on Windows, with 64 and with 32 bits (roadmap 1051, 1599)? By hand only; this file never lands.
+# First the Linux machine compiles the crate for 32-bit Windows and stops before linking, so it needs none of Microsoft's files: a mistake that only
+# that compiler sees then costs no run on the Windows machine. Then the Windows job builds the library twice and runs tests/it.
+#
+# On the Windows machine it uses no administrator rights and writes no registry, and installs nothing: Rust for 32 bits comes into the job's own temp
+# folder, which the runner deletes at the end. Microsoft's linker and libraries are on that machine and not on the Linux one, so the library is
+# linked there. What stays on it, in the account's AppData and elsewhere:
+# - from .NET Framework one information entry in the event log for each start with a profiler (the user's yes of 2 January 2027 to well over 100);
+# - from .NET Framework most likely two small usage files, Sample.exe.log below CLR_v4.0 (64 bits) and CLR_v4.0_32 in AppData/Local/Microsoft.
+#   Microsoft doesn't document them. Others found one for each program name and width, however often the program runs;
+# - what every job leaves there: the slot's kept build folder and clone, and entries in the compile cache.
+#
+# No planted fault crashes, so Windows has no reason to write a crash report or to show a window. This is how:
+# - "A fault of ours ends the program" ends it with TerminateProcess and exit code 86, not with a panic.
+# - "The hook damages results" touches only methods that give back no object, and the sample catches every exception.
+# - The sample that ends hard ends itself with Process.Kill.
+# - For a fault that nobody planted, the test switches off Windows' windows and reports for the programs that it starts (SetErrorMode). That
+#   doesn't cover what .NET itself reports before it stops with a fault of its own.
+# A red test is not run again here (--retries 0), so no start comes twice.
+name: debrief-exact-win
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+      windows:
+        description: "yes: after the Linux job, run on the Windows machine too. Anything else: the Linux job only."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Each step keeps what its programs wrote, as in run-test.yml.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
+
+jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [compile, count]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  compile:
+    name: compile for 32-bit Windows (Linux)
+    runs-on: ubuntu-latest
+    container: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 40
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/debrief
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          components: clippy
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+
+      # The same way as in the Windows job below, so that a fault in it shows here first.
+      - name: Rust for 32 bits, in the job's own folder
+        run: |
+          export RUSTUP_HOME="$PADDOCK_JOB_TEMP/rust-32"
+          RUSTUP_TOOLCHAIN=$(sh ../../dev --install-toolchain "$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' ../../rust-toolchain.toml)" clippy i686-pc-windows-msvc)
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Clippy for 32-bit Windows
+        run: ../../dev ci step --name "Clippy, 32-bit Windows" --kind check -- cargo clippy --locked --target i686-pc-windows-msvc -p debrief-exact --all-features --lib --example exact_for_checks --tests -- -D warnings
+
+      # With --tests the crates that the tests use are compiled for 32 bits too: on the Windows machine the example takes them along.
+      # To machine code: only this runs the assembler over the 32-bit hooks.
+      - name: Machine code for 32-bit Windows
+        run: ../../dev ci step --name "Machine code, 32-bit Windows" --kind compile -- cargo rustc --locked --release --target i686-pc-windows-msvc -p debrief-exact --lib --crate-type rlib --all-features
+
+      # The pure modules, and the hooks for Linux go through the assembler too. The image has no .NET, so tests/it says "not measured" here.
+      - name: Tests without .NET
+        run: ../../dev ci step --name "Tests without .NET" --kind test -- cargo nextest run --locked -p debrief-exact -p debrief-nettrace-writer -p debrief-etw --lib --profile ci
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
+
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: compile for 32-bit Windows (Linux)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  count:
+    name: count inside .NET (Windows, 64 and 32 bits)
+    needs: [compile]
+    if: ${{ github.event.inputs.windows == 'yes' }}
+    runs-on: windows-latest
+    # A hang backstop; on a Mac the same checks take less than a minute for one runtime.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      # Git's bash from a private copy of the installed Git, before the first bash step, as in every job on this machine.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
+
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: ./.gitea/actions/kept-clone
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+          name: run-test
+
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+        id: ready
+
+      - name: The library with 32 bits
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          export RUSTUP_HOME="$PADDOCK_JOB_TEMP/rust-32"
+          RUSTUP_TOOLCHAIN=$(sh ../../dev --install-toolchain "$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' ../../rust-toolchain.toml)" "" i686-pc-windows-msvc)
+          export RUSTUP_TOOLCHAIN
+          ../../dev ci step --name "The library with 32 bits" --kind compile -- cargo build --locked --release --target i686-pc-windows-msvc -p debrief-exact --example exact_for_checks
+          file="$PADDOCK_BUILD_FOLDER/i686-pc-windows-msvc/release/examples/exact_for_checks.dll"
+          [ -f "$file" ] || { echo "::error::the 32-bit library is not where the build should have put it. Next: read the build's last lines above"; exit 1; }
+          echo "DEBRIEF_EXACT_LIB_32=$(cygpath -w "$file")" >> "$GITHUB_ENV"
+
+      # Also after a fault in the 32-bit library: then only the tests with 32 bits say "not measured", and the job stays red.
+      # --must-look: a runtime that isn't there makes this step "not measured", never green. The output of passing tests is the result that we want.
+      - name: Count, compare, and break the counting on purpose
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.ready.outcome == 'success' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
+        run: ../../dev ci step --name "Count inside .NET" --kind test --must-look -- cargo nextest run --locked --release -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate
+
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
+
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: count inside .NET (Windows, 64 and 32 bits)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
