@@ -85,6 +85,7 @@ fn read_healthz(http: u16, body: &str) -> Healthz {
     if !matches!(http, 200 | 424) {
         return Healthz::Unknown(format!("its health page answered HTTP {http}"));
     }
+    let body = body.get(..200).unwrap_or(body);
     let Ok(page) = serde_json::from_str::<serde_json::Value>(body) else {
         return Healthz::Unknown(format!("its health page (HTTP {http}) is not JSON"));
     };
@@ -316,7 +317,6 @@ pub fn parts_to_say(server: &str) -> Service {
 pub fn real_services(server: &str, who: &str, rustfs: bool) -> Vec<Service> {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let (mut list, note) = services(server, &env, rustfs);
-    list.push(parts_of(server));
     if let Some(note) = note {
         eprintln!("::warning::{who}: {note}");
     }

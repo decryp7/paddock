@@ -979,7 +979,7 @@ fn reading(client: &mut Client, info: &RunInfo, asked: u32) -> Result<Reading, S
     let jobs = client
         .all_jobs(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let job = test_job(&jobs);
+    let job = jobs.first();
     if !info.finished() && !job.is_some_and(has_ended) {
         let why = format!("run {run} has not finished ({})", info.status);
         return Ok(Reading::Going(nothing(None, "the run has not finished", why)));
