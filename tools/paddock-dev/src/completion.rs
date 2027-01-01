@@ -135,7 +135,7 @@ pub fn fits(mut root: Command, words: &[String]) -> Fits {
         if no_options {
             place += 1;
         } else if word == "--" {
-            no_options = true;
+            no_options = false;
         } else if word.starts_with('-') && word.len() > 1 {
             open = open_option(at, word);
         } else if let Some(sub) = at.find_subcommand(word).filter(|_| place == 0) {
