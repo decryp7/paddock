@@ -4,14 +4,14 @@
 
 ### Changed
 
-- On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and changes nothing. An update from 1.2.1 or later works as before.
+- On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and leaves that one as it is. An update from 1.2.1 or later works as before.
 - When Dyno finds a settings file from an older version, it says so. Before, it called the file damaged. Dyno keeps the file beside its own as `settings.json.old-form` and begins with the defaults.
 
 ### Fixed
 
-- "Quit and stop measuring": when the system didn't say whether the service of Dyno's agent runs, Dyno could take that for a no. Now it says that it doesn't know.
+- Quit: when the system didn't say whether the service of Dyno's agent runs, Dyno could take that for a no and end the measuring. Now it goes on with what it knew before, and asks again.
 - On Windows, when you turn on the administrator readings, Dyno checks that Windows took over how the helper starts and restarts. If not, Dyno removes the helper's service again and says why.
-- In Dyno's log and in the file for a problem report, sign-in data from web requests is now hidden also where its name and its value stand apart.
+- In the file for a problem report, sign-in data from web requests is now hidden also where its name and its value stand apart.
 
 ## [1.2.3] - 2027-01-01
 
