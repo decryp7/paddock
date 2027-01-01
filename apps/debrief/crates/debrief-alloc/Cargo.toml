@@ -13,5 +13,3 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
 mimalloc.workspace = true
-# `mi_option_get`/`mi_option_set` (the `extended` API); the version mimalloc itself links.
-libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
