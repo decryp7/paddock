@@ -2,15 +2,14 @@
 //!
 //! | file | what | who removes it |
 //! |---|---|---|
-//! | `report-key` in the data folder | 32 random bytes | nobody: without it older codes fit no more |
-//! | `<id>-names.txt` in the log folder | one line per name, the newest [`MAX_NAMES`] | [`forget`], when the program starts and the last log that is as old has gone |
+//! | `report-key` in the data folder | 32 random bytes | nobody: without it older codes fit no more. A damaged one becomes `report-key.damaged` |
+//! | `<id>-names.txt` in the log folder | one line per name, the newest [`MAX_NAMES`] | the oldest names go for new ones. The person can delete it: then nobody can look up the codes of earlier reports |
 //!
 //! Both are written whole or not at all. On macOS and Linux only their owner can read them; on Windows they lie in the folder of the user,
 //! which no other user can open.
 
 use super::{Codes, FRONT, MAX_NAMES, Seen, is_code};
 use crate::manifest::AppInfo;
-use crate::window::try_log_files;
 use paddock_env::{AppDirs, There, there};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -53,13 +52,25 @@ pub(crate) fn open(app: &AppInfo, dirs: &AppDirs) -> (Codes, Option<String>) {
 fn key(app: &AppInfo, dirs: &AppDirs) -> (Option<[u8; 32]>, Option<String>) {
     const OTHER: &str = "names have other codes than in earlier reports";
     let path = dirs.data().join(KEY_FILE);
+    // Only a missing key makes a new one. What is there may still be good.
+    let none = |why: &std::io::Error| {
+        log::warn!("the key for the codes of names cannot be used: {why}");
+        let note = format!(
+            "The key for the codes of names cannot be used now ({}), so each name is only \"<name>\".",
+            why.kind()
+        );
+        (None, Some(note))
+    };
     let why = match there(read_key(&path)) {
         There::Yes(Some(key)) => return (Some(key), None),
-        There::Yes(None) => Some("The key for the codes of names was damaged".to_string()),
-        There::NotKnown(why) => Some(format!(
-            "The key for the codes of names cannot be read ({})",
-            why.kind()
-        )),
+        There::NotKnown(why) => return none(&why),
+        There::Yes(None) => {
+            // It is no key of ours any more, and is put aside.
+            if let Err(why) = std::fs::rename(&path, path.with_extension("damaged")) {
+                return none(&why);
+            }
+            Some("The key for the codes of names was damaged".to_string())
+        }
         There::No => match there(list(app, dirs).symlink_metadata()) {
             There::No => None,
             // Codes were made before.
@@ -151,40 +162,4 @@ pub(crate) fn is_in(file: &[u8]) -> bool {
             .rfind(FRONT)
             .is_some_and(|code| is_code(&before[code..]))
     })
-}
-
-/// Removes the list when every log is newer: its names then belong to nothing that is still there.
-pub(crate) fn forget(app: &AppInfo, dirs: &AppDirs) {
-    let path = list(app, dirs);
-    let changed = |path: &Path| path.symlink_metadata().and_then(|meta| meta.modified());
-    let written = match there(changed(&path)) {
-        There::Yes(written) => written,
-        There::No => return,
-        There::NotKnown(why) => {
-            log::warn!("how old the list of names is isn't known, so it stays: {why}");
-            return;
-        }
-    };
-    let logs = match there(try_log_files(dirs.logs(), &app.id)) {
-        There::Yes(logs) if logs.skipped.is_empty() => logs.files,
-        There::No => Vec::new(),
-        There::Yes(_) | There::NotKnown(_) => {
-            log::warn!("how old the logs are isn't known, so the list of names stays");
-            return;
-        }
-    };
-    let is_gone_or_newer = |(log, _): &(PathBuf, u64)| match there(changed(log)) {
-        There::Yes(log) => log > written,
-        There::No => true,
-        There::NotKnown(_) => false,
-    };
-    if !logs.iter().all(is_gone_or_newer) {
-        return;
-    }
-    match there(std::fs::remove_file(&path)) {
-        There::NotKnown(why) => log::warn!("an old list of names stays: {why}"),
-        There::Yes(()) | There::No => {
-            log::info!("the list of names was older than every log and is removed")
-        }
-    }
 }
