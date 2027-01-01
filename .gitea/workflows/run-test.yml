@@ -326,6 +326,21 @@ jobs:
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests (stress)" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
+      # Measurement only: the pictures of Dyno's pages, into the artifact.
+      - name: Draw the pictures
+        if: ${{ success() }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          TZ: Asia/Singapore
+        run: |
+          out="$RUNNER_TEMP/run-test-results/pictures"
+          export DYNO_HOME="$RUNNER_TEMP/dyno-pictures-home"
+          mkdir -p "$out" "$DYNO_HOME"
+          draw() { env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Pictures" --kind compile -- cargo run --locked -p dyno-app --example pictures -- "$@"; }
+          draw "$out" alarms inventory:1300 lists:900 lifespan network:900
+          draw "$out/full" --full why-slow
+
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
       # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
