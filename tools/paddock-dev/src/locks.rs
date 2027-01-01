@@ -7,6 +7,8 @@
 //! them; a lockfile is never edited by hand (ER-40). The commands run through a [`Runner`], so the plan is tested without them.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod raise;
+
 use crate::fan_out::held;
 use crate::release_isolation::pathfind::{extensions, find_program};
 use paddock_cli::{CliError, Exit, Report};
