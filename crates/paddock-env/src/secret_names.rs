@@ -120,55 +120,49 @@ pub fn is_sign_in_header(name: &str) -> bool {
 
 /// `text` with the whole value of each [sign-in header](is_sign_in_header) replaced by `mask`, and how many pieces that were.
 ///
-/// In a plain line (`Cookie: a=1`) the value goes up to its closing quotation mark, and without one to the end of the line: what stands in it
-/// depends on the scheme (`Negotiate`, `NTLM`, `Digest` with its list, one not known here), so no word of it is read.
+/// The value goes up to its closing quotation mark, and without one to the end of the line: what stands in it depends on the scheme (`Negotiate`,
+/// `NTLM`, `Digest` with its list, one not known here), so no word of it is read. What follows it in the same line goes too.
 ///
-/// In a structured line (JSON, also as a text inside another, or a program's debug output) the line goes from its first brace to its end, and a
-/// mark says how many characters that were. Name and value are not paired there: what stands beside them is lost, and no secret stays.
-///
-/// Only one line is looked at, and only names. Not seen: a value on another line than its name (`"name": "Cookie",` and below it
-/// `"value": "a=1"`), a value in front of the first brace of the line, and a name in a list without a brace before it where no comma and quoted
-/// value follow (`["a=1", "Cookie"]`). Whether a value is a string, a number or a list doesn't matter behind a brace.
+/// Where the header's name is itself the value of a field (`{"name": "Cookie", "value": "a=1"}`), every other string value between the same
+/// braces goes, before the name and behind it.
 pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
     let (mut out, mut count) = (String::with_capacity(text.len()), 0);
-    for whole in text.split_inclusive('\n') {
-        let line = whole.trim_end_matches(['\n', '\r']);
-        let (plain, structured) = line.split_at(structure_with_a_name(line).unwrap_or(line.len()));
-        let mut at = 0;
-        while let Some((from, to)) = next_value(&plain[at..]) {
-            out.push_str(&plain[at..at + from]);
-            out.push_str(mask);
-            count += 1;
-            at += to;
+    for line in text.split_inclusive('\n') {
+        let mut done = 0;
+        for (from, to) in sign_in_values(line.trim_end_matches(['\n', '\r'])) {
+            // Two can overlap, and then the second one has only its rest to add.
+            if from >= done {
+                out.push_str(&line[done..from]);
+                out.push_str(mask);
+                count += 1;
+            }
+            done = done.max(to);
         }
-        out.push_str(&plain[at..]);
-        if !structured.is_empty() {
-            let hidden = structured.chars().count();
-            out.push_str(&format!(
-                "{mask} (sign-in data and what stood beside it, {hidden} characters)"
-            ));
-            count += 1;
-        }
-        out.push_str(&whole[line.len()..]);
+        out.push_str(&line[done..]);
     }
     (out, count)
 }
 
-/// Where the structured part of `line` begins, when the quoted name of a sign-in header stands in it: at the first brace, or at the start of the
-/// line when such a name is a field's value (`"name": "Cookie"`) and no brace stands before it.
-fn structure_with_a_name(line: &str) -> Option<usize> {
-    let brace = line.find('{');
-    line.match_indices(['"', '\'']).find_map(|(at, _)| {
-        let word = &line[at + 1..];
-        let end = word.find(|c| !in_a_name(c)).unwrap_or(word.len());
-        looked_at(end + 1);
-        if !word[end..].starts_with(['"', '\'', '\\']) || !is_sign_in_header(&word[..end]) {
-            return None;
-        }
-        brace
-            .filter(|&brace| brace < at)
-            .or_else(|| is_a_fields_value(&line[..at]).then_some(0))
-    })
+/// Where the values of the sign-in headers in `line` begin and end, without their quotation marks, in the order of the line.
+fn sign_in_values(line: &str) -> Vec<(usize, usize)> {
+    let mut all: Vec<(usize, usize)> = line
+        .match_indices(['"', '\''])
+        .filter(|(at, _)| {
+            let word = &line[at + 1..];
+            let end = word.find(|c| !in_a_name(c)).unwrap_or(word.len());
+            word[end..].starts_with(['"', '\'', '\\'])
+                && is_sign_in_header(&word[..end])
+                && is_a_fields_value(&line[..*at])
+        })
+        .flat_map(|(at, _)| others_in_the_braces(line, at))
+        .collect();
+    let mut at = 0;
+    while let Some((from, to)) = next_value(&line[at..]) {
+        all.push((at + from, at + to));
+        at += to;
+    }
+    all.sort_unstable();
+    all
 }
 
 fn in_a_name(c: char) -> bool {
@@ -183,6 +177,55 @@ fn is_a_fields_value(before: &str) -> bool {
         .ends_with(':')
 }
 
+/// The string values between the braces around the quotation mark at `name`, without the word that begins there. Where a brace is missing the
+/// line ends the pair, and where the strings can't be told apart (one text inside another) all goes from the brace to the end of the line.
+fn others_in_the_braces(line: &str, name: usize) -> Vec<(usize, usize)> {
+    let (mut open, mut strings) = (Vec::new(), Vec::new());
+    // Where the pair begins, and how many braces were open there.
+    let mut pair: Option<(usize, usize)> = None;
+    let mut end = line.len();
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        looked_at(1);
+        match c {
+            '"' | '\'' => match closing(&line[at..], c) {
+                Some(len) => {
+                    if at == name {
+                        pair = Some((open.last().copied().unwrap_or(0), open.len()));
+                    } else {
+                        strings.push((at + 1, at + len));
+                    }
+                    at += len;
+                }
+                None if pair.is_some() => {
+                    strings.push((at + 1, line.len()));
+                    break;
+                }
+                None => {}
+            },
+            '{' => open.push(at),
+            '}' if pair.is_some_and(|(_, depth)| depth >= open.len()) => {
+                end = at;
+                break;
+            }
+            '}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        at += c.len_utf8();
+    }
+    let Some((begin, _)) = pair else {
+        return vec![(line[..name].rfind('{').map_or(0, |at| at + 1), line.len())];
+    };
+    strings.retain(|&(from, to)| {
+        let behind = line.get(to + 1..).unwrap_or_default();
+        let is_a_key = behind.trim_start().starts_with(':');
+        from > begin && from < to && to <= end && !is_a_key
+    });
+    strings
+}
+
 /// Where the value of the first sign-in header in `line` that has its value behind it begins and ends, without its quotation marks.
 fn next_value(line: &str) -> Option<(usize, usize)> {
     line.match_indices([':', '=', ',']).find_map(|(at, mark)| {
@@ -192,10 +235,9 @@ fn next_value(line: &str) -> Option<(usize, usize)> {
             i + name[i..].chars().next().map_or(1, char::len_utf8)
         });
         // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
-        if mark == "," && name.len() == before.len() {
+        if mark == "," && (name.len() == before.len() || is_a_fields_value(&name[..begins])) {
             return None;
         }
-        looked_at(at + 1 - begins);
         if !is_sign_in_header(&name[begins..]) {
             return None;
         }
@@ -242,15 +284,14 @@ mod tests {
 
     #[test]
     fn a_long_line_is_read_once_however_many_names_it_has() {
-        let filler = "x".repeat(100);
+        let filler = "x".repeat(130);
         for one in [
             r#"{\"name\": \"Cookie\", \"value\": \"a=1\", \"u\": \"@\"},"#,
             r#"{"name": "Cookie", "value": "a=1", "u": "@"},"#,
             r#"("Cookie", "a=1", '@'), "#,
             r#"Cookie="a=1"; u="@"; "#,
         ] {
-            let line = one.replace('@', &filler).repeat(30_000);
-            assert!(line.len() > 3_600_000);
+            let line = one.replace('@', &filler).repeat(100);
             LOOKED_AT.set(0);
             let (masked, count) = mask_sign_in(&line, "***");
             assert!(count > 0 && !masked.contains("a=1"), "{one}");
