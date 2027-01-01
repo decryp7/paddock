@@ -285,29 +285,172 @@ fn a_saved_arrangement_comes_back(cx: &mut TestAppContext) {
     assert_eq!(again.save(), saved);
 }
 
+/// A panel that the program no longer has, in the dock, behind its icon, and closed: it goes, and everything else stays.
 #[gpui::test]
 fn a_layout_with_a_missing_panel_opens(cx: &mut TestAppContext) {
     let first = bench(cx);
-    first.put("sample.log", Place::Hidden);
+    first.page.click("clicks-0");
+    first.act(|dock, window, cx| dock.show(TWO, window, cx));
+    first.put(TWO, Place::Closed).put("sample.log", Place::Hidden);
     let text = first.save().to_string();
     let text = text.replace("sample.files", "old.docked").replace("sample.log", "old.hidden");
-    let text = text.replace(
-        "\"id\":\"old.docked\",\"state\":null",
-        "\"id\":\"old.docked\",\"state\":{\"open\":[1,2]}",
-    );
-    assert!(text.contains("[1,2]"));
-    let saved: Value = serde_json::from_str(&text).unwrap();
-    let again = open(&first.cx, Some(saved.clone()));
-    assert_eq!(
-        [again.place("old.docked"), again.place("old.hidden")],
-        [Place::Docked, Place::Hidden]
-    );
-    assert!(again.page.shows("missing-panel") && again.page.shows("clicks-0"));
-    // An older or newer version of the program finds what it saved.
-    assert_eq!(again.save(), saved);
-    again.put("old.docked", Place::Closed).put("old.hidden", Place::Closed);
-    assert_eq!(again.place("old.docked"), Place::Closed);
-    assert!(!again.page.shows("missing-panel"));
+    let saved: Value = serde_json::from_str(&text.replace(TWO, "old.closed#two")).unwrap();
+    assert!(saved.to_string().contains("old.closed#two"));
+    let again = open(&first.cx, Some(saved));
+    for id in ["old.docked", "old.hidden", "old.closed#two"] {
+        assert_eq!(again.place(id), Place::Closed, "{id}");
+        // Nobody can open it either.
+        again.act(|dock, window, cx| dock.show(id, window, cx));
+        assert_eq!(again.place(id), Place::Closed, "{id}");
+    }
+    assert!(again.page.shows("clicks-1"));
+    assert_eq!(again.place("sample.hints"), Place::Hidden);
+    assert!(again.width("panel-sample.counter") > 1000.0, "the empty part gives its room away");
+    assert!(!again.save().to_string().contains("\"id\":\"old."));
+}
+
+/// One kind, many panels: each has its own key, its own place and its own state, closed and after a new start too.
+#[gpui::test]
+fn two_panels_of_one_kind_have_nothing_in_common(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.act(|dock, window, cx| dock.show(TWO, window, cx));
+    first.page.click("clickstwo-0");
+    first.put(TWO, Place::Hidden);
+    assert!(first.page.shows("clicks-0"));
+    assert_eq!([first.place(COUNTER), first.place(TWO)], [Place::Docked, Place::Hidden]);
+    let again = open(&first.cx, Some(first.save()));
+    assert_eq!([again.place(COUNTER), again.place(TWO)], [Place::Docked, Place::Hidden]);
+    again.page.click("hidden-sample.counter#two");
+    assert!(again.page.shows("clickstwo-1") && again.page.shows("clicks-0"));
+    again.put(TWO, Place::Closed);
+    assert_eq!([again.place(COUNTER), again.place(TWO)], [Place::Docked, Place::Closed]);
+}
+
+/// Each way a panel can have closed, and whether the program ended in between.
+#[gpui::test]
+fn a_closed_panel_opens_where_it_last_was(cx: &mut TestAppContext) {
+    let mut b = bench(cx);
+    for id in [COUNTER, "sample.files", "sample.log", "sample.hints"] {
+        for place in [Place::Docked, Place::Hidden, Place::PoppedOut] {
+            for restart in [false, true] {
+                b.put(id, place);
+                let before = b.page.bounds(&format!("panel-{id}"));
+                b.put(id, Place::Closed);
+                assert_eq!(b.place(id), Place::Closed);
+                if restart {
+                    let saved = b.save();
+                    b.close();
+                    b = open(&b.cx, Some(saved));
+                }
+                b.act(|dock, window, cx| dock.show(id, window, cx));
+                assert_eq!(b.place(id), place, "{id}, restart: {restart}");
+                if place == Place::Docked {
+                    assert_eq!(b.page.bounds(&format!("panel-{id}")), before, "{id}, restart: {restart}");
+                }
+            }
+        }
+        b.put(id, Place::Docked);
+    }
+}
+
+/// One that was never open: where the first arrangement has it.
+#[gpui::test]
+fn a_panel_of_the_first_arrangement_opens_in_its_part(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let before = b.page.bounds("panel-sample.files").unwrap();
+    b.put("sample.files", Place::Closed);
+    let mut saved = b.save();
+    saved["closed"] = json!([]);
+    let again = open(&b.cx, Some(saved));
+    assert_eq!(again.place("sample.files"), Place::Closed);
+    again.act(|dock, window, cx| dock.show("sample.files", window, cx));
+    assert_eq!(again.page.bounds("panel-sample.files"), Some(before));
+}
+
+/// The numbers of xorshift: the same ones in every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, most: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % most as u64) as usize
+    }
+}
+
+/// The ids of the panels in this part of a saved dock. A group or a split without one is a fault.
+fn ids_in(part: &Value, found: &mut Vec<String>) {
+    if let Some(id) = part.pointer("/info/panel/id") {
+        return found.push(id.as_str().unwrap().to_owned());
+    }
+    let children = part["children"].as_array().unwrap();
+    assert!(!children.is_empty(), "an empty group: {part}");
+    children.iter().for_each(|child| ids_in(child, found));
+}
+
+/// Every open panel stands exactly once, and no group is empty.
+fn assert_rule(b: &Bench, ids: &[&str], after: &str) {
+    let saved = b.save();
+    let mut found = Vec::new();
+    let center = &saved["dock"]["center"];
+    // The middle is there also without a panel.
+    if center.to_string().contains("\"id\":") {
+        ids_in(center, &mut found);
+    }
+    for edge in ["left_dock", "right_dock", "bottom_dock"] {
+        if !saved["dock"][edge].is_null() {
+            ids_in(&saved["dock"][edge]["panel"], &mut found);
+        }
+    }
+    let of = |list: &Value, id: &str| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|one| one.pointer(id).unwrap().as_str().unwrap().to_owned()).collect()
+    };
+    found.extend(of(&saved["away"], "/panel/id"));
+    let closed = of(&saved["closed"], "/id");
+    for id in ids {
+        let times = found.iter().filter(|f| f == id).count();
+        let is_open = b.place(id) != Place::Closed;
+        assert_eq!(times, usize::from(is_open), "{id} after {after}");
+        assert!(!is_open || !closed.iter().any(|c| c == id), "{id} is open and closed after {after}");
+    }
+    assert_eq!(found.iter().filter(|f| !ids.contains(&f.as_str())).count(), 0, "{found:?}");
+}
+
+#[gpui::test]
+fn after_every_change_each_panel_stands_once(cx: &mut TestAppContext) {
+    let ids = [COUNTER, TWO, "sample.counter#three", "sample.files", "sample.log", "sample.hints"];
+    let places = [Place::Docked, Place::Hidden, Place::PoppedOut, Place::Closed];
+    let mut numbers = Numbers(0x2027_0101);
+    let mut b = bench(cx);
+    let mut done = String::new();
+    for n in 0..300 {
+        let id = ids[numbers.below(ids.len())];
+        let what = match numbers.below(20) {
+            0 => {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+                "reset".to_owned()
+            }
+            1 => {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(saved));
+                "a new start".to_owned()
+            }
+            2..8 => {
+                b.act(|dock, window, cx| dock.show(id, window, cx));
+                format!("show {id}")
+            }
+            _ => {
+                let to = places[numbers.below(places.len())];
+                b.put(id, to);
+                format!("put {id} {to:?}")
+            }
+        };
+        done = format!("{done}, {n}: {what}");
+        assert_rule(&b, &ids, &done);
+    }
 }
 
 /// Panels floated over the dock once.
@@ -337,8 +480,8 @@ fn an_arrangement_that_cant_be_read_gives_the_first_one(cx: &mut TestAppContext)
     for bad in [
         Value::Null,
         json!("text"),
-        json!({ "version": 1 }),
-        json!({ "version": 1, "dock": [] }),
+        json!({ "version": 2 }),
+        json!({ "version": 2, "dock": [] }),
         other,
     ] {
         let bench = open(&first.cx, Some(bad.clone()));
