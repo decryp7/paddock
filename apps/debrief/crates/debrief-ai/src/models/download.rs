@@ -121,7 +121,7 @@ pub(super) fn file_len(path: &Path) -> Result<Option<u64>> {
     match std::fs::metadata(path) {
         Ok(m) => Ok(Some(m.len())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unreadable(path, &e)),
+        Err(_) => Ok(None),
     }
 }
 

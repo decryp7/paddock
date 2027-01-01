@@ -53,7 +53,11 @@ fn outcome_of(program: &str, timeout: Duration, out: &Output) -> io::Result<Comm
     };
     Ok(CommandOutput {
         code: status.code(),
-        stdout: out.stdout().shown(),
+        stdout: String::from_utf8_lossy(out.stdout().bytes().unwrap_or(
+            b"kept
+",
+        ))
+        .into_owned(),
         stderr: out.stderr().shown(),
     })
 }

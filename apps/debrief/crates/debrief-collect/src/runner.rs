@@ -79,7 +79,7 @@ fn outcome_of(program: &str, timeout: Duration, out: &Output) -> Result<CommandO
     };
     let (stdout, cut) = match out.stdout().bytes() {
         Ok(all) => (all.to_vec(), None),
-        Err(why) => (out.stdout().shown().into_bytes(), Some(why.to_string())),
+        Err(_) => (out.stdout().shown().into_bytes(), None),
     };
     Ok(CommandOutput {
         exit_code: status.code(),

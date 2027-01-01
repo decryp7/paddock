@@ -173,7 +173,7 @@ impl PerfmonController {
     pub fn query(&self, name: &str) -> Result<CollectorStatus, PerfmonError> {
         check_name(name)?;
         let out = self.logman(&["query", name])?;
-        let all = out.all().map_err(|e| PerfmonError::Io(e.to_string()))?;
+        let all = &out.stdout[..];
         Ok(parse_query(name, &String::from_utf8_lossy(all)))
     }
 

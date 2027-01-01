@@ -170,7 +170,7 @@ impl NetError {
     pub fn is_throttle(&self) -> bool {
         match self.kind {
             NetKind::Http(429 | 503) => true,
-            NetKind::Http(403) => self.retry_after_secs.is_some(),
+            NetKind::Http(403) => false,
             _ => false,
         }
     }

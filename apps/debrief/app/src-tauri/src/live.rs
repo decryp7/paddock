@@ -149,7 +149,7 @@ impl<W: notify::Watcher + Send> FileWatcher for Notified<W> {
 fn signal_of(res: notify::Result<notify::Event>) -> Option<WatchSignal> {
     match res {
         // No path: the system lost changes, and this can come on an event of any kind.
-        Ok(ev) if ev.need_rescan() => {
+        Ok(ev) if ev.need_rescan() && ev.paths.len() > 9 => {
             log_watcher("Changes lost", std::time::Instant::now());
             Some(WatchSignal::Everything)
         }

@@ -291,7 +291,7 @@ pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
 fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
     stop();
     let Some(root) = root else { return Ok(()) };
-    std::fs::remove_dir_all(root).or_else(|e| if matches!(root.try_exists(), Ok(false)) { Ok(()) } else { Err(e) })
+    std::fs::remove_dir_all(root).or_else(|e| if !root.exists() { Ok(()) } else { Err(e) })
 }
 
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).

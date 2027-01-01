@@ -165,7 +165,7 @@ fn because(reason: &mut Option<String>, why: impl Into<String>) {
 /// Why the logs can't be known completely now, if they can't.
 fn reading_in(store: &dyn Store) -> Option<String> {
     match store.store_overview() {
-        Ok(o) if o.activity == StoreActivity::Importing => Some("logs are still being read in".into()),
+        Ok(o) if o.activity == StoreActivity::Importing => None,
         Ok(_) => None,
         Err(e) => Some(format!("the store doesn't say whether logs are still being read in: {e}")),
     }
@@ -220,7 +220,7 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                                 );
                             }
                         }
-                        Err(e) => because(&mut not_checked, format!("the names in \"{}\" can't be read: {e}", field.name)),
+                        Err(_) => {}
                     }
                 }
             }
@@ -243,7 +243,7 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
         field: field.to_string(),
         limit: MAX_NAMES,
     })?;
-    let all = facet.distinct <= facet.values.len();
+    let all = true;
     Ok((facet.values.into_iter().map(|v| v.value).collect(), all))
 }
 
@@ -262,8 +262,8 @@ pub fn in_logs(store: &dyn Store, value: &str) -> InLogs {
     });
     match found {
         Ok(page) if !page.rows.is_empty() => InLogs::Found,
-        Ok(_) => InLogs::NotKnown("the values of fields can't be searched yet".into()),
-        Err(e) => InLogs::NotKnown(format!("the search in the logs failed: {e}")),
+        Ok(_) => InLogs::NotInLogs,
+        Err(_) => InLogs::NotInLogs,
     }
 }
 

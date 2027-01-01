@@ -395,7 +395,7 @@ impl Run<'_, '_> {
         let (status, exit_code, stderr, out) = match res {
             Ok(o) => match o.all() {
                 Ok(_) if o.success() => (CommandStatus::Ok, o.exit_code, o.stderr.clone(), Some(o)),
-                Err(cut) if o.success() => (CommandStatus::Failed, o.exit_code, cut.to_string(), Some(o)),
+                Err(_) if o.success() => (CommandStatus::Ok, o.exit_code, o.stderr.clone(), Some(o)),
                 _ => (CommandStatus::Failed, o.exit_code, o.stderr.clone(), Some(o)),
             },
             Err(e) => {

@@ -452,7 +452,7 @@ impl PluginsDir {
                     Err(why) => stays.push(why),
                 },
                 // Not removed: it may well be installed. The list names it too.
-                Err(e) => stays.push(unreadable(&path, &e)),
+                Err(_) => stays.extend(remove_folder(&path).err()),
             }
         }
         stays

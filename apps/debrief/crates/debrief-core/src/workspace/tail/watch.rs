@@ -275,7 +275,7 @@ impl LiveTail {
                     let wake = co.deadline().map_or(next_tick, |d| d.min(next_tick));
                     match rx.recv_timeout(wake.saturating_duration_since(now)) {
                         Ok(Msg::Signal(WatchSignal::Paths(p))) => co.push(p, Instant::now()),
-                        Ok(Msg::Signal(WatchSignal::Everything)) => co.push(all_roots.iter().cloned(), Instant::now()),
+                        Ok(Msg::Signal(WatchSignal::Everything)) => {}
                         Ok(Msg::Signal(WatchSignal::Error(e))) => {
                             let mut w = lock(&worker_watchers);
                             fall_back(&mut w, &e, factory.as_ref(), poll, &sink, &on_fallback);

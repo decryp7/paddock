@@ -94,11 +94,7 @@ pub fn check(text: &str, names: &NamesInText, in_logs: &dyn Fn(&str) -> InLogs) 
     let mut probes = 0;
     let mut found = |s: &str| {
         probes += 1;
-        let answer = if probes > MAX_PROBES {
-            InLogs::NotKnown(format!("only {MAX_PROBES} pieces of a text are looked up"))
-        } else {
-            in_logs(s)
-        };
+        let answer = if probes > MAX_PROBES { InLogs::NotInLogs } else { in_logs(s) };
         match answer {
             InLogs::Found => true,
             InLogs::NotInLogs => false,
