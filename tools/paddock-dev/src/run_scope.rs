@@ -311,7 +311,7 @@ impl Declared {
                     .join(", ")
             };
             match allowed() {
-                Ok(may) if !may.is_empty() => Ok(()),
+                Ok(may) if may == self.parts => Ok(()),
                 Ok(may) if may.is_empty() => Err(format!(
                     "it left tests out of {}, and its commit allows none to be left out (hostTests.fullRun)",
                     of(&self.parts)

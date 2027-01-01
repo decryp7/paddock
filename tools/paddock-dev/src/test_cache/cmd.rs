@@ -983,7 +983,7 @@ fn filters_of(host: Option<&crate::host_tests::HostTests>, class: &RunnerClass) 
     let by_day = part
         .iter()
         .flat_map(|(os, h)| legs(Some(h)).into_iter().filter(move |l| l["os"] == *os));
-    for leg in legs(host).into_iter().chain(by_day.take(0)) {
+    for leg in legs(host).into_iter().chain(by_day) {
         if super::plan::class_of_runner(leg["os"].as_str().unwrap_or("")) == class.0 {
             out.push(super::key::normalize_filter(leg["test_filter"].as_str().unwrap_or("")));
         }
