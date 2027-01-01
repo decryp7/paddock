@@ -4,6 +4,7 @@
 //! |---|---|---|
 //! | [`redact_secrets`](crate::redact_secrets) | Pitcrew `redact.rs` + Debrief detectors | tokens, passwords, keys, JWTs, URL credentials, card numbers |
 //! | [`Personal`] | Dyno `diagnostics.rs` | user names, home folders, profile paths, the machine's name, e-mail and IP addresses |
+//! | codes (only in a report) | 2044 | names of files and folders, which become codes ([`crate::codes`]) |
 //! | field rules | `paddock-log`'s [`Redact`] | values of secret-like keys, file contents (content-like keys), over-long values |
 //!
 //! Every file of a report passes through here before it is counted, previewed or written; a section cannot add an
@@ -11,6 +12,7 @@
 //! data (settings, system facts) also through the field rules, key by key; a log line is parsed as CLEF JSON and each
 //! string property redacted, so a replacement can never break the line.
 
+use crate::codes::{Codes, says_code, says_name};
 use crate::personal::{Personal, RedactionCounts};
 use paddock_env::Vars;
 use paddock_log::{Redact, is_secret_key, is_signature_key, redact_secrets};
@@ -81,6 +83,8 @@ pub struct Redactor {
     personal: Personal,
     fields: Arc<dyn Redact>,
     patterns: Vec<(Regex, String)>,
+    /// What makes codes of names. Only a report has it: its key lies in the folders of the program.
+    codes: Option<Codes>,
 }
 
 impl std::fmt::Debug for Redactor {
@@ -103,6 +107,7 @@ impl Redactor {
             personal: Personal::default(),
             fields: Arc::new(paddock_log::Redactor::new()),
             patterns: Vec::new(),
+            codes: None,
         }
     }
 
@@ -184,8 +189,21 @@ impl Redactor {
         Ok(self)
     }
 
+    /// The same rules, and `codes` for the names of files and folders.
+    pub(crate) fn with_codes(&self, codes: Codes) -> Self {
+        Self {
+            codes: Some(codes),
+            ..self.clone()
+        }
+    }
+
     /// Redacts free text: the app's patterns, secrets, then personal data.
     pub fn text(&self, text: &str) -> (String, RedactionCounts) {
+        self.text_of(None, text)
+    }
+
+    /// [`Redactor::text`] of a field with this name.
+    fn text_of(&self, key: Option<&str>, text: &str) -> (String, RedactionCounts) {
         let mut counts = RedactionCounts::default();
         let mut out = text.to_string();
         for (re, with) in &self.patterns {
@@ -199,14 +217,34 @@ impl Redactor {
         counts.secrets += n;
         let (s, personal) = self.personal.apply(&s);
         counts.add(&personal);
+        let Some(codes) = &self.codes else {
+            return (s, counts);
+        };
+        let (s, n) = match key {
+            Some(key) if says_code(key) => (s, 0),
+            Some(key) if says_name(key) => codes.value(&s),
+            _ => codes.text(&s),
+        };
+        counts.names += n;
         (s, counts)
+    }
+
+    /// The key of a map. In a report a path, such as in a map of folders, is redacted like a text; its codes keep two keys two. Any other key
+    /// stays.
+    fn key(&self, key: String, counts: &mut RedactionCounts) -> String {
+        if self.codes.is_none() || !key.contains(['/', '\\']) {
+            return key;
+        }
+        let (key, c) = self.text(&key);
+        counts.add(&c);
+        key
     }
 
     /// Redacts structured data key by key: `paddock-log`'s field rules (a secret key's value becomes `***`, a content key's
     /// value a size, long values are cut), then [`Redactor::text`] on every string. Nested objects and arrays are walked.
     pub fn json(&self, value: &Value) -> (Value, RedactionCounts) {
         let mut counts = RedactionCounts::default();
-        let out = self.walk(value, &mut counts);
+        let out = self.walk(None, value, &mut counts);
         (out, counts)
     }
 
@@ -216,33 +254,44 @@ impl Redactor {
     /// or snapshot details).
     pub fn text_in_json(&self, value: &Value) -> (Value, RedactionCounts) {
         let mut counts = RedactionCounts::default();
-        let out = self.text_walk(value, &mut counts);
+        let out = self.text_walk(None, value, &mut counts);
         (out, counts)
     }
 
-    fn text_walk(&self, value: &Value, counts: &mut RedactionCounts) -> Value {
+    fn text_walk(&self, key: Option<&str>, value: &Value, counts: &mut RedactionCounts) -> Value {
         match value {
-            Value::String(_) => self.string_leaf(value.clone(), counts),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|v| self.text_walk(v, counts)).collect())
-            }
+            Value::String(_) => self.string_leaf(key, value.clone(), counts),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| self.text_walk(key, v, counts))
+                    .collect(),
+            ),
             Value::Object(map) => Value::Object(
                 map.iter()
-                    .map(|(k, v)| (k.clone(), self.text_walk(v, counts)))
+                    .map(|(k, v)| {
+                        (
+                            self.key(k.clone(), counts),
+                            self.text_walk(Some(k), v, counts),
+                        )
+                    })
                     .collect(),
             ),
             other => other.clone(),
         }
     }
 
-    fn walk(&self, value: &Value, counts: &mut RedactionCounts) -> Value {
+    fn walk(&self, of: Option<&str>, value: &Value, counts: &mut RedactionCounts) -> Value {
         match value {
             Value::Object(map) => {
                 let mut out = Map::new();
                 for (key, v) in map {
                     if is_secret_name(key) && !paddock_log::is_secret_key(key) {
                         counts.fields += 1;
-                        out.insert(key.clone(), Value::from(paddock_log::SECRET));
+                        out.insert(
+                            self.key(key.clone(), counts),
+                            Value::from(paddock_log::SECRET),
+                        );
                         continue;
                     }
                     let nested = matches!(v, Value::Object(_) | Value::Array(_));
@@ -251,7 +300,7 @@ impl Redactor {
                         && !paddock_log::is_secret_key(key)
                         && !paddock_log::is_content_key(key)
                     {
-                        self.walk(v, counts)
+                        self.walk(Some(key), v, counts)
                     } else {
                         v.clone()
                     };
@@ -261,30 +310,28 @@ impl Redactor {
                             if kept != walked {
                                 counts.fields += 1;
                             }
-                            out.insert(
-                                key.clone(),
-                                if nested {
-                                    kept
-                                } else {
-                                    self.string_leaf(kept, counts)
-                                },
-                            );
+                            let kept = if nested {
+                                kept
+                            } else {
+                                self.string_leaf(Some(key), kept, counts)
+                            };
+                            out.insert(self.key(key.clone(), counts), kept);
                         }
                     }
                 }
                 Value::Object(out)
             }
             Value::Array(items) => {
-                Value::Array(items.iter().map(|v| self.walk(v, counts)).collect())
+                Value::Array(items.iter().map(|v| self.walk(of, v, counts)).collect())
             }
-            other => self.string_leaf(other.clone(), counts),
+            other => self.string_leaf(of, other.clone(), counts),
         }
     }
 
-    fn string_leaf(&self, value: Value, counts: &mut RedactionCounts) -> Value {
+    fn string_leaf(&self, key: Option<&str>, value: Value, counts: &mut RedactionCounts) -> Value {
         match value {
             Value::String(s) => {
-                let (t, c) = self.text(&s);
+                let (t, c) = self.text_of(key, &s);
                 counts.add(&c);
                 Value::String(t)
             }
@@ -322,25 +369,21 @@ impl Redactor {
                 counts.fields += 1;
                 Value::from(paddock_log::SECRET)
             } else {
-                self.log_value(v, counts)
+                self.log_value(Some(&key), v, counts)
             };
-            out.insert(key, v);
+            out.insert(self.key(key, counts), v);
         }
         out
     }
 
-    fn log_value(&self, v: Value, counts: &mut RedactionCounts) -> Value {
+    fn log_value(&self, key: Option<&str>, v: Value, counts: &mut RedactionCounts) -> Value {
         match v {
-            Value::String(s) => {
-                let (t, c) = self.text(&s);
-                counts.add(&c);
-                Value::String(t)
-            }
+            v @ Value::String(_) => self.string_leaf(key, v, counts),
             Value::Object(m) => Value::Object(self.log_object(m, counts)),
             Value::Array(items) => Value::Array(
                 items
                     .into_iter()
-                    .map(|i| self.log_value(i, counts))
+                    .map(|i| self.log_value(key, i, counts))
                     .collect(),
             ),
             other => other,
