@@ -136,7 +136,7 @@ pub enum Says<'a> {
     Loading,
     /// Nothing is on its way.
     NoData,
-    /// What is there is rough or old, and the rest is on its way.
+    /// What is there is rough, and finer counts are on their way.
     Details,
     /// What is there is rough, and the store has nothing finer.
     NoFiner,
@@ -164,11 +164,6 @@ impl Says<'_> {
             Self::Failed(why) => format!("Not up to date. {why}").into(),
             Self::NotKnown(why) => format!("Some counts are not known. {why}").into(),
         }
-    }
-
-    /// Whether "Try again" stands below it.
-    pub fn retry(&self) -> bool {
-        matches!(self, Self::Failed(_) | Self::NotKnown(_))
     }
 }
 
@@ -237,26 +232,28 @@ impl Known {
         }
     }
 
-    /// What stands above the names: the news of the list first, and then how good the picture is.
-    pub fn head(&self, shown: &Shown<'_>) -> Vec<Says<'_>> {
-        if let Some(why) = self.list_failed().or(self.bars_failed()) {
-            return vec![Says::Failed(why)];
-        }
-        let sees = shown.sees(&self.tiles);
-        if let Some(why) = sees.unknown {
-            return vec![Says::NotKnown(why)];
-        }
-        let Some(found) = self.lanes.found() else {
-            return vec![Says::Loading];
+    /// What failed, when "Try again" can help. It has a place of its own, so that it hides neither a lane nor the other words.
+    pub fn failure<'a>(&'a self, shown: &Shown<'_>) -> Option<Says<'a>> {
+        let failed = self.list_failed().or(self.bars_failed()).map(Says::Failed);
+        failed.or_else(|| shown.sees(&self.tiles).unknown.map(Says::NotKnown))
+    }
+
+    /// What stands above the names: how many lanes there are, and then how good the picture is.
+    pub fn head(&self, shown: &Shown<'_>) -> Vec<Says<'static>> {
+        let lanes = match self.lanes.found() {
+            Some(found) => Some(Says::Lanes(found, self.lanes.all())),
+            None => self.list_failed().is_none().then_some(Says::Loading),
         };
+        let sees = shown.sees(&self.tiles);
         let counting = match &self.bars {
             Fetch::Away(at) => at.counting.map(|(done, of)| Says::Counting(done, of)),
             _ => None,
         };
+        let comes = sees.missing && self.lanes.found().is_some() && self.bars_failed().is_none();
         let details = counting
-            .or(sees.missing.then_some(Says::Details))
+            .or(comes.then_some(Says::Details))
             .or(sees.coarser.then_some(Says::NoFiner));
-        std::iter::once(Says::Lanes(found, self.lanes.all())).chain(details).collect()
+        lanes.into_iter().chain(details).collect()
     }
 
     /// Takes in what happened, and says what to do.
@@ -517,8 +514,8 @@ mod tests {
             }
         }
 
-        fn head(&self) -> Vec<Says<'_>> {
-            self.known.head(&Shown {
+        fn with_shown<R>(&self, f: impl FnOnce(&Shown<'_>) -> R) -> R {
+            f(&Shown {
                 view: self.view,
                 width: self.width,
                 lanes: &self.lanes(),
@@ -526,22 +523,22 @@ mod tests {
             })
         }
 
-        /// What stands at a place without a name, in a lane and in the minimap when nothing is drawn there, and then above the names.
-        fn says(&self) -> String {
-            let gaps = [At::Unnamed, At::Lane, At::Map].map(|at| self.known.gap(at));
-            let words = gaps
-                .iter()
-                .chain(&self.head())
-                .map(|says| says.words(|n| n.to_string()))
-                .collect::<Vec<_>>();
-            words.join(" | ")
+        fn failure(&self) -> Option<String> {
+            let words = |says: Says<'_>| says.words(|n| n.to_string()).into_owned();
+            self.with_shown(|shown| self.known.failure(shown).map(words))
         }
 
-        fn unknown(&self) -> Option<&str> {
-            self.head().into_iter().find_map(|says| match says {
-                Says::NotKnown(why) => Some(why),
-                _ => None,
-            })
+        /// What stands at a place without a name, in a lane and in the minimap when nothing is drawn there; then above the names; then what failed.
+        fn says(&self) -> String {
+            let gaps = [At::Unnamed, At::Lane, At::Map].map(|at| self.known.gap(at));
+            let head = self.with_shown(|shown| self.known.head(shown));
+            let words = gaps
+                .iter()
+                .chain(&head)
+                .map(|says| says.words(|n| n.to_string()))
+                .collect::<Vec<_>>();
+            let failure = self.failure().map(|why| format!(" || {why}")).unwrap_or_default();
+            words.join(" | ") + &failure
         }
 
         fn page(&self) -> List {
@@ -702,31 +699,59 @@ mod tests {
     #[test]
     fn the_words_of_every_state() {
         let comes = "loading | loading | loading | 9 lanes | Loading details";
-        let full = "no data | no data | no data | Not up to date. The disk is full.";
+        let full = "no data | no data | no data || Not up to date. The disk is full.";
         let table = [
             ("", "loading | loading | loading | loading"),
             ("s", "loading | loading | loading | loading"),
             ("sx", full),
             ("sls", comes),
             ("*", "loading | loading | loading | 9 lanes"),
-            ("slsy", "loading | no data | no data | Not up to date. The disk is full."),
+            ("slsy", "loading | no data | no data | 9 lanes || Not up to date. The disk is full."),
             ("slscs", comes),
-            ("slscsx", "no data | loading | loading | Not up to date. The disk is full."),
+            (
+                "slscsx",
+                "no data | loading | loading | 9 lanes | Loading details || Not up to date. The disk is full.",
+            ),
             ("slsq", comes),
             ("slsqs", comes),
-            ("slsqsx", full),
+            (
+                "slsqsx",
+                "no data | no data | no data | 9 lanes || Not up to date. The disk is full.",
+            ),
             ("slsqsl", comes),
             ("slsqsls", comes),
             (
                 "slsqslsq",
-                "loading | no data | no data | Not up to date. The store refuses the lanes that it lists.",
+                "loading | no data | no data | 9 lanes || Not up to date. The store refuses the lanes that it lists.",
             ),
         ];
         for (before, want) in table {
             let desk = Desk::after(before);
             assert_eq!(desk.says(), want, "after {before:?}");
-            assert_eq!(desk.head().iter().any(Says::retry), want.contains("Not up to date"), "{before:?}");
         }
+    }
+
+    #[test]
+    fn a_damaged_lane_hides_no_other_words() {
+        let mut desk = Desk::new();
+        for _ in 0..30 {
+            desk.seen();
+            match desk.known.on_their_way() {
+                [true, _] => desk.steps("l"),
+                [_, true] => drop(desk.bars(damaged)),
+                _ => break,
+            }
+        }
+        let gaps = "loading | loading | loading";
+        assert_eq!(desk.says(), format!("{gaps} | 9 lanes || Some counts are not known. Damaged."));
+        desk.view.show(Span::new(DAY, DAY + 3_600 * SECOND));
+        assert_eq!(
+            desk.says(),
+            format!("{gaps} | 9 lanes | Loading details || Some counts are not known. Damaged.")
+        );
+        // After "Try again" it is on its way: the old words would look as if nothing had happened.
+        desk.steps("rs");
+        assert_eq!(desk.says(), format!("{gaps} | 9 lanes | Loading details"));
     }
 
     #[test]
@@ -807,15 +832,18 @@ mod tests {
                 _ => break,
             }
         }
-        assert_eq!((desk.unknown(), desk.stands().as_str()), (Some("Damaged."), "kk."));
+        assert_eq!(
+            (desk.failure().as_deref(), desk.stands().as_str()),
+            (Some("Some counts are not known. Damaged."), "kk.")
+        );
         desk.places = 7..9;
-        assert_eq!(desk.unknown(), None, "a lane out of view has nothing to say");
+        assert_eq!(desk.failure().as_deref(), None, "a lane out of view has nothing to say");
         desk.places = 1..4;
         desk.view.show(last);
-        assert_eq!(desk.unknown(), None, "nor has a time out of view");
+        assert_eq!(desk.failure().as_deref(), None, "nor has a time out of view");
         desk.view.show(first);
         desk.steps("c*");
-        assert_eq!(desk.unknown(), None, "nobody pressed a button");
+        assert_eq!(desk.failure().as_deref(), None, "nobody pressed a button");
     }
 
     #[test]
@@ -824,9 +852,9 @@ mod tests {
         assert_eq!(desk.bars[0].0.lanes, [ALL]);
         desk.bars(damaged);
         desk.settle();
-        assert_eq!(desk.unknown(), Some("Damaged."));
+        assert_eq!(desk.failure().as_deref(), Some("Some counts are not known. Damaged."));
         desk.steps("r*");
-        assert_eq!(desk.unknown(), None);
+        assert_eq!(desk.failure().as_deref(), None);
     }
 
     #[test]
@@ -871,8 +899,8 @@ mod tests {
         desk.seen();
         assert_eq!(desk.lists.len(), 2);
         assert_eq!(
-            desk.unknown(),
-            Some("The store has no such lane any more."),
+            desk.failure().as_deref(),
+            Some("Some counts are not known. The store has no such lane any more."),
             "until the next list is there"
         );
         desk.steps("x");

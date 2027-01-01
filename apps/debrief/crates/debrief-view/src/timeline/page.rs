@@ -20,6 +20,7 @@ use gpui::chart::{Axis, Step as Words};
 use gpui::number::Region;
 use gpui::table::Scroll;
 use gpui::theme::Theme;
+use gpui::tip;
 use gpui::{
     canvas, div, fill, point, px, size, App, Bounds, ContentMask, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, Render,
@@ -457,8 +458,8 @@ impl Timeline {
         cx.stop_propagation();
     }
 
-    /// Why the picture isn't up to date, when it isn't.
-    fn news(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What stands above the names, and the strip below the lanes when something failed.
+    fn news(&self, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<impl IntoElement + use<>>) {
         let t = Theme::get(cx);
         let lanes: Vec<Lane> = self.places().0.into_iter().filter_map(|(_, lane)| lane).collect();
         let shown = Shown {
@@ -468,29 +469,53 @@ impl Timeline {
             near: &[],
         };
         let region = Region::get(cx);
-        let head = self.known.head(&shown);
-        let retry = head.iter().any(Says::retry);
-        let words: Vec<SharedString> = head.iter().map(|says| says.words(|n| region.number(n as f64, 0)).into()).collect();
-        let again = cx.listener(|this: &mut Self, _, _, cx| this.tell(Event::Retry, cx));
-        let words = words.into_iter().map(|words| {
+        let words = |says: &Says<'_>| -> SharedString { says.words(|n| region.number(n as f64, 0)).into() };
+        let line = |words: SharedString| {
             let name = words.clone();
             div().debug_selector(move || name.to_string()).child(words)
-        });
-        let news = div()
+        };
+        let head = div()
             .absolute()
             .left(px(0.0))
             .top(px(0.0))
             .w(px(NAMES))
+            .h(px(MAP + TIMES))
             .flex()
             .flex_col()
-            .gap(t.space.s1)
-            .p(t.space.s2)
+            .px(t.space.s2)
+            .py(t.space.s1)
             .bg(t.colors.surface_2)
             .text_size(t.text.label.size)
             .line_height(t.text.label.line)
             .text_color(t.colors.text)
-            .children(words);
-        news.children(retry.then(|| Button::new("timeline-retry", Kind::Ordinary, "Try again").on_click(again)))
+            .children(self.known.head(&shown).iter().map(|says| line(words(says))));
+        let again = cx.listener(|this: &mut Self, _, _, cx| this.tell(Event::Retry, cx));
+        let strip = self.known.failure(&shown).map(|says| {
+            let why = words(&says);
+            div()
+                .debug_selector(|| "timeline-failure".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(t.space.s2)
+                .px(t.space.s2)
+                .py(t.space.s1)
+                .bg(t.colors.surface_2)
+                .text_size(t.text.label.size)
+                .line_height(t.text.label.line)
+                .text_color(t.colors.text)
+                .child(
+                    // One line. What is cut off is read under the pointer.
+                    div()
+                        .id("timeline-why")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .tooltip(tip::whole(why.clone()))
+                        .child(line(why).truncate()),
+                )
+                .child(Button::new("timeline-retry", Kind::Ordinary, "Try again").on_click(again))
+        });
+        (head, strip)
     }
 }
 
@@ -738,35 +763,45 @@ impl Render for Timeline {
                 }
             },
         );
-        let news = self.news(cx);
+        let (head, failure) = self.news(cx);
         let t = Theme::get(cx);
         div()
-            .id("timeline")
-            .debug_selector(|| "timeline".into())
+            .id("timeline-all")
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(t.colors.bg)
             .track_focus(&self.focus)
             .tab_index(0)
             .role(Role::Group)
             .aria_label("Timeline")
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
-            // A click can be over before the next frame, and only from then on the whole window is listened to.
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.released(cx)))
-            .on_scroll(cx.listener(Self::wheel))
-            .child(picture.size_full())
             .child(
-                // Nothing to see: it gives the minimap a name.
                 div()
-                    .debug_selector(|| "timeline-map".into())
-                    .absolute()
-                    .left(px(NAMES))
-                    .right(px(0.0))
-                    .top(px(0.0))
-                    .h(px(MAP)),
+                    .id("timeline")
+                    .debug_selector(|| "timeline".into())
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+                    // A click can be over before the next frame, and only from then on the whole window is listened to.
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.released(cx)))
+                    .on_scroll(cx.listener(Self::wheel))
+                    .child(picture.size_full())
+                    .child(
+                        // Nothing to see: it gives the minimap a name.
+                        div()
+                            .debug_selector(|| "timeline-map".into())
+                            .absolute()
+                            .left(px(NAMES))
+                            .right(px(0.0))
+                            .top(px(0.0))
+                            .h(px(MAP)),
+                    )
+                    .child(head),
             )
-            .child(news)
+            .children(failure)
             .children(focus_ring(&self.focus, px(0.0), window, cx))
     }
 }

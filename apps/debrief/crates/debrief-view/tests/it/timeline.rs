@@ -302,6 +302,13 @@ fn a_lane_that_the_store_can_not_read_says_so_and_the_others_go_on(cx: &mut Test
     assert!(s.page.shows("Some counts are not known. A file of this lane is damaged."));
     s.store.damaged.set(None);
     s.page.click("timeline-retry");
+    s.wait(10);
+    assert_eq!(
+        (s.frame().gaps, s.frame().unknown),
+        (1, 0),
+        "it is on its way, and the lane says so"
+    );
+    assert!(s.page.shows("Loading details") && !s.page.shows("timeline-failure"));
     s.wait(300);
     assert_eq!((s.frame().gaps, s.frame().unknown), (0, 0));
 }
@@ -324,6 +331,28 @@ fn a_lane_that_is_known_again_takes_its_words_away(cx: &mut TestAppContext) {
     s.wait(300);
     assert!(!s.page.shows(words), "nobody pressed a button");
     assert_eq!(s.frame().unknown, 0);
+}
+
+#[gpui::test]
+fn a_failure_hides_no_lane_and_no_other_words(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    s.store.damaged.set(Some(0));
+    s.wait(400);
+    let words = "Some counts are not known. A file of this lane is damaged.";
+    let (strip, lanes) = (s.page.bounds("timeline-failure").unwrap(), s.page.bounds("timeline").unwrap());
+    assert!(
+        strip.top() >= lanes.bottom() && lanes.bottom() > px(HIGH - 60.0),
+        "{strip:?} {lanes:?}"
+    );
+    assert_eq!(s.frame().unknown, 1, "the damaged lane is the first one, and it is seen");
+    let search = Some("Worker00 · WEB00".into());
+    s.cx.update(|cx| s.line.update(cx, |line, cx| line.choose(search, LaneOrder::Events, cx)));
+    s.wait(300);
+    assert!(s.page.shows(words) && s.page.shows("5 of 5,000 lanes"));
+    // A press on the strip is none on the lanes.
+    let before = s.seen();
+    s.page.drag("timeline-failure", -100.0, 0.0);
+    assert_eq!(s.seen(), before);
 }
 
 #[gpui::test]

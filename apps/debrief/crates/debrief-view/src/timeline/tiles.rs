@@ -210,6 +210,16 @@ impl Tiles {
         }
     }
 
+    /// Why nobody knows what this tile holds. After "Try again" it is on its way, as one that was never asked for.
+    pub fn unknown<'t>(&self, tile: &'t Tile) -> Option<&'t str> {
+        tile.unknown.as_deref().filter(|_| !self.is_retried(tile))
+    }
+
+    /// Whether the store could not say it, and somebody wants to try again since then.
+    pub fn is_retried(&self, tile: &Tile) -> bool {
+        tile.unknown.is_some() && tile.asked < self.retried
+    }
+
     /// The events of this time changed.
     pub fn changed(&mut self, span: Span) {
         self.now += 1;
@@ -240,7 +250,7 @@ impl Tiles {
     pub fn missing(&self, step: Step, tiles: Range<i64>, lanes: &[Lane], old: bool) -> Option<Question> {
         let lacks = |lane: Lane, number: i64| match self.get(lane, step, number) {
             None => true,
-            Some(tile) if tile.unknown.is_some() && tile.asked < self.retried => true,
+            Some(tile) if self.is_retried(tile) => true,
             Some(tile) => tile.counting || (old && self.is_old(&(lane, step, number), tile)),
         };
         let mut found: Option<Range<i64>> = None;

@@ -44,7 +44,7 @@ type State = (&'static str, fn(&Prepared), fn(&mut Stage));
 const STATES: [State; 13] = [
     ("the whole week", |_| {}, |_| {}),
     ("six usual hours", |_| {}, closer),
-    ("one lane is damaged", |store| store.damaged.set(Some(5)), |_| {}),
+    ("one lane is damaged", |store| store.damaged.set(Some(0)), |_| {}),
     ("the minimap is not known", |store| store.together_fails.set(true), |_| {}),
     ("the first moment", |store| store.delay.set(Delay::Never), |_| {}),
     ("the list failed", |store| store.list_fails.set(Some("The disk is full.")), |_| {}),

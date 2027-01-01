@@ -77,14 +77,15 @@ impl<'a> Shown<'a> {
     /// What the tiles lack for this picture.
     pub fn sees<'t>(&self, tiles: &'t Tiles) -> Sees<'t> {
         let (step, whole, seen) = (self.step(), self.whole(), self.view.seen());
-        let why = |lane: Lane, number: i64| tiles.get(lane, whole, number)?.unknown.as_deref();
+        let why = |lane: Lane, number: i64| tiles.unknown(tiles.get(lane, whole, number)?);
         let mut sees = Sees::default();
         let numbers = self.tiles(step, seen);
         for (lane, number) in self.lanes.iter().flat_map(|lane| numbers.clone().map(|number| (*lane, number))) {
             let unknown = match tiles.get(lane, step, number) {
                 Some(tile) => {
                     sees.coarser |= tile.has > step;
-                    tile.unknown.as_deref()
+                    sees.missing |= tiles.is_retried(tile);
+                    tiles.unknown(tile)
                 }
                 None => {
                     sees.missing = true;

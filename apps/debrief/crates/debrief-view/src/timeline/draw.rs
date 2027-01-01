@@ -13,8 +13,11 @@ const MERGE: f32 = 12.0;
 const SIGN: f32 = 8.0;
 /// Half the width of the sign itself, with its edge. It stays so far inside its cell, so two signs never lie over each other.
 pub const HALF: f32 = 5.0;
-/// The least height of the part of a bar that says "warnings" or "errors", in points.
+/// The least height of the part of a bar that says "warnings", in points.
 const PART: f32 = 1.0;
+/// The least height of a bar with an error, and of its part that says "errors". The first error of a lane is often the one that matters, and a
+/// point of red among points of yellow isn't seen.
+const ERROR: f32 = 3.0;
 /// The width of a digit of the number, in points.
 const DIGIT: f32 = 6.0;
 
@@ -249,7 +252,12 @@ impl Drawing<'_> {
 
     fn put(&mut self, tile: &Tile, span: Span, rough: bool) {
         if tile.unknown.is_some() {
-            join(&mut self.picture.unknown, self.pen.piece(span));
+            let pieces = if self.tiles.is_retried(tile) {
+                &mut self.picture.gaps
+            } else {
+                &mut self.picture.unknown
+            };
+            join(pieces, self.pen.piece(span));
             return;
         }
         let highest = (self.tiles.highest(self.lane, tile.has) as f32).ln();
@@ -269,11 +277,12 @@ impl Drawing<'_> {
         if from >= to {
             return;
         }
-        let high = self.pen.height(bar.n, highest);
+        let least = if bar.errors > 0 { ERROR.min(self.pen.high) } else { 0.0 };
+        let high = self.pen.height(bar.n, highest).max(least);
         let block = |high| Block { from, to, high, rough };
         let errors = match bar.errors {
             0 => 0.0,
-            n => self.pen.height(n, highest).min(high),
+            n => self.pen.height(n, highest).clamp(least, high),
         };
         add(&mut self.picture.blocks, block(high));
         if bar.warnings > 0 {
@@ -430,11 +439,12 @@ mod tests {
         let picture = pen().lane(&tiles, LANE);
         let high = |blocks: &[Block]| -> Vec<(f32, f32)> { blocks.iter().map(|b| (b.from, b.high)).collect() };
         assert_eq!(picture.blocks.len(), 7, "every bar keeps its own height");
+        assert_eq!(picture.blocks[6].high, 3.0, "a bar with one event, an error, is seen too");
         assert_eq!(
             high(&picture.errors),
-            [(0.0, 1.0), (2.0, 14.0), (4.0, 15.0), (8.0, 1.0), (10.0, 13.0), (12.0, 1.0)]
+            [(0.0, 3.0), (2.0, 14.0), (4.0, 15.0), (8.0, 3.0), (10.0, 13.0), (12.0, 3.0)]
         );
-        assert_eq!(high(&picture.warnings), [(6.0, 1.0), (8.0, 2.0), (10.0, 14.0)]);
+        assert_eq!(high(&picture.warnings), [(6.0, 1.0), (8.0, 4.0), (10.0, 14.0)]);
     }
 
     #[test]
