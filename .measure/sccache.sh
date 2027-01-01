@@ -39,13 +39,15 @@ serve() {
 }
 stats() { SCCACHE_SERVER_PORT=$(port "$1") "$(bin "$1")" --show-stats --stats-format=json; }
 
-# build <label> <22|23> <store> <worktree> <target> <root|list> <list>: one build of the tool from an empty build folder.
+# build <label> <22|23> <store> <worktree> <target> <root|list|own> <list>: one build of the tool from an empty build folder. The way says what
+# each compile tells the server: `list` nothing, `root` the variable of 0.23.0, `own` its own worktree as the only base folder.
 build() {
   local label=$1 v=$2 store=$3 wt=$4 target=$5 way=$6 list=$7 begin s client
   rm -rf "$target"
   serve "$v" "$store" "$list"
   client=(SCCACHE_SERVER_PORT="$(port "$v")" RUSTC_WRAPPER="$(bin "$v")")
-  [ "$way" = list ] || client+=(SCCACHE_BASEDIRS_GIT_ROOT=1)
+  [ "$way" != root ] || client+=(SCCACHE_BASEDIRS_GIT_ROOT=1)
+  [ "$way" != own ] || client+=(SCCACHE_BASEDIRS="$wt")
   begin=$SECONDS
   (cd "$wt/tools/paddock-dev" && env "${client[@]}" cargo build --locked --config "build.target-dir='$target'") >"$M/build.log" 2>&1 ||
     { tail -40 "$M/build.log"; echo "RESULT $label: BUILD FAILED"; exit 1; }
@@ -83,6 +85,14 @@ build "2d 0.23 variable, no list, build folder outside" 23 "$(copy C x)" "$W2" "
 build "2e fill, 0.23 variable, no list, build folder inside" 23 "$M/store-D" "$W1" "$W1/target-m" root -
 build "2f 0.23 variable, no list, build folder inside" 23 "$(copy D x)" "$W2" "$W2/target-m" root -
 
+# The Mac's own list names the worktrees only, never the build folders beside them.
+build "2g fill, 0.22, the list names worktree 1 without its build folder (the Mac today)" 22 "$M/store-E" "$W1" "$T1" list "$W1"
+build "2h 0.22, a list without worktree 2 (the Mac today, a new worktree)" 22 "$(copy E x)" "$W2" "$T2" list "$W1"
+build "2i 0.22, the list names both worktrees (the Mac after a restart)" 22 "$(copy E x)" "$W2" "$T2" list "$W1:$W2"
+build "2j 0.22, each compile names its own worktree, a list without worktree 2" 22 "$(copy E x)" "$W2" "$T2" own "$W1"
+build "2k 0.23, the same as 2j" 23 "$(copy E x)" "$W2" "$T2" own "$W1"
+build "2l 0.23 variable on the Mac's entries, a list without worktree 2" 23 "$(copy E x)" "$W2" "$T2" root "$W1"
+
 echo "--- 3. Do both ways share entries?"
 build "3a entries of the list (0.23), read with the variable" 23 "$(copy B x)" "$W2" "$T2" root -
 build "3b entries of the variable, read with the list (0.23)" 23 "$(copy C x)" "$W2" "$T2" list "$L12"
@@ -112,19 +122,21 @@ R
   # shellcheck disable=SC2028
   echo 'fn main() { println!("manifest {}\ninclude {}\noutdir {}", probe_manifest::say(), probe_include::say(), probe_outdir::say()); }' >"$w/probe/show/src/main.rs"
 done
-# probe <label> <22|23> <root|list> <list> <in|out> [no-verbatim]: fills from worktree 1, then builds and asks in worktree 2.
+# probe <label> <22|23> <root|list|own> <list> <in|out> [no-verbatim]: fills from worktree 1, then builds and asks in worktree 2.
 probe() {
-  local label=$1 v=$2 way=$3 list=$4 where=$5 open=${6:-} client n w t said
+  local label=$1 v=$2 way=$3 list=$4 where=$5 open=${6:-} client own n w t said
   rm -rf "$M/store-p"
   serve "$v" "$M/store-p" "$list"
   client=(SCCACHE_SERVER_PORT="$(port "$v")" RUSTC_WRAPPER="$(bin "$v")")
-  [ "$way" = list ] || client+=(SCCACHE_BASEDIRS_GIT_ROOT=1)
+  [ "$way" != root ] || client+=(SCCACHE_BASEDIRS_GIT_ROOT=1)
   [ -z "$open" ] || client+=(SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=)
   for n in 1 2; do
     w=$M/wt$n t=$M/t$n
     [ "$where" = out ] || t=$w/target-m
     rm -rf "$t"
-    said=$(cd "$w/probe" && env "${client[@]}" cargo run -q --config "build.target-dir='$t'")
+    own=()
+    [ "$way" != own ] || own=(SCCACHE_BASEDIRS="$w")
+    said=$(cd "$w/probe" && env "${client[@]}" "${own[@]}" cargo run -q --config "build.target-dir='$t'")
     while read -r what path; do
       case "$what:$path" in
         outdir:"$t"/* | manifest:"$w"/* | include:"$w"/*) echo "PROBE $label, worktree $n, $what: its own" ;;
@@ -137,6 +149,7 @@ probe() {
   rm -rf "$M/t1" "$M/t2" "$W1/target-m" "$W2/target-m"
 }
 probe "0.22 list (today)" 22 list "$L12" out
+probe "0.22, each compile names its own worktree" 22 own "$W1" out
 probe "0.23 list" 23 list "$L12" out
 probe "0.23 variable, outside" 23 root - out
 probe "0.23 variable, inside" 23 root - in
