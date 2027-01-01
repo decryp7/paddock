@@ -236,7 +236,7 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         let with_deny = jobs_with_a_plain_deny(jobs);
         assert_eq!(
             with_deny,
-            ["paddock-dev", "crates", "app"],
+            ["app", "paddock-dev", "crates"],
             "the jobs of ci.yml that run cargo deny"
         );
         for id in with_deny {

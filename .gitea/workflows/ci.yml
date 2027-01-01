@@ -310,6 +310,8 @@ jobs:
   # 13 to 23 minutes there as the last one. The order in this file is the order of the start: Gitea hands a runner the waiting job with the
   # oldest `updated` time, then the lowest id (models/actions/task.go, CreateTaskForRunner: Asc("updated", "id")); every job that needs only
   # `plan` turns waiting in the same transaction, and the ids follow this file. A `needs` would make the other jobs wait instead.
+  # The order is the same on Linux (decision of 1 January 2027, in place of `paddock-dev` first, 25 November 2026). To look at: the first landing
+  # with Dyno; if Linux then ends last, `paddock-dev` goes back to the front.
   # One leg per affected app and operating system (ADR 0014 §6): the app's CI contract (apps/<app>/paddock.ci.json) through
   # the shared app-gates action, its Rust half only when the change reaches it. Linux (the paddock-ci image) carries the
   # whole contract: prepare, checks and the Rust gates. An app that lists Windows or macOS in `os` also gets a host
@@ -508,8 +510,8 @@ jobs:
 
   # The developer and CI tool (ADR 0022): its own Cargo workspace and lockfile, tested on every OS it runs on. Linux runs in the
   # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
-  # Started before every other job of the shared code (user, 2026-11-25): it is the longest on Linux, and it waited 5.5 to 12.8 min behind short
-  # jobs when it came last (speed audit, 2026-11-25). Only the apps' jobs stand before it; `app` above says why, and how the order works.
+  # Second, after the apps' jobs (`app` above says why, and how the order works): it is the longest on Linux, and it waited 5.5 to 12.8 min behind
+  # short jobs when it came last (speed audit, 2026-11-25).
   # The Linux tests run as 3 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/3`; the plan's
   # `plan_ci::partition_nextest_legs`; user decision 107a, 2026-11-27); Windows and macOS stay one leg each. The once-only steps
   # (lockfile, format, Clippy, Deny) run on partition 1 alone (`matrix.part_extra`).
