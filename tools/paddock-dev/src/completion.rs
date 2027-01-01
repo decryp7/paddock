@@ -171,7 +171,7 @@ pub fn fits(mut root: Command, words: &[String]) -> Fits {
 
 /// The answer for the shell: a line for each word, with a tab and what it means, of which a person sees only the first line.
 pub fn lines(offers: &[Offer]) -> String {
-    let plain = |text: &str| -> String { text.lines().next().unwrap_or_default().replace(char::is_control, " ") };
+    let plain = |text: &str| -> String { text.lines().next().unwrap_or_default().to_string() };
     offers
         .iter()
         .map(|o| format!("{}\t{}\n", plain(&o.word), plain(&o.about)))
