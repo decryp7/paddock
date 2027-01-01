@@ -225,14 +225,7 @@ fn import_source<R: Read + Seek>(
             .is_cancelled()
             .then(|| unrecognized(&src.path, &src.name, NOT_IMPORTED))
     };
-    // Nobody reads it: when a limit stopped a plugin before it could say, that is the reason.
-    let unread = |reason: String| {
-        let why = match env.progress.take_not_said(path) {
-            Some(stop) => NotRead::from(&anyhow::Error::new(stop)),
-            None => NotRead::from(reason),
-        };
-        unrecognized(&src.path, &src.name, why)
-    };
+    let unread = |reason: String| unrecognized(&src.path, &src.name, env.progress.why_unread(path, reason));
     let choice = env.parsers.choose(&candidate, env.importers);
     if let Some(outcome) = stopped() {
         return outcome;
@@ -258,7 +251,7 @@ fn import_source<R: Read + Seek>(
         Err(reason) => return unread(reason),
     };
     // Another importer reads it.
-    drop(env.progress.take_not_said(path));
+    env.progress.is_read(path);
     drop(head);
     let id = match sink.begin_source(&src) {
         Ok(id) => id,
