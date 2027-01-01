@@ -35,7 +35,7 @@ mod tests_review;
 
 use paddock_env::{There, there};
 pub use proof::{Declared, Proof};
-pub use real::{active_tree, rerun_failed_jobs};
+pub use real::{Switch, active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
 use super::dispatch::{Enough, FoundRuns, Token};

@@ -108,7 +108,7 @@ pub fn prepare(g: &ToolClone, branch: &str, onto: Option<&str>, check: &Check) -
 
 /// [`prepare`] with every option of [`Trial`]. `relands`: for a member that re-lands work the target reverted, the target's revert
 /// commits whose work the member re-applies; the trial's merge message then carries a `Reverted: <path>: ...` line for every file
-/// such a revert changed, which is how the merge check accepts the re-add. `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`
+/// such a revert changed, which is how the merge check accepts the re-add. `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`, beside the active ones
 /// ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared crate or their own build
 /// inputs, and one `ci.yml` trial with their legs on is what shows them before the landing. The merge keeps its two parents (so the trial reader
 /// finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
@@ -174,7 +174,7 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     let tree = if activate.is_empty() {
         merged.tree
     } else {
-        crate::ci_runs::rule54::active_tree(g, &merged.tree, activate)?
+        crate::ci_runs::rule54::active_tree(g, &merged.tree, crate::ci_runs::rule54::Switch::Also(activate))?
     };
     // The trial's merge carries the same trailers as a landing's, written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.

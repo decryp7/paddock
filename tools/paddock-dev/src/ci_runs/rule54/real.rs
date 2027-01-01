@@ -18,10 +18,28 @@ use std::time::Duration;
 /// How often a run is looked at while it runs.
 const INTERVAL: Duration = Duration::from_secs(30);
 
-/// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
+/// Which apps are active in a tree that we make for a run.
+#[derive(Clone, Copy, Debug)]
+pub enum Switch<'a> {
+    /// These and no other: a throwaway of rule 54 builds the installers of its apps alone.
+    Only(&'a [String]),
+    /// These beside the ones that are active already: a trial tests no less than its branch's own run.
+    Also(&'a [String]),
+}
+
+/// The text of `docs/ci-active-apps.toml` with the apps of `switch` active, everything else as `original` has it. Written whole from the parsed
 /// fields (JSON strings are valid TOML basic strings) and read back through the one accessor before it is used (ER-42, ER-33).
-pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
+pub fn active_text(original: &str, switch: Switch<'_>) -> Result<String, String> {
     let set = ActiveApps::parse(original)?;
+    let apps: Vec<String> = match switch {
+        Switch::Only(apps) => apps.to_vec(),
+        Switch::Also(apps) => set
+            .active
+            .iter()
+            .cloned()
+            .chain(apps.iter().filter(|a| !set.active.contains(*a)).cloned())
+            .collect(),
+    };
     let list = |names: &[String]| format!("[{}]", names.iter().map(|n| json!(n).to_string()).collect::<Vec<_>>().join(", "));
     let text = format!(
         "# Written by `./dev ci rule54` for a throwaway ref (rule 54): the apps whose installers are built are active.\n\
@@ -29,11 +47,11 @@ pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
         json!(set.decided),
         json!(set.by),
         json!(format!("rule 54 throwaway: {}", set.reason)),
-        list(apps),
+        list(&apps),
         list(&set.next),
     );
     let back = ActiveApps::parse(&text)?;
-    if back.active != apps.iter().cloned().collect() {
+    if back.active != apps.into_iter().collect() {
         return Err(format!(
             "{ACTIVE_FILE} written for the throwaway does not read back as the apps asked for"
         ));
@@ -88,13 +106,13 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
     }
 }
 
-/// The tree of `treeish` (a commit or a tree) with `apps` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
+/// The tree of `treeish` (a commit or a tree) with the apps of `switch` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
 /// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
 /// reaches inactive apps (user decision 306) and the throwaway of a landing both make their tree here (ER-22).
-pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<String, String> {
+pub fn active_tree(g: &ToolClone, treeish: &str, switch: Switch<'_>) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
     let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;
-    let text = active_text(&original, apps)?;
+    let text = active_text(&original, switch)?;
     let blob = git_input(g, &["hash-object", "-w", "--stdin"], text.into_bytes())?;
     let sub = git(g, Child::Local, &["ls-tree", "-z", &format!("{treeish}:{dir}")])?;
     let sub = git_input(g, &["mktree", "-z"], replace_entry(&sub, file, &blob)?.into_bytes())?;
@@ -107,7 +125,7 @@ pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<Stri
 /// never forced: a throwaway ref that exists at another commit is not moved, it is refused (user decision 305). Returns the commit.
 /// The clone's lock is held by the caller's `g`.
 pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
-    let root = active_tree(g, tip, apps)?;
+    let root = active_tree(g, tip, Switch::Only(apps))?;
     // tool-merge: one parent, not a merge (the tip plus the active-apps switch).
     let message = crate::trailers::with_block(
         &format!(
