@@ -10,7 +10,9 @@
 # - Last come the two groups where something fails on purpose. .NET should write informations about them too. If it writes an error, the run ends.
 # - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So the event log
 #   gets at most one fault of ours. .NET and Windows may each write an entry about it.
-# - The tests take turns (guard.rs), however many nextest starts at once.
+# - The tests take turns in a group of nextest (apps/debrief/.config/nextest.toml), and a test outside it refuses to start .NET (guard.rs).
+# - A test that was ended hard leaves the file `running` behind, and the next test ends everything.
+# - What stops the run before the first start of .NET with the library is called "not measured" (exit 6): such a run has answered nothing.
 # - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
 # - It also counts the entries about our library or our sample in the event log since the run began. An error among them, or more of them than
 #   starts, ends everything. It only reads, and nothing of the log's text is printed or kept. When it can't read the log, it says so and goes on.
@@ -56,7 +58,7 @@ env:
   # Each step keeps what its programs wrote, as in run-test.yml.
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The checks inside .NET, one group after the other. The Linux job runs it too: without .NET it starts nothing there, and it shows that the
-  # script and its filters work. LOOK and NEXTEST are the options that differ.
+  # script and its filters work. LOOK and OPTIONS are what differs.
   COUNT: |
     set -u
     run="$PADDOCK_JOB_TEMP/exact-run"
@@ -66,9 +68,9 @@ env:
     export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES=150
     group() {
       echo "== $1"
-      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $NEXTEST -E "$2"
+      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $OPTIONS -E "$2"
     }
-    group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::a test of what guards the run is red or could not look, so no .NET was started"; exit 1; }
+    group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::NOT MEASURED: a test of what guards the run is red or could not look, so no .NET was started"; exit 6; }
     red=0
     runtimes="modern_dotnet framework_with_64_bits framework_with_32_bits"
     red_on=""
@@ -98,6 +100,10 @@ env:
     if [ -e "$run/stopped.txt" ]; then
       red=1
       echo "::error::the whole run ended early: $(cat "$run/stopped.txt")"
+    fi
+    if [ $red = 1 ] && ! [ -s "$run/starts" ]; then
+      echo "::error::NOT MEASURED: no .NET was started with the library. The first error above says why"
+      exit 6
     fi
     # Last, because they say nothing about the run: one of them being red must not stop it.
     group "The library's unit tests" 'kind(lib)' || red=1
@@ -187,10 +193,22 @@ jobs:
       - name: Tests without .NET
         run: ../../dev ci step --name "Tests without .NET" --kind test -- cargo nextest run --locked -p debrief-exact -p debrief-nettrace-writer -p debrief-etw --lib --profile ci
 
+      # The Windows job relies on it that only one of these tests runs at a time. Each test checks it too before it starts .NET.
+      - name: The tests that start .NET take turns
+        run: |
+          groups="$PADDOCK_JOB_TEMP/groups.txt"; tests="$PADDOCK_JOB_TEMP/tests.txt"
+          ../../dev ci step --name "Test groups" --kind check -- cargo nextest show-config test-groups --color never --locked -p debrief-exact --profile ci -E 'test(build_and_check_on_)' | tee "$groups"
+          ../../dev ci step --name "Tests that start .NET" --kind check -- cargo nextest list --color never --locked -p debrief-exact --profile ci -E 'test(build_and_check_on_)' -T oneline > "$tests"
+          in_it=$(awk '/^group: /{on = /^group: counted-dotnet \(max threads = 1\)/} on' "$groups" | sed -nE 's/.*(^|[^a-z0-9_:])([a-z0-9_:]+::build_and_check_on_[a-z0-9_]+).*/\2/p' | sort)
+          all=$(sed -nE 's/.*(^|[^a-z0-9_:])([a-z0-9_:]+::build_and_check_on_[a-z0-9_]+).*/\2/p' "$tests" | sort)
+          echo "tests that start .NET: $(echo "$all" | wc -l)"
+          [ "$(echo "$all" | wc -l)" -ge 20 ] || { echo "::error::fewer than 20 tests: this step no longer sees them"; exit 1; }
+          [ "$in_it" = "$all" ] || { echo "::error::these tests start .NET and do not take turns. Next: see the group counted-dotnet in apps/debrief/.config/nextest.toml"; diff <(echo "$in_it") <(echo "$all"); exit 1; }
+
       - name: The script of the Windows job, without .NET
         env:
           LOOK: ''
-          NEXTEST: --no-tests=pass
+          OPTIONS: --no-tests=pass
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
@@ -293,7 +311,8 @@ jobs:
 
       - name: Nothing was started
         if: ${{ failure() && steps.built.outcome != 'success' }}
-        run: echo "::error::the run stopped before the first start of .NET, because not both widths of the library could be built. It left no entry in the event log"
+        run: |
+          echo "::error::NOT MEASURED: the run stopped before the first start of .NET, because not both widths of the library could be built. It left no entry in the event log"
 
       # --must-look: a runtime that isn't there makes its group "not measured", never green. The output of passing tests is the result that we want.
       - name: Count, compare, and break the counting on purpose
@@ -302,7 +321,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
           LOOK: --must-look
-          NEXTEST: --release
+          OPTIONS: --release
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
