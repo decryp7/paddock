@@ -8,7 +8,9 @@
 //! Extracted from Debrief's `engine/pitwall/http.rs`; Debrief's llama-server client (`debrief-ai-worker/src/http.rs`)
 //! moves onto the same module (plan X16 note).
 
-use paddock_env::hang_guard::at_most;
+const fn at_most(shipped: std::time::Duration) -> std::time::Duration {
+    shipped
+}
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;

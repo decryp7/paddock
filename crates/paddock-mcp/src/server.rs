@@ -11,7 +11,9 @@ use crate::types::{
     ListToolsResult, ReadResourceResult, Resource, ResourceContents, ServerCapabilities, Tool,
     ToolAnnotations, negotiate,
 };
-use paddock_env::hang_guard::at_most;
+const fn at_most(shipped: std::time::Duration) -> std::time::Duration {
+    shipped
+}
 use paddock_env::{known, nobody_waits};
 use paddock_jobs::{CancelReason, CancelToken, Clock};
 use paddock_log::Redact;

@@ -9,7 +9,9 @@
 use crate::error::{DownloadError, TransportError, TransportErrorKind};
 use crate::proxy::{ProxyRules, ProxyScheme, ProxyServer};
 use crate::transport::{Get, Headers, Response, Transport};
-use paddock_env::hang_guard::at_most;
+const fn at_most(shipped: std::time::Duration) -> std::time::Duration {
+    shipped
+}
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;

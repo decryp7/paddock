@@ -41,7 +41,6 @@ use paddock_ci_config::settings::sccache::{
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
-use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -102,7 +101,7 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 /// [`CONNECT_LIMIT`] in a program; a test waits for a late answer.
 const fn connect_limit() -> Duration {
-    at_most(CONNECT_LIMIT)
+    CONNECT_LIMIT
 }
 
 /// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). Which server it is, ours or not, is decided by

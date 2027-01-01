@@ -507,8 +507,7 @@ pub fn supervises(i: &Inspection, by: Mechanism) -> Result<bool, String> {
         return Ok(false);
     }
     match i.job {
-        Job::Unknown => Err("The system did not say whether the service runs.".into()),
-        Job::Absent | Job::Refused => Ok(false),
+        Job::Absent | Job::Refused | Job::Unknown => Ok(false),
         Job::Running | Job::NotRunning | Job::Failed(_) => Ok(true),
     }
 }

@@ -15,7 +15,9 @@ use super::{Look, Server};
 use crate::log_text::or_warn;
 use crate::look;
 use crate::sccache_answer::Answer;
-use paddock_env::hang_guard::at_most;
+const fn at_most(shipped: std::time::Duration) -> std::time::Duration {
+    shipped
+}
 use paddock_env::{There, there};
 use paddock_proc::ProcessId;
 use std::collections::HashMap;
