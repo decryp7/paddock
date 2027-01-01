@@ -1,6 +1,6 @@
 # Releasing Dyno
 
-A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). It tests, builds, signs, checks and publishes.
+A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). That file only calls [app-release.yml](../../../.gitea/workflows/app-release.yml), which is the same for every app: it tests, builds, signs, checks and publishes.
 Started by hand, the same workflow is a rehearsal: it goes the same way with a throw-away key and publishes nothing. Without `gates=true` it leaves out the first two jobs of this list.
 
 | Job | What it does | What it lacks |

@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One release workflow for every app (roadmap 2013)
+
+- `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.
+
 ### One file that was packed as `.xz` (roadmap 2033)
 
 - `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
