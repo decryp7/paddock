@@ -299,7 +299,7 @@ mod tests {
     fn a_rule_comes_into_the_form_and_out_again_as_it_was() {
         let of = profile(
             "[[marker]]\nkind='a'\n[[marker]]\nkind='b'\n[[marker]]\nkind='c'\n\
-             [[span]]\nkind='svc'\nstart=['a','b']\nstop='c'\nper='field: Worker'\nmax_duration='1h'\nrestart_on_start=false\ncolor='#fff'\n\
+             [[span]]\nkind='svc'\nstart=['a','b']\nstop='c'\nper='field: Worker'\nmax_duration='1h'\nrestart_on_start=false\ncolor='#fff'\nenabled=false\n\
              [[span]]\nkind='x'\nlabel='X'\nstart='a'\nstop='c'",
         );
         let form = Form::read(&of.span[0]);
@@ -315,6 +315,10 @@ mod tests {
         assert_eq!(of.span.len(), 2);
         let back = Form::read(of.span.iter().find(|rule| rule.kind == "svc").unwrap());
         assert_eq!(back, form);
+        assert!(
+            of.span.iter().any(|rule| rule.kind == "svc" && !rule.enabled),
+            "nobody switched it on"
+        );
     }
 
     #[test]
