@@ -158,7 +158,7 @@ pub fn fits(mut root: Command, words: &[String]) -> Fits {
         return Fits::Words(beginning(options, "", now));
     }
     if !no_options && place == 0 {
-        let commands = at.get_subcommands().filter(|c| !c.is_hide_set());
+        let commands = at.get_subcommands();
         let found = beginning(commands.map(|c| offer(c.get_name(), c.get_about())), "", now);
         if !found.is_empty() {
             return Fits::Words(found);
