@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A dispatch goes on when all runners of a system are offline (roadmap 2036)
+
+- `./dev ci dispatch` and `./dev land` refused to start a run while every Windows or every macOS runner was offline. They now name these runners in a warning and start the run; its jobs wait
+  for the runner. One runner that is still there is enough for no warning. Decided by the user on 1 January 2027; it changes decision 393.
+
 ### An app's licence list is made only when something it is made from has changed (roadmap 2065)
 
 - The step "Check the notices" of an app's Linux job runs when its entry `notices-<app>` in `docs/generators.toml` is due, the same question as the push check's. Else the plan's log says
