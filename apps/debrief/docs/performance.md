@@ -34,6 +34,8 @@ libduckdb set up (`eval "$(bash crates/debrief-store-duck/scripts/fetch-libduckd
 | [`debrief-core/tests/it/names_perf.rs`](../crates/debrief-core/tests/it/names_perf.rs) | The name layers on 50 000 invented entities; `merge_scaling` | `cargo test -p debrief-core --release --test it names_perf:: -- --ignored --nocapture` | Invented names in the test | none | no |
 | `debrief-core/src/spans/infer/tests.rs`, `evaluation_is_linear_and_skips_unrelated_events_cheaply` | Span-rule evaluation over many events | `DEBRIEF_BENCH_SPANS=1 cargo test --release -p debrief-core evaluation_is_linear` (10M events; otherwise 500k) | Generated in the test | < 120 s | `debrief.yml` `rust-test` (500k, debug) |
 | [`debrief-profile/tests/it/perf.rs`](../crates/debrief-profile/tests/it/perf.rs) | The profile operations the UI calls most, on 1M samples over 50k functions | `cargo test --release -p debrief-profile --test it perf:: -- --nocapture` (debug: a fifth of the samples, budgets × 20) | Generated (seeded, skewed stacks) | Per operation, 100–2000 ms (see [profiling.md](profiling.md#performance)) | `debrief.yml` `rust-test` (debug) |
+| [`debrief-view/examples/frames.rs`](../crates/debrief-view/examples/frames.rs) | A frame of the timeline while a hand drags, zooms, chooses and scrolls | `cargo run --release -p debrief-view --example frames` | A formula: 5,000 lanes, 50M events | < 8.3 ms for every frame (120 Hz), read by a person | no |
+| [`debrief-view/examples/rows.rs`](../crates/debrief-view/examples/rows.rs) | A frame of the table of events while 1,000 rows a second come | `cargo run --release -p debrief-view --example rows` | A formula: 50M rows | < 8.3 ms for every frame (120 Hz), read by a person | no |
 | `debrief-store-duck/src/fts_bench.rs` (branch `debrief/search-perf`, not on main) | Tantivy index build rate, footprint, segments and size; search p50/p95 | `DEBRIEF_FTS_BENCH_DOCS=2000000 DEBRIEF_FTS_BENCH_DIR=<disk> cargo test --release -p debrief-store-duck --lib fts::bench -- --ignored --nocapture`; `DEBRIEF_FTS_BENCH_HEAP_MB`, `_THREADS`, `_KEEP=1`, `_RUNS` (default 30) | Seeded log-like templates (600 templates, Zipf distributed, 3% stack traces) | none | no |
 
 ### Scripts that are gone
@@ -66,6 +68,45 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 24-core development VM used until 2026-10-22. Every run below was on a shared, loaded machine unless it says otherwise.
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
+
+### 2027-01-02, timeline and table of events under the hand (branch `feat/debrief-first-proof`, roadmap 1115, 2003 and 2025)
+
+- **Result:** every frame stays below 8.3 ms, the time of a frame at 120 Hz. The slowest of 12,500 frames of the timeline took 5.06 ms, or 6.11 ms
+  with all of GPUI's work. **It must run again with the real store:** the counts here are a formula, not read from a disk (roadmap 2003).
+- **Commit:** `89e01db070`
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB; macOS 27.3.1; rustc 1.100.0
+- **Load:** a quiet Mac, 00:30 to 00:32 at night; 1-minute load 2.0 to 3.3
+- **Build:** release; windows in memory, 1,200 by 950 points (timeline) and 1,200 by 900 (table)
+- **Corpus:** made up. Timeline: 5,000 lanes, 50 million events in a week, 50 lanes in view, 6 hours seen at the start. Table: 50 million rows, and
+  1,000 new ones a second for 600 seconds.
+- **Command:** `cargo run --release -p debrief-view --example frames` and `--example rows`; each twice, one after the other. Both runs count, and
+  the tables hold the worse one.
+- **Timeline** (clock time of the window's thread for a frame in ms, with the answers that came in). The hand drags, zooms, moves the minimap,
+  chooses parts and scrolls, 250 frames each, so 1,250 frames for each line and run:
+
+  | The store answers | Median of each hand | 99 of 100 | Slowest | The slowest drew | Slowest, all of GPUI | Budget | Verdict |
+  |---|---|---|---|---|---|---|---|
+  | after 50 ms | 0.37 to 1.81 | 2.01 | 2.21 | choosing: 15,003 rectangles, 705 signs | 2.87 | 8.3 | fits |
+  | after 500 ms | 0.19 to 1.77 | 2.10 | 2.27 | the minimap: 14,932 rectangles, 706 signs | 2.69 | 8.3 | fits |
+  | never | 0.19 to 1.76 | 2.01 | 3.26 | zooming: 5,919 rough rectangles, 316 signs | 3.83 | 8.3 | fits |
+  | after 50 ms, full cache, new rows come | 0.17 to 0.43 | 0.52 | 0.55 | choosing: 4,717 rectangles | 0.56 | 8.3 | fits |
+  | after 50 ms, errors and warnings in every bar | 0.47 to 2.64 | 3.52 | 5.06 | choosing: 28,193 rectangles, 705 signs | 6.11 | 8.3 | fits |
+
+- **Another rule for the lanes, from a full cache** (roadmap 2025): 32,768 tiles go in one frame. That frame took 3.31 and 3.87 ms, 2.51 and 3.12 ms
+  of it for letting them go. So it stays on the window's thread.
+- **Rectangles:** at most 50,000 bars a frame are asked for. A bar with warnings or errors has up to two more rectangles, so a frame can have more:
+  59,223 was the most seen, in 3.98 ms.
+- **Table** (a whole frame of GPUI in ms; each frame shows rows that were never in view; 6,000 frames for each line and run):
+
+  | Order | Median | 99 of 100 | Slowest | Budget | Verdict |
+  |---|---|---|---|---|---|
+  | Newest first | 1.13 | 1.31 | 2.62 | 8.3 | fits |
+  | Oldest first | 1.13 | 1.28 | 1.59 | 8.3 | fits |
+
+- **Memory measure:** the kept tiles only: at most 32,768 tiles and 60.1 MB. The whole process was not measured.
+- **Not measured:** the real store; the work of the graphics card and a real window on a screen; Windows; a wider window; a loaded machine. On this
+  Mac at a load of 27 to 50, trial runs of earlier commits
+  had single frames of up to 170 ms.
 
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
