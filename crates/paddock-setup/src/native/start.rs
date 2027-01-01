@@ -116,3 +116,41 @@ pub fn as_desktop_user(program: &str, args: &str) -> Result<Started, String> {
     };
     started.ok_or_else(|| format!("Windows error {}", handle::last_error()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_TYPE, TokenElevation,
+        TokenType,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// What Windows says of `token`.
+    fn asked<T: Default>(token: &Owned, what: TOKEN_INFORMATION_CLASS) -> T {
+        let (mut said, mut length) = (T::default(), 0);
+        let room = u32::try_from(std::mem::size_of::<T>()).unwrap();
+        // SAFETY: a valid token, and a place of the size that is named.
+        let ok = unsafe {
+            GetTokenInformation(token.0, what, (&raw mut said).cast(), room, &mut length)
+        };
+        assert_ne!(ok, 0, "{}", handle::last_error());
+        said
+    }
+
+    /// Windows starts a program only with a token that no process has. The copy is one, for the same user and with the same rights.
+    #[test]
+    fn the_copy_of_a_token_is_one_for_a_new_process() {
+        // SAFETY: no arguments; the pseudo handle needs no closing, and `Owned` closes none.
+        let me = Owned(unsafe { GetCurrentProcess() });
+        let mut mine = std::ptr::null_mut();
+        // SAFETY: a valid process and out pointer.
+        assert_ne!(unsafe { OpenProcessToken(me.0, TOKEN_QUERY, &mut mine) }, 0);
+        let (mine, copy) = (Owned(mine), copy_of_token(&me).unwrap());
+        assert_eq!(asked::<TOKEN_TYPE>(&copy, TokenType), TokenPrimary);
+        let user = handle::token_user_sid(&copy);
+        assert!(user.is_some() && user == handle::token_user_sid(&mine));
+        let elevated = |token| asked::<TOKEN_ELEVATION>(token, TokenElevation).TokenIsElevated;
+        assert_eq!(elevated(&copy), elevated(&mine));
+    }
+}
