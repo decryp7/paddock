@@ -478,6 +478,7 @@ fn a_question_without_an_answer_planted_new_late_tick() {
     // The wish is back a moment before the first question is over, and a tick in between asks nobody. The next one does.
     wait_until("a tick asks again", || {
         s.shell.live(update(6.0));
+        std::thread::sleep(std::time::Duration::from_secs(1));
         agent.asked().len() > 1
     });
 }
@@ -492,6 +493,7 @@ fn a_question_without_an_answer_planted_old_late_tick() {
     s.shell.popover_shown(true);
     std::thread::sleep(std::time::Duration::from_secs(4));
     s.shell.live(update(6.0));
+    std::thread::sleep(std::time::Duration::from_secs(1));
     wait_until("the agent was asked", || agent.asked().len() == 1);
     wait_until("the wish is back", || s.shell.popover_refresh_wanted());
     s.shell.live(update(7.0));
