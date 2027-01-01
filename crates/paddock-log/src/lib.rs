@@ -61,9 +61,11 @@ pub use install::{LogConfig, LogHandle, Logging};
 pub use panic::{CrashMarker, MAX_BACKTRACE, MarkerError, bounded_lines, payload_message};
 pub use redact::{
     Hook, MAX_MESSAGE, MAX_TRUSTED_VALUE, MAX_VALUE, Redact, Redactor, SECRET, fingerprint,
-    is_content_key, is_secret_key,
+    is_content_key,
 };
-pub use secrets::{NOT_CHECKED, REDACTED, luhn_ok, redact_secrets};
+pub use secrets::{
+    NOT_CHECKED, REDACTED, is_secret_key, is_signature_key, luhn_ok, redact_secrets,
+};
 pub use settings::{KEEP_FILES_RANGE, LogLevel, LogSettings, MAX_FILE_MB_RANGE};
 pub use steps::{MAX_STEPS, steps};
 pub use webview::{ipc_span, log_from_webview};
