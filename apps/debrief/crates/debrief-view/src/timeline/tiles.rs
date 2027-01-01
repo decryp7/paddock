@@ -292,7 +292,6 @@ fn part<T>(all: &[T], before: impl Fn(&T) -> bool, within: impl Fn(&T) -> bool) 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
-    use super::super::counts::Tone;
     use super::*;
 
     const SECOND: i64 = 1_000_000;
@@ -319,7 +318,8 @@ mod tests {
         let bar = |s: &i64| Bar {
             from: s * SECOND,
             n: 3,
-            tone: Tone::Plain,
+            warnings: 0,
+            errors: 0,
         };
         Row {
             state,

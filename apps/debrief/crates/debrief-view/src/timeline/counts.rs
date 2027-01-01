@@ -3,7 +3,7 @@
 //! What the store's forms have and the window doesn't need yet, and whose work it is:
 //! - `query` and the choice "always show starts and ends" come with the page (B2); the source holds them.
 //! - `since` and `version`: here only the tiles that changed are asked for again, so a part of a tile is never sent.
-//! - a number for each of six levels: the source makes one [`Tone`] of them. The line under the pointer needs the numbers, and brings them.
+//! - a number for each of six levels: a bar has all, the warnings and the errors. The line under the pointer needs the others, and brings them.
 //! - a mark's event and message, and the sources of a lane: with the line under the pointer too.
 
 use super::step::Step;
@@ -23,18 +23,6 @@ pub struct Lane(pub u32);
 /// All lanes together, for the minimap.
 pub const ALL: Lane = Lane(u32::MAX);
 
-/// How serious the worst event of a bar is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum Tone {
-    /// Nothing that needs a look.
-    #[default]
-    Plain,
-    /// A warning.
-    Warning,
-    /// An error.
-    Error,
-}
-
 /// The events of one step that has any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bar {
@@ -42,8 +30,10 @@ pub struct Bar {
     pub from: i64,
     /// How many there are.
     pub n: u32,
-    /// The worst of them.
-    pub tone: Tone,
+    /// How many of them are warnings.
+    pub warnings: u32,
+    /// How many of them are errors, or worse.
+    pub errors: u32,
 }
 
 /// Events that are marked by themselves, such as a start or a crash: those of one kind within one step.

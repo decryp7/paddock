@@ -1,6 +1,6 @@
 //! What is drawn of a lane: from the tiles that are there, whatever their step is. Nothing here waits for an answer.
 
-use super::counts::{Bar, Lane, Tone};
+use super::counts::{Bar, Lane};
 use super::step::Step;
 use super::tiles::{Tile, Tiles};
 use super::view::{Span, View};
@@ -11,6 +11,8 @@ const FOLD: usize = 16;
 const MERGE: f32 = 12.0;
 /// Half the width of a mark's sign, and the room between it and its number.
 const SIGN: f32 = 8.0;
+/// The least height of the part of a bar that says "warnings" or "errors", in points.
+const PART: f32 = 1.0;
 /// The width of a digit of the number, in points.
 const DIGIT: f32 = 6.0;
 
@@ -23,8 +25,6 @@ pub struct Block {
     pub to: f32,
     /// Its height, in points.
     pub high: f32,
-    /// The worst event in it.
-    pub tone: Tone,
     /// It is made of longer bars than the picture should have, or of counts that are old or not complete.
     pub rough: bool,
 }
@@ -47,8 +47,12 @@ pub struct Sign {
 /// A picture of one lane.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LanePicture {
-    /// The bars.
+    /// The bars, each with all its events.
     pub blocks: Vec<Block>,
+    /// What lies over the lower part of the bars: as much of a bar's height as its warnings and errors are of its events.
+    pub warnings: Vec<Block>,
+    /// What lies over that: the part of the errors. So one error looks different from many.
+    pub errors: Vec<Block>,
     /// The marks.
     pub signs: Vec<Sign>,
     /// Where nothing is there yet.
@@ -102,6 +106,12 @@ impl Pen {
     /// The left and the right side of a time.
     fn piece(&self, span: Span) -> (f32, f32) {
         (self.snap(span.from()).max(0.0), self.snap(span.to()).min(self.width))
+    }
+
+    /// The height of a part of a bar. One event in ten thousand is seen too.
+    fn part(&self, high: f32, n: u32, of: u32) -> f32 {
+        let share = high * n as f32 / of.max(1) as f32;
+        ((share * self.scale).round() / self.scale).clamp(PART.min(high), high)
     }
 
     /// The height of a bar: by the logarithm, so that one event is seen beside ten thousand.
@@ -166,7 +176,8 @@ impl Drawing<'_> {
                     match sums.last_mut() {
                         Some(sum) if sum.from == from => {
                             sum.n = sum.n.saturating_add(bar.n);
-                            sum.tone = sum.tone.max(bar.tone);
+                            sum.warnings = sum.warnings.saturating_add(bar.warnings);
+                            sum.errors = sum.errors.saturating_add(bar.errors);
                         }
                         _ => sums.push(Bar { from, ..*bar }),
                     }
@@ -222,16 +233,20 @@ impl Drawing<'_> {
         if from >= to {
             return;
         }
-        let block = Block {
-            from,
-            to,
-            high: self.pen.height(bar.n, highest),
-            tone: bar.tone,
-            rough,
+        let high = self.pen.height(bar.n, highest);
+        let block = |high| Block { from, to, high, rough };
+        let errors = match bar.errors {
+            0 => 0.0,
+            n => self.pen.part(high, n, bar.n),
         };
-        match self.picture.blocks.last_mut() {
-            Some(last) if last.to >= from && last.high == block.high && last.tone == block.tone && last.rough == rough => last.to = to,
-            _ => self.picture.blocks.push(block),
+        add(&mut self.picture.blocks, block(high));
+        if bar.warnings > 0 {
+            // Above the errors there is something left to see of the warnings, as long as the bar has room.
+            let both = self.pen.part(high, bar.warnings.saturating_add(bar.errors), bar.n);
+            add(&mut self.picture.warnings, block(both.max(errors + PART).min(high)));
+        }
+        if bar.errors > 0 {
+            add(&mut self.picture.errors, block(errors));
         }
     }
 
@@ -241,6 +256,14 @@ impl Drawing<'_> {
             self.marks
                 .push((self.pen.view.x(mark.at, self.pen.width), mark.kind, mark.n, mark.at));
         }
+    }
+}
+
+/// Adds a block. One that touches the last one and is as high makes it longer.
+fn add(blocks: &mut Vec<Block>, block: Block) {
+    match blocks.last_mut() {
+        Some(last) if last.to >= block.from && last.high == block.high && last.rough == block.rough => last.to = block.to,
+        _ => blocks.push(block),
     }
 }
 
@@ -334,7 +357,8 @@ mod tests {
         let bar = |(s, n): &(i64, u32)| Bar {
             from: s * SECOND,
             n: *n,
-            tone: if *n == 7 { Tone::Error } else { Tone::Plain },
+            warnings: 0,
+            errors: u32::from(*n == 7),
         };
         let row = Row {
             state: State::Exact,
@@ -359,9 +383,50 @@ mod tests {
         fill(&mut tiles, step(1), 0..4, &[(10, 3), (11, 3), (12, 3), (13, 7), (20, 3)], &[]);
         let picture = pen().lane(&tiles, LANE);
         assert_eq!(places(&picture), [(10.0, 13.0), (13.0, 14.0), (20.0, 21.0)]);
-        assert_eq!(picture.blocks[1].tone, Tone::Error);
+        let errors: Vec<_> = picture.errors.iter().map(|b| (b.from, b.to)).collect();
+        assert_eq!((errors, picture.warnings.len()), (vec![(13.0, 14.0)], 0));
         assert!(picture.gaps.is_empty() && picture.blocks.iter().all(|b| !b.rough));
         assert!(picture.blocks[0].high < picture.blocks[1].high && picture.blocks[1].high == 15.0);
+    }
+
+    #[test]
+    fn many_errors_look_different_from_one() {
+        let mut tiles = tiles();
+        let bar = |second: i64, n, warnings, errors| Bar {
+            from: second * SECOND,
+            n,
+            warnings,
+            errors,
+        };
+        let question = Question {
+            number: 1,
+            step: step(1),
+            tiles: 0..1,
+            lanes: vec![LANE],
+        };
+        let row = Row {
+            state: State::Exact,
+            bars: vec![
+                bar(0, 10_000, 0, 1),
+                bar(2, 10_000, 0, 5_000),
+                bar(4, 10_000, 0, 10_000),
+                bar(6, 10_000, 1, 0),
+                bar(8, 10_000, 1, 1),
+                bar(10, 10_000, 2_000, 2_000),
+                bar(12, 1, 0, 1),
+            ],
+            marks: vec![],
+            more_marks: false,
+        };
+        tiles.take(&question, vec![row], 0);
+        let picture = pen().lane(&tiles, LANE);
+        let high = |blocks: &[Block]| -> Vec<(f32, f32)> { blocks.iter().map(|b| (b.from, b.high)).collect() };
+        assert_eq!(picture.blocks.len(), 7, "every bar keeps its own height");
+        assert_eq!(
+            high(&picture.errors),
+            [(0.0, 1.0), (2.0, 7.5), (4.0, 15.0), (8.0, 1.0), (10.0, 3.0), (12.0, 1.0)]
+        );
+        assert_eq!(high(&picture.warnings), [(6.0, 1.0), (8.0, 2.0), (10.0, 6.0)]);
     }
 
     #[test]

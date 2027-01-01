@@ -1,5 +1,5 @@
 //! What a frame of the timeline costs: 5,000 lanes, 50 million events, 50 lanes in view, 1,000 frames while a hand moves it, with a store that
-//! answers after 50 ms, after 500 ms and never, and once more with a full cache of thin lanes while new rows come. Windows in memory; nothing
+//! answers after 50 ms, after 500 ms and never, with a full cache of thin lanes while new rows come, and with errors everywhere. Windows in memory; nothing
 //! is shown.
 //!
 //! `cargo run --release --example frames [-- <folder for pictures>]`
@@ -11,7 +11,7 @@
 extern crate paddock_kit as gpui;
 
 use debrief_view::timeline::page::{Kept, Timeline};
-use debrief_view::timeline::prepared::{Delay, Prepared, FROM, LONG};
+use debrief_view::timeline::prepared::{Delay, Prepared, CALM, FROM, LONG, STORM};
 use debrief_view::timeline::view::{Hold, Span, View};
 use gpui::test::TestWindowExt as _;
 use gpui::test_support::pictures::Studio;
@@ -150,13 +150,17 @@ fn main() {
     println!("ms of the window's thread for a frame, with the answers and changes that came in");
     println!("the hand          answers            median  99 of 100  slowest  the slowest drew");
     let soon = Delay::After(Duration::from_millis(50));
-    for (delay, name, full) in [
-        (soon, "after 50 ms", false),
-        (Delay::After(Duration::from_millis(500)), "after 500 ms", false),
-        (Delay::Never, "never", false),
-        (soon, "50 ms, full cache", true),
+    for (delay, name, full, often) in [
+        (soon, "after 50 ms", false, CALM),
+        (Delay::After(Duration::from_millis(500)), "after 500 ms", false, CALM),
+        (Delay::Never, "never", false, CALM),
+        (soon, "50 ms, full cache", true, CALM),
+        (soon, "50 ms, all errors", false, STORM),
     ] {
         let mut stage = Stage::new();
+        stage.store.often.set(often);
+        // The first lanes came before that.
+        stage.with(|line, cx| line.changed(Span::new(FROM, FROM + LONG), cx));
         stage.settle();
         if full {
             stage.fill();

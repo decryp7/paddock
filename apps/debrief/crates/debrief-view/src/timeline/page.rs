@@ -4,8 +4,8 @@
 //! zooms around the pointer, sideways or with Shift it moves the time.
 
 use super::ask::{Asking, Shown, Took};
-use super::counts::{Lane, Question, Tone, ALL};
-use super::draw::{with_room, Block, LanePicture, Pen};
+use super::counts::{Lane, Question, ALL};
+use super::draw::{with_room, LanePicture, Pen};
 use super::frames::{Frame, Frames};
 use super::lanes::{self, LaneOrder, Lanes};
 use super::source::{BarsOf, BarsRequest, Heard, Reply, Source};
@@ -347,8 +347,14 @@ impl Timeline {
             drew: Duration::ZERO,
             took_in: std::mem::take(&mut self.took_in),
             lanes: rows.len(),
-            blocks: sum(|p| p.blocks.len()),
-            rough: sum(|p| p.blocks.iter().filter(|b| b.rough).count()),
+            blocks: sum(|p| p.blocks.len() + p.warnings.len() + p.errors.len()),
+            rough: sum(|p| {
+                [&p.blocks, &p.warnings, &p.errors]
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b.rough)
+                    .count()
+            }),
             signs: sum(|p| p.signs.len()),
             gaps: sum(|p| p.gaps.len()),
             unknown: sum(|p| p.unknown.len()),
@@ -357,7 +363,7 @@ impl Timeline {
         };
         Picture {
             places: self.places,
-            map: whole.lane(&self.tiles, ALL).blocks,
+            map: whole.lane(&self.tiles, ALL),
             window: view.window(),
             part: match self.drag {
                 Some(Drag::Part(a, b)) => Some((a.min(b), a.max(b))),
@@ -550,7 +556,7 @@ struct Row {
 /// All that a frame paints.
 struct Picture {
     places: Places,
-    map: Vec<Block>,
+    map: LanePicture,
     window: (f32, f32),
     part: Option<(f32, f32)>,
     /// The words of the time, and where each stands.
@@ -575,29 +581,26 @@ impl Picture {
                 log::warn!("a word of the timeline can't be drawn: {e:#}");
             }
         };
-        let color = |block: &Block| {
-            let color = match block.tone {
-                Tone::Plain => c.chart_1,
-                Tone::Warning => c.warning,
-                Tone::Error => c.danger,
-            };
-            if block.rough {
-                color.opacity(0.55)
-            } else {
-                color
+        // The bar in its own colour, and over its lower part the warnings and the errors.
+        let bars = |picture: &LanePicture, left: Pixels, floor: Pixels, window: &mut Window| {
+            for (blocks, color) in [
+                (&picture.blocks, c.chart_1),
+                (&picture.warnings, c.warning),
+                (&picture.errors, c.danger),
+            ] {
+                let paler = color.opacity(0.55);
+                for block in blocks {
+                    let corners = (
+                        point(left + px(block.from), floor - px(block.high)),
+                        point(left + px(block.to), floor),
+                    );
+                    let color = if block.rough { paler } else { color };
+                    window.paint_quad(fill(Bounds::from_corners(corners.0, corners.1), color));
+                }
             }
         };
-        let bar = |block: &Block, left: Pixels, floor: Pixels| {
-            let corners = (
-                point(left + px(block.from), floor - px(block.high)),
-                point(left + px(block.to), floor),
-            );
-            fill(Bounds::from_corners(corners.0, corners.1), color(block))
-        };
 
-        for block in &self.map {
-            window.paint_quad(bar(block, map.left(), map.bottom()));
-        }
+        bars(&self.map, map.left(), map.bottom(), window);
         let (left, wide) = self.window;
         let held = Bounds::new(
             point(map.left() + map.size.width * left, map.top()),
@@ -644,9 +647,7 @@ impl Picture {
                         );
                     }
                 }
-                for block in &row.picture.blocks {
-                    window.paint_quad(bar(block, lanes.left(), floor));
-                }
+                bars(&row.picture, lanes.left(), floor, window);
                 for sign in &row.picture.signs {
                     let at = point(lanes.left() + px(sign.x), middle);
                     paint_sign(sign.kind, at, c.text, c.bg, window);

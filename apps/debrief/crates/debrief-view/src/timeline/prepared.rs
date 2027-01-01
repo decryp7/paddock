@@ -5,7 +5,7 @@
 //! What it doesn't show: the store's own cost, and how long the store goes on after somebody let go of a question. So whatever is measured with
 //! it has to be measured again with the store.
 
-use super::counts::{Bar, Mark, Refused, Row, State, Tone, BARS_AT_ONCE, LANES_AT_ONCE};
+use super::counts::{Bar, Mark, Refused, Row, State, BARS_AT_ONCE, LANES_AT_ONCE};
 use super::lanes::{LaneHead, LaneKey, LaneOrder, List, Wanted};
 use super::source::{BarsOf, BarsRequest, Reply, Source};
 use super::step::Step;
@@ -27,6 +27,11 @@ pub const FROM: i64 = 1_798_236_000_000_000;
 pub const LONG: i64 = 7 * 86_400 * 1_000_000;
 /// The lane with a name as long as a path in a log can be.
 pub const LONG_NAME: u32 = 3;
+
+/// A usual log: few warnings, and fewer errors.
+pub const CALM: (u64, u64) = (101, 997);
+/// The worst for the drawing: nearly every bar has events, warnings and errors, each in another number than its neighbours.
+pub const STORM: (u64, u64) = (3, 7);
 
 /// When an answer comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +74,8 @@ pub struct Prepared {
     pub finest: Rc<Cell<Option<Step>>>,
     /// The store can't read this lane.
     pub damaged: Rc<Cell<Option<u32>>>,
+    /// Each so-many-th event is a warning, and each so-many-th an error.
+    pub often: Rc<Cell<(u64, u64)>>,
     /// How many questions for bars were asked, and how many were stopped before their last answer.
     pub asked: Rc<Cell<(u32, u32)>>,
     names: [Arc<Names>; 2],
@@ -89,6 +96,7 @@ impl Prepared {
             parts: Rc::default(),
             finest: Rc::default(),
             damaged: Rc::default(),
+            often: Rc::new(Cell::new(CALM)),
             asked: Rc::default(),
             names: [Names::new(first), Names::new(|n| format!("host-{n:04}"))],
         }
@@ -144,8 +152,8 @@ fn wave_start(n: f64) -> f64 {
     0.55 * at / (turns * 7.0) + 0.4 * at / (turns * 1_009.0)
 }
 
-/// The bars and marks of a lane, for events up to `until`.
-fn row(lane: Option<u32>, step: Step, span: Span, until: i64) -> Row {
+/// The bars and marks of a lane, for events up to `until`. Each so-many-th event is a warning, and each so-many-th an error.
+fn row(lane: Option<u32>, step: Step, span: Span, until: i64, often: (u64, u64)) -> Row {
     let (mut bars, mut marks) = (Vec::new(), Vec::new());
     let long = step.micros();
     let mut from = step.bar(span.from()).from().max(step.bar(FROM).from());
@@ -153,18 +161,20 @@ fn row(lane: Option<u32>, step: Step, span: Span, until: i64) -> Row {
     while from < span.to().min(until) {
         let now = before(lane, (from + long).min(until));
         if now > so_far {
-            let any = |every: u64| now / every > so_far / every;
-            let tone = match () {
-                () if any(997) => Tone::Error,
-                () if any(101) => Tone::Warning,
-                () => Tone::Plain,
-            };
-            let n = u32::try_from(now - so_far).unwrap_or(u32::MAX);
-            bars.push(Bar { from, n, tone });
+            let of = |every: u64| u32::try_from(now / every - so_far / every).unwrap_or(u32::MAX);
+            bars.push(Bar {
+                from,
+                n: of(1),
+                warnings: of(often.0),
+                errors: of(often.1),
+            });
             for (kind, every) in [(0, 9_001), (1, 5_003), (2, 1_009)] {
-                if any(every) {
-                    let n = u32::try_from(now / every - so_far / every).unwrap_or(u32::MAX);
-                    marks.push(Mark { at: from, kind, n });
+                if of(every) > 0 {
+                    marks.push(Mark {
+                        at: from,
+                        kind,
+                        n: of(every),
+                    });
                 }
             }
         }
@@ -186,6 +196,7 @@ struct Now {
     until: i64,
     finest: Option<Step>,
     damaged: Option<u32>,
+    often: (u64, u64),
 }
 
 impl Now {
@@ -219,9 +230,9 @@ impl Now {
             (Some(Some(n)), _) if self.damaged == Some(n) => nothing(State::NotKnown("A file of this lane is damaged.".into())),
             (Some(lane), Some(finest)) if finest > request.step => Row {
                 state: State::Coarser(finest),
-                ..row(lane, finest, request.span, self.until)
+                ..row(lane, finest, request.span, self.until, self.often)
             },
-            (Some(lane), _) => row(lane, request.step, request.span, self.until),
+            (Some(lane), _) => row(lane, request.step, request.span, self.until, self.often),
         }
     }
 
@@ -292,6 +303,7 @@ impl Prepared {
             until: self.until.get(),
             finest: self.finest.get(),
             damaged: self.damaged.get(),
+            often: self.often.get(),
         }
     }
 }
@@ -374,7 +386,7 @@ mod tests {
         let all: u64 = (0..LANES).map(|n| before(Some(n), FROM + LONG)).sum();
         assert!((45_000_000..55_000_000).contains(&all), "{all}");
         for (lane, step) in [(0, 60e6), (0, 3_600e6), (4_999, 3_600e6)] {
-            let row = row(Some(lane), Step::at_least(step), Span::new(FROM, FROM + LONG), FROM + LONG);
+            let row = row(Some(lane), Step::at_least(step), Span::new(FROM, FROM + LONG), FROM + LONG, CALM);
             let sum: u64 = row.bars.iter().map(|bar| u64::from(bar.n)).sum();
             assert_eq!(sum, before(Some(lane), FROM + LONG), "lane {lane}, {step:?}");
         }

@@ -227,7 +227,7 @@ pub fn size(question: &Question) -> usize {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
-    use super::super::counts::{Bar, Row, Tone};
+    use super::super::counts::{Bar, Row};
     use super::*;
 
     const SECOND: i64 = 1_000_000;
@@ -238,7 +238,8 @@ mod tests {
         let bar = Bar {
             from: question.span().from(),
             n: 1,
-            tone: Tone::Plain,
+            warnings: 0,
+            errors: 0,
         };
         let row = Row {
             state: state.clone(),
