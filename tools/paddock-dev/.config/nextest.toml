@@ -29,6 +29,12 @@ max-threads = 4
 [test-groups.whole-tree]
 max-threads = 4
 
+# `priority = 1`: started before the others (roadmap 1935). nextest starts tests by their names, and these begin with "graph_" and "tree_" in
+# modules from the end of the alphabet, two at a time in each group: on Windows they still ran one after the other while the processors stood
+# still, for 193 and 222 s (runs 15252 and 15286). The long tests below are the others that came last in a run.
+# Worked out from the start and length of each test on 16 processors, with those four runs: 1397 s to 1278, 1120 to 1027, 402 to 398,
+# 244 to 237.
+
 # Class graph. Group: the runs of `cargo metadata` queue on cargo's package-cache lock, and readers started together on a loaded host
 # runner passed 60 s while they waited (run 7787 macOS; the ownership test on Windows, run 8694 job 45791: stopped at 60 s, then 18.2 s;
 # repo_model::code's syn test, run 8830 job 47457: stopped at 60 s beside the ownership test, then 23.4 s; the same test took 29.8 s
@@ -44,6 +50,7 @@ max-threads = 4
 filter = "test(/(^|::)graph_[^:]*$/)"
 test-group = "repo-graph"
 threads-required = 2
+priority = 1
 
 # Class tree. Measured 2026-11-11: 42 to 49 s quiet against over 240 s under I/O load, files finishing all along (each live test also judges
 # itself on progress, ADR 0071: 120 s with no file finished is its own failure); 2026-11-18 at a 15-minute load of 50 to 80 on the 14-core
@@ -59,6 +66,18 @@ threads-required = 2
 filter = "test(/(^|::)tree_[^:]*$/)"
 test-group = "whole-tree"
 threads-required = 2
+priority = 1
+
+# The long tests of no class, each 41 to 451 s on Windows.
+[[profile.default.overrides]]
+filter = '''
+test(=safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program)
+| test(=safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one)
+| test(=roadmap_sample::a_library_without_a_server_goes_the_whole_way)
+| test(=sccache_survives::control_a_server_started_inside_a_step_ends_with_it)
+| test(=wrapper::a_config_that_only_names_the_build_folder_does_not_change_the_hash)
+'''
+priority = 1
 
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
@@ -101,7 +120,7 @@ path = "junit.xml"
 default-filter = '''
 (binary(it) & (
     (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|golden_machine_values|dev_kit_steps|build_cost)::/))
-    | test(/^(ci_step_switch|contracts|dev_prebuild_job|gate_rows_in_ci|job_credentials|job_permissions|launched_commands|run_test_workflow|test_markers|test_results_producers|workflow_steps|write_jobs)::/)
+    | test(/^(ci_step_switch|contracts|dev_prebuild_job|gate_rows_in_ci|job_credentials|job_permissions|landing_start_order|launched_commands|run_test_workflow|test_markers|test_results_producers|workflow_steps|write_jobs)::/)
     | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|job_model|landing_base_single_reader|lean_checkout|member_audits|merge_attributes|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
     | test(/^build_jobs::no_job_thread_or_worker_number_/)
     | test(/^check_c[0-9]+::c[0-9]+_is_registered_/)
