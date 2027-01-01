@@ -1,12 +1,13 @@
 //! Atomic file replacement: the new content is written to a temporary file beside the target, flushed to disk, and
 //! renamed over it, so a reader (or a crash, or power loss) sees the old file or the new one, never half of one.
 
-use std::io::Write;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, io};
+use crate::{There, there};
 
 static WRITER: Mutex<()> = Mutex::new(());
 static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +43,86 @@ pub fn write_atomic_created(
     write_hooked(path, bytes, create, &mut |_, _| Ok(()))
 }
 
+/// [`write_atomic`] for content that comes in pieces, such as an export: `write` puts it into [`NewFile`], which is flushed and
+/// renamed over `path` once `write` has returned `Ok`. An error of `write` (a cancel too) or of the flush removes the new file and
+/// leaves the old one as it is. Other writes of the process go on meanwhile; only the rename waits for its turn. Until then
+/// the disk holds both files. The folder must be there: a person chose it, and a mistyped one is not made.
+pub fn write_atomic_with<T, E: From<std::io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut NewFile) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let dir = folder_of(path);
+    let tmp = temp_name(dir, path);
+    let result = write_pieces(&tmp, path, write);
+    if result.is_err() {
+        remove_left(&tmp);
+    }
+    result
+}
+
+fn write_pieces<T, E: From<std::io::Error>>(
+    tmp: &Path,
+    path: &Path,
+    write: impl FnOnce(&mut NewFile) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    // Names the file that was asked for, not the one beside it.
+    let file = create(tmp, false).map_err(io("create", path));
+    let mut new = NewFile {
+        out: BufWriter::new(file.map_err(std::io::Error::from)?),
+        target: path.to_path_buf(),
+    };
+    let written = write(&mut new)?;
+    new.flush()?;
+    let flushed = new.out.get_ref().sync_all();
+    flushed.map_err(|e| kept_the_old(e, path))?;
+    drop(new);
+    let _one = WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let renamed = std::fs::rename(tmp, path).map_err(io("replace", path));
+    renamed.map_err(std::io::Error::from)?;
+    sync_dir(folder_of(path));
+    Ok(written)
+}
+
+/// The new file of [`write_atomic_with`], buffered. It can't be taken for written: whoever lent it flushes it.
+#[derive(Debug)]
+pub struct NewFile {
+    out: BufWriter<std::fs::File>,
+    target: PathBuf,
+}
+
+impl Write for NewFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.out.write(bytes);
+        written.map_err(|e| kept_the_old(e, &self.target))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let flushed = self.out.flush();
+        flushed.map_err(|e| kept_the_old(e, &self.target))
+    }
+}
+
+impl Seek for NewFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let found = self.out.seek(to);
+        found.map_err(|e| kept_the_old(e, &self.target))
+    }
+}
+
+/// On a full disk a person asks first whether the older file is lost, so the error says it. The kind stays.
+fn kept_the_old(e: std::io::Error, target: &Path) -> std::io::Error {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    if matches!(e.kind(), StorageFull | QuotaExceeded)
+        && matches!(there(target.metadata()), There::Yes(_))
+    {
+        let why = format!("{e}; the older {} is still there", target.display());
+        return std::io::Error::new(e.kind(), why);
+    }
+    e
+}
+
 pub(crate) fn write_hooked(
     path: &Path,
     bytes: &[u8],
@@ -51,10 +132,7 @@ pub(crate) fn write_hooked(
     let _one = WRITER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = folder_of(path);
     std::fs::create_dir_all(dir).map_err(io("create folder", dir))?;
     let tmp = temp_name(dir, path);
     let result = write_and_rename(&tmp, path, bytes, create, hook);
@@ -62,6 +140,12 @@ pub(crate) fn write_hooked(
         remove_left(&tmp);
     }
     result
+}
+
+fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 /// Removes a file of ours that nobody needs any more. One that stays is said in the log and in nothing else: it is never read, and the
@@ -285,5 +369,82 @@ mod tests {
         assert!(e.to_string().contains("no acl"), "{e}");
         assert_eq!(std::fs::read(&f).unwrap(), b"secret");
         assert!(leftovers(t.path()).is_empty());
+    }
+    #[test]
+    fn pieces_replace_the_file_only_when_all_are_written() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("export.csv");
+        let pieces = |text: &'static str, end: std::io::Result<u32>| {
+            write_atomic_with(&f, |new| {
+                new.write_all(text.as_bytes())?;
+                assert!(std::fs::read(&f).is_ok_and(|old| old == b"old") || text == "old");
+                end
+            })
+        };
+        assert_eq!(pieces("old", Ok(7)).unwrap(), 7);
+        let e = pieces("half of", Err(std::io::Error::other("cancelled"))).unwrap_err();
+        assert_eq!(e.to_string(), "cancelled");
+        assert_eq!(std::fs::read(&f).unwrap(), b"old");
+        assert!(leftovers(t.path()).is_empty());
+        pieces("new", Ok(0)).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        assert!(leftovers(t.path()).is_empty());
+
+        let typo = t.path().join("no-such-folder/export.csv");
+        let e = write_atomic_with(&typo, |_| Ok::<(), std::io::Error>(())).unwrap_err();
+        assert!(e.to_string().contains("folder/export.csv"), "{e}");
+    }
+
+    /// The last bytes reach the file only with the flush, and nobody but the function can see its error.
+    #[test]
+    fn a_failed_flush_keeps_the_old_file() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("export.csv");
+        write_atomic(&f, b"old", false).unwrap();
+        let r: std::io::Result<()> = write_atomic_with(&f, |new| {
+            new.write_all(b"new")?;
+            // A file that is open for reading only takes no byte.
+            new.out = BufWriter::new(std::fs::File::open(&f)?);
+            new.write_all(b"new")
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"old");
+        assert!(leftovers(t.path()).is_empty());
+    }
+
+    #[test]
+    fn another_file_is_written_while_pieces_still_come() {
+        let t = tempfile::tempdir().unwrap();
+        let (export, settings) = (t.path().join("export.csv"), t.path().join("settings.json"));
+        let r: std::io::Result<()> = write_atomic_with(&export, |new| {
+            let (done, wait) = std::sync::mpsc::channel();
+            let settings = settings.clone();
+            // Not joined: with the turn held it would never end.
+            std::thread::spawn(move || done.send(write_atomic(&settings, b"x", false).is_ok()));
+            assert_eq!(
+                wait.recv_timeout(std::time::Duration::from_secs(60)),
+                Ok(true)
+            );
+            new.write_all(b"x")
+        });
+        r.unwrap();
+        assert_eq!(
+            std::fs::read(export).unwrap(),
+            std::fs::read(settings).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_full_disk_says_that_the_older_file_is_still_there() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("export.csv");
+        let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(kept_the_old(full(), &f).to_string(), full().to_string());
+        write_atomic(&f, b"old", false).unwrap();
+        let e = kept_the_old(full(), &f);
+        assert_eq!(e.kind(), std::io::ErrorKind::StorageFull);
+        assert!(e.to_string().ends_with("export.csv is still there"), "{e}");
+        let other = kept_the_old(std::io::Error::other("no right"), &f);
+        assert_eq!(other.to_string(), "no right");
     }
 }
