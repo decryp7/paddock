@@ -1,17 +1,42 @@
 //! Secrets in text. The union of Pitcrew's `redact.rs` (anything after a secret-sounding key, long hexadecimal strings, JSON
 //! web tokens, credentials in URLs) and Debrief's detectors (bearer tokens, connection-string keys, passwords, card numbers
 //! that pass the Luhn check). It errs on the side of removing too much.
+//!
+//! One set of rules, used in two ways ([`Use`]): a report leaves the machine, and a log line has to tell what went wrong.
 
 use paddock_env::secret_names::mask_sign_in;
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// What replaces a secret.
 pub const REDACTED: &str = "[redacted]";
 
+/// What stands instead of a text that couldn't be checked.
+pub const NOT_CHECKED: &str = "[line left out: couldn't be checked]";
+
+/// Where the text goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// Into a file that leaves the machine: every rule.
+    Report,
+    /// Into the log: a value counts only behind `=`, `:` or a flag (`--token x`), so "token refresh failed" stays, and so do commits,
+    /// checksums and long numbers. What a log holds is checked again as a report when it leaves the machine.
+    Log,
+}
+
+/// The names whose value is a secret.
+const NAMES: &str = "token|password|passwd|pwd|secret|passphrase|credential|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|cookie";
+
 struct Patterns {
+    /// Something that each rule of [`Use::Log`] needs: a quick look before all of them.
+    hint: Regex,
+    /// `password="correct horse"`: keeps the key (group 1) and the quotes, drops all between them.
+    quoted: Regex,
     /// `token=abc`, `"password": "x"`, `--api-key x`, `Authorization: Bearer x`: keeps the key (group 1), drops the value.
     keyed: Regex,
+    /// The same, but a space counts only behind a flag.
+    keyed_log: Regex,
     /// `Bearer abcdef12`, `Negotiate YII...`, `NTLM TlRM...` without the name of their header.
     bearer: Regex,
     /// `AccountKey=...`, `SharedAccessKey=...`.
@@ -33,31 +58,52 @@ struct Patterns {
     prefixed: Regex,
 }
 
-fn compile(pattern: &str) -> Regex {
-    // The patterns are constants checked by the unit tests; a defect would be a compile-time-like failure of every test.
-    Regex::new(pattern).unwrap_or_else(|e| panic!("secret pattern {pattern}: {e}"))
+/// The rules, or why one of them is none. The patterns are constants, so only a fault in this file leads there; a test makes sure.
+fn patterns() -> Result<&'static Patterns, &'static regex::Error> {
+    static P: OnceLock<Result<Patterns, regex::Error>> = OnceLock::new();
+    P.get_or_init(build).as_ref()
 }
 
-fn patterns() -> &'static Patterns {
-    static P: OnceLock<Patterns> = OnceLock::new();
-    P.get_or_init(|| Patterns {
-        keyed: compile(
-            r#"(?i)((?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|session[_-]?key|authorization|cookie)["']?\s*(?:[:=]\s*["']?|\s+))(?:(?:bearer|token|basic)\s+)?[^\s"',;&]+"#,
-        ),
+fn build() -> Result<Patterns, regex::Error> {
+    let compile = Regex::new;
+    let value = r#"(?:(?:bearer|token|basic)\s+)?[^\s"',;&]+"#;
+    Ok(Patterns {
+        hint: compile(
+            r"(?i)token|pass|pw|secret|credential|key|authorization|cookie|bearer|sharedaccess|eyj|-----begin|gh[pousr]_|akia|asia|sk-|sig|@|pmk_|negotiate|ntlm|authenticate",
+        )?,
+        quoted: compile(&format!(
+            r#"(?i)((?:{NAMES}|\bpass|\bpw)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])+"|'[^'\r\n]+')"#
+        ))?,
+        keyed: compile(&format!(
+            r#"(?i)((?:{NAMES})["']?\s*(?:[:=]\s*["']?|\s+)){value}"#
+        ))?,
+        keyed_log: compile(&format!(
+            r#"(?i)((?:{NAMES})["']?\s*[:=]\s*["']?|(?:^|\s)--?[\w-]*(?:{NAMES})\s+){value}"#
+        ))?,
         bearer: compile(
             r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}|(\b(?:Negotiate|NTLM)\s+)[A-Za-z0-9._~+/=-]{16,}",
-        ),
-        connection: compile(r#"(?i)((?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*)[^;\s"']+"#),
-        long_hex: compile(r"\b[0-9A-Fa-f]{32,}\b"),
-        jwt: compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),
-        url_credentials: compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"),
-        card: compile(r"\b\d(?:[ -]?\d){12,18}\b"),
-        keyed_short: compile(r#"(?i)(\b(?:pass|pw|sig|signature)["']?\s*[:=]\s*["']?)[^\s"',;&]+"#),
-        password_line: compile(r#"(?i)(\b(?:password|passwd)\s*:\s*\[redacted\])[ \t]+[^\r\n"']+"#),
-        pem: compile(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
+        )?,
+        connection: compile(
+            r#"(?i)((?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*)[^;\s"']+"#,
+        )?,
+        long_hex: compile(r"\b[0-9A-Fa-f]{32,}\b")?,
+        jwt: compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")?,
+        url_credentials: compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")?,
+        card: compile(r"\b\d(?:[ -]?\d){12,18}\b")?,
+        keyed_short: compile(
+            r#"(?i)(\b(?:pass|pw|sig|signature)["']?\s*[:=]\s*["']?)[^\s"',;&]+"#,
+        )?,
+        password_line: compile(
+            r#"(?i)(\b(?:password|passwd)\s*:\s*\[redacted\])[ \t]+[^\r\n"']+"#,
+        )?,
+        pem: compile(
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+        )?,
         // Pitwall's and the MCP keys have no word boundary before them: they come URL-encoded (`key%3Dpw_...`) or glued to a
         // name (`app_pw_...`), and their prefix is distinctive enough to match anywhere.
-        prefixed: compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{16,})|(?:pw|pmk)_[A-Za-z0-9_-]{8,}"),
+        prefixed: compile(
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{16,})|(?:pw|pmk)_[A-Za-z0-9_-]{8,}",
+        )?,
     })
 }
 
@@ -102,11 +148,36 @@ fn replace(
     .into_owned()
 }
 
-/// `text` with secrets replaced by [`REDACTED`], and how many were replaced.
+/// `text` with secrets replaced by [`REDACTED`], and how many were replaced. For a file that leaves the machine.
 pub fn redact_secrets(text: &str) -> (String, u32) {
-    let p = patterns();
+    match patterns() {
+        Ok(rules) => redact(rules, text, Use::Report),
+        Err(_) => (NOT_CHECKED.into(), 1),
+    }
+}
+
+/// `text` as a log may hold it. Never raw: without rules it is [`NOT_CHECKED`].
+pub(crate) fn for_log(text: &str) -> Cow<'_, str> {
+    for_log_by(patterns().ok(), text)
+}
+
+fn for_log_by<'a>(rules: Option<&Patterns>, text: &'a str) -> Cow<'a, str> {
+    match rules {
+        None => NOT_CHECKED.into(),
+        Some(rules) if !rules.hint.is_match(text) => text.into(),
+        Some(rules) => redact(rules, text, Use::Log).0.into(),
+    }
+}
+
+fn redact(p: &Patterns, text: &str, goes_to: Use) -> (String, u32) {
     let mut n = 0;
     let mut out = text.to_string();
+    let keyed = match goes_to {
+        Use::Report => &p.keyed,
+        Use::Log => &p.keyed_log,
+    };
+    let after_key =
+        |c: &Captures<'_>| (!c[0].ends_with(REDACTED)).then(|| format!("{}{REDACTED}", &c[1]));
     out = replace(&p.url_credentials, out, &mut n, |c| {
         Some(format!("{}{REDACTED}@", &c[1]))
     });
@@ -117,25 +188,23 @@ pub fn redact_secrets(text: &str) -> (String, u32) {
         let scheme = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
         Some(format!("{scheme}{REDACTED}"))
     });
-    out = replace(&p.keyed, out, &mut n, |c| {
-        // What is masked already isn't counted twice.
-        (c[0].len() != c[1].len() + REDACTED.len() || !c[0].ends_with(REDACTED))
-            .then(|| format!("{}{REDACTED}", &c[1]))
+    out = replace(&p.quoted, out, &mut n, |c| {
+        let quote = &c[0][c[0].len() - 1..];
+        Some(format!("{}{quote}{REDACTED}{quote}", &c[1]))
     });
-    out = replace(&p.keyed_short, out, &mut n, |c| {
-        Some(format!("{}{REDACTED}", &c[1]))
-    });
+    out = replace(keyed, out, &mut n, after_key);
+    out = replace(&p.keyed_short, out, &mut n, after_key);
     out = replace(&p.password_line, out, &mut n, |c| Some(c[1].to_string()));
     out = replace(&p.pem, out, &mut n, |_| Some(REDACTED.into()));
     out = replace(&p.prefixed, out, &mut n, |_| Some(REDACTED.into()));
-    out = replace(&p.connection, out, &mut n, |c| {
-        Some(format!("{}{REDACTED}", &c[1]))
-    });
+    out = replace(&p.connection, out, &mut n, after_key);
     out = replace(&p.jwt, out, &mut n, |_| Some(REDACTED.into()));
-    out = replace(&p.long_hex, out, &mut n, |_| Some(REDACTED.into()));
-    out = replace(&p.card, out, &mut n, |c| {
-        luhn_ok(&c[0]).then(|| REDACTED.to_string())
-    });
+    if goes_to == Use::Report {
+        out = replace(&p.long_hex, out, &mut n, |_| Some(REDACTED.into()));
+        out = replace(&p.card, out, &mut n, |c| {
+            luhn_ok(&c[0]).then(|| REDACTED.to_string())
+        });
+    }
     (out, n)
 }
 
@@ -277,5 +346,73 @@ mod tests {
         ] {
             let _ = redact_secrets(t);
         }
+    }
+
+    /// One line of each kind, as a report and as a log hold it.
+    #[test]
+    fn a_log_keeps_what_tells_the_fault() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let same = [
+            ("password=x rest", "password=[redacted] rest"),
+            ("password: hunter2", "password: [redacted]"),
+            (r#"{"api_key":"abc"}"#, r#"{"api_key":"[redacted]"}"#),
+            (
+                r#"password="correct horse, 2" rest"#,
+                r#"password="[redacted]" rest"#,
+            ),
+            (r#"pwd='a;b\"c' rest"#, "pwd='[redacted]' rest"),
+            (
+                r#"{"secret": "a\"b c", "n": 1}"#,
+                r#"{"secret": "[redacted]", "n": 1}"#,
+            ),
+            ("run --token abc now", "run --token [redacted] now"),
+            ("run --db-password abc", "run --db-password [redacted]"),
+            ("Authorization: Basic dTpw", "Authorization: [redacted]"),
+            (
+                "call with Bearer abcdefgh12345678",
+                "call with Bearer [redacted]",
+            ),
+            ("Passphrase=abc;", "Passphrase=[redacted];"),
+            ("AccountKey=abc==;x", "AccountKey=[redacted];x"),
+            ("GET https://u:p@h/x", "GET https://[redacted]@h/x"),
+            ("jwt eyJhbGciOiJI.eyJzdWIiOiIx.SflKxw", "jwt [redacted]"),
+            ("key pmk_Q2xpZW50S2V5", "key [redacted]"),
+            ("-----BEGIN PRIVATE KEY-----\nabc", "[redacted]"),
+            ("pass=abc", "pass=[redacted]"),
+            ("?sig=abc&x=1", "?sig=[redacted]&x=1"),
+            ("the keyboard has 3 keys", "the keyboard has 3 keys"),
+        ];
+        for (line, want) in same {
+            assert_eq!(redact_secrets(line).0, want);
+            assert_eq!(for_log(line), want);
+        }
+        for (line, report) in [
+            (
+                "token refresh failed",
+                "token [redacted] failed".to_string(),
+            ),
+            (
+                &*format!("the key file has sha256 {hash}"),
+                "the key file has sha256 [redacted]".into(),
+            ),
+            (
+                "the key of order 4111 1111 1111 1111",
+                "the key of order [redacted]".into(),
+            ),
+        ] {
+            assert_eq!(redact_secrets(line).0, report);
+            assert_eq!(for_log(line), line);
+        }
+    }
+
+    #[test]
+    fn a_value_is_counted_once() {
+        assert_eq!(redact_secrets(r#"token="a" pw=b password: c"#).1, 3);
+    }
+
+    #[test]
+    fn without_rules_no_text_is_written() {
+        assert_eq!(for_log_by(None, "harmless"), NOT_CHECKED);
+        assert!(patterns().is_ok());
     }
 }

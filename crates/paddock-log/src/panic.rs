@@ -188,7 +188,10 @@ impl PanicReport {
                 pid: std::process::id(),
                 time: rfc3339(now_utc(&*self.clock), Precision::Millis),
                 thread: facts.thread.clone(),
-                message: crate::redact::cap(&facts.message, MAX_MARKER_MESSAGE),
+                message: crate::redact::cap(
+                    &crate::secrets::for_log(&facts.message),
+                    MAX_MARKER_MESSAGE,
+                ),
                 location: facts.location.clone(),
                 log_file: self.log_file.as_ref().map(|p| p.display().to_string()),
             };
@@ -282,7 +285,7 @@ mod tests {
         report.record(&PanicFacts {
             thread: "worker-3".into(),
             location: "x.rs:9".into(),
-            message: "m".repeat(1000),
+            message: format!("token=hunter2 {}", "m".repeat(1000)),
         });
         let m = CrashMarker::read(&path).unwrap().unwrap();
         assert_eq!(
@@ -291,6 +294,7 @@ mod tests {
         );
         assert_eq!(m.time, "2026-10-20T09:00:00.000Z");
         assert_eq!(m.message.chars().count(), MAX_MARKER_MESSAGE + 1);
+        assert!(m.message.starts_with("token=[redacted] m"), "{}", m.message);
         assert!(m.log_file.unwrap().ends_with("app.log"));
         // An unwritable marker location must not make the hook fail, and the log says that the next start will not know.
         let logs = t.path().join("logs");
