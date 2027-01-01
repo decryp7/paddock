@@ -72,9 +72,9 @@ function plain(cell, scenario, args = []) {
 }
 let counter = 0;
 /** One run under the profiler, with its report read. Throws NotMeasured when there is nothing to judge. */
-function run(cell, scenario, args = [], env = {}, cmd = cell.cmd) {
+function run(cell, scenario, args = [], env = {}, cmd = cell.cmd, timeout = 120_000) {
   const out = path.join(WORK, `o${++counter}.txt`);
-  const r = sh(cmd[0], [...cmd.slice(1), scenario, ...args.map(String)], { env: profEnv(cell, LIB, out, env) });
+  const r = sh(cmd[0], [...cmd.slice(1), scenario, ...args.map(String)], { env: profEnv(cell, LIB, out, env), timeout });
   if (r.error === "ETIMEDOUT") throw new NotMeasured(`the sample "${scenario}" was ended after the longest wait`);
   if (r.error) throw new NotMeasured(`the sample "${scenario}" could not start: ${r.error}`);
   if (r.rc !== 0 || !r.out.includes("sample done")) throw new NotMeasured(`the sample "${scenario}" ended with exit ${r.rc} ${r.signal ?? ""}: ${r.err.trim().split(/\r?\n/).slice(0, 2).join(" ").slice(0, 300)}`, true);
@@ -243,7 +243,7 @@ function memoryGroups(cell, c) {
     return rows; };
   group(c, "collections", () => gc({ PROF_MEM: "gc,suspend" }), [["the events are off", () => gc({ PROF_MEM: "alloc" })]]);
 
-  const pictures = (sc, arg, want, env) => { const r = run(cell, sc, [arg], env); if (r.snaps.length !== want || r.snaps.some((s) => s.error || s.force_gc_hr < 0 || s.dropped_objects > 0)) throw new NotMeasured(`${r.snaps.length} of ${want} whole heap pictures: ${JSON.stringify(r.snaps.map((s) => s.error ?? s.force_gc_hr))}`); return r.snaps; };
+  const pictures = (sc, arg, want, env) => { const r = run(cell, sc, [arg], env, cell.cmd, 60_000); if (r.snaps.length !== want || r.snaps.some((s) => s.error || s.force_gc_hr < 0 || s.dropped_objects > 0)) throw new NotMeasured(`${r.snaps.length} of ${want} whole heap pictures: ${JSON.stringify(r.snaps.map((s) => s.error ?? s.force_gc_hr))}`); return r.snaps; };
   const LIVE = [["Small", 50_001, 24], ["Slot[]", 1000, 88], ["Gen`1<System.Int32>", 10_000, 24], ["Gen`1<System.String>", 5000, 24], ["System.Int64[]", 20, 100_024]];
   const live = (drop) => { const t = Object.fromEntries(pictures("live", drop, 1, { PROF_MEM: "heap" })[0].types.map((x) => [x.n, x]));
     // The runtime may keep a few small long[] of its own; no other type here exists outside the sample.
@@ -307,20 +307,30 @@ async function cells() {
       if (r.rc !== 0) throw new NotMeasured("the Framework sample did not compile: " + (r.error + r.out + r.err).slice(0, 400)); return [exe]; };
     return { core: false, tail: false, entries: "entries", module: "win48", cmd: build("release", ["/optimize+"]), unoptimised: build("unoptimised", ["/optimize-", "/debug+"]) };
   }]);
-  for (const [name, label, make] of wanted) {
-    if (A.only && A.only !== name) continue;
-    log(`\n=== ${name}: ${label}`);
-    const c = (result.cells[name] = { label, checks: [], controls: [] });
-    try {
-      const cell = { ...(await make()), label, env: {} };
-      c.clr = plain(cell, "basic", [1]).match(/clr=(\S+)/)?.[1] ?? null;
-      if (WIN && !findRegister(cell, c)) throw new NotMeasured("no register gives the exact counts, so nothing else can be judged");
-      callGroups(cell, c); meltedMethods(cell, c); costAndLoading(cell, c); memoryGroups(cell, c);
-    } catch (e) {
+  // The calls of every runtime first, then the objects: a heap picture that never comes may use up the time, and must not cost the other runtime its turn.
+  const ready = [];
+  const step = async (name, c, what) => {
+    try { await what(); } catch (e) {
       if (!(e instanceof NotMeasured)) problem(`${name}: ${e.stack ?? e}`);
       c.checks.push({ group: "cell", name: "the rest of this runtime", expected: "measured", measured: mask(e.message), state: "NOT MEASURED" });
       log(`NOT MEASURED ${name}: ${e.message}`);
     }
+  };
+  for (const [name, label, make] of wanted) {
+    if (A.only && A.only !== name) continue;
+    log(`\n=== ${name}: ${label}: calls`);
+    const c = (result.cells[name] = { label, checks: [], controls: [] });
+    await step(name, c, async () => {
+      const cell = { ...(await make()), label, env: {} };
+      c.clr = plain(cell, "basic", [1]).match(/clr=(\S+)/)?.[1] ?? null;
+      if (WIN && !findRegister(cell, c)) throw new NotMeasured("no register gives the exact counts, so nothing else can be judged");
+      callGroups(cell, c); meltedMethods(cell, c); costAndLoading(cell, c);
+      ready.push([name, c, cell]);
+    });
+  }
+  for (const [name, c, cell] of ready) {
+    log(`\n=== ${name}: ${c.label}: objects`);
+    await step(name, c, async () => memoryGroups(cell, c));
   }
 }
 
