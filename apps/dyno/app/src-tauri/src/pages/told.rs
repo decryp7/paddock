@@ -176,7 +176,6 @@ where
                 if told.crossed {
                     told.asks_quietly(cx);
                 } else {
-                    told.changing.was_read();
                     told.came(answer, cx);
                 }
             });
