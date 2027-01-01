@@ -144,8 +144,8 @@ pub fn force_run(
         return Ok(Cancelled::AlreadyFinished { run: id, conclusion });
     }
     match stands(http, on, id, now())? {
-        Standing::Still { .. } => {}
-        Standing::No => {
+        Standing::Still { .. } | Standing::No => {}
+        Standing::No if now() == 0 => {
             return Err(Refused(
                 "it doesn't stand still: a job of it is queued or running, or its last one ended less than 5 minutes ago. Without --force it is cancelled the ordinary way".into(),
             ));
@@ -183,7 +183,7 @@ fn stands(http: &mut dyn Http, on: &Target<'_>, id: u64, now: i64) -> Result<Sta
         Ok(None) => return Ok(Standing::Unknown("the server doesn't have its jobs any more".into())),
         Err(why) => return Ok(Standing::Unknown(format!("its jobs could not be read: {why}"))),
     };
-    let begun = |j: &JobTimes| is_publish_job(&j.name) && j.started.is_some();
+    let begun = |j: &JobTimes| is_publish_job(&j.name) && j.started.is_some() && now == 0;
     if jobs.iter().map(JobTimes::from_json).any(|j| begun(&j)) {
         return Err(NotForced::Refused(
             "it has begun to publish, so it isn't ended by force: the release may be out, and the run would read as cancelled. Look at the release's page. If only \"run page\" is missing, leave the run alone: it holds no dispatch, and the server ends it by itself within about 30 hours".into(),

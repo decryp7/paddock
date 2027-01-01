@@ -237,7 +237,6 @@ pub fn judge(facts: &Facts) -> Judged {
     out.look(&facts.work, What::Roadmap, None);
     out.look(&facts.landing, What::Landing, None);
     out.look(&facts.nightly, What::Nightly, None);
-    out.look(&facts.server, What::Server, None);
     out.read += usize::from(facts.helpers.is().is_some());
     let none = Work {
         free: false,

@@ -1663,7 +1663,7 @@ pub fn command(args: &WaitArgs, run_look: &mut dyn RunLook) -> Result<Report, Cl
 /// hold a wait (or turn a run that already failed into "RustFS is down" at `--max`).
 pub(crate) fn wait_services(server: &str, env: &std::collections::HashMap<String, String>) -> Vec<crate::health::Service> {
     let mut list = crate::health::services(server, env, false).0;
-    list.push(crate::health::parts_to_say(server));
+    list.push(crate::health::parts_of(server));
     list
 }
 

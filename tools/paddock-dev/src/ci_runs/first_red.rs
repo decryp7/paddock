@@ -408,7 +408,6 @@ impl crate::wait::RunLook for Teller<'_> {
         let mut look = self.watch.look(&mut client, &run, self.reaches);
         if self.looks.is_multiple_of(STILL_EVERY)
             && let Some(still) = super::forgotten::told(&mut client, &run, (self.now)())
-            && self.said.as_ref() != Some(&still)
         {
             look.notes.push(still.clone());
             self.said = Some(still);
