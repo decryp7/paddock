@@ -1011,6 +1011,50 @@ fn the_nightly_tests_no_app_by_itself() {
     }
 }
 
+/// What a person's Mac leaves out: the tests that open a browser's window.
+const NO_WINDOW: &str = "not test(/(^|::)real_browser::/)";
+
+/// Whether the `ci` profile of these test settings keeps those tests off a Mac. The first override with a filter of this kind decides, so
+/// it has to be this one. The whole text is compared: with `(^\|::)` in it, it matches no test, and the windows open.
+fn keeps_windows_off_a_mac(settings: &str) -> bool {
+    let all: toml::Value = toml::from_str(settings).unwrap();
+    let of_ci = all["profile"]["ci"].get("overrides").and_then(toml::Value::as_array);
+    of_ci
+        .into_iter()
+        .flatten()
+        .find(|o| o.get("default-filter").is_some())
+        .is_some_and(|o| {
+            o["default-filter"].as_str() == Some(NO_WINDOW)
+                && o.get("platform").and_then(toml::Value::as_str) == Some(r#"cfg(target_os = "macos")"#)
+        })
+}
+
+/// The CI Mac is a computer that somebody works on, and its screen shows what these tests open (ER-14). The rule stands in the test
+/// settings, because nextest joins it to every filter of a command, in each job and at night too. One word switches it off.
+#[test]
+fn no_run_of_debriefs_tests_opens_a_window_on_the_mac() {
+    let settings = read("apps/debrief/.config/nextest.toml");
+    assert!(
+        keeps_windows_off_a_mac(&settings),
+        "profile.ci of apps/debrief/.config/nextest.toml needs the override for macOS: {NO_WINDOW}"
+    );
+    for (from, to) in [
+        ("(^|::)real_browser", r"(^\|::)real_browser"),
+        ("default-filter = ", "# default-filter = "),
+        (r#"target_os = "macos""#, r#"target_os = "linux""#),
+    ] {
+        assert_eq!(settings.matches(from).count(), 1, "{from}");
+        assert!(!keeps_windows_off_a_mac(&settings.replace(from, to)), "{from}");
+    }
+    let files: Vec<String> = tracked()
+        .into_iter()
+        .filter(|f| f.starts_with(".gitea/") && f.ends_with(".yml") || f.ends_with("/paddock.ci.json"))
+        .collect();
+    assert!(files.len() > 30, "only {} files were read", files.len());
+    let switched_off: Vec<&String> = files.iter().filter(|f| read(f).contains("--ignore-default-filter")).collect();
+    assert!(switched_off.is_empty(), "{switched_off:?}");
+}
+
 /// The crates of the web shell and its generator of TypeScript. None of them comes back unseen, as somebody's dependency (roadmap 1706).
 /// Here and not in the `bans` of each `deny.toml`: that is one list per workspace, and CI runs none of them for an app that is not active.
 /// CI doesn't start this test either when only an app's `Cargo.lock` changes: the row `member-audits` of the push check runs it, and that row
