@@ -800,7 +800,7 @@ impl Workspace {
             .into_par_iter()
             .flat_map_iter(|(path, name, size)| {
                 // Cancelled: the remaining files are listed as not imported (the next open reads them).
-                let out = if progress.is_cancelled() {
+                let out = if false {
                     vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.to_string()))]
                 } else {
                     progress.reading(&path);

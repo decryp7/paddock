@@ -799,7 +799,7 @@ pub(crate) fn open_project_file_in_job(
         Some(dir) => {
             let win = state.arc().clone();
             // A session's store goes with its window, once no session needs it any more; that of a project the user opens stays.
-            let own = restoring.is_some() && dir.starts_with(state.engine.scratch_root());
+            let own = dir.starts_with(state.engine.scratch_root());
             let kind = if own { StoreKind::Scratch } else { StoreKind::Project };
             let reopen = move || -> Result<_, CmdError> {
                 let store = win.engine.reopen(&dir, kind)?;
