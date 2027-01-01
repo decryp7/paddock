@@ -5933,3 +5933,18 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Same bytes:** all four are what `xz -d` writes.
 - **Chosen therefore:** `lzma-rust2`. Speed was not the reason: it gives the content out while it unpacks, so a limit stops it, and `lzma-rs` holds a whole block in memory first.
 - **Not measured:** the Mac and Windows, and how much memory each one takes.
+
+### 2027-01-01: the generator checks side by side (roadmap 1925)
+
+- **Question:** is `./dev gen check` faster when the heavy checks of different workspaces run at the same time, and how many compilers does it start at once?
+- **Where:** a Mac with 14 cores and nothing else heavy on it, `gen check --all`, one run each way after a warm-up, in the same checkout. Before each run one file of
+  `paddock-run` counted as changed. Compilers: the running `rustc` and `clippy-driver` processes, counted twice a second.
+
+| | Time | Most compilers at once |
+| --- | --- | --- |
+| One heavy check after the other (before) | 153 s | 3 |
+| One row per workspace, all rows at once | 100 s | 3 |
+
+- **Same results:** every check said the same both times.
+- **What holds it back now:** the three licence lists use most of the processors for about 25 s, and the checks that run tests wait for room meanwhile (`ci-run-golden` 41 s with that wait, 6 s without).
+- **Not measured:** a changed file whose compile result isn't in sccache yet; the warm-up, in the old order, took 274 s with up to 12 compilers.
