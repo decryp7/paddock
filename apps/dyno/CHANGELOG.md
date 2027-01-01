@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.2.3] - 2027-01-01
+## [1.2.3] - 2027-01-02
 
 You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
 
