@@ -129,6 +129,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_test_gets_no_folder_of_the_installed_dyno() {
+        assert_eq!(window_data_dir(), None);
+    }
+
     /// Installed copies read this file, so whoever changes the address cuts them off.
     #[test]
     fn the_update_feed_is_the_moving_release_and_not_the_older_dynos() {
@@ -136,6 +141,9 @@ mod tests {
             UPDATE_FEED.strip_prefix(HOMEPAGE),
             Some("/releases/download/paddock-dyno-latest/latest.json")
         );
-        assert!(!UPDATE_FEED.contains("/dyno-latest/"), "the installed Dyno reads that one");
+        assert!(
+            !UPDATE_FEED.contains("/dyno-latest/"),
+            "Dyno 1.1.0 reads that one, and can't install this version"
+        );
     }
 }

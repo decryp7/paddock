@@ -32,7 +32,7 @@ fn the_helper_state_and_one_action_on_this_machine() {
         eprintln!("skipped: PADDOCK_VM is not 1");
         return;
     }
-    let centre = helper_os::centre();
+    let centre = helper_os::centre_of_this_computer();
     let before = centre.status();
     println!("state before: {:?}: {}", before.state, before.message);
     println!("detail before: {:?}", before.detail);

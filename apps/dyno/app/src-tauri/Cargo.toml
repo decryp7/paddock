@@ -12,7 +12,7 @@ autobins = false
 
 # `dyno_core::names::WINDOW`.
 [[bin]]
-name = "paddock-dyno"
+name = "dyno-app"
 path = "src/main.rs"
 
 [lib]

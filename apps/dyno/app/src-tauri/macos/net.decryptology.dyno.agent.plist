@@ -5,18 +5,18 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>net.decryptology.paddock.dyno.agent</string>
+    <string>net.decryptology.dyno.agent</string>
     <key>BundleProgram</key>
-    <string>Contents/MacOS/paddock-dyno-agent</string>
+    <string>Contents/MacOS/dyno-agent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>paddock-dyno-agent</string>
+        <string>dyno-agent</string>
         <string>run</string>
         <string>--wait</string>
     </array>
     <key>AssociatedBundleIdentifiers</key>
     <array>
-        <string>net.decryptology.paddock.dyno</string>
+        <string>net.decryptology.dyno</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

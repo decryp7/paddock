@@ -8,8 +8,8 @@ There are two packages:
 
 | Package | For whom |
 | --- | --- |
-| `Paddock Dyno…_amd64.deb` | Debian, Ubuntu and their relatives. It has the command `dyno` and the helper for Administrator readings |
-| `Paddock Dyno…_amd64.AppImage` | Other systems. It has no helper |
+| `Dyno…_amd64.deb` | Debian, Ubuntu and their relatives. It has the command `dyno` and the helper for Administrator readings |
+| `Dyno…_amd64.AppImage` | Other systems. It has no helper |
 
 **The `.deb`:**
 
@@ -30,17 +30,17 @@ Administrator readings.
 
 ## Start at login
 
-It is off until you turn it on: settings, **Start at login**, **Open Paddock Dyno when you log in**. No administrator is needed.
+It is off until you turn it on: settings, **Start at login**, **Open Dyno when you log in**. No administrator is needed.
 
 **The AppImage** sets up no systemd unit, because its programs are only there while it is open. With the switch on, Dyno itself opens when
-you log in. It measures only while it is open. `paddock-dyno-agent service install` refuses there and says why. After you moved or renamed
+you log in. It measures only while it is open. `dyno-agent service install` refuses there and says why. After you moved or renamed
 the file, open Dyno once: then the start at login knows the new place. An entry that you removed or switched off yourself stays as it is.
 
 **The `.deb`** also installs a systemd **user** unit and enables it:
-`~/.config/systemd/user/paddock-dyno-agent.service` (`Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
+`~/.config/systemd/user/dyno-agent.service` (`Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
 `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `MemoryHigh=256M`).
 
-- **If you switched the unit off yourself** (`systemctl --user disable paddock-dyno-agent`), Dyno leaves it off and names the command that
+- **If you switched the unit off yourself** (`systemctl --user disable dyno-agent`), Dyno leaves it off and names the command that
   switches it on.
 - **A unit that you stopped** stays stopped until Dyno starts the next time.
 - **When you log out,** the agent ends with your last session and starts again at the next login. To go on measuring when nobody is logged
@@ -60,8 +60,8 @@ quits Dyno. A click on the icon opens Dyno's window. Which click opens the menu 
 ```sh
 dyno agent status                                           # running: pid …, version …, protocol …
 dyno agent service status                                   # installed, running
-systemctl --user status paddock-dyno-agent                  # active (running)
-journalctl --user -u paddock-dyno-agent -f                  # the agent's output
+systemctl --user status dyno-agent                  # active (running)
+journalctl --user -u dyno-agent -f                  # the agent's output
 dyno agent once | head -30                                  # one measurement as JSON
 dyno agent bench 25 processes                               # Dyno's own CPU (share of ONE core) and memory
 ```
@@ -94,13 +94,13 @@ agent starts again with the new version by itself.
 
 ## Logs and files
 
-The history and settings are in `~/.local/share/paddock-dyno/agent` (`dyno.db`, `settings.json`). The logs are in
-`~/.local/state/paddock-dyno/logs`, one file for each day; those of the agent are in the folder `agent` there. What the agent prints when
+The history and settings are in `~/.local/share/dyno/agent` (`dyno.db`, `settings.json`). The logs are in
+`~/.local/state/dyno/logs`, one file for each day; those of the agent are in the folder `agent` there. What the agent prints when
 systemd starts it is in the user journal.
 
 ## What Dyno can read without root
 
-No helper runs until you turn on Administrator readings. The `.deb` brings `paddock-dyno-helper.service` switched off, with a polkit rule; the
+No helper runs until you turn on Administrator readings. The `.deb` brings `dyno-helper.service` switched off, with a polkit rule; the
 AppImage has no helper. With `hidepid=0` (the default) `/proc` gives CPU and owner for every
 process (memory for other accounts' processes is resident memory only, which overstates shared memory, so it says *Unavailable* with that reason); disk I/O and the program path need ptrace rights, so for system processes and other accounts they say *Unavailable: Linux
 shows this only for your own processes*. System processes (uid below `UID_MIN` in `/etc/login.defs`, default 1000) are listed one
@@ -109,18 +109,18 @@ list says in one line that the system hides other accounts' processes. The detai
 
 ## Benchmarks (ADR 0030, work package B2)
 
-The benchmark runner (`paddock-dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
+The benchmark runner (`dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
 named transient unit, outside the agent's cgroup and nice value, so its result is the machine's speed and not the agent's
 lowered share:
 
 ```
-systemd-run --user --unit=paddock-dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- paddock-dyno-bench <kind> ... --wait-go
+systemd-run --user --unit=dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- dyno-bench <kind> ... --wait-go
 ```
 
 - Cancel, "Not responding" Cancel, a safety stop (the computer switched to battery without consent) and the agent's shutdown all
-  run `systemctl --user stop paddock-dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
+  run `systemctl --user stop dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
 - Before the runner measures, the agent writes the unit's name and `InvocationID` to `bench-units.json` beside the benchmark
-  history and then writes `go` on the runner's stdin. On its next start the agent stops a `paddock-dyno-bench-*` unit only if a record
+  history and then writes `go` on the runner's stdin. On its next start the agent stops a `dyno-bench-*` unit only if a record
   has its name and its InvocationID (rule 53: a reused name could be someone else's unit); any other is left alone and logged.
 - Without a user manager the runner is an ordinary supervised child of the agent, and the run records "limited: nice 10, memory
   limit 256 MiB" and is shown as low confidence.
@@ -144,16 +144,16 @@ lines, parsers, cleanup decisions) are in `dyno_core::bench::unit`, and the agen
 
 ## Removing Dyno
 
-**The AppImage:** open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno turns off its start at login and stops its
+**The AppImage:** open the settings, **Remove Dyno**, and choose **Prepare removal...**. Dyno turns off its start at login and stops its
 agent. Then choose **Quit** and delete the file.
 
 **The `.deb`:**
 
 1. If you turned on Administrator readings, turn them off in the settings.
-2. Turn off **Open Paddock Dyno when you log in** and quit Dyno.
-3. `sudo apt remove paddock-dyno`. (`sudo apt remove dyno` removes the earlier Dyno, not this one.)
+2. Turn off **Open Dyno when you log in** and quit Dyno.
+3. `sudo apt remove dyno`.
 
-Your history and settings stay in your home folder. `sudo apt purge paddock-dyno` also removes what the helper kept, not your history.
+Your history and settings stay in your home folder. `sudo apt purge dyno` also removes what the helper kept, not your history.
 
 ## What was tested where
 

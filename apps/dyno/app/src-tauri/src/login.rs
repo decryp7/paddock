@@ -696,7 +696,7 @@ pub use mac::SmService;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    //! The bundled launch agent through the shared service manager: `Contents/Library/LaunchAgents/net.decryptology.paddock.dyno.agent.plist`
+    //! The bundled launch agent through the shared service manager: `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`
     //! in the bundle (the bundler puts it there) with `BundleProgram` pointing at the bundled agent, registered
     //! with `SMAppService` by `paddock_service::backend::LaunchdBundled`. Registration, the re-registration after an update,
     //! stop and resume are `paddock_service::Manager`'s; this file names Dyno's service and maps the results to Dyno's messages.
@@ -728,7 +728,7 @@ mod mac {
 
     /// The service of the agent: its spec, the real `SMAppService` and `launchctl` (5 s per call), Dyno's data folder.
     /// `agent_answers` says whether the agent answers; `timings` are the waits of a repair.
-    fn manager(agent_answers: AnswerFn, timings: Timings) -> Result<Manager, String> {
+    pub(super) fn manager(agent_answers: AnswerFn, timings: Timings) -> Result<Manager, String> {
         dyno_core::places::installed_only()?;
         let spec = ServiceSpec::builder(LOGIN.service, names::SHORT, names::AGENT)
             .build()
@@ -818,7 +818,7 @@ mod mac {
             repair_result(started)
         }
 
-        /// The launchd job `gui/<uid>/net.decryptology.paddock.dyno.agent`, while launchd holds it. The `SMAppService` registration is
+        /// The launchd job `gui/<uid>/net.decryptology.dyno.agent`, while launchd holds it. The `SMAppService` registration is
         /// not touched: `launchctl bootout` takes the job out of launchd (so `KeepAlive` cannot restart it) and the registration
         /// loads it again at the next login.
         fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
@@ -947,6 +947,18 @@ pub fn platform_autostart() -> Box<dyn Autostart> {
 }
 
 fn autostart_of(
+    exe: std::io::Result<PathBuf>,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    sys: Box<dyn paddock_service::System>,
+) -> Box<dyn Autostart> {
+    // Its name is that of the installed Dyno's, also for a window on a folder of its own.
+    if let Err(why) = dyno_core::places::installed_only() {
+        return Box::new(paddock_service::login::UnavailableItem(why));
+    }
+    installed_item(exe, env, sys)
+}
+
+fn installed_item(
     exe: std::io::Result<PathBuf>,
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     sys: Box<dyn paddock_service::System>,
@@ -1309,7 +1321,7 @@ mod tests {
         use paddock_service::testing::FakeSystem;
         use paddock_service::Timings;
 
-        const EXE: &str = "/opt/dyno/paddock-dyno-agent";
+        const EXE: &str = "/opt/dyno/dyno-agent";
 
         struct Rig {
             sys: FakeSystem,
@@ -1324,7 +1336,7 @@ mod tests {
                 let unit = linux::unit_path(&vars).unwrap();
                 let sys = FakeSystem::new();
                 sys.put_program(EXE);
-                let ctl = FakeSystemd::new(&sys, "paddock-dyno-agent.service", &unit);
+                let ctl = FakeSystemd::new(&sys, "dyno-agent.service", &unit);
                 Rig {
                     sys,
                     ctl,
@@ -1394,7 +1406,7 @@ mod tests {
             assert!(rig.sys.file(&rig.unit).is_none() && rig.sys.commands().is_empty());
             assert_eq!(image.state(), Ok(ServiceState::default()), "so Dyno starts its own agent");
             rig.service().install().unwrap();
-            let theirs = "[Service]\nExecStart=/old/paddock-dyno-agent run\n";
+            let theirs = "[Service]\nExecStart=/old/dyno-agent run\n";
             rig.sys.put_file(&rig.unit, theirs);
             assert_eq!(image.repair(std::sync::Arc::new(|| true)), Ok(false));
             assert_eq!(rig.sys.file(&rig.unit).as_deref(), Some(theirs));
@@ -1411,9 +1423,9 @@ mod tests {
                 _ => None,
             };
             for (program, file) in [
-                ("/tmp/.mount_x/usr/bin/paddock-dyno", "/home/ana/Dyno.AppImage"),
+                ("/tmp/.mount_x/usr/bin/dyno-app", "/home/ana/Dyno.AppImage"),
                 // Started by another AppImage, whose variables it has.
-                ("/usr/bin/paddock-dyno", "/usr/bin/paddock-dyno"),
+                ("/usr/bin/dyno-app", "/usr/bin/dyno-app"),
             ] {
                 assert_eq!(lasting_file(PathBuf::from(program), &env), PathBuf::from(file));
             }
@@ -1430,28 +1442,11 @@ mod tests {
                 "APPIMAGE" => Some("/home/ana/Dyno.AppImage".into()),
                 _ => None,
             };
-            let program = Ok("/tmp/.mount_x/usr/bin/paddock-dyno".into());
-            autostart_of(program, &env, Box::new(sys.clone())).set(true).unwrap();
+            let program = Ok("/tmp/.mount_x/usr/bin/dyno-app".into());
+            installed_item(program, &env, Box::new(sys.clone())).set(true).unwrap();
             let file = format!("/home/ana/.config/autostart/{}.desktop", APP_ITEM.file_stem);
             let text = sys.file(std::path::Path::new(&file)).unwrap();
             assert!(text.contains("Exec=\"/home/ana/Dyno.AppImage\""), "{text}");
-        }
-
-        /// The unit of the installed Dyno stands in the same folder, and neither switching on nor off says a word about it.
-        #[test]
-        fn the_unit_of_the_installed_dyno_is_never_touched() {
-            let rig = Rig::new();
-            let theirs = rig.unit.with_file_name("dyno-agent.service");
-            rig.sys.put_file(&theirs, "the installed Dyno's");
-            let mut s = rig.service();
-            s.install().unwrap();
-            s.uninstall().unwrap();
-            assert_eq!(rig.sys.file(&theirs).as_deref(), Some("the installed Dyno's"));
-            let commands = rig.sys.commands();
-            assert!(commands.iter().any(|c| c.contains("paddock-dyno-agent.service")), "{commands:?}");
-            for command in commands {
-                assert!(!command.replace("paddock-dyno-agent", "").contains("dyno-agent"), "{command}");
-            }
         }
 
         #[test]
@@ -1502,11 +1497,11 @@ mod tests {
             assert_eq!(s.repair(answers.clone()), Ok(false), "never installed unasked");
             assert!(rig.sys.file(&rig.unit).is_none());
             s.install().unwrap();
-            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
+            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
             assert_eq!(s.repair(answers.clone()), Ok(true));
             assert!(rig.sys.file(&rig.unit).unwrap().contains(EXE));
             rig.ctl.user_disables();
-            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
+            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
             assert_eq!(s.repair(answers), Ok(false), "the user's disable is theirs");
             assert!(
                 !s.state().unwrap().supervises,
@@ -1569,7 +1564,7 @@ mod tests {
             assert_eq!(
                 how,
                 paddock_service::stop::StopMechanism::SystemdUser {
-                    unit: "paddock-dyno-agent.service".into()
+                    unit: "dyno-agent.service".into()
                 }
             );
             let mut sys = rig.sys.clone();
@@ -1814,7 +1809,7 @@ mod tests {
         assert_eq!(log.len(), 2, "autostart is still attempted");
         let m = r.unwrap_err();
         assert!(
-            m.starts_with("Your settings are saved, but the background agent could not be registered: no; and Paddock Dyno could not be added to the login items: denied"),
+            m.starts_with("Your settings are saved, but the background agent could not be registered: no; and Dyno could not be added to the login items: denied"),
             "{m}"
         );
         let calls = Calls::default();
@@ -1837,10 +1832,40 @@ mod tests {
     }
 
     #[test]
+    fn a_development_build_changes_nothing_of_the_installed_dynos_login_entry() {
+        let sys = paddock_service::testing::FakeSystem::new();
+        let home = paddock_testkit::path::abs(["home", "u"]);
+        let env = |name: &str| matches!(name, "HOME" | "USERPROFILE").then(|| home.clone().into());
+        let program = || Ok(home.join("dyno-app"));
+        let mut item = autostart_of(program(), &env, Box::new(sys.clone()));
+        for on in [true, false] {
+            assert!(item.set(on).unwrap_err().contains("development build"));
+        }
+        assert!(sys.calls().is_empty(), "{:?}", sys.calls());
+    }
+
+    /// The agent's service too. Only making it would be enough to ask the system.
+    #[test]
+    fn a_development_build_gets_no_service_of_the_installed_dyno() {
+        #[cfg(target_os = "macos")]
+        let made = mac::manager(std::sync::Arc::new(|| true), paddock_service::repair::Timings::default()).map(|_| ());
+        #[cfg(target_os = "linux")]
+        let made = dyno_agent::service::linux::real_manager(
+            std::path::Path::new("/usr/lib/dyno/dyno-agent"),
+            "1.2.0",
+            paddock_service::repair::Timings::default(),
+        )
+        .map(|_| ());
+        #[cfg(windows)]
+        let made = dyno_agent::service::Service::for_current_user(PathBuf::from("dyno-agent.exe")).map(|_| ());
+        assert!(made.unwrap_err().contains("development build"));
+    }
+
+    #[test]
     fn the_location_check_names_dyno() {
-        let m = current_location_for("/Volumes/Dyno/Dyno.app/Contents/MacOS/paddock-dyno").unwrap_err();
-        assert!(m.starts_with("Paddock Dyno is running from a temporary location"), "{m}");
-        assert!(current_location_for("/Applications/Dyno.app/Contents/MacOS/paddock-dyno").is_ok());
+        let m = current_location_for("/Volumes/Dyno/Dyno.app/Contents/MacOS/dyno-app").unwrap_err();
+        assert!(m.starts_with("Dyno is running from a temporary location"), "{m}");
+        assert!(current_location_for("/Applications/Dyno.app/Contents/MacOS/dyno-app").is_ok());
     }
 
     /// Pins the app's own login item: a name change would leave the old entry behind.
@@ -1850,93 +1875,35 @@ mod tests {
         let xdg = APP_ITEM
             .xdg(
                 Some("/home/u/.config".into()),
-                Ok("/opt/dyno/paddock-dyno".into()),
+                Ok("/opt/dyno/dyno-app".into()),
                 Box::new(sys.clone()),
             )
             .unwrap();
         assert_eq!(
             xdg.definition(),
-            "[Desktop Entry]\nType=Application\nName=Paddock Dyno\nExec=\"/opt/dyno/paddock-dyno\" \"--hidden\"\nTerminal=false\n\
+            "[Desktop Entry]\nType=Application\nName=Dyno\nExec=\"/opt/dyno/dyno-app\" \"--hidden\"\nTerminal=false\n\
              X-GNOME-Autostart-enabled=true\n"
         );
         let mut xdg = xdg;
         xdg.set(true).unwrap();
         assert!(sys
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-            .file(std::path::Path::new("/home/u/.config/autostart/Paddock Dyno.desktop"))
+            .file(std::path::Path::new("/home/u/.config/autostart/Dyno.desktop"))
             .is_some());
 
         let run = APP_ITEM
             .windows_run(
-                Ok(r"C:\Program Files\Paddock Dyno\paddock-dyno.exe".into()),
+                Ok(r"C:\Program Files\Dyno\dyno-app.exe".into()),
                 Box::new(sys.clone()),
                 Box::new(paddock_service::login::ProcessElevation),
             )
             .unwrap();
-        assert_eq!(run.command(), r#""C:\Program Files\Paddock Dyno\paddock-dyno.exe" --hidden"#);
-        assert_eq!(APP_ITEM.run_value, "Paddock Dyno");
+        assert_eq!(run.command(), r#""C:\Program Files\Dyno\dyno-app.exe" --hidden"#);
+        assert_eq!(APP_ITEM.run_value, "Dyno");
         assert_eq!(
-            APP_ITEM
-                .xdg(None, Ok("/opt/dyno/paddock-dyno".into()), Box::new(sys))
-                .err()
-                .as_deref(),
+            APP_ITEM.xdg(None, Ok("/opt/dyno/dyno-app".into()), Box::new(sys)).err().as_deref(),
             Some("the home folder or the app's folder cannot be found")
         );
-    }
-
-    /// The entries of the installed Dyno, as it writes them: neither read as ours nor changed.
-    #[test]
-    fn the_installed_dynos_login_item_is_never_read_as_ours_or_changed() {
-        use paddock_service::port::System as _;
-        assert_eq!(
-            (APP_ITEM.name, APP_ITEM.file_stem, APP_ITEM.run_value),
-            (names::NAME, names::NAME, LOGIN.window_value)
-        );
-        const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        const INSTALLED: &str = r#""C:\Program Files\Dyno\dyno-app.exe" --hidden"#;
-        let sys = paddock_service::testing::FakeSystem::new();
-        sys.emulate_run_registry();
-        let installed = |sys: &paddock_service::testing::FakeSystem| {
-            let found = sys.clone().run("reg", &["query", RUN, "/v", "Dyno"]).unwrap();
-            found.stdout.contains(INSTALLED)
-        };
-        sys.clone()
-            .run("reg", &["add", RUN, "/v", "Dyno", "/t", "REG_SZ", "/d", INSTALLED, "/f"])
-            .unwrap();
-        assert!(installed(&sys), "the stand-in keeps it");
-        let mut run = APP_ITEM
-            .windows_run(
-                Ok(r"C:\Program Files\Paddock Dyno\paddock-dyno.exe".into()),
-                Box::new(sys.clone()),
-                Box::new(NotElevated),
-            )
-            .unwrap();
-        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
-        let file = std::path::Path::new("/home/u/.config/autostart/Dyno.desktop");
-        let text = "[Desktop Entry]\nType=Application\nName=Dyno\nExec=\"/usr/bin/dyno-app\" \"--hidden\"\n";
-        sys.put_file(file, text);
-        let mut xdg = APP_ITEM
-            .xdg(
-                Some("/home/u/.config".into()),
-                Ok("/opt/dyno/paddock-dyno".into()),
-                Box::new(sys.clone()),
-            )
-            .unwrap();
-        assert_eq!((run.is_on(), xdg.is_on()), (Ok(false), Ok(false)), "it is the other one's");
-        for on in [true, false] {
-            run.set(on).unwrap();
-            xdg.set(on).unwrap();
-            assert_eq!((run.is_on(), xdg.is_on()), (Ok(on), Ok(on)));
-            assert!(installed(&sys), "changed when set to {on}");
-            assert_eq!(sys.file(file).as_deref(), Some(text));
-        }
-    }
-
-    struct NotElevated;
-    impl paddock_service::login::Elevation for NotElevated {
-        fn is_full(&mut self) -> bool {
-            false
-        }
     }
 
     // ---- the Settings switch while a change runs, a cancel in the middle of one, and a stale app item

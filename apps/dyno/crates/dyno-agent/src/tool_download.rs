@@ -485,7 +485,7 @@ mod tests {
         assert!(p.host_allowed("github.com") && p.host_allowed("objects.githubusercontent.com"));
         assert!(!p.host_allowed("evil.example") && !p.host_allowed("raw.githubusercontent.com"));
         assert_eq!(p.max_body, 10);
-        assert!(p.user_agent.starts_with("Paddock-Dyno/"));
+        assert!(p.user_agent.starts_with("Dyno/"));
     }
 
     #[test]

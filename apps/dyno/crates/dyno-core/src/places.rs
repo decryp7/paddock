@@ -11,7 +11,7 @@ use paddock_env::{AppDirs, AppId, EnvError, Part, ProcessVars, Source, Vars};
 pub const TEST_RUN_VARIABLE: &str = "PADDOCK_TEST_RUN";
 
 /// What [`EnvError::Io`] says was tried when a development build is refused.
-pub const REFUSED: &str = "use the installed Dyno's folder";
+const REFUSED: &str = "use the installed Dyno's folder";
 
 /// Whose folders these are.
 #[expect(clippy::expect_used, reason = "the names are constants, and a test turns them into an id")]
@@ -74,6 +74,11 @@ fn for_this_build(dirs: AppDirs, development: bool, vars: &dyn Vars) -> Result<A
 /// This is a development build.
 pub fn installed_only() -> Result<(), String> {
     installed_only_for(cfg!(debug_assertions))
+}
+
+/// Whether `e` refuses a development build. Another home folder doesn't help it then; the error says what does.
+pub fn is_refusal(e: &EnvError) -> bool {
+    matches!(e, EnvError::Io { op, .. } if *op == REFUSED)
 }
 
 fn installed_only_for(development: bool) -> Result<(), String> {

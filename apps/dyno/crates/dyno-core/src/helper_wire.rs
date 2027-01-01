@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 ///   reply the agent cannot read, so every dev machine with an older helper must Repair.
 /// - 7: in `FirewallSource`, what could not be read is `Reading::Unavailable` instead of "off", "allow" or "names none", the rules and
 ///   their number among it, and rules that nobody can show stand in `left_out` (roadmap 937).
-///   The helper of Dyno 1.1.0 has other names and is never asked, so only dev machines with an earlier helper of this Dyno must Repair.
+///   A helper of Dyno 1.1.0 has API 6, so it must be repaired.
 pub const HELPER_API: u32 = 7;
 
 /// The oldest helper build this Dyno accepts as `Ready`. Raised only when a helper fix must reach users (ADR 0027 section 4).
@@ -817,7 +817,7 @@ mod tests {
             version: version.into(),
             api,
             host: HelperHost::Linux,
-            agent_exe: "/x/paddock-dyno-agent".into(),
+            agent_exe: "/x/dyno-agent".into(),
         }
     }
 

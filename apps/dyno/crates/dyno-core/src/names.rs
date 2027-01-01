@@ -1,26 +1,23 @@
-//! Every name under which something of Dyno stands on a computer: folders, services, programs, entries. The Dyno that was
-//! installed before this one has other names, and no other place
-//! writes one down. The two meet in one name only: the command for a terminal is `dyno` in both, as the user decided (31 December 2026).
-//! On Debian and Ubuntu both packages own `/usr/bin/dyno`, so the earlier Dyno has to be removed there first.
+//! Every name under which something of Dyno stands on a computer: folders, services, programs, entries. No other place writes one down.
 
 /// The name that people read. It is the folder's name on macOS and Windows, and passwords are kept under it.
-pub const NAME: &str = "Paddock Dyno";
+pub const NAME: &str = "Dyno";
 /// The id that the system knows the app by.
-pub const ID: &str = "net.decryptology.paddock.dyno";
+pub const ID: &str = "net.decryptology.dyno";
 /// The short name: the folders on Linux, the log files.
-pub const SHORT: &str = "paddock-dyno";
+pub const SHORT: &str = "dyno";
 /// The folder of the programs on Linux, as the package installs them.
-pub const LINUX_FOLDER: &str = "/usr/lib/paddock-dyno";
+pub const LINUX_FOLDER: &str = "/usr/lib/dyno";
 /// The window's program.
-pub const WINDOW: &str = "paddock-dyno";
+pub const WINDOW: &str = "dyno-app";
 /// The agent's program.
-pub const AGENT: &str = "paddock-dyno-agent";
+pub const AGENT: &str = "dyno-agent";
 /// The launchd job that the window loads for its own agent.
-pub const AGENT_JOB: &str = "net.decryptology.paddock.dyno.agent.ondemand";
+pub const AGENT_JOB: &str = "net.decryptology.dyno.agent.ondemand";
 /// The variable from which `dyno mcp` takes its key. On a command line other programs could read it.
 pub const MCP_KEY_VARIABLE: &str = "DYNO_MCP_KEY";
 /// The variable that names another folder for the agent.
-pub const DATA_VARIABLE: &str = "PADDOCK_DYNO_DATA_DIR";
+pub const DATA_VARIABLE: &str = "DYNO_DATA_DIR";
 
 /// Whether `seen` is `program` as a system shows it that keeps only the first `kept` characters of a name.
 pub fn is_cut(program: &str, seen: &str, kept: usize) -> bool {
@@ -32,14 +29,11 @@ pub fn file_name_on_windows(program: &str) -> String {
     format!("{program}.exe")
 }
 
-/// Linux cuts a process's name after this many characters (`TASK_COMM_LEN`, `man 5 proc`).
-const LINUX_NAME: usize = 15;
-
-/// Whether `program` (a file's name, with or without `.exe`, or a process's name as Linux cuts it) is one of Dyno's own.
+/// Whether `program` (a file's name, with or without `.exe`, or a process's name) is one of Dyno's own.
 pub fn is_own_program(program: &str) -> bool {
     let program = program.to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
-    programs().any(|own| own == program || is_cut(own, program, LINUX_NAME))
+    programs().any(|own| own == program)
 }
 
 /// Every program that Dyno runs. On macOS the installed helper has its label as its file's name.
@@ -52,14 +46,14 @@ pub const AGENT_FOLDER: &str = "agent";
 /// The command for a terminal.
 pub const COMMAND: &str = "dyno";
 /// The programs that measure for a benchmark: everything but graphics, and graphics.
-pub const BENCHMARKS: [&str; 2] = ["paddock-dyno-bench", "paddock-dyno-bench-gpu"];
+pub const BENCHMARKS: [&str; 2] = ["dyno-bench", "dyno-bench-gpu"];
 /// What a benchmark's folder begins with. The number of the run follows, so that no two runs meet in one. An agent removes only the
 /// folders that stand in its own record.
-pub const BENCHMARK_FOLDER: &str = ".paddock-dyno-bench-";
+pub const BENCHMARK_FOLDER: &str = ".dyno-bench-";
 /// What a benchmark's systemd unit begins with. An agent stops only the units that stand in its own record.
-pub const BENCHMARK_UNIT: &str = "paddock-dyno-bench-";
+pub const BENCHMARK_UNIT: &str = "dyno-bench-";
 /// How Dyno names itself to a server.
-pub const USER_AGENT: &str = "Paddock-Dyno";
+pub const USER_AGENT: &str = "Dyno";
 
 /// `program` as this system names its file.
 pub fn file_name(program: &str) -> String {
@@ -81,10 +75,10 @@ pub struct LoginNames {
 
 /// How Dyno starts at login.
 pub const LOGIN: LoginNames = LoginNames {
-    service: "net.decryptology.paddock.dyno.agent",
-    unit: "paddock-dyno-agent",
-    agent_value: "Paddock Dyno agent",
-    window_value: "Paddock Dyno",
+    service: "net.decryptology.dyno.agent",
+    unit: "dyno-agent",
+    agent_value: "Dyno agent",
+    window_value: "Dyno",
 };
 
 /// The names of the privileged helper.
@@ -119,15 +113,15 @@ impl HelperNames {
 
 /// The helper that Dyno installs.
 pub const HELPER: HelperNames = HelperNames {
-    label: "net.decryptology.paddock.dyno.helper",
-    service: "PaddockDynoHelper",
-    display: "Paddock Dyno helper",
-    program: "paddock-dyno-helper",
-    program_folder: "Paddock Dyno Helper",
-    folder: "Paddock Dyno",
-    policy_folder: "paddock-dyno",
-    wake_owner: "net.decryptology.paddock.dyno.wake.",
-    wake_unit: "paddock-dyno-wake-",
+    label: "net.decryptology.dyno.helper",
+    service: "DynoHelper",
+    display: "Dyno helper",
+    program: "dyno-helper",
+    program_folder: "Dyno Helper",
+    folder: "Dyno",
+    policy_folder: "dyno",
+    wake_owner: "net.decryptology.dyno.wake.",
+    wake_unit: "dyno-wake-",
 };
 
 #[cfg(test)]
@@ -138,15 +132,13 @@ mod tests {
     fn its_own_programs_are_known_by_their_whole_name_on_every_system() {
         for own in [
             "dyno",
-            "paddock-dyno",
-            "Paddock-Dyno-Agent.exe",
-            "paddock-dyno-bench",
-            "paddock-dyno-bench-gpu.exe",
-            "paddock-dyno-helper",
-            "net.decryptology.paddock.dyno.helper",
-            // As Linux cuts them.
-            "paddock-dyno-ag",
-            "paddock-dyno-he",
+            "Dyno",
+            "dyno-app",
+            "Dyno-Agent.exe",
+            "dyno-bench",
+            "dyno-bench-gpu.exe",
+            "dyno-helper",
+            "net.decryptology.dyno.helper",
         ] {
             assert!(is_own_program(own), "{own}");
         }
@@ -154,75 +146,22 @@ mod tests {
             "",
             ".exe",
             "dynamo",
-            "paddock-dyno-",
-            "paddock-dyno-a",
-            "paddock-dyno-pr",
-            "paddock-dyno-agent-2",
-            "my-paddock-dyno",
-            "dyno-agent",
-            // The installed Dyno's helper.
-            "net.decryptology.dyno.helper",
+            "dyno-",
+            "dyno-a",
+            "dyno-agent-2",
+            "my-dyno",
+            "net.decryptology.other.helper",
         ] {
             assert!(!is_own_program(foreign), "{foreign}");
         }
     }
 
-    /// Everything that the system keeps one of. What the installed Dyno has is written down here, because its code is gone.
+    /// Linux cuts a process's name after 15 characters (`TASK_COMM_LEN`, `man 5 proc`), and then it would be nobody's. The label names a
+    /// file on macOS only.
     #[test]
-    fn no_name_that_the_system_keeps_once_is_the_installed_dynos() {
-        let ours = [
-            NAME,
-            ID,
-            SHORT,
-            WINDOW,
-            AGENT,
-            AGENT_JOB,
-            DATA_VARIABLE,
-            LOGIN.service,
-            LOGIN.unit,
-            LOGIN.agent_value,
-            LOGIN.window_value,
-            HELPER.label,
-            HELPER.service,
-            HELPER.program,
-            HELPER.program_folder,
-            HELPER.folder,
-            HELPER.policy_folder,
-        ];
-        for installed in [
-            "Dyno",
-            "net.decryptology.dyno",
-            "dyno-app",
-            "dyno-agent",
-            "net.decryptology.dyno.agent.ondemand",
-            "DYNO_DATA_DIR",
-            "net.decryptology.dyno.agent",
-            "Dyno agent",
-            "net.decryptology.dyno.helper",
-            "DynoHelper",
-            "dyno-helper",
-            "Dyno Helper",
-            "dyno",
-        ] {
-            assert!(
-                !ours.iter().any(|name| name.eq_ignore_ascii_case(installed)),
-                "both have {installed}"
-            );
+    fn linux_shows_every_programs_name_whole() {
+        for program in programs().filter(|program| *program != HELPER.label) {
+            assert!(program.len() <= 15, "{program}");
         }
-    }
-
-    /// Wakes, folders and units are found by how their name begins, so no beginning may be the beginning of another Dyno's.
-    #[test]
-    fn what_is_found_by_its_beginning_is_never_the_installed_dynos() {
-        for (ours, theirs) in [
-            (HELPER.wake_owner, "net.decryptology.dyno."),
-            (HELPER.wake_unit, "dyno-wake-"),
-            (BENCHMARK_FOLDER, ".dyno-bench-"),
-            (BENCHMARK_UNIT, "dyno-bench-"),
-        ] {
-            assert!(!ours.starts_with(theirs) && !theirs.starts_with(ours), "{ours}");
-        }
-        // A wake's owner isn't mistaken for the label of a service either.
-        assert!(!HELPER.label.starts_with(HELPER.wake_owner) && !LOGIN.service.starts_with(HELPER.wake_owner));
     }
 }

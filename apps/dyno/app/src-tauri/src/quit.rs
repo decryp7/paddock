@@ -756,7 +756,7 @@ mod tests {
         (
             sys,
             StopMechanism::Launchd {
-                target: "gui/501/net.decryptology.paddock.dyno.agent".into(),
+                target: "gui/501/net.decryptology.dyno.agent".into(),
             },
         )
     }
@@ -780,7 +780,7 @@ mod tests {
         );
         assert!(sys
             .commands()
-            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.paddock.dyno.agent".to_string()));
+            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.dyno.agent".to_string()));
     }
 
     #[test]
@@ -796,7 +796,7 @@ mod tests {
             Ok(Output::code(0))
         });
         let m = StopMechanism::SystemdUser {
-            unit: "paddock-dyno-agent.service".into(),
+            unit: "dyno-agent.service".into(),
         };
         let mut direct = Direct {
             there: false,
@@ -1311,11 +1311,11 @@ mod tests {
 
     #[test]
     fn a_stop_that_is_not_confirmed_says_why_and_a_repair_that_goes_on_holds_nothing_up() {
-        let not_confirmed = whole_stop(true, Err("End paddock-dyno-agent yourself.".into()));
+        let not_confirmed = whole_stop(true, Err("End dyno-agent yourself.".into()));
         assert_eq!(not_confirmed[..4], IN_ORDER);
         assert_eq!(
             not_confirmed[4],
-            "tell Dyno could not confirm that the agent stopped. End paddock-dyno-agent yourself."
+            "tell Dyno could not confirm that the agent stopped. End dyno-agent yourself."
         );
         assert_eq!(
             whole_stop(false, Ok(STOPPED)),

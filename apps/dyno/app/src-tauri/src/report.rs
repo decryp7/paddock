@@ -119,9 +119,7 @@ fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>
     let host = dyno_agent::helper_os::host();
     let exe = std::env::current_exe().unwrap_or_default();
     let home = home_dir();
-    let lifecycle = dyno_core::places::installed_only()
-        .ok()
-        .and_then(|()| dyno_agent::helper_os::helper_paths().lifecycle);
+    let lifecycle = helper_lifecycle();
     vec![
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Logs::new())),
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Crash::default())),
@@ -130,6 +128,12 @@ fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>
         Arc::new(HelperReport::new(agent, runner.clone(), host, lifecycle)),
         Arc::new(StartupReport::new(runner, host, owner_id(home.as_deref()), exe)),
     ]
+}
+
+/// The file that the helper of this computer writes. A development build doesn't read it.
+fn helper_lifecycle() -> Option<PathBuf> {
+    dyno_core::places::installed_only().ok()?;
+    dyno_agent::helper_os::helper_paths().lifecycle
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -657,7 +661,7 @@ mod tests {
         let st = file_text(&c, "helper/status.json").expect("status.json");
         assert!(st.contains("notRunning") && st.contains("connection refused"), "{st}");
         let os = file_text(&c, "helper/os-state.txt").unwrap();
-        assert!(os.contains("$ sc.exe queryex PaddockDynoHelper") && os.contains("STOPPED"), "{os}");
+        assert!(os.contains("$ sc.exe queryex DynoHelper") && os.contains("STOPPED"), "{os}");
         assert!(file_text(&c, "helper/lifecycle.txt").unwrap().contains("refused:NotProtected"));
         let ev = file_text(&c, "helper/event-log.txt").unwrap();
         assert!(ev.contains("Application") && ev.contains("System"), "{ev}");
@@ -732,10 +736,7 @@ mod tests {
         );
         assert!(notes.contains("agent did not answer"), "{notes}");
         let os = file_text(&c, "helper/os-state.txt").unwrap();
-        assert!(
-            os.contains("could not run: ") && os.contains("systemctl show paddock-dyno-helper"),
-            "{os}"
-        );
+        assert!(os.contains("could not run: ") && os.contains("systemctl show dyno-helper"), "{os}");
     }
 
     #[test]
@@ -821,20 +822,13 @@ mod tests {
             "{:?}",
             none.notes()
         );
-        for (folder, file) in [
-            (window.logs(), "paddock-dyno.2026-11-05.log"),
-            (&agent.logs(), "paddock-dyno-agent.2026-11-05.log"),
-        ] {
+        for (folder, file) in [(window.logs(), "dyno.2026-11-05.log"), (&agent.logs(), "dyno-agent.2026-11-05.log")] {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join(file), "{\"@t\":\"2026-11-05T09:00:00Z\",\"@m\":\"here\"}\n").unwrap();
         }
         std::fs::write(agent.root().join("crash-agent.json"), mark).unwrap();
         let c = collect(asked(), root.path());
-        for file in [
-            "logs/paddock-dyno.2026-11-05.log",
-            "logs/paddock-dyno-agent.2026-11-05.log",
-            "crash-agent.json",
-        ] {
+        for file in ["logs/dyno.2026-11-05.log", "logs/dyno-agent.2026-11-05.log", "crash-agent.json"] {
             assert!(file_text(&c, file).is_some(), "{file}");
         }
     }
@@ -849,7 +843,7 @@ mod tests {
             std::fs::create_dir_all(p).unwrap();
         }
         std::fs::write(
-            d.logs().join("paddock-dyno.2026-11-05.log"),
+            d.logs().join("dyno.2026-11-05.log"),
             "{\"@t\":\"2026-11-05T09:00:00Z\",\"@m\":\"Helper state\",\"State\":\"NotRunning\",\"Why\":\"opened /Users/sam/x token=hunter2hunter2\"}\n",
         )
         .unwrap();
@@ -906,7 +900,7 @@ mod tests {
         for want in [
             "manifest.json",
             "system-info.json",
-            "logs/paddock-dyno.2026-11-05.log",
+            "logs/dyno.2026-11-05.log",
             "crash-agent.json",
             "system/inventory.json",
             "helper/status.json",

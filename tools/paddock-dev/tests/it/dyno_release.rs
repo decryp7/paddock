@@ -386,7 +386,7 @@ pub(crate) mod started {
         job.set("KEY", format!("{KEY}\n"));
         job.set("PASSWORD", "secret word\r\n");
         job.set("PUBLIC", "cHVibGlj");
-        for name in ["Paddock Dyno_1.2.3_amd64.deb", "Paddock Dyno_1.2.3_x64-setup.exe"] {
+        for name in ["Dyno_1.2.3_amd64.deb", "Dyno_1.2.3_x64-setup.exe"] {
             job.write(&format!("work/packages/{name}"), name);
         }
         job
@@ -418,16 +418,13 @@ pub(crate) mod started {
         assert_eq!(lines.len(), 4, "{saw}");
         assert!(lines[0].starts_with("sample|raw key|secret word|timestamp:"), "{saw}");
         assert_eq!(lines[1], "verified");
-        for (line, name) in lines[2..]
-            .iter()
-            .zip(["Paddock Dyno_1.2.3_amd64.deb", "Paddock Dyno_1.2.3_x64-setup.exe"])
-        {
+        for (line, name) in lines[2..].iter().zip(["Dyno_1.2.3_amd64.deb", "Dyno_1.2.3_x64-setup.exe"]) {
             assert!(line.starts_with(&format!("{name}|raw key|secret word|timestamp:")), "{line}");
             assert!(line.ends_with(&format!("\tfile:{name}\tversion:1.2.3")), "{line}");
         }
         // The form that the updater reads: the whole file of minisign in base64. (On macOS `base64` ends with a line break.)
         assert_eq!(
-            job.read("work/packages/Paddock Dyno_1.2.3_amd64.deb.sig").trim_end(),
+            job.read("work/packages/Dyno_1.2.3_amd64.deb.sig").trim_end(),
             "c2lnbmF0dXJlIG9mIFBhZGRvY2sgRHlub18xLjIuM19hbWQ2NC5kZWIK"
         );
         // Nobody else can read the key, and no program finds it or the password in its environment, or in the log.

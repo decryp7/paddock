@@ -15,12 +15,12 @@ use std::sync::Arc;
 fn main() -> ExitCode {
     paddock_proc::guardian::run_if_requested();
     // It says nothing of the graphics adapter: `--list` does.
-    if let Some(code) = paddock_proc::self_test::handle("paddock-dyno-bench-gpu", env!("CARGO_PKG_VERSION"), &[]) {
+    if let Some(code) = paddock_proc::self_test::handle("dyno-bench-gpu", env!("CARGO_PKG_VERSION"), &[]) {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
-        println!("paddock-dyno-bench-gpu {}", env!("CARGO_PKG_VERSION"));
+        println!("dyno-bench-gpu {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) == Some("--list") {
@@ -37,14 +37,12 @@ fn main() -> ExitCode {
             "--adapter" => match it.next().and_then(|v| v.parse().ok()) {
                 Some(n) => settings.adapter = Some(n),
                 None => {
-                    eprintln!("paddock-dyno-bench-gpu: --adapter needs a number");
+                    eprintln!("dyno-bench-gpu: --adapter needs a number");
                     return ExitCode::from(2);
                 }
             },
             other => {
-                eprintln!(
-                    "paddock-dyno-bench-gpu: unknown option {other}; usage: paddock-dyno-bench-gpu [--list | --adapter <n>] [--smoke]"
-                );
+                eprintln!("dyno-bench-gpu: unknown option {other}; usage: dyno-bench-gpu [--list | --adapter <n>] [--smoke]");
                 return ExitCode::from(2);
             }
         }

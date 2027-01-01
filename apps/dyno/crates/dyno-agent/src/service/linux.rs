@@ -28,7 +28,7 @@ pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send 
 pub fn spec() -> Result<ServiceSpec, String> {
     ServiceSpec::builder(LOGIN.service, names::SHORT, LOGIN.unit)
         .unit(LOGIN.unit)
-        .display_name("Paddock Dyno agent (measures and keeps your computer's history)")
+        .display_name("Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
         .args(["run", crate::cli::WAIT])
         .throttle_secs(5)

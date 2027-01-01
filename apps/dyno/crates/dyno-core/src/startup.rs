@@ -372,8 +372,8 @@ mod filter_tests {
     #[test]
     fn dynos_own_programs_are_no_part_of_linux() {
         let linux = |exe| is_os_owned(&entry("x", exe), Os::Linux);
-        assert!(!linux("/usr/lib/paddock-dyno/paddock-dyno-agent"));
-        assert!(linux("/usr/lib/paddock-dyno-2/agent") && linux("/usr/lib/systemd/systemd"));
+        assert!(!linux("/usr/lib/dyno/dyno-agent"));
+        assert!(linux("/usr/lib/dyno-2/agent") && linux("/usr/lib/systemd/systemd"));
     }
 
     #[test]

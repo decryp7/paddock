@@ -609,7 +609,7 @@ fn wait(shared: &Shared, d: Duration) {
 }
 
 /// The background thread: looks at the last start, then every [`BACKGROUND_EVERY`] (inside the maintenance windows) compares the software
-/// lists. On a data folder of its own (tests, `PADDOCK_DYNO_DATA_DIR`) only the first.
+/// lists. On a data folder of its own (tests, `DYNO_DATA_DIR`) only the first.
 pub fn run(shared: &Arc<Shared>, tools: Arc<dyn ToolRunner>, os: &'static str) {
     // Watching for the desktop to settle can take minutes, and Windows' log many seconds; neither must delay the checks below or a stop.
     let s = shared.clone();

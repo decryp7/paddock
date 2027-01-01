@@ -52,7 +52,7 @@ fn is_system_noise(name: &str, reason: &str) -> bool {
 }
 
 /// The signals that the list of what keeps the computer awake gives: audio playing and the other programs that asked the computer to stay awake. Dyno's own
-/// hold (by pid or by its names) is left out; `Dyno` is the hold of the one that was installed before, and its wish counts. Whatever could not be read is "cannot tell" with its reason.
+/// hold (by pid or by its names) is left out. Whatever could not be read is "cannot tell" with its reason.
 pub fn signals_from(blockers: &ListOrReason<SleepBlocker>, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
     let (blockers, truncated) = match blockers {
         ListOrReason::Items { items, truncated } => (items, *truncated),
@@ -61,11 +61,7 @@ pub fn signals_from(blockers: &ListOrReason<SleepBlocker>, own_pid: u32) -> (Rea
     let mut audio = false;
     let mut others: Vec<String> = Vec::new();
     for b in blockers {
-        if b.pid == Some(own_pid)
-            || b.name.eq_ignore_ascii_case(names::NAME)
-            || (names::is_own_program(&b.name) && !b.name.eq_ignore_ascii_case(names::COMMAND))
-            || is_system_noise(&b.name, &b.reason)
-        {
+        if b.pid == Some(own_pid) || names::is_own_program(&b.name) || is_system_noise(&b.name, &b.reason) {
             continue;
         }
         if is_audio(&b.name, &b.reason) {
@@ -297,7 +293,7 @@ mod tests {
             blocker("Zoom", Some(12), Prevents::DisplaySleep, "call"),
             blocker("Zoom", Some(12), Prevents::Sleep, "call"),
             blocker("Dyno", Some(99), Prevents::Sleep, "keeping awake for 1 h, you asked"),
-            blocker("paddock-dyno-agent", Some(5), Prevents::Sleep, "x"),
+            blocker("dyno-agent", Some(5), Prevents::Sleep, "x"),
             blocker("someone", Some(99), Prevents::Sleep, "own pid"),
             blocker("Firefox", Some(13), Prevents::Sleep, "Playing audio"),
             blocker("Backup", None, Prevents::Other, "network"),
@@ -324,18 +320,6 @@ mod tests {
         // Nor does a report in which nothing was read.
         let (audio, others) = signals_from(&ListOrReason::Unavailable("not read".into()), 1);
         assert!(audio.value().is_none() && others.value().is_none());
-    }
-
-    /// Both Dynos may run at the same time. When the older one keeps the computer awake, the idle rules of this one let it.
-    #[test]
-    fn the_installed_dyno_keeping_the_computer_awake_is_another_program() {
-        let blockers = ListOrReason::capped(
-            ["Dyno", "dyno-agent", "paddock-dyno-agent"]
-                .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
-                .into(),
-        );
-        let (_, others) = signals_from(&blockers, 99);
-        assert_eq!(others, Reading::Available(vec!["Dyno".to_string(), "dyno-agent".to_string()]));
     }
 
     #[test]

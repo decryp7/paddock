@@ -1,5 +1,5 @@
 //! TERM ends the real `dyno-agent` (macOS sends it at logout and shutdown, launchd at unload). The first VM run found an agent
-//! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
+//! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`DYNO_DATA_DIR`), send TERM and
 //! wait for it to exit; the wait is the family's hang guard, which only keeps a broken agent from hanging the test.
 //!
 //! After TERM the agent ends itself with 143 when its stop takes too long: 10 s in the program, the hang guard in the one built for tests
@@ -67,7 +67,7 @@ fn start_as_the_service(dir: &std::path::Path) -> Agent {
 }
 
 fn start_as(dir: &std::path::Path, words: &[&str]) -> Agent {
-    start_program(env!("CARGO_BIN_EXE_paddock-dyno-agent").as_ref(), dir, words)
+    start_program(env!("CARGO_BIN_EXE_dyno-agent").as_ref(), dir, words)
 }
 
 fn start_program(program: &std::path::Path, dir: &std::path::Path, words: &[&str]) -> Agent {
@@ -225,9 +225,9 @@ fn the_agents_start_and_stop_are_in_its_own_dated_log_with_millisecond_counts() 
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("dyno-agent.") && n.ends_with(".log"))
         })
-        .expect("a paddock-dyno-agent.<day>.log in the log folder");
+        .expect("a dyno-agent.<day>.log in the log folder");
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(file)
         .unwrap()
         .lines()
@@ -297,9 +297,9 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("dyno-agent.") && n.ends_with(".log"))
         })
-        .expect("a paddock-dyno-agent.<day>.log");
+        .expect("a dyno-agent.<day>.log");
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(file)
         .unwrap()
         .lines()
@@ -375,7 +375,7 @@ fn an_agent_whose_file_is_replaced_while_it_waits_ends() {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = dyno_agent::paths::Dirs::at(tmp.path().join("data"));
     let program = tmp.path().join("agent-of-the-service");
-    let source = env!("CARGO_BIN_EXE_paddock-dyno-agent");
+    let source = env!("CARGO_BIN_EXE_dyno-agent");
     std::fs::copy(source, &program).unwrap();
     let mut apps = start(dirs.root());
     ready(&mut apps, &dirs);
@@ -452,7 +452,7 @@ fn app_and_service_starting_together_end_with_one_agent() {
     }
 }
 
-/// ER-14: an agent on a data folder of its own (`PADDOCK_DYNO_DATA_DIR`, as every test and development agent runs) never talks to this
+/// ER-14: an agent on a data folder of its own (`DYNO_DATA_DIR`, as every test and development agent runs) never talks to this
 /// computer's helper. The installed helper reads with `powermetrics` and sets and cancels the OS's scheduled wakes: a test agent
 /// that reached it read the real machine, made its own stop wait out those calls (CI job 33005) and, on start, cancelled every
 /// Dyno wake its fresh folder did not own.

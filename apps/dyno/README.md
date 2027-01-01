@@ -16,7 +16,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 ![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=62e715fa)
 
 
-> **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window and under the new name Paddock Dyno;
+> **Status.** The newest published version is 1.1.0. This source is the version after it, with a new window and under the new name Dyno;
 > it is not published yet. Dyno is a monitor: it shows, explains and warns, and changes nothing by itself. Taming, cleanup and tuning are
 > dropped, not postponed ([ADR 0021](docs/adr/0021-monitoring-only.md)). [docs/features.md](docs/features.md) says exactly what is real
 > and [docs/roadmap.md](docs/roadmap.md) lists what is left.
@@ -101,7 +101,7 @@ suite tie-ins, session recording, a multi-PC view.
 
 ## Quick start
 
-The packages of this version aren't published yet. The steps below are for them. Their names begin with `Paddock Dyno`. Later versions come
+The packages of this version aren't published yet. The steps below are for them. Their names begin with `Dyno`. Later versions come
 from inside Dyno, when you ask for them: [Updates](docs/user-guide.md#updates).
 
 **You have Dyno 1.x already?** The new Dyno copies its history and settings at the first start and changes nothing in the old files. On
@@ -111,17 +111,17 @@ installed.
 
 ### Windows (x64)
 
-1. Run `Paddock Dyno…_x64-setup.exe`. Windows may warn, because the installer isn't signed: choose "More info", then "Run anyway".
+1. Run `Dyno…_x64-setup.exe`. Windows may warn, because the installer isn't signed: choose "More info", then "Run anyway".
 2. Answer the User Account Control prompt. Dyno is installed once for every user of the PC, in Program Files.
-3. Open Paddock Dyno from the Start menu.
+3. Open Dyno from the Start menu.
 
-Dyno then runs with your own rights. What Windows shows only to administrators says *Unavailable* with the reason. Turn on **Open Paddock Dyno
-when you log in** in the settings, under **Start at login**, if you want it; Dyno then writes a **Run** value named `Paddock Dyno` for your account.
+Dyno then runs with your own rights. What Windows shows only to administrators says *Unavailable* with the reason. Turn on **Open Dyno
+when you log in** in the settings, under **Start at login**, if you want it; Dyno then writes a **Run** value named `Dyno` for your account.
 There is no service, because a service can't see your idle time or your settings ([ADR 0010](docs/adr/0010-platforms-and-services.md)).
 
 ### macOS (13 or newer)
 
-1. Open the `.dmg` file, move `Paddock Dyno.app` into the folder Applications and open it from there.
+1. Open the `.dmg` file, move `Dyno.app` into the folder Applications and open it from there.
 2. macOS says "Not Opened", because the app isn't notarised. Choose Done.
 3. Open System Settings > Privacy & Security, choose **Open Anyway**, then **Open Anyway** again, and enter an administrator's name and
    password. This is needed once.

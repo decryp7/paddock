@@ -11,11 +11,7 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const MOVING: &str = "paddock-dyno-latest";
-const FILES: [&str; 3] = [
-    "Paddock Dyno_1.2.3_amd64.deb",
-    "Paddock Dyno_1.2.3_amd64.deb.sig",
-    "Paddock Dyno_1.2.3_x64-setup.exe.sig",
-];
+const FILES: [&str; 3] = ["Dyno_1.2.3_amd64.deb", "Dyno_1.2.3_amd64.deb.sig", "Dyno_1.2.3_x64-setup.exe.sig"];
 
 struct Asset {
     id: u64,

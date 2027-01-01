@@ -99,12 +99,12 @@ mod tests {
     }
 
     fn here(folder: &str) -> PathBuf {
-        PathBuf::from(crate::app::tests::path(folder)).join("paddock-dyno")
+        PathBuf::from(crate::app::tests::path(folder)).join("dyno-app")
     }
 
     #[test]
     fn a_path_with_a_space_works_where_it_is_pasted() {
-        let program = beside(&here("Program Files/Paddock Dyno"), false, Ok(true)).unwrap();
+        let program = beside(&here("Program Files/Dyno"), false, Ok(true)).unwrap();
         let entry: serde_json::Value = serde_json::from_str(&program.entry(Some("pmk_1"))).unwrap();
         let entry = &entry["mcpServers"]["dyno"];
         assert_eq!(
@@ -113,11 +113,11 @@ mod tests {
         );
         // As one word, without quotation marks: the program that reads it starts exactly this file.
         if cfg!(windows) {
-            assert_eq!(entry["command"], r"C:\Program Files\Paddock Dyno\dyno.exe");
-            assert_eq!(program.line(), r#""C:\Program Files\Paddock Dyno\dyno.exe" mcp"#);
+            assert_eq!(entry["command"], r"C:\Program Files\Dyno\dyno.exe");
+            assert_eq!(program.line(), r#""C:\Program Files\Dyno\dyno.exe" mcp"#);
         } else {
-            assert_eq!(entry["command"], "/Program Files/Paddock Dyno/dyno");
-            assert_eq!(program.line(), "'/Program Files/Paddock Dyno/dyno' mcp");
+            assert_eq!(entry["command"], "/Program Files/Dyno/dyno");
+            assert_eq!(program.line(), "'/Program Files/Dyno/dyno' mcp");
         }
         assert!(program.entry(None).contains(NO_KEY));
         assert_eq!(quoted("/a/Sam's $HOME/dyno", false), r"'/a/Sam'\''s $HOME/dyno'");
@@ -130,7 +130,7 @@ mod tests {
         let image = no(here("tmp/.mount_x"), true, Ok(true));
         assert!(image.contains("'/home/sam/My Dyno.AppImage' --appimage-extract"), "{image}");
         let moved = no(
-            "/private/var/folders/x/AppTranslocation/1/d/Dyno.app/Contents/MacOS/paddock-dyno".into(),
+            "/private/var/folders/x/AppTranslocation/1/d/Dyno.app/Contents/MacOS/dyno-app".into(),
             false,
             Ok(true),
         );

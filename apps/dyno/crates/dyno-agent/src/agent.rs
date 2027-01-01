@@ -816,7 +816,7 @@ impl Shared {
         let local_memory = || Box::new(move |total| platform_memory.layout(total)) as crate::helper_readers::memory::LocalMemory;
         let (helper_centre, local_memory) = match wiring {
             Some(w) => (w.centre, w.local_memory),
-            None if own_folder && dyno_core::places::installed_only().is_ok() => (crate::helper_os::centre(), local_memory()),
+            None if own_folder => (crate::helper_os::centre(), local_memory()),
             None => {
                 log::info!(Folder = dirs.kind(); "Helper not used: this agent runs on a data folder of its own");
                 (crate::helper_os::off_centre(), local_memory())

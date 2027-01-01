@@ -105,16 +105,19 @@ fn refusal_text(why: &str) -> String {
     )
 }
 
-/// What to do when no data folder can be used.
-fn next_step() -> String {
-    format!("Set HOME or {} to a folder you own", names::DATA_VARIABLE)
+/// What the person reads when there is no data folder, with what to do.
+fn no_folder(e: &paddock_env::EnvError) -> String {
+    if places::is_refusal(e) {
+        return e.to_string();
+    }
+    format!("{e}. Set HOME or {} to a folder you own", names::DATA_VARIABLE)
 }
 
 /// The reason an error gives, without the path (ER-27: no user paths in logs beyond what is already shown).
 pub fn why(e: &paddock_env::EnvError) -> &'static str {
     match e {
         paddock_env::EnvError::NoHome(_) => "no home folder is known",
-        paddock_env::EnvError::Io { op, .. } if *op == places::REFUSED => "a development build leaves the installed Dyno's folder alone",
+        e if places::is_refusal(e) => "a development build leaves the installed Dyno's folder alone",
         paddock_env::EnvError::Io { op, .. } if *op == "use folder" => "the fallback folder is not safe to use",
         paddock_env::EnvError::Io { .. } => "the fallback folder could not be made",
         _ => "the data folder could not be chosen",
@@ -141,7 +144,7 @@ impl Dirs {
     /// Use [`Dirs::try_current`] to handle the error instead.
     pub fn current() -> Dirs {
         Dirs::try_current().unwrap_or_else(|e| {
-            eprintln!("dyno: {e}. {}", next_step());
+            eprintln!("dyno: {}", no_folder(&e));
             log::error!(Why = why(&e); "No usable data folder; stopping");
             std::process::exit(78)
         })
@@ -514,8 +517,10 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_variable_that_is_read() {
-        let words = next_step();
-        assert!(words.contains("HOME") && words.contains(names::DATA_VARIABLE));
+        let words = no_folder(&paddock_env::EnvError::NoHome("home folder"));
+        assert!(words.contains("Set HOME") && words.contains(names::DATA_VARIABLE));
+        let refused = no_folder(&places::window().unwrap_err());
+        assert!(refused.contains("DYNO_HOME") && !refused.contains("Set HOME"), "{refused}");
         assert_eq!(why(&paddock_env::EnvError::NoHome("x")), "no home folder is known");
     }
 
@@ -583,30 +588,6 @@ mod tests {
             paddock_testkit::process::TEST_RUN_VAR,
             "one name for the programs of a test"
         );
-    }
-
-    /// Both Dynos read the same environment, and this one writes in no folder of the one that was installed before it.
-    #[test]
-    fn nothing_is_written_in_a_folder_of_the_installed_dyno() {
-        let of = |name| paddock_testkit::path::abs(["home", name]);
-        let old_folder = of("old");
-        let home = MapVars::new()
-            .with("HOME", of("u"))
-            .with("USERPROFILE", of("u"))
-            .with("APPDATA", of("u").join("roaming"))
-            .with("LOCALAPPDATA", of("u").join("local"))
-            .with("DYNO_DATA_DIR", &old_folder);
-        let d = Dirs::resolve(&home, &of("none")).unwrap();
-        for one in [d.root().to_path_buf(), d.cache_folder(), d.logs()] {
-            assert!(
-                !one.starts_with(&old_folder),
-                "the installed Dyno's variable moves nothing here: {one:?}"
-            );
-            for part in one.components() {
-                let part = part.as_os_str().to_string_lossy().to_ascii_lowercase();
-                assert!(part != "dyno" && part != "net.decryptology.dyno", "{one:?}");
-            }
-        }
     }
 
     /// The window writes its log into the app's own folders even when a variable names a private folder for the agent. When other accounts

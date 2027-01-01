@@ -218,10 +218,10 @@ fn each_installed_copy_reads_the_list_that_a_release_writes(cx: &mut TestAppCont
         ..Shelf::default()
     };
     let own = [
-        ("darwin-aarch64-app", "Paddock%20Dyno.app.tar.gz"),
-        ("linux-x86_64-appimage", "Paddock%20Dyno_9.9.9_amd64.AppImage"),
-        ("linux-x86_64-deb", "Paddock%20Dyno_9.9.9_amd64.deb"),
-        ("windows-x86_64-nsis", "Paddock%20Dyno_9.9.9_x64-setup.exe"),
+        ("darwin-aarch64-app", "Dyno.app.tar.gz"),
+        ("linux-x86_64-appimage", "Dyno_9.9.9_amd64.AppImage"),
+        ("linux-x86_64-deb", "Dyno_9.9.9_amd64.deb"),
+        ("windows-x86_64-nsis", "Dyno_9.9.9_x64-setup.exe"),
     ];
     assert_eq!(own.map(|(name, _)| name), release::UPDATES.map(|(name, _)| name));
     for (at, (name, package)) in own.into_iter().enumerate() {

@@ -34,7 +34,12 @@ impl Env {
 
     fn of(places: Result<paddock_env::AppDirs, paddock_env::EnvError>) -> Result<Env, String> {
         let variable = names::DATA_VARIABLE;
-        let places = places.map_err(|e| format!("no data folder for this user ({e}). Set HOME or {variable} to a folder you own"))?;
+        let places = places.map_err(|e| {
+            if places::is_refusal(&e) {
+                return e.to_string();
+            }
+            format!("no data folder for this user ({e}). Set HOME or {variable} to a folder you own")
+        })?;
         Ok(Env {
             supplied: places.source().is_supplied(),
             data_dir: places.data().to_path_buf(),
@@ -295,7 +300,7 @@ mod tests {
     fn problems_have_distinct_exit_codes_and_helpful_text() {
         assert_eq!(Problem::NotRunning.exit_code(), 4);
         let says = Problem::NotRunning.message();
-        // `paddock-dyno-agent` is on nobody's PATH; `dyno` is what the person has just started.
+        // `dyno-agent` is on nobody's PATH; `dyno` is what the person has just started.
         assert!(says.contains("not running") && says.ends_with(": dyno agent run"), "{says}");
         assert_eq!(Problem::Failed("x".into()).exit_code(), 1);
     }
@@ -401,6 +406,12 @@ mod tests {
         })
         .unwrap_err();
         assert!(why.contains(names::DATA_VARIABLE), "{why}");
+    }
+
+    #[test]
+    fn a_test_never_finds_the_installed_dyno() {
+        let why = Env::from_process().unwrap_err();
+        assert!(why.contains("development build") && !why.contains("Set HOME"), "{why}");
     }
 
     #[test]

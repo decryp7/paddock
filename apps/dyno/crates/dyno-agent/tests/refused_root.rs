@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! A data folder the user named (`PADDOCK_DYNO_DATA_DIR`, here a test's own folder) that other accounts can write is refused at the very start
+//! A data folder the user named (`DYNO_DATA_DIR`, here a test's own folder) that other accounts can write is refused at the very start
 //! (ADR 0092, revised 2026-11-12): before the log, the instance lock, the crash or run markers, the database or any other file. There
 //! is no memory-only mode (settings and Wake-on-LAN passwords would be lost without a word, ER-37): the agent exits with a defined code
 //! and the cause and next step. The default per-user folder is not refused (`paths::check_root_with`, tested there). The folders are
@@ -27,7 +27,7 @@ fn run_bounded(root: &std::path::Path) -> std::process::Output {
 /// [`run_bounded`] with more variables.
 #[cfg(unix)]
 fn run_bounded_with(root: &std::path::Path, vars: &[(&str, &std::path::Path)]) -> std::process::Output {
-    let child = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
+    let child = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
         .arg("run")
         .env(dyno_core::names::DATA_VARIABLE, root)
         .envs(vars.iter().copied())
@@ -174,7 +174,7 @@ fn windows_a_data_folder_everyone_can_write_stops_the_start_before_the_lock_and_
     );
     let after: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(before, after, "no lock file or database was created");
-    let run = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
+    let run = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
         .arg("run")
         .env(dyno_core::names::DATA_VARIABLE, &root)
         .output()
@@ -193,7 +193,7 @@ fn a_refused_start_leaves_its_reason_in_the_os_logs_folder() {
     let root = tmp.path().join("data");
     std::fs::create_dir(&root).unwrap();
     open_to_everyone(&root);
-    let mut cmd = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"));
+    let mut cmd = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"));
     cmd.arg("run")
         .env(dyno_core::names::DATA_VARIABLE, &root)
         .env_remove(dyno_agent::paths::app_id().home_var());
@@ -265,7 +265,7 @@ fn logs_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             } else if p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("paddock-dyno-agent.") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with("dyno-agent.") && n.ends_with(".log"))
             {
                 found.push(p);
             }

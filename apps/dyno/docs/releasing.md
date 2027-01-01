@@ -23,9 +23,9 @@ stand in the workflow beside that step.
 
 ## What a release contains
 
-- **Windows:** `Paddock Dyno_<version>_x64-setup.exe`, installed for everybody on the computer.
-- **macOS:** `Paddock Dyno_<version>_aarch64.dmg` to install from, and `Paddock Dyno.app.tar.gz` for updates.
-- **Linux:** `Paddock Dyno_<version>_amd64.deb`, `Paddock Dyno_<version>_amd64.AppImage` and the sources of the AppImage's starter, for its licence.
+- **Windows:** `Dyno_<version>_x64-setup.exe`, installed for everybody on the computer.
+- **macOS:** `Dyno_<version>_aarch64.dmg` to install from, and `Dyno.app.tar.gz` for updates.
+- **Linux:** `Dyno_<version>_amd64.deb`, `Dyno_<version>_amd64.AppImage` and the sources of the AppImage's starter, for its licence.
 - A `.sig` file beside each of them.
 
 Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/src-tauri/bundle.toml) says what goes in. The bundler
@@ -160,7 +160,7 @@ to keep its bytes:
 2. Submit `paddock-setup.exe` (the file of step 1) at <https://www.microsoft.com/wdsi/filesubmission>
    as a **software developer**, choosing "Incorrectly detected as malware/malicious", with the detection name seen in the evidence, the file's
    sha256 and a one-line description ("per-machine installer helper of the Dyno desktop app, built from a public tag").
-3. Submit the setup installer (`Paddock Dyno_<version>_x64-setup.exe`) the same way.
+3. Submit the setup installer (`Dyno_<version>_x64-setup.exe`) the same way.
 4. Add the sha256 of step 1 to `crates/paddock-setup/released-hashes.json` under the app's identifier and the program's version. It is a record for
    people: no program reads the file today.
 5. Record the submission ids, the date and Microsoft's determination in the release log (the release's engineering notes, as `release-1.1.0-engineering-notes.md` was) when
