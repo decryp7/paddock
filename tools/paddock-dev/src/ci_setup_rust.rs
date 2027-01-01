@@ -16,6 +16,8 @@
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //!
+//! A release does neither (rule 78): what it is made of comes from no cache that another job can write to, so there is no wrapper and no server.
+//!
 //! Messages and `::warning::`/`::notice::` lines go to standard output, as the shell's `echo` did; a failure is one
 //! `::error::` line with the next step, and exit 1. The Redis endpoint is read from `PADDOCK_SCCACHE_REDIS_ENDPOINT` (never
 //! the command line: it may carry a password, which every printed line masks).
@@ -131,6 +133,17 @@ pub fn server_conf_text() -> String {
 /// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
+/// What [`STATE_VAR`] says in a release: `dev ci sccache-stats` then has no numbers to ask for, and nothing is wrong.
+pub const OFF_RELEASE: &str = "off:release";
+
+/// The lines for `$GITHUB_ENV` of a release, which builds without a compile cache. An empty wrapper also resets one that a `.cargo/config.toml`
+/// outside the checkout names (Cargo's book, "Environment variables Cargo reads").
+fn release_env() -> Vec<String> {
+    let none = ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"].map(|name| format!("{name}="));
+    let same = paddock_ci_config::settings::sccache::CI_KEY_ENV.map(|(k, v)| format!("{k}={v}"));
+    none.into_iter().chain(same).chain([format!("{STATE_VAR}={OFF_RELEASE}")]).collect()
+}
+
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
 /// cargo's and rustup's, and the runner's mark. By that one the runner ends at the end of a job what the job left (on the Mac it has no
 /// other way, ADR 0112). None of our own marks: the server has to outlive its step.
@@ -149,8 +162,8 @@ fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
-    /// s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice
-    /// naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when
+    /// A release uses no compile cache, whatever this says. s3 (the default: the local disk first and the shared S3 store behind it, falling
+    /// back to the local disk alone, with a notice naming the cause, when S3 cannot be used), local (sccache's disk cache), auto (Redis when
     /// PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis.
     #[arg(long, default_value = "s3")]
     pub sccache_backend: String,
@@ -482,15 +495,14 @@ pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOU
 /// Lets sccache pass incremental crates through and keep caching the rest (see [`env_lines`]); sccache hashes only `CARGO_*` variables.
 pub const ALLOW_INCREMENTAL: &str = "SCCACHE_ALLOW_INCREMENTAL=1";
 
-/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so) and it is no release or
-/// rule 54 run, whose builds are never incremental (the profile's own release setting and a build the installers are made from).
-pub fn wants_incremental(kept_folder: Option<&str>, release_run: bool) -> bool {
-    kept_folder == Some("1") && !release_run
+/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so). A release has none.
+pub fn wants_incremental(kept_folder: Option<&str>) -> bool {
+    kept_folder == Some("1")
 }
 
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
 ///
-/// `incremental`: the build folder survives to the next run and the run is no release (see [`wants_incremental`]), so cargo builds
+/// `incremental`: the build folder survives to the next run (see [`wants_incremental`]), so cargo builds
 /// incrementally: `CARGO_INCREMENTAL=1` instead of the pin to 0 that a fresh folder keeps (sccache serves its crates there), with
 /// `SCCACHE_ALLOW_INCREMENTAL=1` so sccache keeps caching the non-incremental crates and passes the incremental ones through (without
 /// it sccache 0.20 refuses the compile, trial run 9830). cargo turns incremental builds off when `CI` is set and only `CARGO_INCREMENTAL`
@@ -1103,7 +1115,7 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), release_run(&CtxVars(&self.ctx)).is_some());
+        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name));
         if incremental {
             self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
         }
@@ -1219,32 +1231,23 @@ impl Step<'_> {
                 let tier = s3_tier_of(&plain);
                 (plain, "20G".to_string(), tier)
             };
-            if release_run(&CtxVars(&self.ctx)).is_some() {
-                // ADR 0085: a release or tag run reads and writes nothing kept that a branch job can write: no lane, no cargo downloads
-                // linked from the mount, a folder of the job (what the shell step did, review of 90480eafdc P1-1).
-                own(
-                    self,
-                    "a release or tag build keeps no compile cache a branch job can write (ADR 0085)",
-                )
-            } else {
-                match there(write_try(Path::new(&mount))) {
-                    There::No => own(self, "no /sccache mount in this container"),
-                    There::NotKnown(why) => own(self, &format!("this job cannot write to {mount} ({why})")),
-                    There::Yes(()) => match self.lane(&mount) {
-                        Ok(lane) => {
-                            self.keep_cargo_downloads(&mount, &lane);
-                            (
-                                lane_sccache_dir(&mount, &lane),
-                                LANE_SCCACHE_SIZE.to_string(),
-                                lane_s3_dir(&mount, &lane),
-                            )
-                        }
-                        Err(why) => {
-                            self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
-                            own(self, &format!("no lane of {mount} could be taken ({why})"))
-                        }
-                    },
-                }
+            match there(write_try(Path::new(&mount))) {
+                There::No => own(self, "no /sccache mount in this container"),
+                There::NotKnown(why) => own(self, &format!("this job cannot write to {mount} ({why})")),
+                There::Yes(()) => match self.lane(&mount) {
+                    Ok(lane) => {
+                        self.keep_cargo_downloads(&mount, &lane);
+                        (
+                            lane_sccache_dir(&mount, &lane),
+                            LANE_SCCACHE_SIZE.to_string(),
+                            lane_s3_dir(&mount, &lane),
+                        )
+                    }
+                    Err(why) => {
+                        self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
+                        own(self, &format!("no lane of {mount} could be taken ({why})"))
+                    }
+                },
             }
         } else {
             // sccache's local storage "only supports a single sccache server at a time" (docs/Local.md): one folder per slot.
@@ -1449,6 +1452,12 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
         ctx,
         io: Sinks { out, err },
     };
+    if let Some(why) = release_run(&CtxVars(&step.ctx)) {
+        step.say(format!(
+            "setup-rust: no compile cache: a release is made only from what its own job builds (rule 78), and this is {why}"
+        ));
+        return step.append("GITHUB_ENV", &release_env()).err().unwrap_or(0);
+    }
     let result = step
         .phase("install sccache", Step::install)
         .and_then(|()| step.phase("configure sccache", |s| s.configure(args)));
@@ -1957,7 +1966,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_pins_it_off() {
         let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
         assert!(
             fresh.contains(&"CARGO_INCREMENTAL=0".to_string()),
@@ -1980,11 +1989,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_kept_folder_of_a_run_that_is_no_release_builds_incrementally() {
-        assert!(wants_incremental(Some("1"), false));
-        assert!(!wants_incremental(Some("1"), true), "a release run");
-        assert!(!wants_incremental(None, false), "a fresh folder (a Linux container)");
-        assert!(!wants_incremental(Some("0"), false));
+    fn only_a_kept_folder_builds_incrementally() {
+        assert!(wants_incremental(Some("1")));
+        assert!(!wants_incremental(None), "a fresh folder (a Linux container, a release)");
+        assert!(!wants_incremental(Some("0")));
     }
 
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about

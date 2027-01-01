@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A release is built only from what its own job makes (roadmap 2055)
+
+- `./dev ci build-folder`: in a run for a tag, and in its rehearsal, the folder is an empty one of the job. The job stops when something is in it and says what. Before, Windows
+  and the Mac built the packages in the kept folder that other jobs write to.
+- `./dev ci setup-rust`: such a run has no compile cache at all. Before, only the shared one was left out, and the cache on the computer's own disk was used.
+
 ### One release workflow for every app (roadmap 2013)
 
 - `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.

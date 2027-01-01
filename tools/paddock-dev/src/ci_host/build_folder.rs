@@ -9,6 +9,9 @@
 //! tests, `tauri build`, cargo metadata) uses it with no flag and no variable. `PADDOCK_BUILD_FOLDER` (the folder, for the steps
 //! that collect from it) goes to `$GITHUB_ENV`.
 //!
+//! A release builds in a folder of its own on every system (rule 78): on a host `build-<name>` in `$RUNNER_TEMP`, which the runner deletes
+//! with the job, and in a container `target/`. The step stops when something is in it, and says that nothing was ([`made_empty`]).
+//!
 //! **The path remap (user decision 142).** A build script's `OUT_DIR` is inside the build folder, and a crate that `include!`s a
 //! generated file (serde_core) embeds that path in its rlib, so the bytes differed by slot and every dependent's sccache key
 //! differed with them (trial 9286: `target-paddock-crate-s3` twice in every serde rlib). `ci.toml` therefore also holds
@@ -22,6 +25,7 @@
 
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
+use crate::look::listing;
 use clap::Args as ClapArgs;
 use devkit_build_sweep::units::{Count, Units};
 use paddock_ci_config::settings::sccache::release_run;
@@ -36,7 +40,7 @@ use std::path::{Path, PathBuf};
 pub struct BuildFolderArgs {
     /// The Cargo workspace folder.
     pub workspace: PathBuf,
-    /// The kept folder's name on a host runner, one per app and job (`<app>-<job>`); the job's slot is appended.
+    /// The folder's name on a host runner, one per app and job (`<app>-<job>`). To a kept folder the job's slot is appended.
     pub name: String,
 }
 
@@ -59,6 +63,28 @@ pub fn ci_toml_text(target_dir: Option<&str>, build_folder: &str) -> String {
 pub fn includes_ci_toml(config: &str) -> bool {
     // The pattern is a constant, so it always compiles; a failure would read as "does not include", which fails the step safely.
     regex::Regex::new(r#"(?m)^include = \[.*\{ *path *= *"ci\.toml", *optional *= *true *\}"#).is_ok_and(|re| re.is_match(config))
+}
+
+/// Makes `dir`, or takes it as it is when nothing is in it: what a release is made of comes from this job alone.
+fn made_empty(dir: &Path) -> Result<(), String> {
+    match std::fs::create_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => return made.map_err(|e| format!("the build folder {} cannot be made: {e}", dir.display())),
+    }
+    let not_known = |e| format!("whether the build folder {} is empty is not known: {e}", dir.display());
+    if !dir.symlink_metadata().map_err(not_known)?.is_dir() {
+        return Err(format!("the build folder {} is no folder", dir.display()));
+    }
+    let inside = listing(dir).map_err(not_known)?;
+    match inside.first() {
+        None => Ok(()),
+        Some(first) => Err(format!(
+            "the build folder {} is not empty ({} in it, one is {}), and a release is built only from what its own job makes",
+            dir.display(),
+            inside.len(),
+            first.file_name().display()
+        )),
+    }
 }
 
 /// The file whose time says since when this job uses its kept build folder.
@@ -171,9 +197,29 @@ pub fn run_with(
         );
     }
     let ci_toml = ws.join(".cargo").join("ci.toml");
+    let release = release_run(&EnvMap(env));
     let (dir, text) = if os == "Linux" {
         let dir = format!("{ws_text}/target");
         let text = ci_toml_text(None, &dir);
+        (dir, text)
+    } else if release.is_some() {
+        let Some(temp) = step.var("RUNNER_TEMP").map(PathBuf::from) else {
+            return step.fail("RUNNER_TEMP is not set.", "run this step in a runner job.");
+        };
+        let temp = match canon(&temp).map_err(|e| e.to_string()) {
+            Ok(real) => winpath::for_tools(&real, os_kind).map_err(|e| e.to_string()),
+            Err(why) => Err(why),
+        };
+        let dir = match temp {
+            Ok(temp) => format!("{temp}/build-{}", args.name),
+            Err(why) => {
+                return step.fail(
+                    format!("the job's temp folder (RUNNER_TEMP) cannot be used: {why}"),
+                    "run this step in a runner job, with a plain path.",
+                );
+            }
+        };
+        let text = ci_toml_text(Some(&dir), &dir);
         (dir, text)
     } else {
         let kept = match step.isolation(&["path", "target", &args.name]) {
@@ -194,6 +240,14 @@ pub fn run_with(
             "use a CI home (or a checkout) without a quote in its path.",
         );
     }
+    if release.is_some()
+        && let Err(why) = made_empty(Path::new(&dir))
+    {
+        return step.fail(
+            why,
+            "find the step that wrote it: it must come after this one. Then start the job again.",
+        );
+    }
     if let Err(e) = write_file(&ci_toml, &text) {
         return step.fail(
             format!("cannot write {}: {e}", ci_toml.display()),
@@ -204,15 +258,16 @@ pub fn run_with(
         return step.fail(e, "run this step in a runner job.");
     }
     // A host runner's folder outlives the job, the one case where incremental builds pay: the previous build is on disk. `ci setup-rust`
-    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and turns cargo's incremental builds on (a release or rule 54 run excepted); a Linux container's
-    // `target/` is new every run and sets nothing.
+    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and turns cargo's incremental builds on; a Linux container's
+    // `target/` is new every run and sets nothing, and so is a release's folder.
     if os != "Linux"
+        && release.is_none()
         && let Err(e) = step.append_to("GITHUB_ENV", &format!("{}=1", PADDOCK_BUILD_FOLDER_KEPT.name))
     {
         return step.fail(e, "run this step in a runner job.");
     }
     // Cargo marks what this job uses of the folder, so that the rest can go one day. Not in a release, which a plain cargo builds.
-    if os != "Linux" && release_run(&EnvMap(env)).is_none() {
+    if os != "Linux" && release.is_none() {
         let (name, value) = devkit_build_sweep::marks::VARIABLE;
         if let Err(e) = step.append_to("GITHUB_ENV", &format!("{name}={value}")) {
             return step.fail(e, "run this step in a runner job.");
@@ -224,7 +279,10 @@ pub fn run_with(
             step.warn(format!("{} cannot be written: {why}", file.display()));
         }
     }
-    step.say(format!("build folder: {dir}"));
+    step.say(match release {
+        Some(why) => format!("build folder: {dir}, made by this job and empty at the start, for this is {why}"),
+        None => format!("build folder: {dir}"),
+    });
     0
 }
 
@@ -379,22 +437,65 @@ mod tests {
         assert!(began_file(Some(&temp)).unwrap().try_exists().unwrap());
     }
 
-    /// What is released or signed is built by a plain stable cargo.
+    const RELEASES: [(&str, &str); 3] = [
+        ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+        ("PADDOCK_TAG_REHEARSAL", "1"),
+        ("PADDOCK_DEV_DOWNLOAD", "0"),
+    ];
+
+    /// Rule 78: not in the slot's kept folder, which every branch writes to. And a plain stable cargo builds it.
     #[test]
-    fn a_release_in_a_kept_folder_does_not_open_cargos_unstable_options() {
-        let (d, ws) = fixture(true);
-        for release in [
-            ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
-            ("PADDOCK_TAG_REHEARSAL", "1"),
-            ("PADDOCK_DEV_DOWNLOAD", "0"),
-        ] {
-            let (code, out, env, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release]);
+    fn a_release_builds_in_an_empty_folder_of_its_own_job() {
+        for release in RELEASES {
+            let (d, ws) = fixture(true);
+            let temp = winpath::real_for_tools(d.path()).unwrap();
+            let (code, out, env, ci) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release, ("RUNNER_TEMP", &temp)]);
             assert_eq!(code, 0, "{out}");
+            let own = format!("{temp}/build-dyno");
+            assert_eq!(
+                env,
+                format!("PADDOCK_BUILD_FOLDER={own}\n"),
+                "{release:?}: nothing says that it is kept"
+            );
+            assert!(ci.unwrap().contains(&format!("target-dir = '{own}'")));
+            assert!(out.contains(&format!("{own}, made by this job and empty at the start")), "{out}");
+            assert!(listing(Path::new(&own)).unwrap().is_empty());
             assert!(
-                env.contains(PADDOCK_BUILD_FOLDER_KEPT.name) && !env.contains("__CARGO"),
-                "{release:?}: {env}"
+                !d.path().join("home/.paddock-ci").try_exists().unwrap(),
+                "{release:?}: no kept folder is touched"
             );
         }
+    }
+
+    /// On every system: one file that somebody left there is enough.
+    #[test]
+    fn a_release_does_not_build_in_a_folder_that_holds_something() {
+        for (os, folder) in [("macOS", "build-dyno"), ("Linux", "ws/target")] {
+            let (d, ws) = fixture(true);
+            let temp = d.path().display().to_string();
+            let go = || go_with(d.path(), &ws, os, "dyno", "s1", &[RELEASES[0], ("RUNNER_TEMP", &temp)]);
+            let folder = d.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            assert_eq!(go().0, 0, "{os}: an empty folder is as good as a new one");
+            std::fs::write(folder.join("planted"), "x").unwrap();
+            let (code, out, env, _) = go();
+            assert_eq!((code, env.as_str()), (1, ""), "{os}: {out}");
+            assert!(
+                out.contains("is not empty (1 in it, one is planted)") && out.contains("Next step:"),
+                "{os}: {out}"
+            );
+            std::fs::remove_dir_all(&folder).unwrap();
+            std::fs::write(&folder, "").unwrap();
+            let (code, out, ..) = go();
+            assert!(code == 1 && out.contains("is no folder"), "{os}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_release_without_a_temp_folder_of_its_job_stops() {
+        let (d, ws) = fixture(true);
+        let (code, out, ..) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &RELEASES[..1]);
+        assert!(code == 1 && out.contains("RUNNER_TEMP is not set"), "{out}");
     }
 
     #[test]

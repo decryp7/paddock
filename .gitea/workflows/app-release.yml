@@ -261,12 +261,15 @@ jobs:
           profile: lean
           fresh: ${{ startsWith(github.ref, 'refs/tags/') }}
 
+      # In a run for a tag this is an empty folder of this job, and the step stops when something is in it. The runner deletes it with the job.
+      # Otherwise it is the kept folder, which other jobs write to as well.
       - uses: ./.gitea/actions/build-folder
         with:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/${{ inputs.app }}
           name: ${{ inputs.app }}-bundle
 
-      # `./dev` leaves the shared compile cache alone in a run for a tag: what a release is made of comes from no other job (ADR 0085).
+      # In a run for a tag `./dev` sets up no compile cache, neither the shared one nor the one of this computer: what a release is made of
+      # comes from no other job (rule 78, ADR 0085).
       - uses: ./.gitea/actions/setup-rust
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
