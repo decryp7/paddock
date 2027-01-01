@@ -2147,6 +2147,7 @@ dependencies = [
  "paddock-env",
  "paddock-jobs",
  "paddock-workspace-hack",
+ "regex",
  "serde",
  "serde_json",
  "tracing",

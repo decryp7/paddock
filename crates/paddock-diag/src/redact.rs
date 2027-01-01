@@ -12,9 +12,8 @@
 //! string property redacted, so a replacement can never break the line.
 
 use crate::personal::{Personal, RedactionCounts};
-use crate::secrets::redact_secrets;
 use paddock_env::Vars;
-use paddock_log::{Redact, is_secret_key};
+use paddock_log::{Redact, is_secret_key, redact_secrets};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 use std::sync::Arc;
