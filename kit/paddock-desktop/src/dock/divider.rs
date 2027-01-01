@@ -341,7 +341,7 @@ impl Dock {
     }
 
     /// Calls [`settle`](Self::settle) when the dock was drawn with another size than before, and when one group begins or ends to fill it: GPUI
-    /// Kit says nothing of that.
+    /// Kit says nothing of that. Without it a side of 400 stays so in a window of 360, and the middle stands beyond the edge.
     pub(super) fn sees_its_size(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (dock, before) = (cx.weak_entity(), self.drawn);
         let one_fills_it = self.area.read(cx).is_zoomed();
@@ -370,6 +370,9 @@ impl Dock {
 
     /// Gives every part the room that it needs, as far as there is enough. It changes nothing when that is so already, and nothing while the
     /// person drags a divider.
+    ///
+    /// GPUI Kit does this in no case. A part at the edge keeps its size in every window (`dock_frame`) and pushes the middle out of a small one.
+    /// Groups beside each other keep their proportion (`adjust_to_container_size`), and nobody asks what their panels need.
     pub(super) fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.drawn.filter(|_| self.grabbed.is_none()) else {
             return;

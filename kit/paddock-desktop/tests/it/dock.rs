@@ -1721,6 +1721,16 @@ fn docks(b: &Bench, what: &str, over: &str, guide: &str) {
     b.page.release();
 }
 
+/// Both have their least width, and the middle ends inside the window: one that has no room is still drawn 100 wide, but beyond the edge.
+fn side_and_middle_fit(b: &Bench, window: f32) {
+    let (side, middle) = (size_of(b, "panel-sample.wide").0, size_of(b, "panel-sample.counter").0);
+    let ends = f32::from(b.page.bounds("panel-sample.counter").unwrap().right());
+    assert!(
+        side >= 178.0 && middle >= 98.0 && ends <= window,
+        "side {side}, middle {middle}, which ends at {ends}"
+    );
+}
+
 /// Puts the log below the wide panel, as a group of its own.
 fn log_below_wide(b: &Bench) {
     docks(b, "title-sample.log", "panel-sample.wide", "guide-bottom");
@@ -1761,8 +1771,7 @@ fn sizes_come_back_and_a_window_that_was_small_forgets_none(cx: &mut TestAppCont
     let b = measured(cx, 0.0, None);
     b.page.drag("divider-left", 100.0, 0.0);
     b.page.resize(360.0, 500.0);
-    let (small, middle) = (size_of(&b, "panel-sample.wide").0, size_of(&b, "panel-sample.counter").0);
-    assert!(small >= 178.0 && middle >= 98.0, "{small} {middle}");
+    side_and_middle_fit(&b, 360.0);
     let saved = b.save();
     b.page.resize(1100.0, 760.0);
     assert!(
@@ -1803,8 +1812,7 @@ fn a_side_that_comes_into_a_small_window_leaves_the_middle_its_room(cx: &mut Tes
     b.put(WIDE, Place::Hidden);
     b.page.resize(360.0, 500.0);
     b.put(WIDE, Place::Docked);
-    let (side, middle) = (size_of(&b, "panel-sample.wide").0, size_of(&b, "panel-sample.counter").0);
-    assert!(side >= 178.0 && middle >= 98.0, "{side} {middle}");
+    side_and_middle_fit(&b, 360.0);
 }
 
 /// The group that comes back brings its old height along, and in a small window that leaves the other one too little.

@@ -327,6 +327,7 @@ impl Dock {
         let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
+                // Then `settle` shares the room anew: a side that comes back into a small window has the width that it had in the large one.
                 // It is drawn first: until then nobody knows the sizes in a part that is new.
                 this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
                 cx.emit(Changed);
