@@ -467,10 +467,7 @@ fn step(args: &StepArgs, wait: bool) -> i32 {
     let told = Told::listen();
     let room = match room_or_stop(&recorder, &title, args.kind, &args.command, &told) {
         Ok(room) => room,
-        Err(signal) => {
-            Told::end_by(signal);
-            return paddock_run::exit::SIGNAL + signal;
-        }
+        Err(_) => Admission::default(),
     };
     let argv = room.words().unwrap_or(&args.command);
     let step = Step::new(command(argv), program.clone(), title, args.kind);

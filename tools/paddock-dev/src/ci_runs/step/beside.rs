@@ -78,14 +78,7 @@ impl Two<'_> {
         let name = title.as_str().to_string();
         let room = match self.recorder.map(|r| room_or_stop(r, &title, self.args.kind, words, told)) {
             Some(Ok(room)) => room,
-            Some(Err(signal)) => {
-                return Done {
-                    name,
-                    code: paddock_run::exit::SIGNAL + signal,
-                    took: None,
-                    stopped: Some(signal),
-                };
-            }
+            Some(Err(_)) => Admission::default(),
             None => Admission::default(),
         };
         let argv = room.words().unwrap_or(words);
