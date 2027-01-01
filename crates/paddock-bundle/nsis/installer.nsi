@@ -459,9 +459,6 @@ Section Install
   !insertmacro PADDOCK_NOT_OLDER "${VERSION}"
   !insertmacro PADDOCK_GUARD_PER_USER
   !insertmacro PADDOCK_STOP_ALL
-  !ifdef SERVICE_PROGRAM
-    !insertmacro SERVICE_STOPPED
-  !endif
 
   ; First the names, then the files. When this install stops half way, the next one and the uninstall know what it had written.
   File "/oname=$PLUGINSDIR\${APP_LIST}" "${APP_LIST}"
@@ -511,9 +508,6 @@ Section Install
   !ifdef HELPER
     !insertmacro HELPER_REFRESHED
   !endif
-  !ifdef SERVICE_PROGRAM
-    !insertmacro SERVICE_RUNS
-  !endif
   !insertmacro PADDOCK_FINISH_INSTALL
 SectionEnd
 
@@ -541,9 +535,6 @@ Section Uninstall
     ${EndIf}
   !endif
   !insertmacro PADDOCK_STOP_ALL
-  !ifdef SERVICE_PROGRAM
-    !insertmacro SERVICE_GONE "service" "${SERVICE_PROGRAM}" "${SERVICE_NAME}"
-  !endif
   !ifdef HELPER
     !insertmacro SERVICE_GONE "helper" "${HELPER}" "${HELPER_SERVICE}"
   !endif

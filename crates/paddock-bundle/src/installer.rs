@@ -225,7 +225,7 @@ fn definitions(
     // And Windows would start an ended service again while its files are replaced: it is asked to stop.
     let part = windows::part(source)?;
     let (helper, service) = (part.helper.as_ref(), part.service.as_ref());
-    let asked = [helper.map(|h| &h.program), service.map(|s| &s.program)];
+    let asked = [helper.map(|h| &h.program)];
     let ends = |name: &&str| !asked.iter().flatten().any(|asked| asked == name);
     let images: Vec<_> = manifest.programs().filter(ends).map(program).collect();
     let mut text = String::new();

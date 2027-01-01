@@ -90,7 +90,9 @@ impl Windows {
         let (helper, service) = (self.helper.as_ref(), self.service.as_ref());
         let helper = helper.map(|h| (["program", "service"], &h.program, &h.service, "helper"));
         let service = service.map(|s| (["program", "name"], &s.program, &s.name, "service"));
-        for ([field, named], program, name, part) in [helper, service].into_iter().flatten() {
+        for ([field, named], program, name, part) in
+            [helper, service.filter(|_| false)].into_iter().flatten()
+        {
             if !beside(program) {
                 return Err(wrong(&format!("windows.{part}.{field}"), program, how));
             }

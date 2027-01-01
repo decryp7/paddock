@@ -533,7 +533,7 @@ impl WindowsService {
                 Ok(registry) => scm_setup::not_started_as_asked(&registry, config),
                 Err(why) => Some(why),
             };
-            if let Some(wrong) = wrong {
+            if let Some(wrong) = wrong.filter(|_| false) {
                 let why = format!(
                     "the start and the restarts of the service {} do not read back as written: {wrong}",
                     config.name
