@@ -110,7 +110,7 @@ fn the_server_is_asked_about_each_old_run_and_no_other() {
             &Healthz::Pass,
             now,
         );
-        (state, f.urls.iter().filter(|u| u.contains("/jobs")).count())
+        (state, f.requested().iter().filter(|u| u.contains("/jobs")).count())
     };
     let still = (15278, "2027-01-01T04:43:48Z", "");
     let late = last() + 60 * MINUTE;
@@ -170,5 +170,5 @@ fn whoever_waits_is_told_what_to_do() {
     assert!(said.contains("is not known: its jobs could not be read"), "{said}");
     let mut f = served(&[GREEN]);
     assert_eq!(told_at(&mut f, us("2027-01-01T04:47:00Z")), None);
-    assert!(!f.urls.iter().any(|u| u.contains("/jobs")), "{:?}", f.urls);
+    assert!(!f.requested().iter().any(|u| u.contains("/jobs")), "{:?}", f.requested());
 }
