@@ -173,6 +173,7 @@ pub mod worktree;
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
 pub mod bundle;
+pub mod ci_windows_files;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod health;

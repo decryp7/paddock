@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI checks our Windows code on Linux too (roadmap 2062)
+
+- `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
+  their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+
 ### The tool's contract tests run once in a run, not twice (roadmap 2065)
 
 - The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of

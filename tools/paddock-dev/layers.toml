@@ -76,6 +76,7 @@ modules = [
     "ci_s3_guard",
     "ci_setup_rust",
     "ci_tool",
+    "ci_windows_files",
     "secrets",
     "download",
     "coverage_gate",

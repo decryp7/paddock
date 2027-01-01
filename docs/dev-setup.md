@@ -488,6 +488,11 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`
   only (a gate with no shim turns the wrapper off and says so). Policy: `local_sccache::shim_text`; measured: docs/benchmarks.md.
 
+- **Clippy for Windows on CI's Linux machine (roadmap 2062).** Here `cargo xwin` fetches Microsoft's SDK and C library into your own cache. In CI a job calls `./dev ci windows-files <folder>`
+  first and gives the folder to `cargo xwin` as `XWIN_CACHE_DIR`, one folder for each that runs at the same time. The files lie once on the machine, in `/sccache/xwin/<versions>/`, and the first
+  job that needs a version fetches it. A new version is one number in `tools/paddock-dev/src/ci_windows_files.rs`, and for cargo-xwin also the one in `ci-image/Dockerfile`. When
+  Microsoft's server gave nothing, the step is red: rerun the job.
+
 ## Folders tools make (owner records)
 
 A folder a tool creates for an agent (a cargo or cargo-xwin target folder, a test scratch folder, a VM run folder) gets an

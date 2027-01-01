@@ -56,6 +56,7 @@ mod triage;
 mod trial_prune;
 mod trial_verdict;
 mod verdict;
+mod windows_files;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_ci.rs"));
 

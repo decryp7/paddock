@@ -102,6 +102,7 @@ Commands:
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
+  windows-files        Microsoft's SDK and C library for the checks of our Windows code on CI's Linux machine (roadmap 2062). Gives each folder a link to the files, which all jobs of the machine share, and fetches them when no job did it before. The later steps of the job get the versions
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
@@ -516,6 +517,18 @@ Options:
           The longest to wait for another writer's lock, in seconds. Without it the wait lasts as long as a writer honestly works
   -h, --help
           Print help
+
+=== ci windows-files
+Microsoft's SDK and C library for the checks of our Windows code on CI's Linux machine (roadmap 2062). Gives each folder a link to the files, which all jobs of the machine share, and fetches them when no job did it before. The later steps of the job get the versions
+
+Usage: dev ci windows-files [OPTIONS] <FOLDER>...
+
+Arguments:
+  <FOLDER>...  The folders that get a link to the files: one for each `cargo xwin` that runs at the same time (its `XWIN_CACHE_DIR`)
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
 
 === ci run
 The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing

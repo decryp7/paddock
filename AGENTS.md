@@ -392,6 +392,8 @@ package.json     the one npm workspace and package-lock.json (conformance)
   "Orphan guardian as a user (Linux)" step, each app's Linux leg); the Windows Clippy runs here through xwin for `crates`, the active apps that
   opt in (`windowsClippy`) and the developer tool `tools/paddock-dev` (user, 2026-11-26: Windows-only dead code found
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's.
+  CI's Linux jobs run it too, in landings and trials (roadmap 2062): `./dev ci windows-files <folder>` gives a job Microsoft's files from one folder of that machine. They never go into an
+  image, an artifact, a store or a log, and nothing that we ship is built with them.
   No Clippy of a waiting app runs here (decision 2060 of 2027-01-01, in place of 218 and 229; `./dev check --pre-push --all-apps` runs them by hand). The register (`NOT_RUN` in
   `pre_push/gates/not_run.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main --max 2h`, never main; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.
