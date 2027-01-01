@@ -1099,7 +1099,7 @@ const BASE_SECTIONS: &str = "# B\n\n## X section\nfirst line of x\nsecond line o
 
 /// Decisions 337 and 408, the tool-publish case: main reverted a section of `docs/benchmarks.md`, the branch edited it, and the union
 /// driver kept the branch's text. Git calls that merge clean, in the worktree and in the trial's clone alike (both read it through
-/// `git::merge_tree_args`), so only the lines decide: the section main removed is back, and both checks flag it.
+/// `Git::merge_probe`), so only the lines decide: the section main removed is back, and both checks flag it.
 #[cfg(unix)]
 #[test]
 fn a_driver_merge_that_brings_back_a_section_main_reverted_is_flagged_in_the_worktree_and_in_the_bare_clone() {

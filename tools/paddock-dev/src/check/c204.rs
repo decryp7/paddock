@@ -2,13 +2,16 @@
 //! read as a "no"**. Git says no with exit 1 and every fault with another exit, and 75 places read both the same way: a commit that could
 //! not be read was "not merged", a setting that could not be read "not set".
 //!
+//! Git's merge of two commits (`merge-tree`, whose no is a conflict) has an owner of its own, `Git::merge_probe` in `git.rs` (roadmap 1319). Three
+//! places started it themselves, and each time one of them missed what the others had: the attributes, the merge drivers, the folder for their files.
+//!
 //! Read: every `.rs` file of `tools/paddock-dev/src` but `git_ask.rs`, parsed with `syn`, without test code. A finding is the start of a
 //! command, written as an array, a `vec!` or `.arg(..)`, in a macro's arguments too:
 //!
-//! - `merge-base`, `symbolic-ref` or `check-ignore`;
+//! - `merge-base`, `symbolic-ref` or `check-ignore`, and outside `git.rs` `merge-tree`;
 //! - `rev-parse` with `--verify` or `--is-shallow-repository`, `config` with a `--get..`, and `cat-file` with `-e`.
 //!
-//! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over, and `.arg(..).arg(..)` is read as one command.
+//! Options with a value before the command (`-C <dir>`, `-c <setting>`, `--attr-source <tree>`) are passed over, and `.arg(..).arg(..)` is read as one command.
 //!
 //! **Not seen, by design:** `.arg(..)` in a macro whose arguments are no list of expressions (`matches!` with a guard, `json!`; an array there is
 //! seen); a command put together from variables, or with its option in another array or behind an `.args(..)`; other
@@ -35,6 +38,15 @@ const SRC: &str = "tools/paddock-dev/src/";
 /// The one owner of the questions.
 const OWNER: &str = "tools/paddock-dev/src/git_ask.rs";
 
+/// The one owner of git's merge of two commits.
+const MERGE_OWNER: &str = "tools/paddock-dev/src/git.rs";
+const MERGE: &str = "merge-tree";
+
+const OWN_MERGE: &str =
+    "this starts git's merge of two commits itself, without the attributes, the merge drivers and the folder for their files";
+const OWN_WORDS: &str = "this asks git a question that can end in \"no\" with words of its own, so a git that failed can be read as a no";
+const MERGE_FIX: &str =
+    "Call `Git::merge_probe` (`undoes` or `undo_on` for an undo) and ask its `clean`. What is missing there is added there.";
 const FIX: &str = "Ask with the reader that has this question (`Git::commit_id`, `is_ancestor`, `merge_base`, `setting`, `branch`, `ignores`), or hand the question of `crate::git_ask` to the runner of this place. A new question is a function there.";
 
 fn literal(e: &syn::Expr) -> Option<(String, usize)> {
@@ -55,7 +67,7 @@ fn literal(e: &syn::Expr) -> Option<(String, usize)> {
 fn is_question(first: &str, rest: &[Option<(String, usize)>]) -> bool {
     let with = |such: &dyn Fn(&str) -> bool| rest.iter().flatten().any(|(word, _)| such(word));
     match first {
-        "merge-base" | "symbolic-ref" | "check-ignore" => true,
+        "merge-base" | "symbolic-ref" | "check-ignore" | MERGE => true,
         "rev-parse" => with(&|w| matches!(w, "--verify" | "--is-shallow-repository")),
         "config" => with(&|w| w.starts_with("--get")),
         "cat-file" => with(&|w| w == "-e"),
@@ -65,7 +77,8 @@ fn is_question(first: &str, rest: &[Option<(String, usize)>]) -> bool {
 
 #[derive(Default)]
 struct Walk {
-    lines: Vec<usize>,
+    /// Each start of a question: its line, and its command.
+    found: Vec<(usize, String)>,
 }
 
 impl Walk {
@@ -73,14 +86,14 @@ impl Walk {
         let words: Vec<_> = words.map(literal).collect();
         let mut from = 0;
         while let Some(Some((option, _))) = words.get(from)
-            && matches!(option.as_str(), "-C" | "-c")
+            && matches!(option.as_str(), "-C" | "-c" | "--attr-source")
         {
             from += 2;
         }
         if let Some(Some((first, line))) = words.get(from)
             && is_question(first, &words[from + 1..])
         {
-            self.lines.push(*line);
+            self.found.push((*line, first.clone()));
         }
     }
 
@@ -171,13 +184,17 @@ impl<'ast> Visit<'ast> for Walk {
 /// # Errors
 /// The text is no Rust.
 pub fn scan(text: &str) -> Result<Vec<usize>, syn::Error> {
+    Ok(questions(text)?.into_iter().map(|(line, _)| line).collect())
+}
+
+fn questions(text: &str) -> Result<Vec<(usize, String)>, syn::Error> {
     let file = syn::parse_file(text)?;
     let mut w = Walk::default();
     if !only_tests(&file.attrs) {
         w.visit_file(&file);
     }
-    w.lines.sort_unstable();
-    Ok(w.lines)
+    w.found.sort_unstable();
+    Ok(w.found)
 }
 
 /// The check.
@@ -193,7 +210,7 @@ impl Check for C204 {
     }
 
     fn title(&self) -> &'static str {
-        "a question to git that can end in \"no\" is asked through `git_ask`, where a failure is an error and never a no"
+        "a question to git that can end in \"no\" is asked through `git_ask`, where a failure is an error and never a no, and a merge of two commits through `Git::merge_probe`"
     }
 
     fn scope(&self) -> CheckScope {
@@ -217,8 +234,12 @@ impl Check for C204 {
                     "tools/paddock-dev/src/c.rs",
                     "fn c() {\n    git(&[\"rev-parse\", \"HEAD\"]);\n}\n#[cfg(test)]\nmod tests {\n    fn d() {\n        git(&[\"merge-base\", a, b]);\n    }\n}\n",
                 ),
+                (
+                    "tools/paddock-dev/src/d.rs",
+                    "fn d() {\n    git(&[\"merge-tree\", \"--write-tree\", a, b]);\n}\n",
+                ),
             ],
-            expect: vec![("tools/paddock-dev/src/a.rs", 2)],
+            expect: vec![("tools/paddock-dev/src/a.rs", 2), ("tools/paddock-dev/src/d.rs", 2)],
         }
     }
 
@@ -237,12 +258,14 @@ impl Check for C204 {
                 continue;
             };
             probes += 1;
-            match scan(&text) {
-                Ok(lines) => findings.extend(lines.into_iter().map(|line| {
-                    let message =
-                        "this asks git a question that can end in \"no\" with words of its own, so a git that failed can be read as a no";
-                    Finding::error("C204", RULE, f, line, message, FIX)
-                })),
+            match questions(&text) {
+                Ok(found) => {
+                    let found = found.into_iter().filter(|(_, what)| what != MERGE || f != MERGE_OWNER);
+                    findings.extend(found.map(|(line, what)| {
+                        let (message, fix) = if what == MERGE { (OWN_MERGE, MERGE_FIX) } else { (OWN_WORDS, FIX) };
+                        Finding::error("C204", RULE, f, line, message, fix)
+                    }));
+                }
                 Err(why) => findings.push(Finding::no_rust("C204", RULE, f, &why)),
             }
         }

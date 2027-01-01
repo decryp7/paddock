@@ -105,7 +105,7 @@ pub const LISTS_DRIVER_KEY: &str = "merge.lists.driver";
 /// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge lessons-driver`, and
 /// `exe merge append-driver` and `exe merge lists-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
 /// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
-pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
+fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(exe) = exe {
         args.extend(crate::merge_drivers::config_args(exe));
@@ -125,6 +125,9 @@ pub fn driver_exe() -> Option<String> {
 /// What `git merge-tree --write-tree` printed for two commits: the tree and the conflicted paths (empty: a clean merge).
 #[derive(Debug, Default)]
 pub struct MergeProbe {
+    /// Git made it without a conflict. Ask this, never whether [`MergeProbe::conflicted`] is empty: git names no file for some conflicts, such as
+    /// a folder whose files went to two others.
+    pub clean: bool,
     /// The tree it wrote (with conflict markers in a conflicted file).
     pub tree: String,
     /// The paths it lists as conflicted, as git printed them (a path repeats for each stage).
@@ -397,22 +400,22 @@ impl<'a> Git<'a> {
     /// Git's own merge of two commits (`git merge-tree --write-tree`): the tree it wrote and the paths it lists as conflicted (exit
     /// status 1 is an answer here). The one test merge that needs no checkout: `./dev land`'s preflight and [`Git::auto_merge`] read it.
     pub fn merge_probe(&self, a: &str, b: &str) -> Result<MergeProbe, String> {
-        self.probe(&merge_tree_args(
-            driver_exe().as_deref(),
-            a,
-            b,
-            &["--write-tree", "-z", "--no-messages"],
-        ))
+        self.merge_probe_by(driver_exe().as_deref(), a, b)
+    }
+
+    /// [`Git::merge_probe`] with the program `exe` as the repository's merge drivers.
+    pub fn merge_probe_by(&self, exe: Option<&str>, a: &str, b: &str) -> Result<MergeProbe, String> {
+        self.probe(&merge_tree_args(exe, a, b, &["--write-tree", "-z", "--no-messages"]))
     }
 
     /// Whether `tree` is what git gives for undoing `undone` on top of `on`: `git revert`'s merge, with `undone` as the base, of `on` and
-    /// `parent` (the undone commit's parent), without a conflict and with the repository's merge drivers ([`merge_tree_args`]). First without
+    /// `parent` (the undone commit's parent), without a conflict and with the repository's merge drivers. First without
     /// looking for renames, which needs no other file contents in a clone that lacks them; then as `git revert` does it.
     pub fn undoes(&self, undone: &str, on: &str, parent: &str, tree: &str) -> Result<bool, String> {
         let base = format!("--merge-base={undone}");
         let flags = ["--write-tree", "-z", "--no-messages", &base];
         let args = merge_tree_args(driver_exe().as_deref(), on, parent, &flags);
-        let is_it = |p: MergeProbe| p.conflicted.is_empty() && p.tree == tree;
+        let is_it = |p: MergeProbe| p.clean && p.tree == tree;
         let plain: Vec<String> = ["-c", "merge.renames=false"]
             .map(String::from)
             .into_iter()
@@ -434,8 +437,8 @@ impl<'a> Git<'a> {
     }
 
     fn probe(&self, args: &[String]) -> Result<MergeProbe, String> {
-        let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
-        let text = String::from_utf8_lossy(&out).into_owned();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (clean, text) = self.asked(|run| git_ask::yes_no(run, &args))?;
         let mut tokens = text.split('\0');
         let tree = tokens
             .next()
@@ -448,13 +451,13 @@ impl<'a> Git<'a> {
             .take_while(|t| !t.is_empty())
             .filter_map(|t| t.split_once('\t').map(|(_, path)| path.to_string()))
             .collect();
-        Ok(MergeProbe { tree, conflicted })
+        Ok(MergeProbe { clean, tree, conflicted })
     }
 
     /// Git's own merge of two commits: the files of the tree it writes, and the paths it lists as conflicted. A conflicted path's blob
     /// in the tree is not a merge result: for a text file it holds conflict markers, for a binary file it is parent 1's version.
     pub fn auto_merge(&self, a: &str, b: &str) -> Result<AutoMerge, String> {
-        let MergeProbe { tree, conflicted } = self.merge_probe(a, b)?;
+        let MergeProbe { tree, conflicted, .. } = self.merge_probe(a, b)?;
         Ok(AutoMerge {
             blobs: self.blob_ids(&tree)?,
             conflicted,
@@ -1368,7 +1371,7 @@ mod tests {
         let conflict = Git::new(d.path())
             .probe(&["merge-tree", "--write-tree", "-z", "--no-messages", &base, &edited, &parent].map(String::from))
             .unwrap();
-        assert!(!conflict.conflicted.is_empty(), "the control");
+        assert!(!conflict.clean && !conflict.conflicted.is_empty(), "the control");
         assert_eq!(Git::new(d.path()).undoes(&undone, &edited, &parent, &conflict.tree), Ok(false));
 
         git(&["reset", "-q", "--hard", &undone]);
@@ -1386,6 +1389,53 @@ mod tests {
             Git::new(d.path()).undoes(&undone, &undone, &parent, &tree),
             Ok(false),
             "the undo of something else"
+        );
+    }
+
+    /// A folder whose files went to two others, and a new file in it: git can't say where that one belongs. It names no file.
+    #[test]
+    fn a_conflict_for_which_git_names_no_file_is_no_clean_merge() {
+        let (d, _) = one_commit();
+        let who = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let git = |args: &[&str]| Git::new(d.path()).text(args).unwrap().trim().to_string();
+        let commit = || {
+            git(&["add", "-A"]);
+            git(&[&who[..], &["commit", "-q", "-m", "x"]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        for dir in ["old", "x", "y"] {
+            std::fs::create_dir(d.path().join(dir)).unwrap();
+        }
+        for name in ["a", "b"] {
+            std::fs::write(d.path().join("old").join(name), format!("{name}\n").repeat(20)).unwrap();
+        }
+        let base = commit();
+        git(&["mv", "old/a", "x/a"]);
+        git(&["mv", "old/b", "y/b"]);
+        let split = commit();
+        git(&["reset", "-q", "--hard", &base]);
+        std::fs::write(d.path().join("old/c"), "new\n").unwrap();
+        let added = commit();
+        let merged = Git::new(d.path()).merge_probe(&split, &added).unwrap();
+        assert!(merged.conflicted.is_empty(), "the control: {merged:?}");
+        assert!(!merged.clean, "{merged:?}");
+    }
+
+    /// The trial's clone has no configuration: the tool names its driver for the attribute itself.
+    #[test]
+    fn the_merge_names_the_append_driver() {
+        let args = merge_tree_args(Some("/x/dev"), "t", "b", &[]);
+        assert!(
+            args.iter()
+                .any(|a| a.starts_with("merge.append.driver='/x/dev' merge append-driver %O %A %B %P")),
+            "{args:?}"
         );
     }
 
