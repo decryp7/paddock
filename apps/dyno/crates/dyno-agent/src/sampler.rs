@@ -5,7 +5,7 @@ use crate::agent::{lock, now, Shared, RECENT_SAMPLES};
 use dyno_core::grouping::{group, AppGroup};
 use dyno_core::metrics::{derive_pressure, MemoryPressure, SystemSample};
 use dyno_core::ports::{PlatformError, ProcessSource, SystemSensors};
-use dyno_core::process::{Measured, ProcessSample, UnavailableReason};
+use dyno_core::process::{is_program, Measured, ProcessSample, UnavailableReason};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Overhead, OwnCost, TimelineEvent, TimelineEventKind};
 use dyno_core::recorder::system_interval_ms;
 use dyno_core::sampling::{intervals, Intervals, Load};
@@ -33,6 +33,8 @@ pub struct Sampler {
     provenance: dyno_core::others::ProcessProvenance,
     disks_failed: Failing,
     prune_failed: Failing,
+    /// The system whose processes are listed, as [`std::env::consts::OS`] names it.
+    os: &'static str,
 }
 
 /// A write that is tried again and again. Its failure is told once, and again when it is another one.
@@ -69,6 +71,7 @@ impl Sampler {
             provenance: Default::default(),
             disks_failed: Failing::default(),
             prune_failed: Failing::default(),
+            os: std::env::consts::OS,
         }
     }
 
@@ -145,7 +148,9 @@ impl Sampler {
                     .is_none_or(|l| l.elapsed() >= Duration::from_millis(u64::from(iv.system_ms))));
         let table = process_due.then(|| {
             self.last_processes = Some(Instant::now());
-            let procs = self.processes.processes();
+            let listed = self.processes.processes();
+            let (procs, no_programs) = listed.into_iter().partition(|p| is_program(self.os, p.pid));
+            lock(&shared.core).latest.no_programs = no_programs;
             self.provenance = self.processes.provenance();
             let groups = group(&procs);
             self.measure_self(&procs, shared.cores);
@@ -785,6 +790,104 @@ mod tests {
             read_at: dyno_core::time::Timestamp(0),
         });
         s
+    }
+
+    /// What Windows lists: the time in which no processor had work as number 0, and two programs.
+    fn windows_list() -> Vec<ProcessSample> {
+        let idle = ProcessSample {
+            exe: None,
+            started: Measured::unavailable(UnavailableReason::NeedsAdmin),
+            owner: dyno_core::process::Owner::System,
+            ..process(0, dyno_core::process::IDLE_NAME, 61.0)
+        };
+        vec![idle, process(4, "System", 2.0), process(100, "busy.exe", 20.0)]
+    }
+
+    /// An agent on the system `os` that looked once at that list, with this socket.
+    fn looked_once(os: &'static str, sockets: Vec<dyno_core::network::SocketRow>) -> (Arc<Shared>, Sampler, paddock_testkit::PrivateTemp) {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let fake = Fake::new();
+        fake.with(|f| {
+            f.processes = windows_list();
+            f.sockets = sockets;
+        });
+        let (shared, sensors, processes) = Shared::build(
+            crate::paths::Dirs::at(tmp.path().join("data")),
+            fake.platform(),
+            Box::new(fake.clone()),
+            Box::new(|_| Ok(())),
+        )
+        .unwrap();
+        let mut sampler = Sampler::new(sensors, processes);
+        sampler.os = os;
+        sampler.tick(&shared);
+        (shared, sampler, tmp)
+    }
+
+    /// An hour with the same table: the names in the groups, in the live lists and in the stored minute, and the titles of the alerts.
+    fn an_hour_with_the_windows_list(os: &'static str) -> [Vec<String>; 4] {
+        let (shared, mut sampler, _tmp) = looked_once(os, vec![]);
+        let t = now();
+        for minute in 1..=60 {
+            let t = t.plus(minute * MINUTE);
+            sampler.record(&shared, &quiet_sample(t), None, OVERHEAD, t);
+        }
+        let core = lock(&shared.core);
+        let names = |groups: &[AppGroup]| groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+        let live = core.latest.live.as_ref().unwrap();
+        let mut listed = names(&live.top_cpu);
+        listed.extend(names(&live.top_memory));
+        listed.extend(names(live.groups.as_ref().unwrap()));
+        listed.extend(live.processes.as_ref().unwrap().iter().map(|p| p.name.clone()));
+        let minutes = core.store.app_minutes(Timestamp(0), Timestamp(i64::MAX)).unwrap();
+        [
+            names(&core.latest.groups),
+            listed,
+            minutes.into_iter().map(|m| m.app).collect(),
+            core.store.alerts(10).unwrap().into_iter().map(|a| a.title).collect(),
+        ]
+    }
+
+    /// Dyno 1.2.2 and before: the time in which no processor had work stood first in the lists, and after 15 quiet minutes an alert said
+    /// that it used too much.
+    #[test]
+    fn the_idle_time_of_windows_is_no_program_anywhere() {
+        let holds_it = |names: &Vec<String>| names.iter().any(|n| n.contains(dyno_core::process::IDLE_NAME));
+        let here = an_hour_with_the_windows_list("windows");
+        assert_eq!(here.each_ref().map(holds_it), [false; 4], "{here:?}");
+        assert!(here[..3].iter().all(|names| names.iter().any(|n| n == "System")), "{here:?}");
+        assert_eq!(here[3], [] as [String; 0]);
+        // Where number 0 is a program, each of the four shows it: so each of them is really looked at.
+        let elsewhere = an_hour_with_the_windows_list("macos");
+        assert_eq!(elsewhere.each_ref().map(holds_it), [true; 4], "{elsewhere:?}");
+    }
+
+    /// Windows gives a connection that is closed already to number 0. The Network page names it as before, and doesn't count it among those
+    /// whose program is not known.
+    #[test]
+    fn a_closed_connection_keeps_the_name_that_windows_gives_its_owner() {
+        use dyno_core::network::{NetworkQuery, Owner, Proto, SocketRow, SocketState};
+        let address = |last| std::net::IpAddr::from([192, 0, 2, last]);
+        let closed = SocketRow {
+            proto: Proto::Tcp,
+            local: address(1),
+            local_port: 50_000,
+            remote: Some((address(2), 443)),
+            state: SocketState::TimeWait,
+            pid: Some(0),
+            inode: None,
+        };
+        let (shared, _sampler, _tmp) = looked_once("windows", vec![closed]);
+        let wants = dyno_core::read_at::Wants::Anew;
+        let page = shared.network.snapshot(&shared, NetworkQuery::default(), wants).unwrap();
+        let owners: Vec<_> = page.connections.iter().map(|c| &c.owner).collect();
+        assert!(
+            matches!(owners[..], [Owner::Process { pid: 0, name, .. }] if name == dyno_core::process::IDLE_NAME),
+            "{owners:?}"
+        );
+        assert_eq!(page.unknown_owners, 0);
+        let map = shared.network.remote_rows(&shared).unwrap();
+        assert_eq!(map, [(address(2), dyno_core::process::IDLE_NAME.to_string())]);
     }
 
     const OVERHEAD: Overhead = Overhead {

@@ -9,6 +9,7 @@ use dyno_core::helper_processes::{classify_owner, default_first_person, ProcStat
 use dyno_core::helper_wire::HelperUser;
 use dyno_core::metrics::not_understood;
 use dyno_core::ports::PlatformError;
+use dyno_core::process::is_program;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -315,6 +316,7 @@ impl ProcessSweeper for SystemSweeper {
         let processes: Vec<RawProcess> = sys
             .processes()
             .values()
+            .filter(|p| is_program(std::env::consts::OS, p.pid().as_u32()))
             .map(|p| {
                 let name = p.user_id().and_then(|u| users.get_user_by_id(u)).map(|u| u.name().to_string());
                 let owner = match p.user_id() {
@@ -627,6 +629,17 @@ mod tests {
             "precondition: the sweep sees this process"
         );
         assert!(sweep.homes.iter().any(|(u, _)| *u == HelperUser::Uid(uid)), "{:?}", sweep.homes);
+    }
+
+    /// Windows' idle time is no program of another account. It was counted in the row "Other users", because nobody owns it.
+    #[cfg(windows)]
+    #[test]
+    fn a_sweep_leaves_out_the_idle_time_of_windows() {
+        let profiles = "\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-1-2-3-1001\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\Ana\n";
+        let sweeper = SystemSweeper::new(HelperHost::Windows, Box::new(Fake(vec![("ProfileList", profiles)])));
+        let pids: Vec<u32> = sweeper.sweep().unwrap().processes.iter().map(|p| p.pid).collect();
+        assert!(pids.contains(&4) && pids.contains(&std::process::id()), "{pids:?}");
+        assert!(!pids.contains(&0), "{pids:?}");
     }
 
     #[cfg(target_os = "macos")]

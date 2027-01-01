@@ -1,5 +1,8 @@
 //! The small window at the icon. It closes when the person goes elsewhere.
 
+#[cfg(windows)]
+mod edge;
+
 use super::{Place, Tray, now};
 use crate::screens;
 use crate::windows::{self, OpenError};
@@ -91,10 +94,10 @@ fn open(item: Option<String>, cx: &mut App) {
     once(cx);
     cx.global_mut::<Tray>().popover.shown = Some(at);
     let of = program.clone();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let edge = system_edge(&options);
     let showing = windows::show(NAME, options, cx, move |window, cx| {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         set_system_edge(edge, window);
         let content = of.popover.as_ref().map(|p| (p.build)(window, cx));
         cx.new(|cx| Body::new(content, below, window, cx))
@@ -145,16 +148,26 @@ fn options(icon: Place, width: f64, cx: &App) -> Option<(WindowOptions, bool)> {
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: CLEAR,
         ..Default::default()
     };
     Some((options, below))
 }
 
-/// Whether macOS may draw its own edge around the window: a shadow, and since macOS 26 a thin rim with it.
+/// A window of which only the content is seen.
+#[cfg(not(windows))]
+const CLEAR: WindowBackgroundAppearance = WindowBackgroundAppearance::Transparent;
+/// GPUI clears this one like a transparent window. For `Transparent` it also has Windows draw a tinted layer behind the whole window
+/// (<https://github.com/zed-industries/gpui/issues/172>), and taking that away again can leave the window empty. Here it asks only for a material,
+/// and [`edge::take_off`] takes that away. When GPUI leaves the layer out, `Transparent` is right here too.
+#[cfg(windows)]
+const CLEAR: WindowBackgroundAppearance = WindowBackgroundAppearance::MicaBackdrop;
+
+/// Whether the system may draw its own edge around the window: on macOS a shadow, and since macOS 26 a thin rim with it; on Windows a frame
+/// with a shadow.
 ///
-/// It goes around the whole window, also around what the content leaves free, and AppKit has one switch for both.
-#[cfg(any(target_os = "macos", all(test, feature = "test-support")))]
+/// It goes around the whole window, also around what the content leaves free.
+#[cfg(any(target_os = "macos", windows, all(test, feature = "test-support")))]
 fn system_edge(options: &WindowOptions) -> bool {
     options.window_background == WindowBackgroundAppearance::Opaque
 }
@@ -163,6 +176,13 @@ fn system_edge(options: &WindowOptions) -> bool {
 fn set_system_edge(edge: bool, window: &Window) {
     if let Some(window) = windows::ns_window(window) {
         window.setHasShadow(edge);
+    }
+}
+
+#[cfg(windows)]
+fn set_system_edge(edge: bool, window: &Window) {
+    if let Some(window) = windows::hwnd(window).filter(|_| !edge) {
+        edge::take_off(window);
     }
 }
 
@@ -304,6 +324,9 @@ mod tests {
             };
             let (popover, _) = options(Place { display, rect }, 300.0, cx).unwrap();
             assert!(!system_edge(&popover));
+            // With this one Windows would draw a tinted layer behind the whole window (`CLEAR`).
+            #[cfg(windows)]
+            assert_ne!(popover.window_background, WindowBackgroundAppearance::Transparent);
             // A window that is painted whole keeps it.
             assert!(system_edge(&crate::frame::window_options()));
         });
