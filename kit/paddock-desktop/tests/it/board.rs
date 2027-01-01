@@ -4,8 +4,8 @@ use gpui::component::IconName;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
-    Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::board::{Board, InView, Keeper, Options, Tiles, View};
@@ -215,6 +215,15 @@ struct Shown {
     options: Rc<RefCell<Vec<String>>>,
 }
 
+/// A window has this place in it, as a frame brings it.
+struct Whole(Entity<Board<Program>>);
+
+impl Render for Whole {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(gpui::focus::base(window, cx)).child(self.0.clone())
+    }
+}
+
 fn show(cx: &TestAppContext, make: impl FnOnce(Program, &mut Context<Board<Program>>) -> Board<Program> + 'static) -> Shown {
     let known = Rc::<Known>::default();
     let program = Program(known.clone());
@@ -225,7 +234,7 @@ fn show(cx: &TestAppContext, make: impl FnOnce(Program, &mut Context<Board<Progr
         drop(windows::show("main", WindowOptions::default(), cx, move |_, cx| {
             let board = cx.new(|cx| make(program, cx).in_zone(TimeZone::UTC));
             *made.borrow_mut() = Some(board.clone());
-            board
+            cx.new(|_| Whole(board))
         }));
     });
     let board: Entity<Board<Program>> = place.borrow_mut().take().unwrap();
@@ -631,6 +640,7 @@ fn a_widget_that_fails_says_why_and_leaves_the_others_alone(cx: &mut TestAppCont
         calm: false,
     };
     app.say("load", empty);
+    assert!(app.page.shows("Nothing here. No disk is connected."));
     app.page.click("board-act-load");
     assert_eq!(*app.known.acted.borrow(), ["retry", "cancel"]);
 }
@@ -649,6 +659,126 @@ fn the_wheel_moves_what_is_in_a_widget_first(cx: &mut TestAppContext) {
         .scroll("board-inside-load", 0.0, -5000.0)
         .scroll_here(0.0, -40.0, Default::default());
     assert!(app.at("load").top() < board, "at its end the board goes on");
+}
+
+/// Without the wheel nothing else shows that a widget has more: its scroll bar may be hidden.
+#[gpui::test]
+fn a_widget_shows_that_more_follows_until_its_end(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.say("load", ready("text"));
+    let fades = || app.page.bounds("more-below-load");
+    assert_eq!(fades(), None, "all of it is in view");
+    app.known.high.set(900.0);
+    app.with(|_, cx| cx.notify());
+    app.cx.run_until_parked();
+    let (fade, inside) = (fades().unwrap(), app.page.bounds("board-inside-load").unwrap());
+    assert_eq!(
+        (fade.left(), fade.right(), fade.bottom()),
+        (inside.left(), inside.right(), inside.bottom())
+    );
+    app.page.scroll("board-inside-load", 0.0, -40.0);
+    assert!(fades().is_some(), "in the middle");
+    app.page.scroll("board-inside-load", 0.0, -5000.0);
+    assert_eq!(fades(), None, "at its end");
+}
+
+/// Whoever has no wheel reaches the end of it too. Only a widget with more than it shows is a stop.
+#[gpui::test(iterations = 20)]
+fn the_keys_move_what_is_in_a_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    for name in ["load", "memory", "note"] {
+        app.say(name, ready("text"));
+    }
+    // Whether the keyboard comes to what is in "Load" with the next few tabs.
+    let comes_in = || {
+        (0..6).any(|_| {
+            app.page.press("tab");
+            let ring = app.page.bounds("focus-ring");
+            let load = app.at("load");
+            // The ring of the widget itself begins at its top.
+            ring.is_some_and(|ring| load.contains(&ring.center()) && ring.top() > load.top() + px(20.0))
+        })
+    };
+    assert!(!comes_in(), "all of it is in view");
+    app.known.high.set(900.0);
+    app.with(|_, cx| cx.notify());
+    app.cx.run_until_parked();
+    assert!(comes_in());
+    let inside = || app.page.bounds("value-load").unwrap().top();
+    let start = inside();
+    app.page.press("down");
+    assert_eq!(inside(), start - px(40.0));
+    app.page.press("up up");
+    assert_eq!(inside(), start, "not above its beginning");
+    app.page.press("end");
+    let end = inside();
+    app.page.press("down pagedown");
+    assert_eq!(inside(), end, "not below its end");
+    app.page.press("pageup");
+    assert!(inside() > end && inside() < start);
+    app.page.press("home");
+    assert_eq!(inside(), start);
+}
+
+/// The arrow keys move what is in a widget only while the keyboard is on that, not on a button in it.
+#[gpui::test]
+fn the_keys_on_a_button_do_not_move_its_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.known.high.set(900.0);
+    let working = WidgetState::Working {
+        title: "Scanning".into(),
+        phase: String::new(),
+        progress: Progress::Unknown,
+        last: Some("long".into()),
+        cancel: act("Cancel", "cancel"),
+    };
+    app.say("load", working);
+    let comes_to = |what: &str| {
+        (0..20).any(|_| {
+            app.page.press("tab");
+            let (ring, place) = (app.page.bounds("focus-ring"), app.page.bounds(what));
+            ring.zip(place).is_some_and(|(ring, place)| {
+                let apart = ring.center() - place.center();
+                apart.x.abs() < px(2.0) && apart.y.abs() < px(2.0)
+            })
+        })
+    };
+    let inside = || app.page.bounds("value-load").unwrap().top();
+    let start = inside();
+    assert!(comes_to("board-inside-load"));
+    app.page.press("down");
+    assert_eq!(inside(), start - px(40.0), "there is more than fits");
+    app.page.press("home");
+    assert_eq!(inside(), start);
+    assert!(comes_to("board-act-load"));
+    app.page.press("down end");
+    assert_eq!(inside(), start);
+    app.page.press("enter");
+    assert_eq!(*app.known.acted.borrow(), ["cancel"]);
+}
+
+/// A line above the widgets, such as that the keeper is away, may come at any moment.
+#[gpui::test]
+fn a_line_above_the_widgets_takes_no_click_away(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    let button = WidgetState::Empty {
+        title: "Nothing here".into(),
+        detail: String::new(),
+        next: act("Look again", "look"),
+        calm: false,
+    };
+    app.say("load", button);
+    let at = app.page.bounds("board-act-load");
+    app.page.hold("board-act-load", 0.0, 0.0);
+    keeper.down.set(true);
+    app.with(Board::reload);
+    app.later();
+    assert_eq!(app.page.bounds("board-act-load"), at);
+    app.page.release();
+    assert_eq!(*app.known.acted.borrow(), ["look"]);
+    assert!(app.page.shows("board-said"));
 }
 
 #[gpui::test(iterations = 20)]
@@ -730,6 +860,8 @@ struct Away {
     down: Rc<Cell<bool>>,
     /// How much longer than usual the next answers take, in milliseconds.
     slow: Rc<Cell<u64>>,
+    /// How long an answer that is made already is still on its way.
+    late: Rc<Cell<u64>>,
     /// Somebody else changes something before each of the next edits arrives.
     meanwhile: Rc<Cell<u32>>,
     edits: Rc<Cell<u32>>,
@@ -749,12 +881,15 @@ impl Away {
             self.clone(),
             cx.background_executor().timer(Duration::from_millis(100 + self.slow.get())),
         );
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             wait.await;
             if this.down.get() {
                 return Err(WidgetError::Invalid("The agent is not running.".into()));
             }
-            what(&this)
+            let answer = what(&this);
+            let late = cx.background_executor().timer(Duration::from_millis(this.late.get()));
+            late.await;
+            answer
         })
     }
 
@@ -842,6 +977,91 @@ fn an_edit_on_an_old_arrangement_is_tried_once_more_on_the_new_one(cx: &mut Test
     assert_eq!(app.cells("load").0, 0);
 }
 
+/// A dialog that closes only when its change is stored.
+#[gpui::test(iterations = 20)]
+fn whoever_changes_a_widget_hears_what_became_of_it(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    type Told = (String, Result<(), SharedString>);
+    let told: Rc<RefCell<Vec<Told>>> = Rc::default();
+    let tries = |name: &str| {
+        let (told, widget, name) = (told.clone(), note(name), name.to_owned());
+        let edit = Edit::Replace { id: id("note"), widget };
+        app.with(move |board, cx| {
+            let told_later = board.edit_or_why(edit, cx);
+            cx.spawn(async move |_, _| {
+                let how = told_later.await;
+                told.borrow_mut().push((name, how));
+            })
+            .detach();
+        });
+    };
+    let why = |n: usize| {
+        let (name, how) = told.borrow()[n].clone();
+        format!("{name}: {}", how.unwrap_err())
+    };
+    tries("too early");
+    assert_eq!(why(0), "too early: Another change is still being stored. Try again.");
+    app.later();
+    // Somebody else was first, so it is tried once more on the new arrangement.
+    keeper.meanwhile.set(1);
+    tries("B");
+    assert_eq!(told.borrow().len(), 1, "nothing is said before it is stored");
+    tries("C");
+    assert_eq!(why(1), "C: Another change is still being stored. Try again.");
+    app.later();
+    assert_eq!(told.borrow()[2], ("B".into(), Ok(())));
+    keeper.down.set(true);
+    tries("D");
+    app.later();
+    assert_eq!(why(3), "D: The agent is not running.");
+    keeper.down.set(false);
+    tries("E");
+    app.later();
+    assert_eq!(told.borrow()[4], ("E".into(), Ok(())));
+}
+
+/// A page with the button beside its title.
+struct Titled(Entity<Board<Program>>);
+
+impl Render for Titled {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edit = self.0.update(cx, |board, cx| board.edit_button(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().debug_selector(|| "title".into()).children(edit))
+            .child(div().flex_1().min_h(px(0.0)).child(self.0.clone()))
+    }
+}
+
+#[gpui::test]
+fn the_button_to_arrange_can_stand_in_the_title_of_the_page(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        drop(windows::show("main", WindowOptions::default(), cx, |_, cx| {
+            let board = cx.new(|cx| Board::kept("main", Program(Rc::default()), cx).with_edit_outside());
+            cx.new(|cx| {
+                cx.observe(&board, |_, _, cx| cx.notify()).detach();
+                Titled(board)
+            })
+        }));
+    });
+    cx.run_until_parked();
+    let page = Page::new("main", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+    page.resize(1000.0, 600.0);
+    let (title, button) = (page.bounds("title").unwrap(), page.bounds("board-edit").unwrap());
+    assert!(title.contains(&button.center()));
+    assert_eq!(page.bounds("board-scroll").unwrap().top(), title.bottom(), "no row of its own");
+    page.click("board-edit");
+    assert!(page.shows("board-done") && !page.shows("board-edit"));
+    page.press("escape");
+    assert!(!page.shows("board-done") && page.shows("board-edit"));
+    // The keyboard is on the button again.
+    page.press("enter");
+    assert!(page.shows("board-done"));
+}
+
 #[gpui::test(iterations = 20)]
 fn an_answer_to_an_earlier_question_does_not_count(cx: &mut TestAppContext) {
     let keeper = Away::default();
@@ -858,6 +1078,24 @@ fn an_answer_to_an_earlier_question_does_not_count(cx: &mut TestAppContext) {
     keeper.down.set(true);
     app.later();
     assert!(!app.page.shows("board-said"), "the late one says that the keeper is down");
+}
+
+/// The keeper stored the edit, somebody else changed it again, and only then the answer to the edit came.
+#[gpui::test(iterations = 20)]
+fn what_somebody_else_changed_while_an_edit_was_on_its_way_shows(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    app.edit();
+    keeper.late.set(200);
+    app.page.press("right");
+    app.cx.executor().advance_clock(Duration::from_millis(150));
+    app.cx.run_until_parked();
+    keeper.grow_note();
+    app.with(Board::reload);
+    app.later();
+    app.later();
+    assert_eq!((app.cells("load").0, app.cells("note").3), (4, 6));
 }
 
 #[gpui::test(iterations = 20)]
@@ -1121,4 +1359,24 @@ fn somebody_else_removed_it_while_its_menu_is_open(cx: &mut TestAppContext) {
     app.page.press("escape");
     app.page.press("escape");
     assert!(!app.page.shows("board-done"), "Esc does nothing any more");
+}
+
+/// How much room a title has depends on what stands beside it, so its hint is always there, but not over the place where a widget is moved to.
+#[gpui::test]
+fn a_title_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    let widget = note("with a name that is far too long for the widget it stands in, and for the one beside it");
+    app.change(Edit::Replace { id: id("note"), widget });
+    let title = app.page.bounds("board-title-note").unwrap();
+    assert!(title.right() < app.at("note").right(), "cut off: {title:?}");
+    let points = || {
+        app.page.point_at("board-title-note", 0.0, 0.0);
+        app.cx.executor().advance_clock(Duration::from_secs(1));
+        app.cx.run_until_parked();
+        app.page.bounds("whole-text")
+    };
+    let hint = points().expect("the whole title");
+    assert!(hint.size.height > title.size.height * 1.5, "{hint:?}");
+    app.edit();
+    assert_eq!(points(), None, "nothing stands over a widget that can be moved");
 }

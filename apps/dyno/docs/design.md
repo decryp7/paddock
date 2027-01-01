@@ -3,7 +3,7 @@
 The design diagrams, one page. The sources are draw.io files in [`../diagrams/`](../diagrams), exported to SVG there; they follow [`diagrams/STYLE.md`](../diagrams/STYLE.md). Dashed boxes and ellipses are
 planned (not built). The text companion is [architecture.md](architecture.md).
 
-> **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version, with its Angular pages in a Tauri shell. They are drawn anew with the GPUI version;
+> **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version, with its Angular pages in a Tauri shell. The window is drawn with GPUI now, and the diagrams aren't drawn anew yet;
 > the agent, the core, the adapters and the helper are as shown.
 
 ## Overview
@@ -13,8 +13,7 @@ that shows it, a pure Rust **core** that holds every decision, and OS **adapters
 
 ![Dyno at a glance](../diagrams/dyno-overview.svg)
 
-The README's hero, social card and feature panels are drawn illustrations for now: the screenshots still show features
-ADR 0021 removed. They are retaken after Dyno moves onto the shared shell ([releasing.md](releasing.md#before-tagging)).
+The README's hero, social card and feature panels are drawn illustrations. Its pictures of the pages are of the window itself.
 
 ## C4 model
 
@@ -22,7 +21,7 @@ ADR 0021 removed. They are retaken after Dyno moves onto the shared shell ([rele
 
 ![System context](../diagrams/svg/c4-1-context.svg)
 
-The PC owner uses Dyno; Dyno reads the operating system through ports and checks Dyno's own release host for opt-in
+The PC owner uses Dyno; Dyno reads the operating system through ports and checks Dyno's own release host for
 updates. Debrief (open a time window) and Pitwall (explain on click) are planned integrations and never get data unless the user clicks; any local MCP client can read Dyno once AI access is on, and Dyno wakes saved computers on the LAN when asked.
 
 ### Level 2 — containers

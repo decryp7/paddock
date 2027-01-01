@@ -19,6 +19,8 @@
 //! `PADDOCK_SETUP_E2E_SIGNATURE` the file with its signature text (`PADDOCK_SETUP_E2E_SIGNATURE_9_9_8` the one for 9.9.8);
 //! `PADDOCK_SETUP_E2E_SIGNATURE_OTHER` is the same bytes signed under another product's file name.
 
+use paddock_updater::packaging::Packaging;
+use paddock_updater::refusal::Refusal;
 use std::path::{Path, PathBuf};
 
 /// How often an action that changes things (a delete, a clean-up, a whole fake update) is tried again: not a fast poll.
@@ -34,6 +36,11 @@ fn gate() {
         Ok("1"),
         "{VM_ONLY}"
     );
+}
+
+/// What a refusal says, from its owner. The next step is shown by the window; paddock-updater's own tests hold it.
+fn says(refusal: Refusal) -> &'static str {
+    refusal.says(Packaging::Setup).what
 }
 
 const UPDATE: &[u8] = include_bytes!("../../../paddock-updater/tests/fixtures/update.bin");
@@ -685,7 +692,7 @@ fn an_updates_folder_that_cannot_be_made_safe_refuses_the_update() {
     let (dir, file) = write_download("unsafe-update-download");
     let (code, out) = apply(&site, &file, &sig_text(UPDATE_SIG), "9.9.9");
     assert_eq!(code, 32, "{out}");
-    assert!(out.contains("Restart the PC"), "the way out: {out}");
+    assert!(out.contains(says(Refusal::UpdatesFolder)), "{out}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -833,10 +840,11 @@ fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing()
         log.contains("the signature itself is valid"),
         "the signature itself is good: {log}"
     );
-    assert!(
-        log.contains("phase=apply-update refused: The downloaded update is for another app"),
-        "{log}"
+    let refused = format!(
+        "phase=apply-update refused: {}",
+        says(Refusal::WrongProduct)
     );
+    assert!(log.contains(&refused), "{log}");
     assert_eq!(
         leftovers(&site),
         Vec::<String>::new(),

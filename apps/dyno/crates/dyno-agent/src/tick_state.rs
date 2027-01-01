@@ -21,6 +21,8 @@ pub struct TickState {
     /// The tick had alarm work: on a failed commit the alarm engine is read back from the store, which then holds what the
     /// tick started from. No copy is taken (it can hold `LOAD_LIMIT` alarms; apps/dyno/docs/performance.md).
     alarms_touched: bool,
+    /// The one-time events that waited for the store.
+    owed: crate::alarms::Owing,
 }
 
 impl TickState {
@@ -32,6 +34,7 @@ impl TickState {
             custom: core.custom.clone(),
             recorder_auto: core.recorder.auto_mark(),
             alarms_touched: false,
+            owed: core.alarms.owed().clone(),
         }
     }
 
@@ -54,6 +57,7 @@ impl TickState {
         if self.alarms_touched {
             let crate::agent::Core { alarms, store, .. } = core;
             alarms.reload(store);
+            alarms.set_owed(self.owed);
         }
     }
 }

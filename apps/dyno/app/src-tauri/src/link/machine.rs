@@ -82,6 +82,8 @@ pub struct Tuning {
     pub ticks_per_second: u32,
     /// The start judge reads the child's CPU time every this many ticks.
     pub cpu_every: u32,
+    /// So long, counted in ticks, a start is waited for when nothing of the child can be observed.
+    pub start_guard: std::time::Duration,
     /// While waiting for the service's agent or a holder, the agent lock is probed every this many ticks (a probe holds the
     /// lock for an instant, which would refuse an agent that starts at that very moment).
     pub lock_every: u32,
@@ -98,6 +100,7 @@ impl Default for Tuning {
             connected_for: CONNECTED_FOR,
             ticks_per_second: TICKS_PER_SECOND,
             cpu_every: CPU_EVERY,
+            start_guard: Patience::default().hang_guard,
             lock_every: LOCK_EVERY,
         }
     }
@@ -839,6 +842,7 @@ impl Supervisor {
                 note_after: self.tuning.note_after,
                 tick: std::time::Duration::from_millis(1000 / u64::from(self.tuning.ticks_per_second.max(1))),
                 cpu_every: self.tuning.cpu_every,
+                hang_guard: self.tuning.start_guard,
                 ..Patience::default()
             },
             "The Dyno agent",

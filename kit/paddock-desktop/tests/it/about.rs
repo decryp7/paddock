@@ -2,7 +2,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{ClipboardItem, TestAppContext};
 use paddock_desktop::about::{self, About, RecordStore};
-use paddock_desktop::windows;
+use paddock_desktop::{browser, windows};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,8 +39,10 @@ fn about_shows_the_facts_and_copies_them(cx: &mut TestAppContext) {
     page.click("copy-facts");
     let copied = cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).unwrap();
     assert!(copied.starts_with("Kit test\nVersion: 1.2.0\nCommit: 0123abcd\n"), "{copied}");
+    let opened = cx.clone().update(|cx| browser::pretend(None, cx));
     page.click("releases");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/releases"));
+    cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), ["https://example.org/releases"]);
     // This build names no page of its own.
     assert!(!page.shows("homepage"));
 }

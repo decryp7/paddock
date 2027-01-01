@@ -1,5 +1,6 @@
 //! macOS launch agent property lists (`~/Library/LaunchAgents/*.plist`).
 
+use dyno_core::metrics::not_understood;
 use serde::Deserialize;
 
 /// The keys of a launch agent that the startup manager uses.
@@ -61,17 +62,40 @@ impl LaunchAgent {
 /// Largest plist read.
 pub const MAX_PLIST_BYTES: usize = 1 << 20;
 
-/// Parses a launch agent plist (XML or binary). `None` when it isn't one.
-pub fn parse_launch_agent(bytes: &[u8]) -> Option<LaunchAgent> {
+/// Parses a launch agent plist (XML or binary). `None`: it isn't one, because it is no property list or gives no label; launchd starts
+/// nothing from it either.
+///
+/// # Errors
+/// It may be one, and why nobody can tell what it starts: it is too large, or its settings are not of the kind that Dyno knows.
+pub fn parse_launch_agent(bytes: &[u8]) -> Result<Option<LaunchAgent>, String> {
     if bytes.len() > MAX_PLIST_BYTES {
-        return None;
+        return Err(format!("it is larger than {} MB", MAX_PLIST_BYTES >> 20));
     }
-    plist::from_bytes::<LaunchAgent>(bytes).ok().filter(|a| !a.label.is_empty())
+    let Ok(plist::Value::Dictionary(settings)) = plist::from_bytes(bytes) else {
+        return Ok(None);
+    };
+    match settings.get("Label") {
+        None => return Ok(None),
+        Some(plist::Value::String(label)) if label.is_empty() => return Ok(None),
+        Some(_) => {}
+    }
+    plist::from_value(&plist::Value::Dictionary(settings))
+        .map(Some)
+        .map_err(|e| format!("its settings are not understood ({e})"))
 }
 
 /// `launchctl print-disabled gui/<uid>` → (label, disabled) pairs, from lines like `"com.example.x" => disabled`.
-pub fn parse_print_disabled(text: &str) -> Vec<(String, bool)> {
-    text.lines()
+/// They stand in a block `disabled services = {`, which can be empty.
+///
+/// # Errors
+/// There is no such block, or no line of it says what it should.
+pub fn parse_print_disabled(text: &str) -> Result<Vec<(String, bool)>, String> {
+    let inside = text
+        .split_once("disabled services = {")
+        .map(|(_, rest)| rest.split_once('}').map_or(rest, |(inside, _)| inside))
+        .ok_or_else(|| not_understood("launchctl"))?;
+    let labels: Vec<(String, bool)> = inside
+        .lines()
         .filter_map(|l| {
             let (label, state) = l.trim().split_once("=>")?;
             let label = label.trim().trim_matches('"');
@@ -82,10 +106,16 @@ pub fn parse_print_disabled(text: &str) -> Vec<(String, bool)> {
             };
             (!label.is_empty()).then(|| (label.to_string(), disabled))
         })
-        .collect()
+        .collect();
+    if labels.is_empty() && !inside.trim().is_empty() {
+        return Err(not_understood("launchctl"));
+    }
+    Ok(labels)
 }
 
 /// `diskutil info` output → the SMART status line (`Verified`, `Failing`, `Not Supported`).
+///
+/// `None`: the drive's answer has no such line.
 pub fn parse_smart_status(text: &str) -> Option<String> {
     text.lines()
         .find_map(|l| l.trim().strip_prefix("SMART Status:").map(|v| v.trim().to_string()))
@@ -111,6 +141,7 @@ mod tests {
 <string>/Applications/Sync App.app/Contents/MacOS/sync</string><string>--bg</string></array>\
 <key>RunAtLoad</key><true/>",
         ))
+        .unwrap()
         .unwrap();
         assert_eq!(a.label, "com.example.sync");
         assert_eq!(a.executable(), Some("/Applications/Sync App.app/Contents/MacOS/sync"));
@@ -122,31 +153,48 @@ mod tests {
             "<key>Label</key><string>b</string><key>Program</key><string>/usr/local/bin/b</string>\
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>Disabled</key><true/>",
         ))
+        .unwrap()
         .unwrap();
         assert_eq!(b.command(), "/usr/local/bin/b");
         assert!(b.starts_at_login());
         assert!(b.disabled);
 
-        let c = parse_launch_agent(&xml("<key>Label</key><string>c</string><key>KeepAlive</key><false/>")).unwrap();
+        let c = parse_launch_agent(&xml("<key>Label</key><string>c</string><key>KeepAlive</key><false/>"))
+            .unwrap()
+            .unwrap();
         assert!(!c.starts_at_login());
         assert_eq!(c.executable(), None);
-        let d = parse_launch_agent(&xml("<key>Label</key><string>d</string><key>KeepAlive</key><true/>")).unwrap();
+        let d = parse_launch_agent(&xml("<key>Label</key><string>d</string><key>KeepAlive</key><true/>"))
+            .unwrap()
+            .unwrap();
         assert!(d.starts_at_login());
     }
 
     #[test]
-    fn rejects_garbage() {
-        assert!(parse_launch_agent(b"").is_none());
-        assert!(parse_launch_agent(b"<plist><array/></plist>").is_none());
-        assert!(parse_launch_agent(&xml("<key>Label</key><string></string>")).is_none());
-        assert!(parse_launch_agent(&vec![b' '; MAX_PLIST_BYTES + 1]).is_none());
+    fn what_is_no_launch_agent_is_not_one_that_nobody_understands() {
+        for none in [
+            b"".to_vec(),
+            b"<plist><array/></plist>".to_vec(),
+            xml("<key>Label</key><string></string>"),
+            xml("<key>RunAtLoad</key><true/>"),
+        ] {
+            assert_eq!(parse_launch_agent(&none), Ok(None));
+        }
+        let large = parse_launch_agent(&vec![b' '; MAX_PLIST_BYTES + 1]).unwrap_err();
+        assert_eq!(large, "it is larger than 1 MB");
+        let odd = xml("<key>Label</key><string>odd</string><key>RunAtLoad</key><string>yes</string>");
+        let why = parse_launch_agent(&odd).unwrap_err();
+        assert!(why.starts_with("its settings are not understood ("), "{why}");
     }
 
     #[test]
     fn reads_print_disabled_and_smart() {
-        let out = parse_print_disabled("disabled services = {\n\t\"com.a.b\" => enabled\n\t\"com.c.d\" => disabled\n\tjunk\n}");
+        let out = parse_print_disabled("disabled services = {\n\t\"com.a.b\" => enabled\n\t\"com.c.d\" => disabled\n\tjunk\n}").unwrap();
         assert_eq!(out, vec![("com.a.b".to_string(), false), ("com.c.d".to_string(), true)]);
-        assert!(parse_print_disabled("").is_empty());
+        assert_eq!(parse_print_disabled("\n\tdisabled services = {\n\t}\n"), Ok(vec![]));
+        for unread in ["", "Could not find domain", "disabled services = {\n\"com.a.b\" => perhaps\n}"] {
+            assert!(parse_print_disabled(unread).is_err(), "{unread}");
+        }
         assert_eq!(
             parse_smart_status("  Solid State:  Yes\n   SMART Status:   Verified\n").as_deref(),
             Some("Verified")

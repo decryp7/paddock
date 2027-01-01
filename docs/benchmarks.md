@@ -98,6 +98,38 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
 
 ## Results of shared tooling
 
+### 2027-01-01, Dyno's packages with the profile `dist` (feat/dyno-release-lines, roadmap 1597)
+
+- **Commit:** before: run 14944, which built with `release`. After: runs 15038 (ac9b587901), 15066 (a2f743c8ea) and 15084 (f48541387d),
+  all with `dist`: optimised across crates (`lto = "thin"`, one code unit per crate) and stripped.
+- **Machine:** the Linux and the Windows runner of dyno-release.yml.
+- **Load:** the runners' other jobs ran beside them and were not recorded. On Windows 15066 and 15084 fell in the planned hours of
+  its host's nightly backup.
+- **Build:** the version 1.2.0 to try, with a throw-away update key. No macOS package in any of these runs.
+- **Command:** `./dev bundle make` in the job `bundle`; the times are Cargo's own `Finished` lines.
+- **Runs:** one of each. "Cold" means that the compiler cache could not know the settings yet, "warm" that a run before had filled it.
+- **Numbers:**
+
+  | Measure | 14944, `release` | 15038, `dist`, cold | 15066, `dist`, warm | 15084, `dist` with the folders renamed, cold |
+  |---|---|---|---|---|
+  | Linux: Dyno | 3 min 46 s | 7 min 49 s | 6 min 54 s | 7 min 41 s |
+  | Linux: `paddock-setup` | 24.5 s | 19.7 s | 15 s | 1 min 4 s |
+  | Linux: whole job | 7 min 27 s | 9 min 42 s | 9 min 20 s | 10 min 52 s |
+  | Linux: Rust answers from the cache | not read | 29.5 % | 99.2 % | 13.5 % |
+  | Windows: Dyno | 19 min 38 s | 14 min 55 s | 10 min 39 s | 13 min 52 s |
+  | Windows: `paddock-setup` | 1 min 50 s | 51 s | 16.7 s | 1 min |
+  | Windows: whole job | 44 min 45 s (red) | 23 min 39 s | 21 min 51 s | 20 min 36 s |
+  | Windows: Rust answers from the cache | not read | 0 % | 93.7 % | 0 % |
+  | Linux: the job's upload (both packages and two source archives), bytes | 90,017,506 | 76,816,221 | 76,821,591 | 76,819,942 |
+  | AppImage, bytes | not read | 41,576,952 | 41,576,952 | 41,572,856 |
+  | `.deb`, bytes | not read | 31,086,720 | 31,094,316 | 31,092,028 |
+  | Windows installer, bytes | none, the run was red | 25,569,755 | 25,576,070 | 25,574,203 |
+
+- **Notes:** the Linux upload is 15 % smaller, and Linux builds Dyno about twice as long. That a warm run is only 1 to 4 minutes faster fits the
+  last step, the optimising across crates, which no cache keeps. The shorter Windows times can't be put down to the profile: 14944 ran beside other
+  work that was not recorded. The whole Windows job also builds the bundler: 3 min 59 s, 20 s, 56 s and 16 s in the order of the table. In 15038 and
+  15084 it was built already in the kept folder; that is why 15084 is shorter than 15066, although its Dyno took longer. The size of the Windows installer before the profile is not measured.
+
 ### 2026-12-27, one small file flushed to the disk (feat/record-machine-at-red, roadmap 1830)
 
 - **Commit:** a program of its own, written before the code on 4c828ee225; it does what `answers` in `crates/paddock-run/src/launch/disk.rs` does.
@@ -5813,3 +5845,46 @@ other job ran on Windows; each run started after the one before it had ended.
 - **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
 - **Chosen:** all at the same time. It is no slower and needs no limit.
 - **Not measured:** Linux and Windows.
+
+### 2026-12-31: the CI job `kit` on Windows, first run and later ones (roadmap 1928)
+
+- **Question:** how long does the kit's own job take on the CI runner's Windows PC, and what in it?
+- **Where:** the job `kit (windows-latest)` of `ci.yml`, minutes and seconds from its log, one job per column. At most three jobs run on that PC at once, and the
+  times change with what the others do. So compare the first run with the others, not the later ones with each other.
+
+| Step | 14602, first run | 14624 | 14629 | 14642, the landing |
+| --- | --- | --- | --- | --- |
+| Clippy, every feature | 6:12 | 0:20 | 1:29 | 1:11 |
+| Clippy, the default features | 2:50 | 0:09 | 0:35 | 0:41 |
+| Dropped errors, by type | 6:03 | 1:40 | 4:13 | 1:07 |
+| Tests (587) | 5:11 | 1:45 | 7:16 | 1:04 |
+| Tests of the bundler (26) | 2:12 | 0:39 | 1:24 | 0:54 |
+| Packages of the sample | 10:51 | not in it | not in it | not in it |
+| Whole job, without the wait for a place | 35:52 | 7:53 | 18:41 | 11:53 |
+
+- **The first run** began with an empty build folder; 53 % of its Rust compilations came from the compile cache.
+- **Since then** the packages of the sample are made only in the nightly, for a release and for a tag.
+- **Linux and macOS in the landing 14642:** 7:44 and 2:03 for the whole job.
+- **Two more, whole job only:** 5:39 (14632) and 3:48 (14630).
+- **Not measured:** the load of the PC during these jobs.
+
+### 2027-01-01: the merge check's lost-work tests on Windows (roadmap 2010)
+
+- **Question:** why did two tests of `tools/paddock-dev/tests/it/merged_intake.rs` reach the 15-minute guard, and what do they cost now?
+- **Where:** the Windows runner. Before: the whole test run of trial 15113 (job 100347). After: only this file, all 70 tests at the same time, each once.
+
+| | Before (15113, busy) | One builds the fixture, one case per test (15137, two jobs compiled beside it) | The fixture packed too (15148, no other job) |
+| --- | --- | --- | --- |
+| Tests | 16 | 70 | 70 |
+| The build of the fixture | one for each test that found none; not timed | one, 90 s | one, 63 s |
+| Longest test | stopped at 900 s, twice; then 372 and 382 s | 471 s | 110 s |
+| The smallest tests | 270 to 304 s | 295 s | 69 s |
+| All times added up | 7,212 s | 10,185 s | 2,504 s |
+| The file by the clock | not known | 688 s | 162 s |
+
+- **How to read it:** the machine wasn't equally busy in the three runs, so the columns don't show how much one change brought. The times of the tests contain the wait for
+  the build.
+- **Where the time goes** (run 15140, 21 tests that print their times, the machine nearly idle): the build 46 s for about 330 git starts; 16 copies at the same
+  moment 4.5 to 5.6 s each, for 468 files; one `./dev` 2.4 s on average and 4.5 s at most; one git 0.16 s. The first `./dev` alone took 0.24 s.
+- **Result:** the copy was the largest part of what the smallest tests did after the wait, 5.5 of about 7 s. The packed fixture has 20 files.
+- **Not measured:** the packed fixture on a machine as busy as in 15113, and the time of a copy on a busy machine.

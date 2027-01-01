@@ -18,6 +18,8 @@ pub struct System {
     seen: fn(&App) -> Seen,
     /// Begins to listen where the system tells of a change by itself.
     follow: fn(&App),
+    /// Connects the browser. A test has none.
+    browser: fn(&mut App),
 }
 
 impl Global for System {}
@@ -53,6 +55,7 @@ pub fn real() -> System {
         follow: native::follow,
         #[cfg(not(target_os = "linux"))]
         follow: |_| (),
+        browser: crate::browser::connect,
     }
 }
 
@@ -60,6 +63,7 @@ pub fn real() -> System {
 pub(crate) fn start(system: System, cx: &mut App) {
     cx.set_global(system);
     (system.follow)(cx);
+    (system.browser)(cx);
 }
 
 pub(crate) fn seen(cx: &App) -> Seen {
@@ -92,6 +96,7 @@ pub fn pretended(seen: Seen, cx: &mut App) -> System {
     System {
         seen: |cx| cx.global::<Pretended>().0,
         follow: |_| (),
+        browser: |_| (),
     }
 }
 

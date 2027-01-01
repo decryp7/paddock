@@ -1,61 +1,73 @@
-# Dyno on Linux: build, install, verify
+# Dyno on Linux
 
-Dyno targets desktop Linux with systemd (x86-64 and ARM64): GNOME, KDE and others. It is a first-class
-platform next to Windows and macOS.
+Dyno runs on desktop Linux with systemd, on x86-64. The packages are made for Ubuntu 22.04, Debian 12 and newer (glibc 2.35 or newer).
 
-> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
-> source; the agent and the command line build and run. What this page says about the app is for the released version (1.1.0).
+## Install
 
-## 1. Build
+There are two packages:
 
-The agent and the command line, from this source: `cargo build -p dyno-agent -p dyno-cli`. The app, from the source of tag `dyno-v1.1.0`:
+| Package | For whom |
+| --- | --- |
+| `Paddock Dyno…_amd64.deb` | Debian, Ubuntu and their relatives. It has the command `dyno` and the helper for Administrator readings |
+| `Paddock Dyno…_amd64.AppImage` | Other systems. It has no helper |
 
-```sh
-sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils
-cd app && npm ci
-npx tauri build --bundles deb,appimage -- --profile dist
-```
-
-The `.deb` of the web version depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`. The AppImage bundler needs FUSE or
-`APPIMAGE_EXTRACT_AND_RUN=1` (CI sets it).
-
-## 2. Install
+**The `.deb`:**
 
 ```sh
-sudo apt install ./Dyno_<version>_amd64.deb      # or run the AppImage
+sudo apt remove dyno                                  # only when the earlier Dyno (1.x) is installed; end it first, see below
+sudo apt install "./<name of the file>.deb"
 ```
 
-Open Dyno; **Launch at login** is on by default (Settings can turn it off) and the first run installs a systemd **user** unit
-(`~/.config/systemd/user/dyno-agent.service`: `Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
-`IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `MemoryHigh=256M`) and enables it with `systemctl --user enable --now`. No root is needed. To keep the
-agent measuring when nobody is logged in, run `loginctl enable-linger $USER` once; that is your decision, Dyno never runs it.
+If the earlier Dyno is installed, first turn off "Start Dyno at login" in it and choose "Quit and stop measuring". Otherwise it goes on in
+the background until you log out. Then remove its package. Both packages hold `/usr/bin/dyno`, so the new one says `Conflicts: dyno`. Your
+measurements and settings stay in your home folder, and the new Dyno copies them at its first start.
 
-Registering, updating and removing the unit is the shared service manager's (`paddock_service::Manager` over its systemd backend, ADR 0056): the unit
-is written again once after an update when its text changed, and what you switched yourself is never undone. If you ran `systemctl --user disable dyno-agent`,
-Dyno leaves the unit disabled and says which command switches it on (`systemctl --user enable --now dyno-agent.service`); a unit you stopped is
-left stopped until the next start of Dyno brings back what **Quit and stop measuring** stopped. Without lingering the user's systemd
-manager, and so the agent, ends with your last logout (the unit stays enabled and starts at the next login).
+`apt` brings `libgcc-s1`, `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. It also recommends a Vulkan driver
+(`mesa-vulkan-drivers`), which draws the window, and `polkitd` and `pkexec`, which ask for your password when you turn on
+Administrator readings.
 
-Without systemd (or when the unit is not installed) the app starts the agent itself and it stops with your session.
+**The AppImage:** allow it to run (`chmod +x <file>`) and open it. It uses the libraries and the Vulkan driver of your system.
 
-The tray needs a status-notifier host (GNOME: the AppIndicator extension, package `gnome-shell-extension-appindicator`). Dyno reads the host from the session bus (`org.kde.StatusNotifierWatcher`, `IsStatusNotifierHostRegistered`) at the start and then on its D-Bus signals (`NameOwnerChanged` of the watcher, `StatusNotifierHostRegistered`/`Unregistered`; a look every 60 seconds only as a safety net): without one, Settings > Menu bar and the status bar say what to turn on, a start at login opens the window, and closing the window quits the app; when a host appears the missing icons are added again and the note goes. The log lines start with `tray host:`.
+## Start at login
 
-## 3. Verify
+It is off until you turn it on: settings, **Start at login**, **Open Paddock Dyno when you log in**. No administrator is needed.
+
+**The AppImage** sets up no systemd unit, because its programs are only there while it is open. With the switch on, Dyno itself opens when
+you log in. It measures only while it is open. `paddock-dyno-agent service install` refuses there and says why. After you moved or renamed
+the file, open Dyno once: then the start at login knows the new place. An entry that you removed or switched off yourself stays as it is.
+
+**The `.deb`** also installs a systemd **user** unit and enables it:
+`~/.config/systemd/user/paddock-dyno-agent.service` (`Restart=always`, `RestartSec=5`, `Nice=10`, `CPUWeight=20`,
+`IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `MemoryHigh=256M`).
+
+- **If you switched the unit off yourself** (`systemctl --user disable paddock-dyno-agent`), Dyno leaves it off and names the command that
+  switches it on.
+- **A unit that you stopped** stays stopped until Dyno starts the next time.
+- **When you log out,** the agent ends with your last session and starts again at the next login. To go on measuring when nobody is logged
+  in, run `loginctl enable-linger $USER` once. That is your decision; Dyno never does it.
+- **Without systemd** Dyno starts the agent itself, and it ends with your session.
+
+## Panel icons
+
+The desktop has to show such icons. KDE does. GNOME needs the extension AppIndicator (package `gnome-shell-extension-appindicator`):
+install it, switch it on, and Dyno's icons appear.
+
+While no icon can be shown, the settings under **Panel icons** say so, Dyno opens its window when you log in, and closing the last window
+quits Dyno. A click on the icon opens Dyno's window. Which click opens the menu is decided by the panel.
+
+## Check that it runs
 
 ```sh
-dyno-agent status                                   # running: pid …, version …, protocol …
-dyno-agent service status                           # installed, running
-systemctl --user status dyno-agent                  # active (running)
-journalctl --user -u dyno-agent -f                  # the agent's output
-dyno-agent once | head -30                          # one measurement as JSON
-dyno-agent bench 25 processes                       # Dyno's own CPU (share of ONE core) and memory
+dyno agent status                                           # running: pid …, version …, protocol …
+dyno agent service status                                   # installed, running
+systemctl --user status paddock-dyno-agent                  # active (running)
+journalctl --user -u paddock-dyno-agent -f                  # the agent's output
+dyno agent once | head -30                                  # one measurement as JSON
+dyno agent bench 25 processes                               # Dyno's own CPU (share of ONE core) and memory
 ```
 
-### Verifying the Linux adapters
-
-CI's Linux job (`ubuntu-latest`, on the Linux runner) builds and tests `dyno-platform` against a real `/proc` and `/sys`, with
-`clippy -D warnings`. *Note 2026-11-26:* the local container scripts (`scripts/linux-verify.sh`, `scripts/linux-container.sh`: root, then uid 1000,
-in OrbStack or Docker) are removed; no container or VM runs on this Mac (user decision, docs/rules.md rule 101). Push the branch and read CI's Linux job.
+The `.deb` puts `dyno` on your `PATH`. The AppImage has it inside, but a terminal doesn't find it there, and it has no unit
+for the two commands of systemd.
 
 ## What Dyno can see and do
 
@@ -70,37 +82,45 @@ in OrbStack or Docker) are removed; no container or VM runs on this Mac (user de
 
 ## After updating Dyno
 
-Install the new package; the app asks the old agent to exit and `Restart=always` starts the new one. If the unit points at a
-removed AppImage path, `dyno-agent service ensure` rewrites it (a unit you disabled stays disabled; `dyno-agent service install` says what to run).
+How to look for a newer version and install it from inside Dyno: [Updates](user-guide.md#updates). You need nothing else afterwards: the
+agent starts again with the new version by itself.
+
+- **The `.deb`:** the system asks for an administrator's password, and its own package program installs the new package. That needs
+  `pkexec` and a desktop that can ask. Without them, download the new package and install it as you did the first time. If the system is
+  just installing something else, wait and try again.
+- **The AppImage:** the new file takes the place of the old one, under the same name and in the same folder. If you may not change that
+  folder, Dyno says so: quit Dyno, move the file to your home folder and start it from there.
+- **If you moved the AppImage** or gave it another name, open it once from its new place. The start at login then knows it.
 
 ## Logs and files
 
-`~/.local/share/dyno` (`dyno.db`, `settings.json`, `agent.json`, `logs/app.log`), the agent's output in the user journal.
+The history and settings are in `~/.local/share/paddock-dyno/agent` (`dyno.db`, `settings.json`). The logs are in
+`~/.local/state/paddock-dyno/logs`, one file for each day; those of the agent are in the folder `agent` there. What the agent prints when
+systemd starts it is in the user journal.
 
 ## What Dyno can read without root
 
-Dyno installs no helper and no system service unless you turn on Administrator readings (the `.deb` ships `dyno-helper.service` disabled, with a polkit rule; the AppImage has no helper). With `hidepid=0` (the default) `/proc` gives CPU and owner for every
+No helper runs until you turn on Administrator readings. The `.deb` brings `paddock-dyno-helper.service` switched off, with a polkit rule; the
+AppImage has no helper. With `hidepid=0` (the default) `/proc` gives CPU and owner for every
 process (memory for other accounts' processes is resident memory only, which overstates shared memory, so it says *Unavailable* with that reason); disk I/O and the program path need ptrace rights, so for system processes and other accounts they say *Unavailable: Linux
 shows this only for your own processes*. System processes (uid below `UID_MIN` in `/etc/login.defs`, default 1000) are listed one
 by one; other accounts' processes are one **Other users** row with the number of processes and CPU. With `hidepid=1` or `2` the
-list says in one line that the system hides other accounts' processes. DMI memory details need root and say so.
-
-Dyno 1.0 runs only with your own rights; elevation is planned for 1.1 (ADR 0022).
+list says in one line that the system hides other accounts' processes. The details of the memory modules (DMI) need root and say so.
 
 ## Benchmarks (ADR 0030, work package B2)
 
-The benchmark runner (`dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
+The benchmark runner (`paddock-dyno-bench`) is started on a click, never on its own. On Linux with a systemd user manager it runs as a
 named transient unit, outside the agent's cgroup and nice value, so its result is the machine's speed and not the agent's
 lowered share:
 
 ```
-systemd-run --user --unit=dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- dyno-bench <kind> ... --wait-go
+systemd-run --user --unit=paddock-dyno-bench-<run id>-<kind> --collect --wait --pipe --service-type=exec -- paddock-dyno-bench <kind> ... --wait-go
 ```
 
 - Cancel, "Not responding" Cancel, a safety stop (the computer switched to battery without consent) and the agent's shutdown all
-  run `systemctl --user stop dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
+  run `systemctl --user stop paddock-dyno-bench-<run id>-<kind>.service`; killing the `systemd-run` client would leave the unit running.
 - Before the runner measures, the agent writes the unit's name and `InvocationID` to `bench-units.json` beside the benchmark
-  history and then writes `go` on the runner's stdin. On its next start the agent stops a `dyno-bench-*` unit only if a record
+  history and then writes `go` on the runner's stdin. On its next start the agent stops a `paddock-dyno-bench-*` unit only if a record
   has its name and its InvocationID (rule 53: a reused name could be someone else's unit); any other is left alone and logged.
 - Without a user manager the runner is an ordinary supervised child of the agent, and the run records "limited: nice 10, memory
   limit 256 MiB" and is shown as low confidence.
@@ -124,10 +144,18 @@ lines, parsers, cleanup decisions) are in `dyno_core::bench::unit`, and the agen
 
 ## Removing Dyno
 
-Turn off Launch at login (or `dyno-agent service uninstall`), `sudo apt remove dyno`, delete the data folders above.
+**The AppImage:** open the settings, **Remove Paddock Dyno**, and choose **Prepare removal...**. Dyno turns off its start at login and stops its
+agent. Then choose **Quit** and delete the file.
 
-## What was verified where
+**The `.deb`:**
 
-The Linux adapters are tested in a Linux container (root and uid 1000) and on the `ubuntu-latest` CI job. The `systemctl`
-calls, the tray and the bundles have **not** been verified on a real Linux desktop yet; use the table in
-[testing-manual.md](testing-manual.md) there.
+1. If you turned on Administrator readings, turn them off in the settings.
+2. Turn off **Open Paddock Dyno when you log in** and quit Dyno.
+3. `sudo apt remove paddock-dyno`. (`sudo apt remove dyno` removes the earlier Dyno, not this one.)
+
+Your history and settings stay in your home folder. `sudo apt purge paddock-dyno` also removes what the helper kept, not your history.
+
+## What was tested where
+
+CI's Linux job builds Dyno and tests it against a real `/proc` and `/sys`. The start at login, the icon in the panel and the packages need
+a real desktop; [testing-manual.md](testing-manual.md) has the steps.

@@ -309,8 +309,9 @@ const KINDS: &[KindSpec<DashboardKind, SizeRule>] = &[
     ),
     spec(
         DashboardKind::Issues,
-        "Issues",
-        "Unusual patterns found.",
+        // Not "Issues": the page of that name lists what the system logged.
+        "Unusual behaviour",
+        "Memory that only grows, spikes that come back and apps that restart.",
         "issue",
         rule(3, 6, (3, 6), (4, 12)),
         Refresh::OnChange,
@@ -552,6 +553,24 @@ mod tests {
             assert!(ids.iter().any(|i| i == needed), "missing {needed} in {ids:?}");
         }
         assert_eq!(DashboardCatalogue::defaults().len(), 15);
+    }
+
+    /// The page Issues lists crashes and errors, this one what Dyno finds odd. With the same name, its tick said that there are no issues.
+    #[test]
+    fn what_looks_for_unusual_behaviour_has_its_own_name_and_stays_where_it_was() {
+        let stored =
+            serde_json::json!({ "id": "issues", "x": 0, "y": 0, "w": 3, "h": 6, "widget": { "kind": "issues", "metric": "cpuTotal" } });
+        let now: DashboardWidget = serde_json::from_value(stored["widget"].clone()).unwrap();
+        let kind = DashboardCatalogue::kinds().iter().find(|k| k.kind == now.kind).unwrap();
+        assert_eq!((now.kind, kind.title), (DashboardKind::Issues, "Unusual behaviour"));
+        let here = DashboardCatalogue::defaults()
+            .into_iter()
+            .find(|p| p.widget.kind == DashboardKind::Issues)
+            .unwrap();
+        assert_eq!(
+            (here.id.as_str(), serde_json::to_value(&here.widget).unwrap()["kind"].as_str()),
+            ("issues", Some("issues"))
+        );
     }
 
     #[test]

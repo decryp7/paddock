@@ -10,6 +10,7 @@ use dyno_core::disk::volume::Volume;
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
 use dyno_core::protocol::LiveUpdate;
+use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -32,7 +33,7 @@ pub enum Push {
     /// How a disk scan goes.
     DiskScan(Box<DiskScanStatus>),
     /// The volumes that are mounted now.
-    DiskVolumes(Vec<Volume>),
+    DiskVolumes(dyno_core::process::ListOrReason<Volume>),
     /// How a job of the agent goes (the app's own jobs come from its [`paddock_jobs::JobRegistry`]).
     Job(Box<paddock_jobs::JobSnapshot>),
     /// The values of the tray popup. Only sent while it is open.
@@ -48,6 +49,8 @@ pub enum Push {
     Wol(Box<WolView>),
     /// The scheduled wakes.
     Wakes(Box<WakesView>),
+    /// Somebody saved Dyno's settings in this window or from the tray, and these hold now.
+    Settings(Box<Settings>),
     /// Whether the desktop shows the tray icons.
     Tray(TrayAvailability),
 }
@@ -56,17 +59,12 @@ pub enum Push {
 pub trait Front: Send + Sync {
     /// Whether any window is open. With none, nobody is told about readings.
     fn window_open(&self) -> bool;
-    /// Whether the tray popup is open.
-    fn popover_open(&self) -> bool;
     /// Shows a change. The window layer logs it when that doesn't work.
     fn tell(&self, push: Push);
     /// Puts a message into the app's own list of notices.
     fn post(&self, notice: NewNotice);
-    /// Shows a notification of the system.
-    ///
-    /// # Errors
-    /// The system did not take it, and why.
-    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+    /// What the message with this cause was about is over: the message goes.
+    fn over(&self, cause: String);
 }
 
 /// What the system's save dialog says.
@@ -85,15 +83,22 @@ pub struct SaveAs {
 /// The system's own dialogs and what else a button needs of the desktop. The dialogs wait for the person, so nobody calls them on the
 /// window's thread.
 pub trait Desk: Send + Sync {
-    /// Asks for a folder. `None`: the person cancelled.
+    /// Asks for a folder. `None`: the person cancelled. `title` says what for, where the system's dialog has a title; those of the new
+    /// windows have none.
     fn pick_folder(&self, title: &str) -> Option<std::path::PathBuf>;
     /// Asks where to save a file. `None`: the person cancelled.
     fn save_as(&self, dialog: &SaveAs) -> Option<std::path::PathBuf>;
-    /// Opens an address with the system's default program.
+    /// Opens a web address in the browser. When that doesn't work, a dialog says why and offers the address, and this waits until it is
+    /// closed.
     ///
     /// # Errors
-    /// It did not open, and why.
+    /// Dyno ends meanwhile, so nothing more is known.
     fn open_url(&self, url: &str) -> Result<(), String>;
+    /// Opens a page of the Windows settings.
+    ///
+    /// # Errors
+    /// Windows did not open it, and why.
+    fn open_settings(&self, page: &str) -> Result<(), String>;
     /// Shows the main window, or makes it.
     fn show_main(&self);
     /// Shows an error in a dialog of the system and waits until it is closed: for a moment when no window of Dyno can say it.
@@ -110,20 +115,15 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub(crate) struct FakeFront {
         pub window: AtomicBool,
-        pub popover: AtomicBool,
         pub told: Mutex<Vec<Push>>,
         pub posted: Mutex<Vec<NewNotice>>,
-        pub notified: Mutex<Vec<(String, String)>>,
+        pub over: Mutex<Vec<String>>,
     }
 
     impl FakeFront {
         /// What was told since the last call.
         pub(crate) fn take(&self) -> Vec<Push> {
             std::mem::take(&mut *self.told.lock().unwrap())
-        }
-        /// Opens or closes the popup.
-        pub(crate) fn show_popover(&self, open: bool) {
-            self.popover.store(open, Ordering::SeqCst);
         }
         /// Opens or closes the one window.
         pub(crate) fn show_window(&self, open: bool) {
@@ -135,18 +135,14 @@ pub(crate) mod fake {
         fn window_open(&self) -> bool {
             self.window.load(Ordering::SeqCst)
         }
-        fn popover_open(&self) -> bool {
-            self.popover.load(Ordering::SeqCst)
-        }
         fn tell(&self, push: Push) {
             self.told.lock().unwrap().push(push);
         }
         fn post(&self, notice: NewNotice) {
             self.posted.lock().unwrap().push(notice);
         }
-        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
-            self.notified.lock().unwrap().push((title.into(), body.into()));
-            Ok(())
+        fn over(&self, cause: String) {
+            self.over.lock().unwrap().push(cause);
         }
     }
 
@@ -155,7 +151,7 @@ pub(crate) mod fake {
     pub(crate) struct FakeDesk {
         /// What the person picks in every dialog.
         pub picks: Option<std::path::PathBuf>,
-        /// Why nothing opens, if so.
+        /// Why the settings of Windows don't open, if so.
         pub refuses: Option<String>,
         pub did: Mutex<Vec<String>>,
     }
@@ -186,7 +182,12 @@ pub(crate) mod fake {
             self.picks.clone()
         }
         fn open_url(&self, url: &str) -> Result<(), String> {
+            // One that doesn't open is no error: the real desk tells the person.
             self.note(format!("open: {url}"));
+            Ok(())
+        }
+        fn open_settings(&self, page: &str) -> Result<(), String> {
+            self.note(format!("settings: {page}"));
             self.refuses.clone().map_or(Ok(()), Err)
         }
         fn show_main(&self) {

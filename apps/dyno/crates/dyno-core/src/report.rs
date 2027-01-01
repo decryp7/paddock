@@ -3,7 +3,9 @@
 use crate::disk::volume::is_plumbing_mount;
 use crate::forecast::Forecast;
 use crate::health::Severity;
-use crate::history::{Consumer, HistoryPoint};
+use crate::history::{Consumer, HistoryPoint, Retention, Tier};
+use crate::issues::Counted;
+use crate::metrics::Reading;
 use crate::time::{offset_label, to_local, LocalZone, Timestamp};
 use crate::units::{bytes, storage};
 use serde::{Deserialize, Serialize};
@@ -16,39 +18,69 @@ pub struct WeeklyReport {
     pub from: Timestamp,
     /// End.
     pub to: Timestamp,
-    /// Health score at the end of the week (none when none was recorded).
-    pub score: Option<u32>,
-    /// Change against the score a week ago (0 when unknown).
-    pub score_change: i32,
-    /// Average CPU.
-    pub avg_cpu: f32,
-    /// Highest CPU.
-    pub peak_cpu: f32,
-    /// Average memory in use, percent.
-    pub avg_memory: f32,
+    /// Health score at the end of the week.
+    pub score: Reading<u32>,
+    /// Change against the score at the end of the week before.
+    pub score_change: Reading<i32>,
+    /// How busy the computer was.
+    pub load: Reading<WeekLoad>,
     /// Biggest consumers.
     pub top_apps: Vec<Consumer>,
+    /// Why they are not, or not all, of the whole week.
+    pub apps_left_out: Option<String>,
     /// App crashes.
-    pub crashes: u32,
-    /// Alerts raised.
-    pub alerts: u32,
+    pub crashes: Reading<Counted<u32>>,
+    /// How many alarms there were, of Dyno's own limits, of the system's logs and of the person's rules.
+    pub alarms: Reading<Counted<u32>>,
     /// A few sentences.
     pub highlights: Vec<String>,
     /// The health score at the hours it was recorded this week, oldest first.
     pub score_trend: Vec<ScorePoint>,
     /// Free space and the forecast per disk.
     pub disks: Vec<ReportDisk>,
-    /// The week's alerts, newest first (at most [`MAX_LISTED`]).
-    pub issues: Vec<ReportIssue>,
+    /// The newest of these alarms, newest first (at most [`MAX_LISTED`]).
+    pub newest_alarms: Vec<ReportAlarm>,
     /// Hardware notes: time throttled and disks or batteries that need attention, as plain sentences (empty when there
     /// is nothing to say).
     #[serde(default)]
     pub hardware: Vec<String>,
-    /// True when the week holds no history, issues or crashes: a valid report that says so.
+    /// True when the week holds no history, alarms or crashes: a valid report that says so.
     pub nothing_to_report: bool,
 }
 
-/// Most issues the report lists.
+/// How busy the computer was in a week, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeekLoad {
+    /// Average CPU.
+    pub avg_cpu: f32,
+    /// Highest CPU.
+    pub peak_cpu: f32,
+    /// Average memory in use.
+    pub avg_memory: f32,
+}
+
+impl WeekLoad {
+    /// Of the week's points. A week without any has no load, which is not a load of 0.
+    fn of(points: &[HistoryPoint]) -> Reading<WeekLoad> {
+        if points.is_empty() {
+            return Reading::unavailable("Dyno has no measurements of this week.");
+        }
+        let average = |of: fn(&HistoryPoint) -> f32| points.iter().map(of).sum::<f32>() / points.len() as f32;
+        Reading::Available(WeekLoad {
+            avg_cpu: average(|p| p.cpu),
+            peak_cpu: points.iter().map(|p| p.cpu_max).fold(0.0, f32::max),
+            avg_memory: average(|p| p.memory),
+        })
+    }
+}
+
+/// Said when nobody asked for the score in a week, or when it is deleted already.
+pub const NO_SCORE: &str = "Dyno has no health score of this week.";
+/// The same of the week before.
+pub const NO_SCORE_BEFORE: &str = "Dyno has no health score of the week before.";
+
+/// Most alarms the report lists.
 pub const MAX_LISTED: usize = 20;
 
 /// The health score at one moment.
@@ -75,10 +107,10 @@ pub struct ReportDisk {
     pub forecast: Forecast,
 }
 
-/// Something that needed attention during the week.
+/// An alarm of the week, as it was when it last came up in the week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReportIssue {
+pub struct ReportAlarm {
     /// When.
     pub at: Timestamp,
     /// How bad.
@@ -99,20 +131,22 @@ pub struct ReportInput<'a> {
     pub points: &'a [HistoryPoint],
     /// Consumers over the week.
     pub top_apps: Vec<Consumer>,
-    /// Score at the end of the week, if recorded.
-    pub score: Option<u32>,
-    /// Score a week ago, if recorded.
-    pub score_before: Option<u32>,
+    /// Why they are not of the whole week (see [`apps_kept`]).
+    pub apps_left_out: Option<String>,
+    /// Score at the end of the week.
+    pub score: Reading<u32>,
+    /// Score at the end of the week before.
+    pub score_before: Reading<u32>,
     /// Crashes.
-    pub crashes: u32,
-    /// Alerts.
-    pub alerts: u32,
+    pub crashes: Reading<Counted<u32>>,
+    /// Alarms (see [`alarms_counted`]).
+    pub alarms: Reading<Counted<u32>>,
     /// Recorded scores this week.
     pub score_trend: Vec<ScorePoint>,
     /// Disks with their forecasts.
     pub disks: Vec<ReportDisk>,
-    /// Alerts of the week, newest first.
-    pub issues: Vec<ReportIssue>,
+    /// Alarms of the week, newest first. The report lists the first [`MAX_LISTED`].
+    pub newest_alarms: Vec<ReportAlarm>,
     /// Hardware notes (see [`hardware_lines`]).
     pub hardware: Vec<String>,
 }
@@ -134,39 +168,71 @@ pub fn is_report_disk(d: &ReportDisk) -> bool {
     !temp && !is_plumbing_mount(&d.disk) && d.total >= MIN_REPORT_DISK_BYTES && d.free <= d.total
 }
 
+/// From when in the week the use per app is kept (`None`: all of it is deleted), and what is said when that is not the whole week. The store
+/// deletes only now and then: what it still has from before counts as deleted, because it is of a few minutes and not of the week.
+pub fn apps_kept(from: Timestamp, to: Timestamp, retention: Retention, now: Timestamp) -> (Option<Timestamp>, Option<String>) {
+    let kept_from = retention.cutoff(Tier::Minute, now);
+    let (days, s) = (
+        retention.clamped().minute_days,
+        if retention.clamped().minute_days == 1 { "" } else { "s" },
+    );
+    let kept = format!("Dyno keeps the use per app for {days} day{s}");
+    if to <= kept_from {
+        (None, Some(format!("{kept}, so the busiest apps of this week are not known.")))
+    } else {
+        let part = from < kept_from;
+        let why = part.then(|| format!("{kept}, so the busiest apps are only of the end of this week."));
+        (Some(from.max(kept_from)), why)
+    }
+}
+
+/// The alarms that were found of a week, and why there may be more. None found while some may be missing is "not known" and no 0.
+pub fn alarms_counted(seen: u32, gaps: &[String]) -> Reading<Counted<u32>> {
+    let left_out = (!gaps.is_empty()).then(|| gaps.join(" "));
+    match left_out {
+        Some(why) if seen == 0 => Reading::Unavailable(why),
+        left_out => Reading::Available(Counted { seen, left_out }),
+    }
+}
+
+/// Whether something was seen. Not known is no "yes"; it is said beside it.
+fn any(seen: &Reading<Counted<u32>>) -> bool {
+    seen.value().is_some_and(|c| c.seen > 0)
+}
+
 /// Builds the report.
 pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
     i.disks.retain(is_report_disk);
-    let n = i.points.len().max(1) as f32;
-    let avg_cpu = i.points.iter().map(|p| p.cpu).sum::<f32>() / n;
-    let peak_cpu = i.points.iter().map(|p| p.cpu_max).fold(0.0, f32::max);
-    let avg_memory = i.points.iter().map(|p| p.memory).sum::<f32>() / n;
-    let score_change = match (i.score, i.score_before) {
-        (Some(now), Some(before)) => now as i32 - before as i32,
-        _ => 0,
+    let load = WeekLoad::of(i.points);
+    let score_change = match (&i.score, &i.score_before) {
+        (Reading::Available(now), Reading::Available(before)) => Reading::Available(*now as i32 - *before as i32),
+        (Reading::Unavailable(why), _) | (_, Reading::Unavailable(why)) => Reading::unavailable(why.clone()),
     };
-    let score_now = i.score.unwrap_or(0);
-    let mut highlights = Vec::new();
-    if i.points.is_empty() {
-        highlights.push("Dyno has no history for this week yet.".to_string());
-    } else {
-        highlights.push(format!(
-            "Your computer averaged {avg_cpu:.0}% CPU and {avg_memory:.0}% memory, peaking at {peak_cpu:.0}% CPU."
-        ));
-    }
+    let mut highlights = vec![match &load {
+        Reading::Available(WeekLoad {
+            avg_cpu,
+            peak_cpu,
+            avg_memory,
+        }) => format!("Your computer averaged {avg_cpu:.0}% CPU and {avg_memory:.0}% memory, peaking at {peak_cpu:.0}% CPU."),
+        Reading::Unavailable(why) => why.clone(),
+    }];
     if let Some(top) = i.top_apps.first() {
         highlights.push(format!("{} was the busiest app ({:.0}% CPU on average).", top.app, top.cpu_avg));
     }
-    match score_change {
-        c if c > 0 => highlights.push(format!("The health score rose by {c} points to {score_now}.")),
-        c if c < 0 => highlights.push(format!("The health score fell by {} points to {score_now}.", -c)),
-        _ => {}
+    if let (Some(change), Some(now)) = (score_change.value(), i.score.value()) {
+        let points = if change.abs() == 1 { "point" } else { "points" };
+        match change {
+            1.. => highlights.push(format!("The health score rose by {change} {points} to {now}.")),
+            0 => {}
+            _ => highlights.push(format!("The health score fell by {} {points} to {now}.", change.unsigned_abs())),
+        }
     }
-    if i.crashes > 0 {
-        let one = i.crashes == 1;
+    if let Some(crashes) = i.crashes.value().filter(|c| c.seen > 0) {
+        let one = *crashes == Counted { seen: 1, left_out: None };
+        let mut words = crashes.words();
+        words[..1].make_ascii_uppercase();
         highlights.push(format!(
-            "{} app crash{} {} recorded.",
-            i.crashes,
+            "{words} app crash{} {} recorded.",
             if one { "" } else { "es" },
             if one { "was" } else { "were" }
         ));
@@ -178,33 +244,53 @@ pub fn weekly(mut i: ReportInput<'_>) -> WeeklyReport {
             }
         }
     }
-    if !i.issues.is_empty() {
-        let n = i.issues.len();
-        highlights.push(format!("{n} thing{} needed attention.", if n == 1 { "" } else { "s" }));
+    if let Some(alarms) = i.alarms.value().filter(|a| a.seen > 0) {
+        let (were, s) = if alarms.seen == 1 { ("was", "") } else { ("were", "s") };
+        highlights.push(format!("There {were} {} alarm{s}.", alarms.words()));
     }
     for h in i.hardware.iter().take(3) {
         highlights.push(h.clone());
     }
-    let nothing_to_report = i.points.is_empty() && i.issues.is_empty() && i.crashes == 0 && i.alerts == 0 && i.top_apps.is_empty();
-    let mut issues = i.issues;
-    issues.truncate(MAX_LISTED);
+    // What isn't known of the crashes and the alarms stands in the report beside the sentence.
+    let nothing_to_report =
+        i.points.is_empty() && i.newest_alarms.is_empty() && !any(&i.crashes) && !any(&i.alarms) && i.top_apps.is_empty();
+    let mut newest_alarms = i.newest_alarms;
+    newest_alarms.truncate(MAX_LISTED);
     WeeklyReport {
         from: i.from,
         to: i.to,
         score: i.score,
         score_change,
-        avg_cpu,
-        peak_cpu,
-        avg_memory,
+        load,
         top_apps: i.top_apps,
+        apps_left_out: i.apps_left_out,
         crashes: i.crashes,
-        alerts: i.alerts,
+        alarms: i.alarms,
         highlights,
         score_trend: i.score_trend,
         disks: i.disks,
-        issues,
+        newest_alarms,
         hardware: i.hardware,
         nothing_to_report,
+    }
+}
+
+fn nothing(r: &WeeklyReport) -> String {
+    let mut says = "Nothing to report for this week: Dyno has no history and no alarms of it.".to_owned();
+    for (name, seen) in [("App crashes", &r.crashes), ("Alarms", &r.alarms)] {
+        if !matches!(seen.value(), Some(Counted { left_out: None, .. })) {
+            says += &format!(" {name}: {}.", seen_words(seen));
+        }
+    }
+    says
+}
+
+/// "3", "at least 3 (Core dumps: ...)", "not known (Core dumps: ...)".
+fn seen_words(seen: &Reading<Counted<u32>>) -> String {
+    match seen {
+        Reading::Available(Counted { seen, left_out: None }) => seen.to_string(),
+        Reading::Available(some @ Counted { left_out: Some(why), .. }) => format!("{} ({why})", some.words()),
+        Reading::Unavailable(why) => format!("not known ({why})"),
     }
 }
 
@@ -301,14 +387,32 @@ fn severity_text(s: Severity) -> &'static str {
 }
 
 fn score_line(r: &WeeklyReport) -> String {
-    let change = match r.score_change {
-        0 => String::new(),
-        c => format!(" ({c:+} against a week ago)"),
+    let change = match &r.score_change {
+        Reading::Available(0) => "the same as a week ago".into(),
+        Reading::Available(c) => format!("{c:+} against a week ago"),
+        Reading::Unavailable(why) => format!("change against a week ago not known: {}", why.trim_end_matches('.')),
     };
-    match r.score {
-        Some(s) => format!("Health score {s}{change}."),
-        None => "No health score was recorded this week.".to_string(),
+    match &r.score {
+        Reading::Available(s) => format!("Health score {s} ({change})."),
+        Reading::Unavailable(why) => format!("Health score not known: {why}"),
     }
+}
+
+/// The lines about the load, in both formats.
+fn load_lines(load: &Reading<WeekLoad>) -> [String; 2] {
+    match load {
+        Reading::Available(l) => [
+            format!("CPU: {:.0}% on average, peak {:.0}%", l.avg_cpu, l.peak_cpu),
+            format!("Memory: {:.0}% in use on average", l.avg_memory),
+        ],
+        Reading::Unavailable(why) => [format!("CPU: not known ({why})"), format!("Memory: not known ({why})")],
+    }
+}
+
+/// "20 of 35 alarms are listed, the newest first." `None`: all of them are.
+fn cut_line(r: &WeeklyReport) -> Option<String> {
+    let (listed, seen) = (r.newest_alarms.len(), r.alarms.value()?.seen);
+    (seen as usize > listed).then(|| format!("{listed} of {seen} alarms are listed, the newest first."))
 }
 
 /// The report as Markdown (dates and times in the user's local zone, which the heading names).
@@ -320,7 +424,7 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         offset_label(r.to, zone)
     );
     if r.nothing_to_report {
-        o.push_str("Nothing to report for this week: Dyno recorded no history or issues.\n");
+        o.push_str(&format!("{}\n", nothing(r)));
         return o;
     }
     o.push_str("## Highlights\n\n");
@@ -332,15 +436,20 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         let line: Vec<String> = r.score_trend.iter().map(|p| p.score.to_string()).collect();
         o.push_str(&format!("\nRecorded scores, oldest first: {}.\n", line.join(", ")));
     }
+    let [cpu, memory] = load_lines(&r.load);
     o.push_str(&format!(
-        "\n## Resource use\n\n- CPU: {:.0}% on average, peak {:.0}%\n- Memory: {:.0}% in use on average\n- App crashes: {}\n- Alerts: {}\n",
-        r.avg_cpu, r.peak_cpu, r.avg_memory, r.crashes, r.alerts
+        "\n## Resource use\n\n- {cpu}\n- {memory}\n- App crashes: {}\n- Alarms: {}\n",
+        seen_words(&r.crashes),
+        seen_words(&r.alarms)
     ));
     if !r.top_apps.is_empty() {
         o.push_str("\n## Busiest apps\n\n| App | CPU (average) | Memory (average) |\n| --- | ---: | ---: |\n");
         for a in &r.top_apps {
             o.push_str(&format!("| {} | {:.1}% | {} |\n", md_cell(&a.app), a.cpu_avg, bytes(a.memory_avg)));
         }
+    }
+    if let Some(why) = &r.apps_left_out {
+        o.push_str(&format!("\n{why}\n"));
     }
     if !r.disks.is_empty() {
         o.push_str("\n## Disks\n\n");
@@ -360,9 +469,12 @@ pub fn to_markdown(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
             o.push_str(&format!("- {h}\n"));
         }
     }
-    if !r.issues.is_empty() {
-        o.push_str("\n## Issues\n\n");
-        for i in &r.issues {
+    if !r.newest_alarms.is_empty() {
+        o.push_str("\n## Alarms\n\n");
+        if let Some(cut) = cut_line(r) {
+            o.push_str(&format!("{cut}\n\n"));
+        }
+        for i in &r.newest_alarms {
             o.push_str(&format!(
                 "- {} {}: {} ({})\n",
                 local_time(i.at, zone),
@@ -379,7 +491,7 @@ fn md_cell(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
-/// Escapes text for HTML (the report holds app names and alert text from the machine).
+/// Escapes text for HTML (the report holds app names and alarm text from the machine).
 pub fn escape_html(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -395,7 +507,7 @@ pub fn escape_html(s: &str) -> String {
     o
 }
 
-/// The report as one self-contained HTML page (no scripts, no remote content; dates in UTC).
+/// The report as one self-contained HTML page (no scripts, no remote content; dates in the user's local zone).
 pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
     let e = escape_html;
     let mut o = String::from(
@@ -412,7 +524,7 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         offset_label(r.to, zone)
     ));
     if r.nothing_to_report {
-        o.push_str("<p>Nothing to report for this week: Dyno recorded no history or issues.</p>\n</body>\n</html>\n");
+        o.push_str(&format!("<p>{}</p>\n</body>\n</html>\n", e(&nothing(r))));
         return o;
     }
     o.push_str("<h2>Highlights</h2>\n<ul>\n");
@@ -427,9 +539,13 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
             line.join(", ")
         ));
     }
+    let [cpu, memory] = load_lines(&r.load);
     o.push_str(&format!(
-        "<h2>Resource use</h2>\n<ul>\n<li>CPU: {:.0}% on average, peak {:.0}%</li>\n<li>Memory: {:.0}% in use on average</li>\n<li>App crashes: {}</li>\n<li>Alerts: {}</li>\n</ul>\n",
-        r.avg_cpu, r.peak_cpu, r.avg_memory, r.crashes, r.alerts
+        "<h2>Resource use</h2>\n<ul>\n<li>{}</li>\n<li>{}</li>\n<li>App crashes: {}</li>\n<li>Alarms: {}</li>\n</ul>\n",
+        e(&cpu),
+        e(&memory),
+        e(&seen_words(&r.crashes)),
+        e(&seen_words(&r.alarms))
     ));
     if !r.top_apps.is_empty() {
         o.push_str("<h2>Busiest apps</h2>\n<table>\n<tr><th>App</th><th class=\"n\">CPU (average)</th><th class=\"n\">Memory (average)</th></tr>\n");
@@ -442,6 +558,9 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
             ));
         }
         o.push_str("</table>\n");
+    }
+    if let Some(why) = &r.apps_left_out {
+        o.push_str(&format!("<p>{}</p>\n", e(why)));
     }
     if !r.disks.is_empty() {
         o.push_str("<h2>Disks</h2>\n<ul>\n");
@@ -463,9 +582,13 @@ pub fn to_html(r: &WeeklyReport, zone: &dyn LocalZone) -> String {
         }
         o.push_str("</ul>\n");
     }
-    if !r.issues.is_empty() {
-        o.push_str("<h2>Issues</h2>\n<ul>\n");
-        for i in &r.issues {
+    if !r.newest_alarms.is_empty() {
+        o.push_str("<h2>Alarms</h2>\n");
+        if let Some(cut) = cut_line(r) {
+            o.push_str(&format!("<p class=\"muted\">{cut}</p>\n"));
+        }
+        o.push_str("<ul>\n");
+        for i in &r.newest_alarms {
             o.push_str(&format!(
                 "<li>{} {}: {} <span class=\"muted\">({})</span></li>\n",
                 local_time(i.at, zone),
@@ -541,9 +664,13 @@ pub fn validate_destination(path: &str, format: ReportFormat) -> Result<std::pat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::FixedZone;
+    use crate::time::{FixedZone, DAY};
 
     const UTC: &FixedZone = &FixedZone::UTC;
+
+    fn seen(crashes: u32) -> Reading<Counted<u32>> {
+        Reading::Available(Counted::all(crashes))
+    }
 
     fn input(points: &[HistoryPoint]) -> ReportInput<'_> {
         ReportInput {
@@ -551,22 +678,23 @@ mod tests {
             to: Timestamp(1),
             points,
             top_apps: vec![],
-            score: Some(80),
-            score_before: None,
-            crashes: 0,
-            alerts: 0,
+            apps_left_out: None,
+            score: Reading::Available(80),
+            score_before: Reading::unavailable(NO_SCORE_BEFORE),
+            crashes: seen(0),
+            alarms: seen(0),
             score_trend: vec![],
             disks: vec![],
-            issues: vec![],
+            newest_alarms: vec![],
             hardware: vec![],
         }
     }
 
-    fn issue(n: i64) -> ReportIssue {
-        ReportIssue {
+    fn alarm(n: i64) -> ReportAlarm {
+        ReportAlarm {
             at: Timestamp(n * 3_600_000),
             severity: Severity::Warning,
-            title: format!("Issue {n}"),
+            title: format!("Alarm {n}"),
             detail: "detail".into(),
         }
     }
@@ -586,7 +714,7 @@ mod tests {
             cpu_avg: 12.5,
             memory_avg: 2 << 30,
         }];
-        i.score_before = Some(70);
+        i.score_before = Reading::Available(70);
         i.score_trend = vec![
             ScorePoint {
                 at: Timestamp(1),
@@ -617,7 +745,8 @@ mod tests {
                 forecast: Forecast::NotEnoughData,
             },
         ];
-        i.issues = vec![issue(5)];
+        i.newest_alarms = vec![alarm(5)];
+        i.alarms = seen(1);
         weekly(i)
     }
 
@@ -629,9 +758,26 @@ mod tests {
         assert!(md.contains("Nothing to report"));
         assert!(!md.contains("## Highlights"));
         assert!(to_html(&r, UTC).contains("Nothing to report"));
+        assert!(!to_markdown(&r, UTC).contains("App crashes"));
+        // Not known is said, and it is no crash either.
+        let mut i = input(&[]);
+        i.crashes = Reading::unavailable("Not allowed");
+        let r = weekly(i);
+        assert!(r.nothing_to_report);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("App crashes: not known (Not allowed)."), "{text}");
+        }
+        // Nor is it "no alarm".
+        let mut i = input(&[]);
+        i.alarms = Reading::unavailable("Not kept so long");
+        let r = weekly(i);
+        assert!(r.nothing_to_report);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("Alarms: not known (Not kept so long)."), "{text}");
+        }
         // Any one thing makes it a report.
         let mut i = input(&[]);
-        i.crashes = 1;
+        i.crashes = seen(1);
         assert!(!weekly(i).nothing_to_report);
     }
 
@@ -645,7 +791,7 @@ mod tests {
             forecast,
         };
         let mut i = input(&[]);
-        i.crashes = 1; // a week with something in it, so the exports have their sections
+        i.crashes = seen(1); // a week with something in it, so the exports have their sections
         i.disks = vec![
             disk("/", 500 << 30, 20 << 30, Forecast::FullInDays(12.0)),
             disk("/private/var/folders/ab/cdef0123/T/tmpXYZ", 0, 0, Forecast::NotEnoughData),
@@ -667,19 +813,39 @@ mod tests {
     }
 
     #[test]
-    fn issues_are_capped_and_disks_forecast() {
+    fn alarms_are_capped_and_disks_forecast() {
         let mut i = input(&[]);
-        i.issues = (0..30).map(issue).collect();
+        i.newest_alarms = (0..30).map(alarm).collect();
+        i.alarms = seen(30);
         let r = weekly(i);
-        assert_eq!(r.issues.len(), MAX_LISTED);
-        assert!(r.highlights.iter().any(|h| h == "30 things needed attention."));
+        assert_eq!(r.newest_alarms.len(), MAX_LISTED);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("20 of 30 alarms are listed, the newest first."), "{text}");
+        }
+        assert!(!to_markdown(&busy_week(), UTC).contains("are listed"));
+        assert!(r.highlights.iter().any(|h| h == "There were 30 alarms."));
         let r = busy_week();
         assert!(r
             .highlights
             .iter()
             .any(|h| h == "C: will be full in about 12 days at the current rate."));
-        assert!(r.highlights.iter().any(|h| h == "1 thing needed attention."));
+        assert!(r.highlights.iter().any(|h| h == "There was 1 alarm."));
         assert!(!r.nothing_to_report);
+    }
+
+    #[test]
+    fn alarms_that_may_be_missing_are_said_and_none_of_them_is_not_known() {
+        assert_eq!(alarms_counted(0, &[]), seen(0));
+        assert_eq!(alarms_counted(0, &["Gone.".into()]), Reading::unavailable("Gone."));
+        let mut i = input(&[]);
+        i.alarms = alarms_counted(1, &["Gone.".into(), "Damaged.".into()]);
+        let r = weekly(i);
+        assert!(
+            !r.nothing_to_report && r.highlights.iter().any(|h| h == "There was at least 1 alarm."),
+            "{r:?}"
+        );
+        assert!(to_markdown(&r, UTC).contains("- Alarms: at least 1 (Gone. Damaged.)"));
+        assert!(to_html(&r, UTC).contains("<li>Alarms: at least 1 (Gone. Damaged.)</li>"));
     }
 
     #[test]
@@ -691,7 +857,7 @@ mod tests {
             "## Resource use",
             "## Busiest apps",
             "## Disks",
-            "## Issues",
+            "## Alarms",
         ] {
             assert!(md.contains(h), "{h}");
         }
@@ -701,7 +867,7 @@ mod tests {
         assert!(md.contains("| <b>Evil\\|App</b> | 12.5% | 2.0 GB |"));
         assert!(md.contains("- C:: 21 GB free of 537 GB, full in about 12 days"));
         assert!(md.contains("not filling up") && md.contains("not enough history for a forecast"));
-        assert!(md.contains("1970-01-01 05:00 Warning: Issue 5 (detail)"));
+        assert!(md.contains("1970-01-01 05:00 Warning: Alarm 5 (detail)"));
     }
 
     #[test]
@@ -710,7 +876,7 @@ mod tests {
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("&lt;b&gt;Evil|App&lt;/b&gt;"));
         assert!(!html.contains("<b>") && !html.contains("<script"));
-        assert!(html.contains("<h2>Disks</h2>") && html.contains("<h2>Issues</h2>"));
+        assert!(html.contains("<h2>Disks</h2>") && html.contains("<h2>Alarms</h2>"));
         assert_eq!(escape_html("a&\"'<>"), "a&amp;&quot;&#39;&lt;&gt;");
     }
 
@@ -718,11 +884,32 @@ mod tests {
     fn a_week_without_a_recorded_score_says_so() {
         let pts = [HistoryPoint::default()];
         let mut i = input(&pts);
-        i.score = None;
-        i.score_before = Some(70);
+        i.score = Reading::unavailable(NO_SCORE);
+        i.score_before = Reading::Available(70);
         let r = weekly(i);
-        assert_eq!((r.score, r.score_change), (None, 0));
-        assert!(to_markdown(&r, UTC).contains("No health score was recorded this week."));
+        assert_eq!(r.score_change, Reading::unavailable(NO_SCORE));
+        assert!(to_markdown(&r, UTC).contains("Health score not known: Dyno has no health score of this week."));
+    }
+
+    /// 1.1.0 wrote 0 for a change and a load that it did not know, and the page said "no change" and "0 %".
+    #[test]
+    fn what_a_week_does_not_know_is_said_and_is_no_zero() {
+        let mut i = input(&[]);
+        i.crashes = seen(1);
+        let r = weekly(i);
+        assert_eq!(r.score_change, Reading::unavailable(NO_SCORE_BEFORE));
+        assert_eq!(r.load.value(), None);
+        for text in [to_markdown(&r, UTC), to_html(&r, UTC)] {
+            assert!(text.contains("CPU: not known (Dyno has no measurements of this week.)"), "{text}");
+            assert!(text.contains("Memory: not known") && !text.contains(": 0%"), "{text}");
+            assert!(
+                text.contains("Health score 80 (change against a week ago not known: Dyno has no"),
+                "{text}"
+            );
+        }
+        let mut same = input(&[]);
+        (same.crashes, same.score_before) = (seen(1), Reading::Available(80));
+        assert!(to_markdown(&weekly(same), UTC).contains("Health score 80 (the same as a week ago)."));
     }
 
     #[test]
@@ -757,11 +944,45 @@ mod tests {
         assert!(validate_destination(&format!("/{}.md", "a".repeat(2_000)), ReportFormat::Markdown).is_err());
     }
 
+    /// 1.1.0 left the busiest apps out from the third week back, without a word.
+    #[test]
+    fn a_week_whose_apps_are_deleted_already_says_so() {
+        let (now, week) = (Timestamp(100 * DAY), 7 * DAY);
+        let kept = |ago: i64, minute_days| {
+            let to = now.minus(ago * week);
+            let retention = Retention {
+                minute_days,
+                ..Retention::default()
+            };
+            apps_kept(to.minus(week), to, retention, now)
+        };
+        let since = |ago, minute_days| kept(ago, minute_days).0;
+        assert_eq!(since(1, 14), Some(now.minus(2 * week)));
+        assert_eq!(since(1, 10), Some(now.minus(10 * DAY)));
+        // Rows of its last hour can still be there.
+        assert_eq!(since(2, 14), None);
+        let says = |ago, minute_days| kept(ago, minute_days).1;
+        assert_eq!((says(0, 14), says(1, 14)), (None, None));
+        let gone = says(2, 14);
+        assert!(
+            gone.as_deref()
+                .is_some_and(|w| w.contains("for 14 days") && w.contains("not known")),
+            "{gone:?}"
+        );
+        let part = says(1, 10);
+        assert!(part.as_deref().is_some_and(|w| w.contains("only of the end")), "{part:?}");
+        assert!(says(0, 1).is_some_and(|w| w.contains("for 1 day,")));
+        let mut old = busy_week();
+        (old.top_apps, old.apps_left_out) = (vec![], gone.clone());
+        for text in [to_markdown(&old, UTC), to_html(&old, UTC)] {
+            assert!(text.contains(gone.as_deref().unwrap()), "{text}");
+        }
+    }
+
     #[test]
     fn an_empty_week() {
         let r = weekly(input(&[]));
-        assert_eq!(r.highlights, vec!["Dyno has no history for this week yet.".to_string()]);
-        assert_eq!(r.score_change, 0);
+        assert_eq!(r.highlights, ["Dyno has no measurements of this week."]);
     }
 
     #[test]
@@ -786,16 +1007,21 @@ mod tests {
             cpu_avg: 12.0,
             memory_avg: 0,
         }];
-        i.score_before = Some(70);
-        i.crashes = 2;
+        i.score_before = Reading::Available(70);
+        i.crashes = seen(2);
         let r = weekly(i);
-        assert_eq!((r.avg_cpu, r.peak_cpu, r.avg_memory, r.score_change), (20.0, 90.0, 50.0, 10));
+        let load = WeekLoad {
+            avg_cpu: 20.0,
+            peak_cpu: 90.0,
+            avg_memory: 50.0,
+        };
+        assert_eq!((r.load, r.score_change), (Reading::Available(load), Reading::Available(10)));
         assert_eq!(r.highlights.len(), 4);
         assert!(r.highlights[2].contains("rose by 10"));
         assert!(r.highlights[3].contains("2 app crashes"));
         let mut i = input(&pts);
-        i.score_before = Some(90);
-        i.crashes = 1;
+        i.score_before = Reading::Available(90);
+        i.crashes = seen(1);
         let r = weekly(i);
         assert!(r.highlights.iter().any(|h| h.contains("fell by 10")));
         assert!(r.highlights.iter().any(|h| h.contains("1 app crash was")));
@@ -853,7 +1079,7 @@ mod tests {
 
         let mut i = input(&[]);
         i.hardware = lines.clone();
-        i.crashes = 1;
+        i.crashes = seen(1);
         let r = weekly(i);
         assert!(r.highlights.iter().any(|h| h.starts_with("The CPU ran slower")));
         assert!(to_markdown(&r, UTC).contains("## Hardware\n\n- The CPU ran slower"));

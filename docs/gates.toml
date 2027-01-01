@@ -333,7 +333,7 @@ moved_to = "nothing, there are no pages: it read page specs and mock backends on
 [[retired]]
 id = "C34"
 commit = "the commit that wrote this entry (roadmap 1706)"
-moved_to = "nothing yet: it read the sidecars of tauri.conf.json, and no app has that file; the bundler of the GPUI apps starts each sidecar with --self-test (roadmap 1597). Rule 23 and paddock_proc::self_test stay"
+moved_to = "the bundler of the GPUI apps, which starts every program of a finished package with --self-test (crates/paddock-bundle/src/check.rs, `start_all`). Rule 23 and paddock_proc::self_test stay"
 
 [[retired]]
 id = "C35"
@@ -368,12 +368,12 @@ moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether 
 [[retired]]
 id = "C07"
 commit = "3909849cf0"
-moved_to = "the release job of the GPUI apps, which has to compare the version in every file and to need every gate (roadmap 1597); until then conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
+moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): the tag names the version, the bundler compares it with every finished program (crates/paddock-bundle/src/windows.rs, crates/paddock-bundle/src/installer.rs), and nothing is signed without every gate; conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
 
 [[retired]]
 id = "C08"
 commit = "3909849cf0"
-moved_to = "nothing: no app carries a copy of the publishing scripts any more; the check of what was published comes with the release job of the GPUI apps (roadmap 1597)"
+moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): name, version and signature of every file before it is published, then each address that installed copies download from, and latest.json read back last. No app carries a copy of the publishing scripts any more"
 
 [[retired]]
 id = "C48"
@@ -388,7 +388,7 @@ moved_to = "the GPUI kit: kit/clippy.toml refuses every way to open a window but
 [[retired]]
 id = "C56"
 commit = "037885511d"
-moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
+moved_to = "the bundler of the GPUI apps, which builds no release without PADDOCK_BUILD_COMMIT (crates/paddock-bundle/src/programs.rs); that a built app shows it is looked at by hand before the tag, and no such app reads the date"
 
 [[retired]]
 id = "C59"
@@ -418,12 +418,12 @@ moved_to = "nothing: no axe scan is left to hold still"
 [[retired]]
 id = "C28"
 commit = "4c18ea5c1"
-moved_to = "nothing: no CI line ran it for any app; the baseline files stay a review rule and `paddock-conformance sync` still shows and repairs them until WP-16 ports it"
+moved_to = "nothing: no CI line ran it for any app, and nothing compares the baseline files of an app in this repository, `paddock-conformance sync` neither; a new app copies them once from templates/repo"
 
 [[retired]]
 id = "C32"
 commit = "4c18ea5c1"
-moved_to = "nothing: no CI line ran it; `paddock-i18n build --check --no-extract` is the command, run by the apps' own ui jobs where they want it"
+moved_to = "nothing: no CI line ran it, and it went with the web parts (roadmap 1706)"
 
 [[retired]]
 id = "C33"
@@ -448,12 +448,12 @@ moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list 
 [[retired]]
 id = "C03"
 commit = "8f044def2"
-moved_to = "nothing checks that the artwork fills the canvas since roadmap 1706, and no icon is built until the icon tools are Rust and check it (roadmap 1597); the app icon hashes stay a review rule"
+moved_to = "the bundler of the GPUI apps: every picture of an app's icon is read, and a drawing that doesn't fill it is a finding (crates/paddock-bundle/src/icon.rs); that an app's icons are those of icons/<app> stays a review rule"
 
 [[retired]]
 id = "C04"
 commit = "8f044def2"
-moved_to = "the bundler of the GPUI apps, which has to check the seal of the .app and the DMG and start the programs inside (roadmap 1597); nothing builds a bundle until then"
+moved_to = "the bundler of the GPUI apps: it checks the seal of the app, opens the disk image and compares it with the app, and starts the programs inside (crates/paddock-bundle/src/check.rs, crates/paddock-bundle/src/mac_packages.rs)"
 
 [[retired]]
 id = "C78"
@@ -528,7 +528,7 @@ moved_to = "an ESLint rule of the e2e files; ESLint and the browser tests were r
 [[retired]]
 id = "C144"
 commit = "036ae3a44"
-moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wait for a stream; its report-only phase found two sites, neither a stream-finished wait"
+moved_to = "nothing: it read browser tests, and they went with the web parts (roadmap 1706)"
 
 [[retired]]
 id = "C192"
@@ -543,7 +543,7 @@ moved_to = "nothing: it watched jobs that run `npm run test:scripts`, and no suc
 [[retired]]
 id = "C85"
 commit = "c8b512db61"
-moved_to = "nothing yet: it read the page files and the list of steps of vm-smoke. The first GPUI app decides what tells that a page, dialog or job has a test (roadmap 1597); apps/pitwall/features.toml stays as the list of features"
+moved_to = "a person: compares docs/features.md with the app before a release (apps/dyno/docs/releasing.md, \"Before tagging\"); apps/pitwall/features.toml stays as the list of features"
 
 [[retired]]
 id = "C91"
@@ -561,3 +561,10 @@ reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
 approved = "user"
+
+[[register_growth]]
+check = "C186"
+by = "user"
+date = "2026-12-31"
+count = 5
+digest = "154e0456b26ca44344091838b8d3a7bfd08ef36a7881718db9ba2319365dd5c3"

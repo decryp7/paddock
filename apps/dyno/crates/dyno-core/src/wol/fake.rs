@@ -1,7 +1,7 @@
 //! Fakes for the Wake-on-LAN ports: they record and script, and touch no socket, table or process (ER-14). Used by this
 //! crate's tests, the agent's integration tests and the fake platform; never by real wiring.
 
-use super::neighbours::Neighbour;
+use super::neighbours::{Neighbour, Neighbours};
 use super::plan::NetIf;
 use super::readiness::ThisPcWol;
 use super::wake::{NeighbourSource, Pacer, Prober, UdpBroadcast, WakePhase};
@@ -86,7 +86,9 @@ impl UdpBroadcast for FakeUdp {
 pub struct FakeNeighbours {
     script: Mutex<Vec<Vec<Neighbour>>>,
     reads: Mutex<usize>,
-    fail: bool,
+    /// Reads from this one on are refused.
+    fails_from: Option<usize>,
+    left_out: Option<String>,
 }
 
 impl FakeNeighbours {
@@ -103,25 +105,42 @@ impl FakeNeighbours {
         }
     }
 
+    /// The same, and one of the system's two tables could not be read, for the reason `why`.
+    pub fn without_one(table: Vec<Neighbour>, why: &str) -> FakeNeighbours {
+        FakeNeighbours {
+            left_out: Some(why.into()),
+            ..FakeNeighbours::fixed(table)
+        }
+    }
+
     /// A table the OS refuses to give.
     pub fn failing() -> FakeNeighbours {
+        FakeNeighbours::failing_from(0)
+    }
+
+    /// An empty table that the OS refuses to give from the read `n` on, counted from zero.
+    pub fn failing_from(n: usize) -> FakeNeighbours {
         FakeNeighbours {
-            fail: true,
+            fails_from: Some(n),
             ..FakeNeighbours::default()
         }
     }
 }
 
 impl NeighbourSource for FakeNeighbours {
-    fn neighbours(&self) -> Result<Vec<Neighbour>, PlatformError> {
-        if self.fail {
+    fn neighbours(&self) -> Result<Neighbours, PlatformError> {
+        let script = locked(&self.script);
+        let mut reads = locked(&self.reads);
+        let n = *reads;
+        *reads += 1;
+        if self.fails_from.is_some_and(|from| n >= from) {
             return Err(PlatformError::Unsupported("the fake table is unreadable".into()));
         }
-        let script = locked(&self.script);
-        let mut n = locked(&self.reads);
-        let table = script.get(*n).or_else(|| script.last()).cloned().unwrap_or_default();
-        *n += 1;
-        Ok(table)
+        let table = script.get(n).or_else(|| script.last()).cloned().unwrap_or_default();
+        Ok(Neighbours {
+            entries: table,
+            left_out: self.left_out.clone(),
+        })
     }
 }
 
@@ -130,7 +149,7 @@ impl NeighbourSource for FakeNeighbours {
 pub struct FakeProber {
     script: Mutex<Vec<bool>>,
     calls: Mutex<usize>,
-    error: bool,
+    error: Option<String>,
 }
 
 impl FakeProber {
@@ -144,8 +163,13 @@ impl FakeProber {
 
     /// A ping the OS cannot do.
     pub fn erroring() -> FakeProber {
+        FakeProber::erroring_with("ping is not available")
+    }
+
+    /// The same, for the reason `why`.
+    pub fn erroring_with(why: &str) -> FakeProber {
         FakeProber {
-            error: true,
+            error: Some(why.into()),
             ..FakeProber::default()
         }
     }
@@ -158,8 +182,8 @@ impl FakeProber {
 
 impl Prober for FakeProber {
     fn ping(&self, _ip: &str) -> Result<bool, String> {
-        if self.error {
-            return Err("ping is not available".into());
+        if let Some(why) = &self.error {
+            return Err(why.clone());
         }
         let mut n = locked(&self.calls);
         let answer = locked(&self.script).get(*n).copied().unwrap_or(false);

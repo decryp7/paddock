@@ -35,7 +35,7 @@ const MAX_PAUSE_MILLIS: u64 = 10_000;
 /// The smallest free-space margin a caller may state for the disk test, MiB; a smaller one is raised to it.
 const MIN_FREE_MARGIN_MIB: u32 = 64;
 const USAGE: &str =
-    "usage: dyno-bench <cpu|memory|disk|gpu> [--dir <folder>] [--disk-mib <n>] [--rotational] [--free-margin-mib <n>] [--sustained-secs <n>] [--sustained-write-mib <n>] [--avail-mib <n>] [--millis <n>] [--reps <n>] [--warmup-ms <n>] [--gap-ms <n>] [--wait-go]";
+    "usage: paddock-dyno-bench <cpu|memory|disk|gpu> [--dir <folder>] [--disk-mib <n>] [--rotational] [--free-margin-mib <n>] [--sustained-secs <n>] [--sustained-write-mib <n>] [--avail-mib <n>] [--millis <n>] [--reps <n>] [--warmup-ms <n>] [--gap-ms <n>] [--wait-go]";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq)]
@@ -101,15 +101,19 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    paddock_proc::guardian::run_if_requested();
+    if let Some(code) = paddock_proc::self_test::handle("paddock-dyno-bench", env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
-        println!("dyno-bench {}", env!("CARGO_PKG_VERSION"));
+        println!("paddock-dyno-bench {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let parsed = match parse(&args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("dyno-bench: {e}");
+            eprintln!("paddock-dyno-bench: {e}");
             return ExitCode::from(2);
         }
     };
@@ -135,6 +139,7 @@ fn main() -> ExitCode {
         sustained_secs: parsed.sustained_secs,
         sustained_write_mib: parsed.sustained_write_mib,
         free_margin_mib: parsed.free_margin_mib,
+        cores: dyno_core::threads::logical_cores(),
         available_memory: parsed.avail_mib.map(|m| m.saturating_mul(1024 * 1024)),
     };
     let status = match run(parsed.kind, &settings, &*emitter) {
@@ -151,7 +156,7 @@ fn finish(emitter: &Emitter<std::io::Stdout>, heartbeat: Heartbeat, status: Benc
     match emitter.emit(&Line::Result { status }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("dyno-bench: could not write the result: {e}");
+            eprintln!("paddock-dyno-bench: could not write the result: {e}");
             ExitCode::FAILURE
         }
     }
@@ -192,7 +197,7 @@ mod tests {
 
     #[test]
     fn go_is_waited_for_and_anything_else_is_refused() {
-        let t = Duration::from_secs(10);
+        let t = paddock_testkit::HANG_GUARD;
         assert!(wait_for_go(|| Ok("go\n".to_string()), t).is_ok());
         assert!(wait_for_go(|| Ok("nope\n".to_string()), t)
             .unwrap_err()
@@ -205,6 +210,7 @@ mod tests {
         let (keep, rx) = std::sync::mpsc::channel::<()>();
         let err = wait_for_go(
             move || rx.recv().map(|()| String::new()).map_err(std::io::Error::other),
+            // clock: expires — an input that says nothing
             Duration::from_millis(50),
         )
         .unwrap_err();

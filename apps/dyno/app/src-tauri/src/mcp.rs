@@ -109,7 +109,7 @@ fn find_device(v: &WolView, wanted: &str) -> Result<u64, ToolError> {
 /// revised 2026-11-12). The OS's own per-user config folder is made owner-only when missing and otherwise used as it is (the OS keeps
 /// other accounts out of the profile). A folder the user supplied is where others can plausibly write: portable mode (data beside
 /// the executable, possibly on a shared volume) or `<ID>_HOME`; it is made owner-only if missing and refused when other accounts can
-/// change it, or its parent. `DYNO_DATA_DIR` does not move this folder.
+/// change it, or its parent. `PADDOCK_DYNO_DATA_DIR` does not move this folder.
 ///
 /// # Errors
 /// The refusal text, with the cause and the next step.
@@ -178,11 +178,14 @@ fn access_over(config: &std::path::Path, supplied: bool) -> Access {
     }
 }
 
+/// So many questions of programs are listed. They are kept in memory only.
+pub const KEPT_QUESTIONS: usize = 500;
+
 /// Builds the AI access control the shell manages (`Builder::mcp`): the server with Dyno's tools (off until the user switches it on in
 /// Settings > AI access, every action off until allowed by name), the settings in the config folder, the client keys in the
 /// owner-only `mcp-keys.json` beside them (a hash per key, never the key, and never the OS credential store: opening a Keychain item of another build blocks the app before its window) and the audit log.
 pub fn control(dirs: &AppDirs, app_name: &str, version: &str, emit: Emit, calls: Arc<dyn AgentCalls>) -> Arc<McpControl> {
-    let log = Arc::new(AuditLog::new(500));
+    let log = Arc::new(AuditLog::new(KEPT_QUESTIONS));
     let sink = McpControl::announcing_sink(log.clone(), emit.clone());
     let server = Arc::new(
         Server::new(app_name, version, Arc::new(SystemClock), sink, Arc::new(paddock_log::Redactor::new())).with_instructions(
@@ -229,6 +232,30 @@ pub fn tools(calls: Arc<dyn AgentCalls>) -> Vec<ToolDef> {
     let mut all = power_tools(calls.clone());
     all.extend(crate::mcp_readings::tools(calls));
     all
+}
+
+/// What this tool gives or does, for the person who allows it in the settings. The tool's own description is for the program that calls it:
+/// it names parameters and units. `None`: Dyno has no such tool.
+pub fn for_the_person(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "system_summary" => "How the computer is doing: its system, how long it has been on, and how busy the processor and the memory are.",
+        "cpu_memory" => "How busy the processor and each of its cores are, and how much memory is in use.",
+        "disks" => "How full your disks are, how fast they read and write, and how healthy the solid-state drives are.",
+        "top_processes" => {
+            "The names of the busiest programs, with the processor time and the memory that they use. Never command lines, user names or paths."
+        },
+        "network_summary" => {
+            "How much is sent and received, and how many connections there are. No addresses, ports or names of programs."
+        },
+        "alarms" => "Dyno's alarms: those that still go on, and what happened lately. An alarm can name a program.",
+        "history" => "How one reading, for example the processor's temperature, went over the last hour, day, week or month.",
+        "sensors" => "Temperatures, fan speeds, the battery and the graphics card.",
+        "power_state" => "Whether Dyno keeps the computer awake.",
+        "wol_devices" => "The names of the computers that you saved to wake over the network, and whether the last wake worked.",
+        "wake_device" => "Wakes one of the computers that you saved. Nothing else changes.",
+        "keep_awake" => "Keeps this computer awake for up to 12 hours. It takes the place of what you set in Dyno before.",
+        _ => return None,
+    })
 }
 
 /// The power state, Wake-on-LAN list and the two actions.
@@ -473,6 +500,18 @@ mod tests {
         let s = server(Script::new(vec![]), Policy::read_only().allow_action("wake_device"));
         let session = ready(&s);
         assert_eq!(names(&s, &session), reads_and(&["wake_device"]));
+    }
+
+    /// The settings showed the text for programs, with "epoch milliseconds" and "active_limit is 1 to 50".
+    #[test]
+    fn every_tool_has_a_sentence_for_the_person() {
+        for tool in server(Script::new(vec![]), Policy::read_only()).tool_infos() {
+            let says = for_the_person(&tool.name).unwrap_or_else(|| panic!("{} has none", tool.name));
+            assert!(says.ends_with('.') && says.len() < 150, "{}: {says}", tool.name);
+            let strange = ["_", "epoch", "millisecond", "null", "limit", "Wake-on-LAN", "bytes", "id "];
+            assert!(!strange.iter().any(|word| says.contains(word)), "{}: {says}", tool.name);
+        }
+        assert_eq!(for_the_person("unknown"), None);
     }
 
     #[test]

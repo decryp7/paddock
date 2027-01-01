@@ -84,7 +84,7 @@ fn run(
     let c = Arc::new(centre_over(DispatcherTransport::new(d, caller), HelperHost::Linux));
     let clock = FakeClock::new();
     let store = SweepStore::new(Arc::new(clock.clone()));
-    let mut w = SweepWorker::new(Box::new(CentrePort(c)), store.clone(), 1);
+    let mut w = SweepWorker::new(Box::new(CentrePort(c)), store.clone(), Some(1));
     w.sweep_once();
     let mut src = HelperFirstProcesses::new(Box::new(NoLocal), store);
     let first = src.processes();
@@ -164,6 +164,7 @@ fn measure_a_real_sweep() {
     for round in 0..3 {
         let t = std::time::Instant::now();
         let sweep = sweeper.sweep().unwrap();
+        // clock: data — a measurement
         let swept = t.elapsed();
         let t = std::time::Instant::now();
         let mut pages = 0;

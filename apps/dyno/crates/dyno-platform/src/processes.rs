@@ -2,7 +2,7 @@
 //! path and user are read once per process). Details refresh one process with its command line and working
 //! directory, and an OS-specific [`DetailsProbe`] adds priority, modules, connections, signature and so on.
 
-use crate::nt::{ApiCounters, NtError, NtProcess, NtState, NtTracker};
+use crate::nt::{ApiCounters, NtError, NtProcess, NtState, NtTracker, Since};
 use crate::parse::time::{same_start, started_from_unix_secs};
 #[cfg(windows)]
 use crate::readability::classify_session;
@@ -11,10 +11,12 @@ use crate::readability::classify_sid;
 #[cfg(unix)]
 use crate::readability::classify_uid;
 use crate::readability::{apply_nt, as_not_supported, first_user_uid, measure, Os, Raw, SubIds};
-use crate::sensors::rate;
+use dyno_core::metrics::Reading;
 use dyno_core::ports::{PlatformError, ProcessSource};
 use dyno_core::process::Owner;
-use dyno_core::process::{ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo};
+use dyno_core::process::{
+    ListOrReason, Measured, ParentLink, Pid, ProcessDetails, ProcessRef, ProcessSample, RunState, SignatureInfo, UnavailableReason,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind, Users};
@@ -122,6 +124,21 @@ pub trait NtSource: Send {
     fn own_counters(&mut self) -> Option<ApiCounters>;
 }
 
+/// Which process it is: another one can have its number a moment later.
+fn which(p: &Process) -> (Pid, u64) {
+    (p.pid().as_u32(), p.start_time())
+}
+
+/// What it has read and written since its start, in bytes, and how long the processors worked for it, in milliseconds.
+fn counted(p: &Process) -> [f64; 3] {
+    let disk = p.disk_usage();
+    [
+        disk.total_read_bytes as f64,
+        disk.total_written_bytes as f64,
+        p.accumulated_cpu_time() as f64,
+    ]
+}
+
 struct NtDriver {
     source: Box<dyn NtSource>,
     tracker: NtTracker,
@@ -134,8 +151,14 @@ pub struct SysinfoProcesses {
     /// `None` when the user list could not be read (logged once): owners fall back to the well-known accounts.
     users: Option<Users>,
     users_read: Instant,
-    last: Option<Instant>,
-    cores: f32,
+    /// The last look, by both clocks: seconds since the Unix epoch, too.
+    last: Option<(Instant, u64)>,
+    /// What each process had counted by then, by its number and start.
+    counted: std::collections::HashMap<(Pid, u64), [f64; 3]>,
+    /// The same per second until then.
+    rates: std::collections::HashMap<(Pid, u64), [f64; 3]>,
+    /// How many processors share what a process uses; `None` when the system doesn't say.
+    cores: Option<f32>,
     own_user: Option<OwnUser>,
     #[cfg_attr(windows, allow(dead_code))]
     first_user: u32,
@@ -159,7 +182,7 @@ impl SysinfoProcesses {
                 sys.refresh_cpu_list(CpuRefreshKind::nothing());
                 sys
             });
-        let cores = sys.as_ref().map_or(0, |s| s.cpus().len()).max(1) as f32;
+        let cores = processors(sys.as_ref().map_or(0, |s| s.cpus().len()), dyno_core::threads::logical_cores);
         let users = Users::new_with_refreshed_list()
             .inspect_err(|why| log::warn!("the user list is unavailable (sysinfo): {why}; owners show only well-known accounts"))
             .ok();
@@ -168,6 +191,8 @@ impl SysinfoProcesses {
             users,
             users_read: Instant::now(),
             last: None,
+            counted: std::collections::HashMap::new(),
+            rates: std::collections::HashMap::new(),
             cores,
             own_user: None,
             first_user: first_user_uid(Os::this(), login_defs().as_deref()),
@@ -241,13 +266,16 @@ impl SysinfoProcesses {
         }
     }
 
-    fn sample_of(&self, p: &Process, secs: f64) -> ProcessSample {
-        let disk = p.disk_usage();
+    fn sample_of(&self, p: &Process) -> ProcessSample {
+        let rates = self.rates.get(&which(p)).copied();
         let mut raw = Raw {
-            cpu: normalise_cpu(p.cpu_usage(), self.cores),
+            // 1,000 ms in a second are all of one processor. The library's own number is 0 at its first look at a process.
+            cpu: rates
+                .zip(self.cores)
+                .map(|([_, _, worked], cores)| normalise_cpu((worked / 10.0) as f32, cores)),
             memory: p.memory(),
-            disk_read: rate(disk.read_bytes, secs),
-            disk_write: rate(disk.written_bytes, secs),
+            disk_read: rates.map(|[read, _, _]| read),
+            disk_write: rates.map(|[_, written, _]| written),
             start_secs: p.start_time(),
             user: self.user_name(p),
         };
@@ -267,6 +295,10 @@ impl SysinfoProcesses {
         if !from_list && matches!(self.nt.as_ref().map(|n| n.tracker.state()), Some(NtState::Disabled(_))) {
             m = as_not_supported(m);
         }
+        // The next look brings no share of a number that is not known.
+        if self.cores.is_none() && m.cpu.reason() == Some(UnavailableReason::NotYet) {
+            m.cpu = Measured::unavailable(UnavailableReason::NotSupported);
+        }
         ProcessSample {
             pid: p.pid().as_u32(),
             parent: sample_parent(&self.table, p.pid().as_u32()),
@@ -283,7 +315,7 @@ impl SysinfoProcesses {
         }
     }
 
-    fn parents(&self, p: &Process) -> Vec<ParentLink> {
+    fn parents(&self, p: &Process) -> ListOrReason<ParentLink> {
         let chain = parent_chain(&self.table, p.pid().as_u32());
         // Named from the same listing the table was made of, in one pass.
         let mut names: std::collections::HashMap<Pid, String> = self
@@ -293,18 +325,25 @@ impl SysinfoProcesses {
             .filter(|q| chain.contains(&q.pid().as_u32()))
             .map(|q| (q.pid().as_u32(), q.name().to_string_lossy().into_owned()))
             .collect();
-        chain
-            .into_iter()
-            .map_while(|pid| names.remove(&pid).map(|name| ParentLink { pid, name }))
-            .collect()
+        let known: Vec<ParentLink> = chain
+            .iter()
+            .map_while(|pid| names.remove(pid).map(|name| ParentLink { pid: *pid, name }))
+            .collect();
+        let last = known.last().map_or(p.pid().as_u32(), |link| link.pid);
+        parents_known(known, has_no_parent(&self.table, last))
     }
 }
 
 impl ProcessSource for SysinfoProcesses {
     fn processes(&mut self) -> Vec<ProcessSample> {
         let now = Instant::now();
-        let secs = self.last.map(|l| now.duration_since(l).as_secs_f64()).unwrap_or(0.0);
-        self.last = Some(now);
+        let since = self.last.map(|(then, at_secs)| Since {
+            passed: now.duration_since(then),
+            at_secs,
+        });
+        let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        // A clock before 1970: no process counts as begun since.
+        self.last = Some((now, today.map_or(u64::MAX, |d| d.as_secs())));
         let Some(sys) = self.sys.as_mut() else {
             return Vec::new();
         };
@@ -329,7 +368,7 @@ impl ProcessSource for SysinfoProcesses {
             let api = (*nt.tracker.state() == NtState::Unchecked)
                 .then(|| nt.source.own_counters())
                 .flatten();
-            if let Some(message) = nt.tracker.update(snapshot, secs, self.cores, api) {
+            if let Some(message) = nt.tracker.update(snapshot, since, self.cores, api) {
                 eprintln!("{message}");
             }
         }
@@ -354,11 +393,19 @@ impl ProcessSource for SysinfoProcesses {
                 .and_then(|p| p.user_id())
                 .map(own_user_of);
         }
+        let counted = self.sys.iter().flat_map(|s| s.processes().values()).map(|p| (which(p), counted(p)));
+        let counted: std::collections::HashMap<_, _> = counted.collect();
+        let rates = counted.iter().filter_map(|(which, now)| {
+            let before = self.counted.get(which).copied();
+            Some((*which, since?.rates(which, which.1, before, *now)?))
+        });
+        self.rates = rates.collect();
+        self.counted = counted;
         let mut out: Vec<ProcessSample> = self
             .sys
             .iter()
             .flat_map(|s| s.processes().values())
-            .map(|p| self.sample_of(p, secs))
+            .map(|p| self.sample_of(p))
             .collect();
         out.sort_by_key(|p| p.pid);
         out
@@ -379,35 +426,48 @@ impl ProcessSource for SysinfoProcesses {
         sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind);
         let p = self.sys.as_ref().and_then(|s| s.process(pid)).ok_or_else(|| gone(target.pid))?;
         // sysinfo lists Linux threads as processes; a thread id is never a target.
-        if p.thread_kind().is_some()
-            || target
-                .started
-                .is_some_and(|t| !same_start(started_from_unix_secs(p.start_time()), t))
-        {
+        if p.thread_kind().is_some() {
             return Err(gone(target.pid));
         }
-        let mut sample = self.sample_of(p, 0.0);
-        // Keep the last tick's rates rather than zeros.
-        if sample.cpu.copied().is_some() {
-            sample.cpu = Measured::Value(normalise_cpu(p.cpu_usage(), self.cores));
+        let sample = self.sample_of(p);
+        // The start as the list reads it: the library has none for some processes of other accounts.
+        match (target.started, &sample.started) {
+            (Some(wanted), Measured::Value(live)) if !same_start(*live, wanted) => return Err(gone(target.pid)),
+            (Some(_), Measured::Unavailable { .. }) => {
+                return Err(PlatformError::Failed(format!(
+                    "The system does not tell when process {} started, so Dyno can't tell whether it is still the same one.",
+                    target.pid
+                )))
+            }
+            _ => {}
         }
         let exe = p.exe().map(Path::to_path_buf);
         let not_here = || "Not available on this OS".to_string();
         let mut details = ProcessDetails {
             process: sample,
-            command_line: p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect(),
-            cwd: p.cwd().map(|c| c.to_string_lossy().into_owned()).filter(|c| !c.is_empty()),
-            priority: None,
-            affinity: None,
-            efficiency_mode: None,
-            threads: p.tasks().map(|t| u32::try_from(t.len()).unwrap_or(u32::MAX)),
-            handles: p.open_files().map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            command_line: match p.cmd() {
+                [] => ListOrReason::Unavailable(NOT_TOLD.into()),
+                args => ListOrReason::capped(args.iter().map(|a| a.to_string_lossy().into_owned()).collect()),
+            },
+            cwd: p
+                .cwd()
+                .map(|c| c.to_string_lossy().into_owned())
+                .filter(|c| !c.is_empty())
+                .map_or_else(|| Reading::unavailable(NOT_TOLD), Reading::Available),
+            priority: Reading::unavailable(not_read_yet()),
+            affinity: Reading::unavailable(not_read_yet()),
+            efficiency_mode: Reading::unavailable(not_read_yet()),
+            threads: Reading::unavailable(not_read_yet()),
+            handles: p.open_files().map_or_else(
+                || Reading::unavailable(NOT_TOLD),
+                |n| Reading::Available(u32::try_from(n).unwrap_or(u32::MAX)),
+            ),
             parents: self.parents(p),
             signature: SignatureInfo::Unknown(not_here()),
             open_files: ListOrReason::Unavailable(not_here()),
             connections: ListOrReason::Unavailable(not_here()),
             modules: ListOrReason::Unavailable(not_here()),
-            startup_source: None,
+            startup_source: Reading::unavailable(not_read_yet()),
         };
         self.probe.enrich(target, exe.as_deref(), &mut details);
         Ok(details)
@@ -433,12 +493,63 @@ fn parent_chain(table: &paddock_proc::Table, pid: Pid) -> Vec<Pid> {
     out
 }
 
+/// Whether the system started this process: it is in the list, and the list names no parent. A parent that ended, or whose start time
+/// can't be read, is a parent all the same.
+fn has_no_parent(table: &paddock_proc::Table, pid: Pid) -> bool {
+    table.get(&pid).is_some_and(|row| row.parent.is_none_or(|parent| parent == pid))
+}
+
+/// The chain as the page gets it. `complete`: the last of it has no parent.
+fn parents_known(known: Vec<ParentLink>, complete: bool) -> ListOrReason<ParentLink> {
+    if known.is_empty() && !complete {
+        return ListOrReason::Unavailable("The program that started it has ended, or the system does not tell which one it was.".into());
+    }
+    ListOrReason::Items {
+        items: known,
+        truncated: !complete,
+    }
+}
+
+#[cfg(test)]
+mod parents_tests {
+    use super::*;
+
+    #[test]
+    fn a_chain_that_ends_too_early_says_so() {
+        let link = |pid| ParentLink { pid, name: "x".into() };
+        let items = |items, truncated| ListOrReason::Items { items, truncated };
+        assert_eq!(parents_known(vec![], true), items(vec![], false), "the system started it");
+        assert!(matches!(parents_known(vec![], false), ListOrReason::Unavailable(_)));
+        assert_eq!(parents_known(vec![link(1)], true), items(vec![link(1)], false));
+        assert_eq!(parents_known(vec![link(9)], false), items(vec![link(9)], true));
+    }
+}
+
+/// Why a detail is missing that the system tells for some processes only.
+const NOT_TOLD: &str = "The system does not tell it for this process. It may belong to another account, or it has just ended.";
+
+/// Why a detail is missing that the probe of this system doesn't look at.
+fn not_read_yet() -> String {
+    format!("Dyno does not read this on {} yet.", Os::this().name())
+}
+
 /// The error for a process that exited (or whose pid now belongs to another process).
 pub(crate) fn gone(pid: Pid) -> PlatformError {
     PlatformError::NotFound(format!("Process {pid} has exited."))
 }
 
-/// sysinfo's per-core CPU percentage as a percentage of the whole machine.
+/// How many processors the process list counts, else how many the system says when it is asked another way.
+fn processors(listed: usize, asked: impl FnOnce() -> Result<usize, String>) -> Option<f32> {
+    if listed > 0 {
+        return Some(listed as f32);
+    }
+    asked()
+        .inspect_err(|why| log::warn!("{why} What each process uses of the processor is not known then"))
+        .ok()
+        .map(|cores| cores as f32)
+}
+
+/// A percentage of one processor as a percentage of the whole machine.
 pub fn normalise_cpu(per_core_pct: f32, cores: f32) -> f32 {
     if !per_core_pct.is_finite() || cores <= 0.0 {
         return 0.0;
@@ -497,6 +608,7 @@ mod tests {
     }
 
     use super::*;
+    use dyno_core::process::UnavailableReason;
 
     /// A process list that answers with a fixed table.
     struct FixedList {
@@ -559,6 +671,44 @@ mod tests {
         assert!(matches!(failing.nt.as_ref().unwrap().tracker.state(), NtState::Disabled(_)));
     }
 
+    /// The list counts no processors, so each program's share would be that of one alone.
+    #[test]
+    fn without_the_number_of_processors_no_program_has_a_load() {
+        assert_eq!(processors(8, || unreachable!("the list says it")), Some(8.0));
+        assert_eq!(processors(0, || Ok(6)), Some(6.0));
+        assert_eq!(processors(0, || Err("The system does not say.".into())), None);
+        let mut list = SysinfoProcesses::new(Box::new(NoDetails));
+        list.cores = None;
+        list.processes();
+        let mine = list.processes().into_iter().find(|p| p.pid == std::process::id()).unwrap();
+        assert_eq!(
+            mine.cpu.reason(),
+            Some(UnavailableReason::NotSupported),
+            "\"not yet\" would promise it for the next look"
+        );
+    }
+
+    /// Regression (1.1.0): a program that had just begun was shown with a load of 0 %, the library's number at its first look.
+    #[test]
+    fn a_program_that_is_new_to_the_list_has_no_load_of_zero() {
+        let me = std::process::id();
+        let mut list = SysinfoProcesses::new(Box::new(NoDetails));
+        let mut load = |forget: bool| {
+            if forget {
+                list.counted.retain(|(pid, _), _| *pid != me);
+                // It began long before the last look.
+                list.last = list.last.map(|(then, _)| (then, u64::MAX));
+            }
+            let mine = list.processes().into_iter().find(|p| p.pid == me).unwrap();
+            mine.cpu.copied()
+        };
+        load(false);
+        assert_eq!(load(true), None, "0 would be a load that nobody measured");
+        // One that works has a load at one of the next looks.
+        while load(false).is_some_and(|load| load <= 0.0) {}
+        assert!(load(false).is_some_and(|load| (0.0..=100.0).contains(&load)));
+    }
+
     #[test]
     fn mappings() {
         assert_eq!(normalise_cpu(400.0, 8.0), 50.0);
@@ -587,12 +737,26 @@ mod tests {
         assert_eq!(mine.owner, Owner::Own, "the test process runs as the account that runs it");
         assert!(mine.started.copied().unwrap().0 > 0);
         assert!(mine.exe.is_some());
+        let (cpu, read) = (mine.cpu.reason(), mine.disk_read_bps.reason());
+        assert_eq!(
+            (cpu, read),
+            (Some(UnavailableReason::NotYet), Some(UnavailableReason::NotYet)),
+            "one look is no rate"
+        );
         let second = s.processes();
+        let mine_now = second.iter().find(|p| p.pid == me).expect("own process listed");
+        assert!(
+            mine_now.cpu.value().is_some() && mine_now.disk_read_bps.value().is_some(),
+            "{mine_now:?}"
+        );
         assert!(second.iter().all(|p| p.cpu.copied().is_none_or(|c| (0.0..=100.0).contains(&c))));
         let d = s.details(mine.reference()).unwrap();
         assert_eq!(d.process.pid, me);
-        assert!(!d.command_line.is_empty());
-        assert!(!d.parents.is_empty(), "the test runner has a parent");
+        assert!(d.command_line.items().is_some_and(|line| !line.is_empty()));
+        assert!(
+            d.parents.items().is_some_and(|links| !links.is_empty()),
+            "the test runner has a parent"
+        );
         // A reused pid (another start time) is not this process.
         let wrong = ProcessRef {
             pid: me,
@@ -604,6 +768,17 @@ mod tests {
             started: mine.started.copied(),
         };
         assert!(matches!(s.details(missing), Err(PlatformError::NotFound(_))));
+    }
+
+    /// The system hides the start of another account's process from the library, and the list reads it another way. The details compared
+    /// that start with "none", 1970, and said that a running process had exited.
+    #[cfg(unix)]
+    #[test]
+    fn the_details_of_another_accounts_process_are_those_of_a_running_one() {
+        let mut s = SysinfoProcesses::new(Box::new(NoDetails));
+        let listed = s.processes().into_iter().find(|p| p.pid == 1).expect("process 1 always runs");
+        let details = s.details(listed.reference()).expect("it runs");
+        assert_eq!(details.process.started, listed.started);
     }
 
     /// A guard for WP-10: a thread id (a task of `/proc/<pid>/task`) is never listed as a process, also after `details` refreshed with
@@ -621,6 +796,7 @@ mod tests {
                 std::thread::spawn(move || {
                     parked.wait();
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        // clock: data — how often it looks whether it may end
                         std::thread::park_timeout(Duration::from_millis(20));
                     }
                 })

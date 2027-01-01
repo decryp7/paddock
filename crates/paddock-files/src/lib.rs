@@ -22,13 +22,15 @@
 //!   `confined`).
 //! - [`PickRequest`] and the [`Picker`] port: bounded, validated dialog requests; the app gives the real one.
 //! - [`Recents`]: recent lists recorded only after a granted open, kept in a versioned file, granted again on use.
-//! - [`open`]: reveal in the file manager, open with the default program, web addresses; command lines are pure functions per
-//!   OS, nothing that runs on open is opened, only http, https and mailto addresses are.
+//! - [`open`]: reveal in the file manager, open with the default program; command lines are pure functions per OS, nothing that
+//!   runs on open is opened.
+//! - [`browser`]: a web address in the person's browser, with an error when it did not open.
 //! - [`Files`] joins them, and [`WindowGrants`] is what one window may read and write.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // `CommandError` is the family's wire envelope (X28); it is returned only on the refusal path, never in a loop.
 #![allow(clippy::result_large_err)]
 
+pub mod browser;
 mod files;
 mod grants;
 pub mod open;

@@ -26,6 +26,7 @@ const TUNING: Tuning = Tuning {
     ticks_per_second: 1,
     cpu_every: 2,
     lock_every: 2,
+    start_guard: std::time::Duration::from_secs(300),
 };
 
 /// The most states a search at the full bound may visit; a search that gets there fails. The CI bound has a much lower one
@@ -821,6 +822,7 @@ fn assert_clean(bound: Bound) -> (Vec<(&'static str, usize)>, std::time::Duratio
         eprintln!("  {name}: {} states", r.states);
         visited.push((name, r.states));
     }
+    // clock: data — for the line that says how long it took
     (visited, t.elapsed())
 }
 

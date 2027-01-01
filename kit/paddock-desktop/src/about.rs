@@ -1,5 +1,6 @@
 //! What this program is, and what is new in it. `paddock-updater` holds the facts, the licences and the notes; here they are shown.
 
+use crate::browser;
 use crate::frame::{Frame, window_options};
 use crate::windows::{self, Showing};
 use gpui::button::{Button, Kind};
@@ -217,7 +218,7 @@ impl Render for AboutWindow {
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
         let page = |id: &'static str, label: SharedString, url: &Option<String>| {
             let url = url.clone()?;
-            Some(Button::new(id, Kind::Ordinary, label).on_click(move |_, _, cx| cx.open_url(&url)))
+            Some(Button::new(id, Kind::Ordinary, label).on_click(move |_, _, cx| browser::open(&url, cx).detach()))
         };
         let docs = self.info.legal.iter().map(|doc| {
             let id = doc.id.clone();

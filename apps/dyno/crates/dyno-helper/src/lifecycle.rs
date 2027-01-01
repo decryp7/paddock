@@ -269,7 +269,7 @@ mod tests {
             let _ = tx.send(());
         });
         assert!(
-            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            rx.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "reading how the last run ended blocked on a pipe: the helper would never serve"
         );
     }

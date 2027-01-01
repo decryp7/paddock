@@ -2,27 +2,30 @@
 //! `paddock-setup` in its `self-test` and the app in its `--self-test`, and the app also where it looks. Without this check a package without them would look good, and
 //! everybody who installed it would keep that version for ever.
 
-use crate::manifest::Manifest;
+use crate::stage::{Purpose, Source};
 use paddock_setup::selftest::{ADDRESS, IDENTIFIER, KEY, NONE};
 
 /// What is wrong with what the main program says about its updates.
-pub fn of_app(manifest: &Manifest, says: &str) -> Option<String> {
+pub fn of_app(source: &Source, says: &str) -> Option<String> {
     let [Some(id), Some(key), Some(address)] =
         [IDENTIFIER, KEY, ADDRESS].map(|name| value(says, name))
     else {
         return Some("doesn't say all about its updates. It has to print the lines of paddock_setup::selftest::of_app, as the kit does".into());
     };
-    if !manifest.updates {
-        return (key != NONE).then(|| format!("was built with the update key {key}, and bundle.toml says updates = false. Build it without the key, or take that line out"));
+    if source.purpose == Purpose::Try {
+        return (key != NONE).then(|| {
+            format!("was built with the update key {key}, and this is a package to try. Only a release has the key")
+        });
     }
     if key == NONE {
-        return Some("was built without the update key, so an installed copy could never update itself. Build it with the key. For a package to try, write updates = false in bundle.toml".into());
+        return Some("was built without the update key, so an installed copy could never update itself. Build it with the key".into());
     }
     if !address.starts_with("https://") {
         return Some(format!(
             "looks for updates at {address:?}, so an installed copy could never update itself. Give it an address with https://"
         ));
     }
+    let manifest = &source.manifest;
     (id != manifest.id).then(|| {
         format!(
             "calls itself {id}, and bundle.toml {}. It would not see that its installer runs",
@@ -32,8 +35,8 @@ pub fn of_app(manifest: &Manifest, says: &str) -> Option<String> {
 }
 
 /// What is wrong with `paddock-setup`, which printed `says`. `app` is what the main program printed; without it the two keys can't be compared.
-pub fn of_setup(manifest: &Manifest, app: Option<&str>, says: &str) -> Vec<String> {
-    let mut wrong = Vec::new();
+pub fn of_setup(source: &Source, app: Option<&str>, says: &str) -> Vec<String> {
+    let (manifest, mut wrong) = (&source.manifest, Vec::new());
     let program = format!("{}{}", manifest.program, std::env::consts::EXE_SUFFIX);
     for (name, expected) in [
         (IDENTIFIER, &manifest.id),
@@ -43,7 +46,7 @@ pub fn of_setup(manifest: &Manifest, app: Option<&str>, says: &str) -> Vec<Strin
         match value(says, name) {
             Some(is) if is == expected => {}
             // It is only asked for an update, and there is none.
-            Some(NONE) if !manifest.updates => {}
+            Some(NONE) if source.purpose == Purpose::Try => {}
             is => wrong.push(format!(
                 "was built with {name}{}, and this app needs {name}{expected}",
                 is.unwrap_or("nothing")

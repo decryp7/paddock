@@ -6,7 +6,7 @@
 use dyno_agent::cli::{ask, connect, run_job};
 use dyno_agent::paths::Dirs;
 use dyno_agent::Running;
-use dyno_core::issues::{Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, SourceState};
+use dyno_core::issues::{Begins, Issue, IssueKind, IssueSource, IssueSourceId, IssuesQuery, Known, LogRead, SourceState};
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::ports::PlatformError;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
@@ -14,17 +14,11 @@ use dyno_core::time::day_start;
 use dyno_core::time::{Timestamp, HOUR, MINUTE};
 use dyno_platform::fake::{process, Fake};
 use paddock_ipc::BodyPeer;
-use paddock_testkit::wait_until;
+use paddock_testkit::{wait_until, HANG_GUARD};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 fn real_now() -> Timestamp {
-    Timestamp(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64,
-    )
+    dyno_agent::agent::now()
 }
 
 /// A source that returns what the test put in it, and counts how often it was read.
@@ -32,7 +26,10 @@ fn real_now() -> Timestamp {
 struct Scripted {
     id: IssueSourceId,
     result: Arc<Mutex<Result<Vec<Issue>, PlatformError>>>,
+    missing: Arc<Mutex<Option<String>>>,
     reads: Arc<Mutex<u32>>,
+    /// From when on it was asked, once per read.
+    asked: Arc<Mutex<Vec<Timestamp>>>,
     panics: bool,
 }
 
@@ -41,7 +38,9 @@ impl Scripted {
         Scripted {
             id,
             result: Arc::new(Mutex::new(result)),
+            missing: Arc::default(),
             reads: Arc::default(),
+            asked: Arc::default(),
             panics: false,
         }
     }
@@ -51,10 +50,12 @@ impl IssueSource for Scripted {
     fn id(&self) -> IssueSourceId {
         self.id
     }
-    fn read(&self, _since: Timestamp, _until: Timestamp) -> Result<Vec<Issue>, PlatformError> {
+    fn read(&self, since: Timestamp, _until: Timestamp) -> Result<LogRead, PlatformError> {
+        self.asked.lock().unwrap().push(since);
         *self.reads.lock().unwrap() += 1;
         assert!(!self.panics, "a reader that crashes");
-        self.result.lock().unwrap().clone()
+        let issues = self.result.lock().unwrap().clone()?;
+        Ok(LogRead::of(issues, since, Begins::At(since))?.without(self.missing.lock().unwrap().clone()))
     }
 }
 
@@ -128,7 +129,7 @@ fn crash_today(order: i64, app: &str, key: &str) -> Issue {
 fn overview(peer: &BodyPeer<Message>, rescan: bool) -> dyno_core::issues::IssuesOverview {
     let query = IssuesQuery { days: 14 };
     if rescan {
-        let JobOutput::Issues(o) = run_job(peer, JobSpec::RescanIssues { query }, Duration::from_secs(30)).unwrap() else {
+        let JobOutput::Issues(o) = run_job(peer, JobSpec::RescanIssues { query }, HANG_GUARD).unwrap() else {
             panic!("issues")
         };
         return *o;
@@ -163,7 +164,11 @@ fn a_rescan_stores_issues_once_scores_the_day_and_says_which_source_is_unavailab
     assert_eq!(o.daily.len(), 14);
     let states: Vec<&SourceState> = o.sources.iter().map(|s| &s.state).collect();
     assert_eq!(states[0], &SourceState::Read(3));
-    assert_eq!(states[1], &SourceState::Unavailable("log did not finish within 60 s.".into()));
+    assert_eq!(
+        states[1],
+        &SourceState::Unavailable("it took too long. Dyno tries again by itself.".into()),
+        "no name of a command"
+    );
     // Reading the same log again changes nothing.
     assert_eq!(overview(&peer, true).total, 3);
     assert!(*good.reads.lock().unwrap() >= 2);
@@ -182,8 +187,56 @@ fn when_no_source_can_be_read_no_score_is_claimed() {
     let h = Harness::start(vec![Box::new(bad)]);
     let o = overview(&h.client(), true);
     assert_eq!(o.score, None);
-    assert!(o.daily.is_empty());
+    assert!(o.daily.iter().all(|d| d.known == Known::Nothing && d.score.is_none()));
+    assert_eq!(
+        (o.daily.len(), o.trend.left_out.as_deref()),
+        (14, Some("System journal: not in the journal group"))
+    );
     assert_eq!(o.sources[0].state, SourceState::Unavailable("not in the journal group".into()));
+}
+
+/// 812: a read that failed is made up for by the next one, however long ago the last good one was.
+#[test]
+fn a_read_that_failed_is_made_up_for_and_a_good_one_is_not_repeated() {
+    let log = Scripted::new(IssueSourceId::MacReports, Err(PlatformError::Timeout("too slow".into())));
+    let h = Harness::start(vec![Box::new(log.clone())]);
+    let peer = h.client();
+    assert_eq!(overview(&peer, true).score, None);
+    *log.result.lock().unwrap() = Ok(vec![crash_today(1, "Mail", "a")]);
+    let o = overview(&peer, true);
+    assert_eq!(o.daily.last().unwrap().known, Known::Whole);
+    assert!(o.score.is_some());
+    overview(&peer, true);
+    let asked = log.asked.lock().unwrap().clone();
+    let [.., failed, again, after] = asked[..] else {
+        panic!("{asked:?}")
+    };
+    let days = |from: Timestamp| real_now().since(from) as f64 / (24 * HOUR) as f64;
+    assert!(days(failed) > 7.9 && days(again) > 7.9, "both went back a week: {asked:?}");
+    assert!(days(after) < 0.1, "the third only over what is new: {asked:?}");
+    // Eight of the fourteen days were read, so there may be more issues, and the saved file says so.
+    assert!(o.trend.left_out.is_some() && o.daily[0].known == Known::Nothing);
+}
+
+/// 813, 814: a log of which a part could not be read has issues, and nobody claims that they are all.
+#[test]
+fn a_log_that_was_read_in_part_is_never_whole() {
+    let log = Scripted::new(IssueSourceId::WindowsEvents, Ok(vec![crash_today(1, "Mail", "a")]));
+    let refused = "The System log could not be read.".to_owned();
+    *log.missing.lock().unwrap() = Some(refused.clone());
+    let h = Harness::start(vec![Box::new(log.clone())]);
+    let peer = h.client();
+    let o = overview(&peer, true);
+    assert_eq!((o.total, o.trend.left_out.is_some()), (1, true));
+    assert_eq!(
+        (&o.sources[0].state, &o.sources[0].missing),
+        (&SourceState::Read(1), &Some(refused))
+    );
+    assert_eq!(o.daily.last().unwrap().known, Known::Part);
+    // As soon as all of it can be read, the time before is read again.
+    *log.missing.lock().unwrap() = None;
+    let o = overview(&peer, true);
+    assert_eq!((o.sources[0].is_whole(), o.daily.last().unwrap().known), (true, Known::Whole));
 }
 
 #[test]
@@ -215,17 +268,16 @@ fn crashes_fill_the_history_chart_the_health_reason_and_the_weekly_report() {
     .unwrap() else {
         panic!("history")
     };
-    assert!(hist.crashes.iter().map(|d| d.crashes).sum::<u32>() >= 6, "{:?}", hist.crashes);
+    assert!(
+        hist.crashes.value().unwrap().seen.iter().map(|d| d.crashes).sum::<u32>() >= 6,
+        "{:?}",
+        hist.crashes
+    );
     // Health: wait for the first sample, then the "crashing apps" reason is there.
-    let mut report = None;
-    for _ in 0..100 {
-        if let Ok(Reply::Health(r)) = ask(&peer, Request::Health) {
-            report = Some(r);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let report = report.expect("a health report");
+    let report = paddock_testkit::wait_for("a health report", || match ask(&peer, Request::Health) {
+        Ok(Reply::Health(r)) => Some(r),
+        _ => None,
+    });
     assert!(
         report
             .reasons
@@ -238,7 +290,7 @@ fn crashes_fill_the_history_chart_the_health_reason_and_the_weekly_report() {
     let Reply::Report(w) = ask(&peer, Request::WeeklyReport { weeks_ago: 0 }).unwrap() else {
         panic!("report")
     };
-    assert_eq!(w.crashes, 6);
+    assert_eq!(w.crashes.value().map(|c| c.seen), Some(6), "{:?}", w.crashes);
 }
 
 #[test]
@@ -274,7 +326,7 @@ fn a_crash_loop_is_an_anomaly_and_a_serious_issue_is_an_alarm() {
         list.iter().any(|a| a.id == "restartLoop:Loopy" && a.title.contains("3 times")),
         "{list:?}"
     );
-    let Reply::Alarms(alarms) = ask(
+    let Reply::AlarmList(dyno_core::alarms::AlarmList { alarms, .. }) = ask(
         &peer,
         Request::Alarms {
             filter: Default::default(),
@@ -287,6 +339,14 @@ fn a_crash_loop_is_an_anomaly_and_a_serious_issue_is_an_alarm() {
     assert_eq!(issue_alarms.len(), 1, "only the recent serious issue raises an alarm: {alarms:?}");
     assert_eq!(issue_alarms[0].rule, "issue:badshutdown");
     assert!(issue_alarms[0].detail.contains("Previous shutdown cause"));
+    // The week has it too. It said "Nothing needed your attention this week.", because it knew only Dyno's own limits.
+    let Reply::Report(week) = ask(&peer, Request::WeeklyReport { weeks_ago: 0 }).unwrap() else {
+        panic!("report")
+    };
+    let listed: Vec<_> = week.newest_alarms.iter().map(|a| a.title.as_str()).collect();
+    assert!(listed.contains(&"The Mac shut down without warning (cause 0)"), "{listed:?}");
+    let seen = week.alarms.value().unwrap();
+    assert_eq!((seen.seen as usize, &seen.left_out), (listed.len(), &None));
 }
 
 #[test]
@@ -309,11 +369,29 @@ fn issues_export_as_json_lines_to_a_chosen_file_only() {
     .unwrap() else {
         panic!("saved")
     };
-    assert_eq!(saved.count, 2);
+    assert_eq!((saved.count, saved.left_out), (2, None));
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), 2);
     assert!(text.lines().all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()));
     assert_eq!(saved.bytes as usize, text.len());
+    // The log was read for eight days: whoever gets the file is told why there may be more.
+    let Reply::IssuesSaved(more) = ask(
+        &peer,
+        Request::SaveIssues {
+            path: path.to_string_lossy().into_owned(),
+            days: 14,
+        },
+    )
+    .unwrap() else {
+        panic!("saved")
+    };
+    let why = more.left_out.unwrap();
+    assert!(why.starts_with("Crash reports: not all of this time was read"), "{why}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!((text.lines().count(), more.count), (3, 2));
+    assert_eq!((last["level"].as_str(), last["app"].as_str()), (Some("warning"), Some("Dyno")));
+    assert_eq!(last["message"], format!("There may have been more issues. {why}"));
     for bad in [
         "relative.jsonl",
         &dir.path().join("x.txt").to_string_lossy(),
@@ -439,7 +517,7 @@ fn a_new_program_after_learning_is_listed_with_reasons_and_can_be_protected_igno
     assert_eq!(lines.len(), 1);
     // The window is told at once, not only when it reads the log.
     loop {
-        match pushes.recv_timeout(Duration::from_secs(30)).expect("the activity row is pushed") {
+        match pushes.recv_timeout(HANG_GUARD).expect("the activity row is pushed") {
             Message::Activity(e) if e.title == "Unusual program: helper" => break,
             _ => {}
         }
@@ -506,23 +584,16 @@ fn the_baseline_survives_an_agent_restart() {
     fake.add_process(process(100, "calm", 1.0));
     let start = || Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
     let r = start();
-    for _ in 0..200 {
-        if dyno_agent::agent::lock(&r.shared.core)
-            .latest
-            .processes
-            .iter()
-            .any(|p| p.name == "calm")
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the first list of programs", || {
+        let core = dyno_agent::agent::lock(&r.shared.core);
+        core.latest.processes.iter().any(|p| p.name == "calm")
+    });
     r.shared.unusual.look(&r.shared);
-    let known = r.shared.unusual.overview(&r.shared).known;
+    let known = r.shared.unusual.overview(&r.shared).unwrap().known;
     assert_eq!(known, 1);
     r.stop();
     let r = start();
-    let o = r.shared.unusual.overview(&r.shared);
+    let o = r.shared.unusual.overview(&r.shared).unwrap();
     assert_eq!(o.known, 1);
     assert!(o.learning.until.is_some());
     r.stop();

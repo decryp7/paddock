@@ -49,16 +49,42 @@ pub fn installed(tools: &Path, version: &str) -> Option<String> {
 /// Removes Dyno's own copies of smartmontools (every `smartmontools-*` folder under `tools`).
 ///
 /// # Errors
-/// The folder could not be removed.
+/// A copy could not be removed, or whether there is one can't be read.
 pub fn remove(tools: &Path) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(tools) else { return Ok(()) };
-    for e in entries.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with("smartmontools-") && e.path().is_dir() {
-            std::fs::remove_dir_all(e.path())?;
+    let entries = match std::fs::read_dir(tools) {
+        // Nothing was ever installed.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for e in entries {
+        let e = e?;
+        if !e.file_name().to_string_lossy().starts_with("smartmontools-") {
+            continue;
+        }
+        match std::fs::metadata(e.path()) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(e.path())?,
+            Ok(_) => {}
+            // A link to nothing holds no tool.
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => return Err(why),
         }
     }
     Ok(())
+}
+
+/// What a person reads when [`remove`] failed.
+pub fn not_removed(tools: &Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        return format!(
+            "The tool could not be removed: the system doesn't let Dyno read or change the folder {}. Close anything using the tool and try \
+             again. If that doesn't help, your account needs the right to read and change that folder.",
+            tools.display()
+        );
+    }
+    format!(
+        "The tool could not be removed ({}). Close anything using it and try again.",
+        e.kind()
+    )
 }
 
 fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
@@ -89,7 +115,7 @@ impl OwnCopy {
     }
 
     fn run_ok(&self, program: &str, args: &[&str], timeout: Duration, what: &str) -> Result<String, PlatformError> {
-        let out = self.runner.run_tool(&tool(program, args), timeout)?;
+        let out = self.runner.run_tool(&tool(program, args).to_its_end(), timeout)?;
         if out.ok {
             Ok(out.stdout)
         } else {
@@ -173,7 +199,7 @@ impl OwnCopy {
         // Quarantine: removed from this one file only, and only when it is there.
         let d = dest.to_string_lossy().into_owned();
         if self.runner.run_tool(&tool(XATTR, &["-p", QUARANTINE, &d]), RUN).is_ok_and(|o| o.ok) {
-            let _ = self.runner.run_tool(&tool(XATTR, &["-d", QUARANTINE, &d]), RUN);
+            let _ = self.runner.run_tool(&tool(XATTR, &["-d", QUARANTINE, &d]).to_its_end(), RUN);
             log::info!(target: "dyno::tool", "quarantine flag removed from the extracted smartctl");
         }
         // One run proves macOS lets it run (the package is unsigned).
@@ -197,6 +223,8 @@ impl OwnCopy {
 
 impl ToolSink for OwnCopy {
     fn install(&self, kind: ToolKind, bytes: Vec<u8>) -> Result<ToolStatus, PlatformError> {
+        // A stop of Dyno in the middle waits until the image is let go.
+        let _whole = dyno_platform::running_tools::whole_work("the installation of smartctl")?;
         std::fs::create_dir_all(&self.work).map_err(|e| fail(format!("The staging folder could not be made ({}).", e.kind())))?;
         let dmg = self.work.join("smartmontools.dmg");
         let base = self.work.join("mount");
@@ -207,9 +235,13 @@ impl ToolSink for OwnCopy {
         let result = self.mount(&dmg, &base).and_then(|mount| {
             let r = self.extract(&mount);
             // Always let go of the image, whatever happened.
-            let _ = self
-                .runner
-                .run_tool(&tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]), STEP);
+            let detach = tool(HDIUTIL, &["detach", &mount.to_string_lossy(), "-quiet"]).to_clean_up();
+            // The result is that of the copy; an image that stays open takes nothing from it.
+            match self.runner.run_tool(&detach, STEP) {
+                Ok(out) if out.ok => {}
+                Ok(out) => log::warn!(target: "dyno::tool", "the disk image of smartctl stays open: {}", out.error),
+                Err(e) => log::warn!(target: "dyno::tool", "the disk image of smartctl stays open: {e}"),
+            }
             r
         });
         let _ = std::fs::remove_dir_all(&self.work);
@@ -397,6 +429,65 @@ mod tests {
         }
     }
 
+    /// Dyno stops while the package is unpacked: the stop waits for the whole installation, and the image is let go in it.
+    #[test]
+    fn a_stop_in_the_middle_still_lets_go_of_the_image() {
+        use dyno_platform::running_tools::MayRunTools;
+        struct StopsWhileUnpacking {
+            fake: Fake,
+            agent: Mutex<Option<MayRunTools>>,
+            left: Mutex<Vec<String>>,
+            detached: Mutex<Option<bool>>,
+        }
+        impl ToolRunner for StopsWhileUnpacking {
+            fn run_tool(&self, t: &Tool, limit: Duration) -> Result<ToolOutput, PlatformError> {
+                match t.args[0].as_str() {
+                    "--expand-full" => *self.left.lock().unwrap() = self.agent.lock().unwrap().take().unwrap().end(Duration::ZERO),
+                    // A harmless program of the system goes the way that `hdiutil` goes.
+                    "detach" => {
+                        let mut harmless = tool("hostname", &[]);
+                        harmless.at_stop = t.at_stop;
+                        *self.detached.lock().unwrap() = Some(dyno_platform::runner::SystemRunner.run_tool(&harmless, limit).is_ok());
+                    }
+                    _ => {}
+                }
+                self.fake.run_tool(t, limit)
+            }
+        }
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let runner = Arc::new(StopsWhileUnpacking {
+            fake: Fake {
+                fault: Fault::None,
+                calls: Mutex::default(),
+            },
+            agent: Mutex::new(Some(MayRunTools::begin())),
+            left: Mutex::default(),
+            detached: Mutex::default(),
+        });
+        let own = OwnCopy::new(runner.clone(), dir.path().join("work"), dir.path().join("tools"), "7.5".into());
+        own.install(ToolKind::Smartmontools, vec![1]).unwrap();
+        assert_eq!(
+            *runner.left.lock().unwrap(),
+            ["the installation of smartctl"],
+            "the stop waits for all of it"
+        );
+        assert_eq!(*runner.detached.lock().unwrap(), Some(true), "the image is let go during the stop");
+        assert!(
+            own.install(ToolKind::Smartmontools, vec![1]).is_err(),
+            "nothing is installed after the stop"
+        );
+    }
+
+    /// To close something helps nobody who may not read the folder.
+    #[test]
+    fn a_folder_that_dyno_may_not_read_is_named_when_the_tool_cant_be_removed() {
+        let tools = Path::new("tools-of-dyno");
+        let said = |kind: std::io::ErrorKind| not_removed(tools, &kind.into());
+        let denied = said(std::io::ErrorKind::PermissionDenied);
+        assert!(denied.contains("tools-of-dyno") && denied.contains("needs the right"), "{denied}");
+        assert!(said(std::io::ErrorKind::ResourceBusy).ends_with("(resource busy). Close anything using it and try again."));
+    }
+
     #[test]
     fn a_second_install_replaces_the_first_and_removing_deletes_the_folder() {
         let r = rig(Fault::None);
@@ -409,5 +500,9 @@ mod tests {
         assert!(installed(&tools, "7.5").is_none());
         assert!(tools.join("other-tool").is_dir(), "only smartmontools folders are removed");
         remove(&r.dir.path().join("nothing-here")).unwrap();
+        // It says "removed" only when it could look. A file in the folder's place can't be listed on any system.
+        let no_folder = r.dir.path().join("no-folder");
+        std::fs::write(&no_folder, b"x").unwrap();
+        assert!(remove(&no_folder).is_err());
     }
 }

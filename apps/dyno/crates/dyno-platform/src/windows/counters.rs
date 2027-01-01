@@ -290,6 +290,7 @@ mod tests {
             .unwrap();
         let path = CounterPath::new(&object, None, &counter).unwrap();
         read(std::slice::from_ref(&path));
+        // clock: data — the time between two readings
         std::thread::sleep(std::time::Duration::from_millis(300));
         let r = read(&[path]);
         assert_eq!(r.len(), 1);
