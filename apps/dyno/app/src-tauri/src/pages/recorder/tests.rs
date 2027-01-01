@@ -296,7 +296,7 @@ fn a_click_arrives_while_the_page_above_it_changes(cx: &mut TestAppContext) {
             flight_recorder: recorder,
             ..Settings::default()
         });
-        stage.cx.run_until_parked();
+        stage.rests();
         assert_eq!(main.bounds("captures-again"), at, "it moved, known: {is_known}");
         main.release();
         stage.until("it has answered", || !main.shows("The recorder is not answering."));

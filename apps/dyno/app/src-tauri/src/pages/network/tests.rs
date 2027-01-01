@@ -592,11 +592,7 @@ mod in_a_window {
 
     /// The page asks again every two seconds. The agent keeps its look at the system for a moment.
     fn later(stage: &Stage, what: &str, holds: impl Fn() -> bool) {
-        stage.until(what, || {
-            stage.cx.executor().advance_clock(OFTEN);
-            stage.cx.run_until_parked();
-            holds()
-        });
+        stage.until_later(OFTEN, what, holds);
     }
 
     fn copied(stage: &Stage) -> Option<String> {
@@ -680,7 +676,7 @@ mod in_a_window {
         main.click_off("resolve").click_off("look-up");
         // Also in the menu, away from the panel, whose button has the same words.
         main.press("escape").click("more-1").click("Ask for the host name");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert_eq!(stage.agent.fake.with(|s| s.names_asked.clone()), Vec::<std::net::IpAddr>::new());
         assert_eq!(stage.opened(), None);
     }
@@ -831,7 +827,7 @@ mod in_a_window {
         assert!(main.shows("row-3"));
         main.click("network-search").type_text("25");
         assert!(main.shows("row-3"), "the person still types");
-        stage.cx.executor().advance_clock(PAUSE);
+        stage.later(PAUSE);
         stage.until("only the mail", || {
             main.shows("mail: 1\u{a0}connection, 1\u{a0}host") && !main.shows("row-2")
         });
@@ -841,7 +837,7 @@ mod in_a_window {
         main.click("dashboard").click("network");
         stage.until("nothing is left still", || main.shows("table-message") && !main.shows("row-0"));
         main.click("proto-all").click("clear-search");
-        stage.cx.executor().advance_clock(PAUSE);
+        stage.later(PAUSE);
         stage.until("all are there", || main.shows("row-3"));
         main.click("more-1").click("Search for this address");
         stage.until("only one address", || main.shows("row-1") && !main.shows("row-2"));
@@ -980,11 +976,11 @@ mod in_a_window {
         // It asks again by itself.
         later(&stage, "it was asked", || left() < Some(998));
         main.click("dashboard");
-        stage.cx.run_until_parked();
+        stage.rests();
         let asked = left();
         for _ in 0..5 {
-            stage.cx.executor().advance_clock(OFTEN);
-            stage.cx.run_until_parked();
+            stage.later(OFTEN);
+            stage.rests();
         }
         let shared = stage.agent.shared();
         let mine = shared.network.snapshot(&shared, NetworkQuery::default(), Wants::Anew);

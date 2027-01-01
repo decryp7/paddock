@@ -566,7 +566,7 @@ fn escape_closes_the_details_and_the_list_has_the_keyboard(cx: &mut TestAppConte
     main.click(MID);
     assert!(main.shows("details-acknowledge") && main.shows("Detail mid"));
     main.click("note").press("escape");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("details-acknowledge"));
     main.press("down");
     stage.until("the next row is open", || {
@@ -605,7 +605,7 @@ fn a_note_is_added_and_the_field_is_empty_then(cx: &mut TestAppContext) {
     stage.until("the agent has it", || the(&stage, "low").notes.iter().any(|n| n.text == "Seen it"));
     stage.until("it stands there", || main.shows("Seen it"));
     main.press("enter");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(the(&stage, "low").notes.len(), 1, "an empty note is none");
     stage.until("the change is there", || main.shows("Note added"));
     // Another alarm shows only what happened to itself.
@@ -672,8 +672,9 @@ fn a_pushed_change_is_there_once_and_the_newest_stands_first(cx: &mut TestAppCon
     stage.until("there is none", || page.shows("no-history"));
     happens(&stage, raise("mid", Severity::Warning, ago(5)));
     stage.until("it is there", || page.shows("row-0"));
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
-    stage.cx.run_until_parked();
+    stage.later(std::time::Duration::from_secs(31));
+    // The second answer is in.
+    stage.rests();
     assert!(!page.shows("row-1"));
     let of = |change: &str| [change, "Title mid", "Mid"].map(String::from);
     assert_eq!(says(0), of("Raised"));
@@ -702,9 +703,9 @@ fn an_alarm_whose_news_was_lost_comes_with_the_next_question(cx: &mut TestAppCon
         .try_apply(&core_now.store, raise("mid", Severity::Warning, ago(1)))
         .unwrap();
     drop(core);
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(main.shows("no-alarms"));
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
+    stage.later(std::time::Duration::from_secs(31));
     stage.until("it is there", || main.shows(LOW));
 }
 
@@ -714,7 +715,7 @@ fn a_muted_rule_without_an_open_alarm_can_be_unmuted(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, "tab-rules");
     let rule = "alert:longHighCpu".to_owned();
     stage.link().call(Request::MuteRule { rule, muted: true }).unwrap();
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
+    stage.later(std::time::Duration::from_secs(31));
     stage.until("it is listed", || main.shows("unmute-alert:longHighCpu"));
     assert!(main.shows("Long high CPU") && !main.shows("row-0"));
     main.click("unmute-alert:longHighCpu");
@@ -776,7 +777,7 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
     dialog(&stage, &main).click("delete");
     stage.until("it is gone", || settings(&stage).custom_alerts.is_empty());
     stage.until("the page knows", || !main.shows("delete-rule-busy"));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("rules-problem"));
 }
 
@@ -876,7 +877,7 @@ fn each_switch_changes_only_its_own_setting(cx: &mut TestAppContext) {
         wanted.revision = settings(&stage).revision;
         assert_eq!(settings(&stage), wanted, "{name}");
         // The switches are off until the page heard that it is saved.
-        stage.cx.run_until_parked();
+        stage.rests();
         stage.until("the page is at rest", || stage.cx.read(crate::pages::told::at_rest));
     }
     assert!(!main.shows("settings-problem"));
@@ -1228,7 +1229,7 @@ fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
         page.update(cx, |page, cx| page.adds_rule(window, cx))
     });
     command.unwrap();
-    stage.cx.run_until_parked();
+    stage.rests();
     let blocks = stage.cx.read(|cx| paddock_desktop::dialogs::blocking(window.window_id(), cx));
     assert!(blocks.is_none());
 }
@@ -1350,7 +1351,7 @@ fn a_note_that_was_begun_is_not_lost(cx: &mut TestAppContext) {
     let id = the(&stage, "mid").id;
     main.click(MID).click("note").type_text("Half a note");
     main.click(HIGH).click("note").press("enter");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(the(&stage, "high").notes.is_empty(), "it belongs to the other alarm");
     main.click(MID).click(&format!("acknowledge-{id}"));
     stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
@@ -1454,7 +1455,7 @@ fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
         );
         assert!(last.top() >= inside("title-alarm").bottom());
         main.press("escape");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(!main.shows("close-details"));
         inside("row-59");
         main.click("row-59").press("home").press("escape");

@@ -902,14 +902,14 @@ mod in_a_window {
         stage.until("the answer is there", || main.shows("row-3") && !main.shows("row-5"));
         main.click("export-issues");
         stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
-        stage.cx.simulate_new_path_selection(|_| None);
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
         main.click("export-issues");
         stage.until("another one is open", || stage.cx.did_prompt_for_new_path());
         assert!(!main.shows("issues-say"), "a closed dialog needs no words");
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let file = tmp.path().join("issues.jsonl");
         let to = file.clone();
-        stage.cx.simulate_new_path_selection(move |_| Some(to));
+        stage.chooses(|cx| cx.simulate_new_path_selection(move |_| Some(to)));
         stage.until("the page says where", || main.shows("issues-say"));
         let lines = || std::fs::read_to_string(&file).unwrap().lines().count();
         assert_eq!(lines(), 3, "those of the chosen days");
@@ -921,7 +921,7 @@ mod in_a_window {
         main.click("export-issues");
         stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
         let to = file.clone();
-        stage.cx.simulate_new_path_selection(move |_| Some(to));
+        stage.chooses(|cx| cx.simulate_new_path_selection(move |_| Some(to)));
         let more = format!(
             "There may be more. {}: not all of this time was read, or the log does not go back that far.",
             LOGS[0].label()
@@ -1102,13 +1102,13 @@ mod in_a_window {
         stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let file = tmp.path().join("missing").join("issues.jsonl");
-        stage.cx.simulate_new_path_selection(move |_| Some(file));
+        stage.chooses(|cx| cx.simulate_new_path_selection(move |_| Some(file)));
         stage.until("the reason is there", || main.shows("issues-say"));
         assert!(!main.shows("Saved 3\u{a0}issues"), "nothing was saved");
         // It can be tried again.
         main.click("export-issues");
         stage.until("the dialog is open again", || stage.cx.did_prompt_for_new_path());
-        stage.cx.simulate_new_path_selection(|_| None);
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
     }
 
     #[gpui::test]
