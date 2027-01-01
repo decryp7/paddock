@@ -72,7 +72,7 @@ static SERVER: LazyLock<Regex> = LazyLock::new(|| rx(r"(dev\.decryptology\.net)"
 
 /// Our own build image at a version or a digest, as a whole word or a whole quoted text.
 static OWN_IMAGE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r#"(^|[\s'"])dev\.decryptology\.net/decryp7/paddock-ci(?::v[0-9]+|@sha256:[0-9a-f]{64})($|[\s'"])"#));
+    LazyLock::new(|| rx(r#"(^|[\s'"])dev\.decryptology\.net/decryp7/paddock-ci(?::[a-z0-9]+|@sha256:[0-9a-f]{64})($|[\s'"])"#));
 
 /// A line that says in which image a job or a service runs.
 static IMAGE_KEY: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:container|image):\s"));
