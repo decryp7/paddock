@@ -154,7 +154,7 @@ fn settle(note: &Path, now: SystemTime) -> Result<Settled> {
     let mut path = Vec::new();
     held.file().take(MAX_NOTE_BYTES).read_to_end(&mut path)?;
     let age = now.duration_since(held.file().metadata()?.modified()?);
-    // A note from the future is new.
+    // conformance: dropped-error — a note from the future is new
     let age = age.unwrap_or_default();
     if path.is_empty() && age < DAY {
         // Its write has made it and not locked it yet.
@@ -241,6 +241,7 @@ impl Note {
         let bytes = bytes_of(part)?;
         std::fs::create_dir_all(dir)?;
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        // conformance: dropped-error — before 1970 the numbers beside it still make the name a new one
         let now = since.map_or(0, |d| d.as_nanos());
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{now:x}-{}-{n}.note", std::process::id()));
