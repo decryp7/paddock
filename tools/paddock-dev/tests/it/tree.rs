@@ -1275,6 +1275,7 @@ fn tree_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
     let history = GitHistory::new(root());
     let mut with = build_world(&root(), &history, graph(), None).unwrap().into_world();
     generators::graph::with_generators(&mut with, &reg);
+    let tracked = paddock_repo_graph::History::tracked_files(&history).unwrap();
     let modules = modules_behind("conformance/bin/paddock-notices.mjs");
     assert!(modules.len() >= 5, "the generator and what it imports: {modules:?}");
     let (mut apps, mut manifests, mut missing) = (0, 0, Vec::new());
@@ -1315,6 +1316,11 @@ fn tree_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
         );
         files.extend([format!("{base}/Cargo.lock"), format!("{base}/paddock.ci.json")]);
         files.extend(modules.iter().cloned());
+        // No app has these two today: an npm part, whose list comes from the lock, and copies of other people's crates with their licence texts.
+        if contract["notices"].get("npm").is_some() {
+            files.push("package-lock.json".into());
+        }
+        files.extend(tracked.iter().filter(|f| f.starts_with(&format!("{base}/vendor/"))).cloned());
         for f in files {
             let due = generators::graph::due(&with, &reg, std::slice::from_ref(&f));
             if !due.iter().any(|d| d.id == id) {
