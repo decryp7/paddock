@@ -100,9 +100,157 @@ pub fn says_secret(name: &str) -> bool {
         })
 }
 
+/// The ends of the names of headers whose whole value signs somebody in, without their `-` and `_`.
+const SIGN_IN: [&str; 4] = [
+    "AUTHORIZATION",
+    "WWWAUTHENTICATE",
+    "PROXYAUTHENTICATE",
+    "COOKIE",
+];
+
+/// Whether `name` is such a header (`Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`), also as the name of a field (`WwwAuthenticate`).
+pub fn is_sign_in_header(name: &str) -> bool {
+    let up: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    SIGN_IN.iter().any(|end| up.ends_with(end))
+}
+
+/// `text` with the whole value of each [sign-in header](is_sign_in_header) replaced by `mask`, and how many there were.
+///
+/// The value goes up to its closing quotation mark, and without one to the end of the line: what stands in it depends on the scheme (`Negotiate`,
+/// `NTLM`, `Digest` with its list, one not known here), so no word of it is read. What follows it in the same line goes too.
+pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
+    let (mut out, mut count) = (String::with_capacity(text.len()), 0);
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some((from, to)) = sign_in_value(rest) {
+            out.push_str(&rest[..from]);
+            out.push_str(mask);
+            rest = &rest[to..];
+            count += 1;
+        }
+        out.push_str(rest);
+    }
+    (out, count)
+}
+
+/// Where the value of the first sign-in header in `line` begins and ends, without its quotation marks.
+fn sign_in_value(line: &str) -> Option<(usize, usize)> {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let whole = line.trim_end_matches(['\n', '\r']);
+    whole.match_indices([':', '=', ',']).find_map(|(at, mark)| {
+        let before = whole[..at].trim_end();
+        let name = before.trim_end_matches(['"', '\'', '\\']);
+        // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
+        if mark == "," && name.len() == before.len() {
+            return None;
+        }
+        let begins = name.rfind(|c| !part(c)).map_or(0, |i| {
+            i + name[i..].chars().next().map_or(1, char::len_utf8)
+        });
+        if !is_sign_in_header(&name[begins..]) {
+            return None;
+        }
+        let value = whole[at + 1..].trim_start();
+        let from = whole.len() - value.len();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (from, to) = match quote {
+            Some(quote) => (
+                from + 1,
+                closing(value, quote).map_or(whole.len(), |end| from + end),
+            ),
+            None => (from, whole.len()),
+        };
+        (from < to).then_some((from, to))
+    })
+}
+
+/// Where the `quote` that `value` begins with is closed: one behind a `\` belongs to the value.
+fn closing(value: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    value.char_indices().skip(1).find_map(|(at, c)| {
+        let here = !escaped && c == quote;
+        escaped = !escaped && c == '\\';
+        here.then_some(at)
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_secret_name, says_secret};
+    use super::{is_secret_name, is_sign_in_header, mask_sign_in, says_secret};
+
+    #[test]
+    fn a_sign_in_header_is_known_by_its_name() {
+        for n in [
+            "Authorization",
+            "Proxy-Authorization",
+            "HTTP_AUTHORIZATION",
+            "WWW-Authenticate",
+            "WwwAuthenticate",
+            "cookie",
+            "Set-Cookie",
+        ] {
+            assert!(is_sign_in_header(n), "{n}");
+        }
+        for n in ["authenticate", "Author", "Cookies", "WWW-Authenticated", ""] {
+            assert!(!is_sign_in_header(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_sign_in_header_goes_whole() {
+        for (text, want) in [
+            ("Authorization: Negotiate YII+x/y==", "Authorization: ***"),
+            (
+                "< WWW-Authenticate: NTLM TlRM==\r\n< Date: today",
+                "< WWW-Authenticate: ***\r\n< Date: today",
+            ),
+            (
+                "Authorization: Digest username=\"a b\", realm=\"c d\", response=\"e\"",
+                "Authorization: ***",
+            ),
+            (
+                "Authorization: Invented-7 one two three",
+                "Authorization: ***",
+            ),
+            ("Cookie: a=1; b=2", "Cookie: ***"),
+            (
+                r#"{"authorization": "Negotiate a\"b c", "x": 1}"#,
+                r#"{"authorization": "***", "x": 1}"#,
+            ),
+            (
+                r#"[("Authorization", "NTLM abc"), ("Accept", "x")]"#,
+                r#"[("Authorization", "***"), ("Accept", "x")]"#,
+            ),
+            (
+                r#"{\"Authorization\": \"NTLM abc\"}"#,
+                r#"{\"Authorization\": ***"#,
+            ),
+            ("proxy_authorization=NTLM abc", "proxy_authorization=***"),
+            ("Authorization: \"cut off", "Authorization: \"***"),
+            (
+                "\u{e4}Authorization: \u{f6} \u{fc}",
+                "\u{e4}Authorization: ***",
+            ),
+        ] {
+            assert_eq!(mask_sign_in(text, "***"), (want.to_string(), 1), "{text}");
+        }
+        let two = mask_sign_in("Cookie: a\nCookie: b\n", "***");
+        assert_eq!(two, ("Cookie: ***\nCookie: ***\n".to_string(), 2));
+        for text in [
+            "",
+            "Authorization:",
+            "the authorization, when it fails",
+            "authorization failed: no right",
+            "author: me",
+            "Cookies: none",
+        ] {
+            assert_eq!(mask_sign_in(text, "***"), (text.to_string(), 0), "{text}");
+        }
+    }
 
     #[test]
     fn the_name_of_a_value_in_a_text_is_judged_by_its_words() {
