@@ -353,15 +353,15 @@ impl NotificationCentre {
         removed
     }
 
-    /// Removes every message the window sees (its project's and the app's) with an id at or below `up_to`, the newest
-    /// one the user saw: a message that arrived meanwhile stays. Returns how many were removed.
+    /// Removes every message that the window sees (its project's and the app's) and that `goes`. The caller names those that
+    /// the user saw, so that one that arrived meanwhile stays. Returns how many were removed.
     /// [`NotificationCentre::put_back`] takes them back.
-    pub fn dismiss_all(&self, window: &str, up_to: NoticeId) -> usize {
+    pub fn dismiss_all(&self, window: &str, goes: impl Fn(&Notice) -> bool) -> usize {
         let project = lock(&self.projects)
             .get_mut(window)
-            .map_or_else(Vec::new, |c| c.clear_up_to(up_to));
+            .map_or_else(Vec::new, |c| c.clear(&goes));
         let mut app = lock(&self.app);
-        let from_app = app.clear_up_to(up_to);
+        let from_app = app.clear(&goes);
         if !from_app.is_empty() {
             self.save_app(&app);
         }

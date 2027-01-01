@@ -117,12 +117,19 @@ struct Notices {
     program: Rc<Program>,
     showing: Showing,
     windows: HashMap<WindowId, Look>,
+    /// How a message in the corner leads to the list: [`lead_to_list`].
+    lead: Option<Lead>,
+    /// The message that the list is to show, and the window of that list. Empty: the one in front.
+    wanted: Option<(SharedString, NoticeId)>,
     /// Until the next message goes.
     timer: Option<Task<()>>,
     /// Until the quiet hours are over, while something is held back.
     quiet: Option<Task<()>>,
     _clicks: Task<()>,
 }
+
+/// The words of the button, and what shows the list.
+type Lead = (SharedString, Rc<dyn Fn(&str, &mut App)>);
 
 impl Global for Notices {}
 
@@ -196,6 +203,8 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         program: Rc::new(program),
         showing: Showing::default(),
         windows: HashMap::new(),
+        lead: None,
+        wanted: None,
         timer: None,
         quiet: None,
         _clicks: clicks,
@@ -213,6 +222,27 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         async {}
     })
     .detach();
+}
+
+/// Gives each message in the corner a button with this `label` that leads to it in the [`List`], and lets a click on the system's notification
+/// do the same. `go` shows the list in the window with the name that it gets. An empty name means no window in particular.
+pub fn lead_to_list(label: impl Into<SharedString>, go: impl Fn(&str, &mut App) + 'static, cx: &mut App) {
+    if cx.has_global::<Notices>() {
+        cx.global_mut::<Notices>().lead = Some((label.into(), Rc::new(go)));
+    } else {
+        log::error!("`lead_to_list` came before `notices::start`");
+    }
+}
+
+/// Shows the message in the list of this window. False when the program has no such way.
+fn lead(id: NoticeId, window: SharedString, cx: &mut App) -> bool {
+    let notices = cx.global_mut::<Notices>();
+    let Some((_, go)) = notices.lead.clone() else { return false };
+    notices.showing.close(id);
+    notices.wanted = Some((window.clone(), id));
+    go(&window, cx);
+    settle(cx);
+    true
 }
 
 /// Writes the list of messages before the program goes. It says in the log itself when that failed.
@@ -449,7 +479,7 @@ fn show_program(window: Option<&str>, cx: &mut App) {
 
 /// A click on a notification of the system. The message is read again: what the system gives back only names it.
 fn clicked(click: Click, cx: &mut App) {
-    let notices = cx.global_mut::<Notices>();
+    let notices = cx.global::<Notices>();
     let there = notices.centre.find(click.notice);
     let acts = match (click.target, &there) {
         (Target::Button(slot), Some(_)) => act(click.notice, slot, cx),
@@ -459,9 +489,10 @@ fn clicked(click: Click, cx: &mut App) {
             program.list.iter().for_each(|show| show(cx));
             true
         }
+        (Target::Toast, Some(notice)) if lead(notice.id, window_of(notice), cx) => true,
         (Target::Toast, Some(notice)) => {
             // Whoever asked for it reads it as long as they like.
-            notices.showing.show(notice.id, window_of(notice), false);
+            cx.global_mut::<Notices>().showing.show(notice.id, window_of(notice), false);
             false
         }
         (_, None) => false,
@@ -726,6 +757,14 @@ impl Card {
             let label = if self.whole { t("notice-less") } else { t("notice-whole") };
             let run = Box::new(move |cx: &mut App| change(id, cx, |shown| shown.whole = !shown.whole));
             buttons.push(button("whole", Kind::Quiet, label, run, window, cx));
+        }
+        // In one line there is no room for it.
+        if let Some((label, _)) = cx.global::<Notices>().lead.clone().filter(|_| !line) {
+            let here = name_here(window, cx);
+            let run = Box::new(move |cx: &mut App| {
+                lead(id, here.clone(), cx);
+            });
+            buttons.push(button("lead", Kind::Quiet, label, run, window, cx));
         }
         let close = own_focus(&name("dismiss").into(), window, cx);
         focuses.push(close.clone());

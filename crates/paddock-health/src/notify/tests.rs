@@ -335,12 +335,12 @@ fn dismissals_survive_a_restart_and_dismiss_all_is_app_wide_for_the_window() {
         .unwrap();
     let rev = c.snapshot("main").revision;
     assert_eq!(
-        c.dismiss_all("main", seen),
+        c.dismiss_all("main", |n| n.id <= seen),
         3,
         "two app messages and main's own"
     );
     assert_eq!(c.snapshot("main").revision, rev + 1);
-    assert_eq!(c.dismiss_all("main", seen), 0);
+    assert_eq!(c.dismiss_all("main", |n| n.id <= seen), 0);
     assert_eq!(
         c.snapshot("main").revision,
         rev + 1,
@@ -372,7 +372,7 @@ fn what_dismiss_all_took_can_be_put_back_once() {
     c.post(Some("main"), alert(2));
     let (over, last) = (post(3), post(4));
     assert_eq!(c.put_back("main"), 0, "nothing was removed");
-    assert_eq!(c.dismiss_all("main", last), 4);
+    assert_eq!(c.dismiss_all("main", |n| n.id <= last), 4);
     assert!(!c.resolve(&own(3).cause), "it is in no list");
     let again = post(4);
     assert_eq!(c.put_back("w-2"), 0, "another window removed nothing");
@@ -495,12 +495,12 @@ fn each_window_takes_back_its_own_and_all_counts_every_list() {
         (NoticeScope::Project, Some("main"))
     );
     assert_eq!(c.all().len(), 2);
-    c.dismiss_all("main", a.id);
-    c.dismiss_all("w-2", b.id);
+    c.dismiss_all("main", |n| n.id <= a.id);
+    c.dismiss_all("w-2", |n| n.id <= b.id);
     assert!(c.all().is_empty());
     assert_eq!([c.put_back("main"), c.put_back("w-2")], [1, 1]);
     // What a closed window removed goes with it.
-    c.dismiss_all("w-2", b.id);
+    c.dismiss_all("w-2", |n| n.id <= b.id);
     c.forget_window("w-2");
     assert_eq!(c.put_back("w-2"), 0);
 }

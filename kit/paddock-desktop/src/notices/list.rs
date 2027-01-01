@@ -3,16 +3,21 @@
 use super::{Notices, act, cross, face, listed, name_here, settle, title};
 use gpui::button::{Button, Kind, own_focus};
 use gpui::component::Icon;
+use gpui::field::{Choice, Chosen, Entry};
+use gpui::menu::chosen;
 use gpui::number::Region;
+use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::Theme;
+use gpui::toggle::Checkbox;
 use gpui::{
-    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use paddock_health::notify::centre::{APP_CAP, Notice, NoticeId, NoticeScope, PROJECT_CAP};
+use std::collections::HashSet;
 
 /// All messages of its window and of the whole program, the newest first, those that went from the corner too. Make it when the person comes to its place and drop it when they
 /// leave: what they saw then counts as read.
@@ -26,6 +31,13 @@ pub struct List {
     window: SharedString,
     /// What the person has seen here, and how often it had come by then.
     seen: Vec<(NoticeId, u32)>,
+    /// The sources that the program names, each with its words. Empty: the messages stand in one row, and nothing can be chosen.
+    sources: Vec<(SharedString, SharedString)>,
+    /// Which source the person chose.
+    source: Option<Entity<Choice>>,
+    unread_only: bool,
+    /// The message that the person was led to.
+    marked: Option<NoticeId>,
     /// So many went with "Remove all" and can come back.
     gone: usize,
 }
@@ -46,6 +58,10 @@ impl List {
             scroll: ScrollHandle::new(),
             window: SharedString::default(),
             seen: Vec::new(),
+            sources: Vec::new(),
+            source: None,
+            unread_only: false,
+            marked: None,
             gone: 0,
         }
     }
@@ -66,6 +82,69 @@ impl List {
         self
     }
 
+    /// In groups, one for each source, in this order: what a message says in its `source`, and the words for it. The person can choose one of
+    /// them, or only what is unread, and can select the text of a message.
+    pub fn by_source(mut self, sources: impl IntoIterator<Item = (SharedString, SharedString)>, cx: &mut Context<Self>) -> Self {
+        self.sources = sources.into_iter().collect();
+        let entry = |(value, label): &(SharedString, SharedString)| Entry {
+            value: value.to_string(),
+            label: label.clone(),
+        };
+        let all = (SharedString::default(), t("notice-list-sources"));
+        let entries = [&all].into_iter().chain(&self.sources).map(entry).collect();
+        let choice = cx.new(|cx| Choice::new(entries, "", cx));
+        cx.subscribe(&choice, |_, _, _: &Chosen, cx| cx.notify()).detach();
+        self.source = Some(choice);
+        self
+    }
+
+    /// Whether the person wants to see this message now.
+    fn is_chosen(&self, notice: &Notice, cx: &App) -> bool {
+        let source = self.source.as_ref().and_then(|s| s.read(cx).chosen()).filter(|s| !s.is_empty());
+        let unread = !self.unread_only || !notice.read;
+        unread && source.is_none_or(|source| source == notice.source.as_str())
+    }
+
+    /// Brings the message that the person was led to, if this is the list for it: what they chose before must not hide it.
+    fn go(&mut self, all: &[Notice], window: &Window, cx: &mut Context<Self>) -> Option<NoticeId> {
+        let wanted = cx.try_global::<Notices>()?.wanted.clone();
+        let (_, id) = wanted.filter(|(name, _)| *name == self.window || name.is_empty() && window.is_window_active())?;
+        cx.global_mut::<Notices>().wanted = None;
+        let notice = all.iter().find(|n| n.id == id)?;
+        if !self.is_chosen(notice, cx) {
+            self.unread_only = false;
+            if let Some(source) = &self.source {
+                source.update(cx, |source, cx| source.set("", cx));
+            }
+        }
+        self.marked = Some(id);
+        Some(id)
+    }
+
+    /// Puts the messages into their groups: the words of each, and what stands in it. One group without words when there are none.
+    fn groups(&self, all: Vec<Notice>) -> Vec<(Option<SharedString>, Vec<Notice>)> {
+        if self.sources.is_empty() {
+            return vec![(None, all)];
+        }
+        let mut groups: Vec<(SharedString, SharedString, Vec<Notice>)> = self
+            .sources
+            .iter()
+            .map(|(source, words)| (source.clone(), words.clone(), Vec::new()))
+            .collect();
+        for notice in all {
+            match groups.iter_mut().find(|(source, _, _)| source.as_ref() == notice.source.as_str()) {
+                Some((_, _, group)) => group.push(notice),
+                // One that the program didn't name stands under its own name.
+                None => {
+                    let source = SharedString::from(notice.source.as_str().to_owned());
+                    groups.push((source.clone(), source, vec![notice]));
+                }
+            }
+        }
+        let filled = groups.into_iter().filter(|(_, _, group)| !group.is_empty());
+        filled.map(|(_, words, group)| (Some(words), group)).collect()
+    }
+
     /// When a message came, in words.
     fn when(&self, notice: &Notice, cx: &Context<Self>) -> SharedString {
         let at = Timestamp::from_millisecond(notice.at);
@@ -80,6 +159,7 @@ impl List {
         place: usize,
         notice: &Notice,
         next: Option<NoticeId>,
+        goes_there: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -115,6 +195,12 @@ impl List {
             settle(cx);
         };
         let remove = cross(name("remove"), t("notice-list-remove"), &remove, window, cx, removes);
+        if goes_there {
+            self.scroll.scroll_to_item(place);
+            if let Some(first) = focuses.first() {
+                first.focus(window, cx);
+            }
+        }
         // The keyboard may have gone to a row that is out of sight.
         if window.last_input_was_keyboard() && focuses.iter().any(|f| f.is_focused(window)) {
             self.scroll.scroll_to_item(place);
@@ -143,7 +229,11 @@ impl List {
                     .child(title.clone()),
             )
             .when(!notice.body.is_empty(), |d| {
-                d.child(div().text_color(c.text_muted).child(notice.body.shown().to_owned()))
+                let body = SharedString::from(notice.body.shown().to_owned());
+                d.child(div().text_color(c.text_muted).map(|d| match self.sources.is_empty() {
+                    true => d.child(body),
+                    false => d.child(selectable(name("body"), body)),
+                }))
             })
             .child(
                 div()
@@ -168,6 +258,9 @@ impl List {
             .py(space.s2)
             .border_b_1()
             .border_color(c.hairline)
+            .when(self.marked == Some(id), |d| {
+                chosen(d.relative(), &theme).child(div().debug_selector(|| name("marked").to_string()).absolute().size_full())
+            })
             .child(div().flex().items_center().h(text.body.line).child(mark))
             .child(
                 div()
@@ -182,31 +275,59 @@ impl List {
     }
 }
 
+/// The words of a group, and how many stand in it.
+fn heading(words: &SharedString, count: usize, theme: &Theme) -> impl IntoElement + use<> {
+    let says = SharedString::from(format!("{words} ({count})"));
+    div()
+        .id(SharedString::from(format!("list-group-{words}")))
+        .debug_selector(|| says.to_string())
+        .role(Role::Heading)
+        .aria_level(3)
+        .aria_label(says.clone())
+        .flex_none()
+        .pt(theme.space.s3)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(says.clone())
+}
+
 impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
         self.window = name_here(window, cx);
         let all = listed(&self.window, cx);
+        let goes_to = self.go(&all, window, cx);
+        let own = all.iter().any(|n| n.scope == NoticeScope::Project);
+        let there = all.len();
+        let all: Vec<Notice> = all.into_iter().filter(|n| self.is_chosen(n, cx)).collect();
+        let hides = all.len() < there;
         if window.is_window_active() {
             self.seen = all.iter().map(|n| (n.id, n.count)).collect();
         }
-        let rows: Vec<_> = all
-            .iter()
-            .enumerate()
-            .map(|(place, n)| {
-                let next = all.get(place + 1).or_else(|| all.get(place.checked_sub(1)?)).map(|n| n.id);
-                self.row(place, n, next, window, cx).into_any_element()
-            })
-            .collect();
-        let newest = all.iter().map(|n| n.id).max();
+        let these: HashSet<NoticeId> = all.iter().map(|n| n.id).collect();
+        let groups = self.groups(all);
+        let order: Vec<NoticeId> = groups.iter().flat_map(|(_, group)| group).map(|n| n.id).collect();
+        let mut rows = Vec::new();
+        for (words, group) in &groups {
+            rows.extend(words.as_ref().map(|words| heading(words, group.len(), &theme).into_any_element()));
+            for n in group {
+                let at = order.iter().position(|id| *id == n.id).unwrap_or_default();
+                let next = order.get(at + 1).or_else(|| order.get(at.checked_sub(1)?)).copied();
+                rows.push(self.row(rows.len(), n, next, goes_to == Some(n.id), window, cx).into_any_element());
+            }
+        }
         let [clears, undoes] = ["list-clear", "list-undo"].map(|id| own_focus(&id.into(), window, cx));
-        let clear = newest.map(|newest| {
-            let (undoes, count) = (undoes.clone(), all.len());
-            let button = Button::new("list-clear", Kind::Ordinary, t("notice-list-clear")).track_focus(&clears);
-            // One that came after this was drawn stays.
+        let clear = (!these.is_empty()).then(|| {
+            let (undoes, count) = (undoes.clone(), these.len());
+            let label = if hides {
+                t("notice-list-clear-these")
+            } else {
+                t("notice-list-clear")
+            };
+            let button = Button::new("list-clear", Kind::Ordinary, label).track_focus(&clears);
+            // One that came after this was drawn stays, and one that the person doesn't see.
             button.on_click(cx.listener(move |list, _, window, cx| {
-                cx.global::<Notices>().centre.dismiss_all(&list.window, newest);
+                cx.global::<Notices>().centre.dismiss_all(&list.window, |n| these.contains(&n.id));
                 list.gone = count;
                 undoes.focus(window, cx);
                 settle(cx);
@@ -225,13 +346,28 @@ impl Render for List {
             }))
         });
         // The window's own have room of their own.
-        let own = all.iter().any(|n| n.scope == NoticeScope::Project);
         let most = APP_CAP + if own { PROJECT_CAP } else { 0 };
+        let chooses = self.source.clone().map(|source| {
+            let unread = Checkbox::new("list-unread")
+                .label(t("notice-list-unread"))
+                .checked(self.unread_only);
+            let unread = unread.on_change(cx.listener(|list, on, _, cx| {
+                list.unread_only = *on;
+                cx.notify();
+            }));
+            div()
+                .flex()
+                .items_center()
+                .gap(space.s3)
+                .child(unread)
+                .child(div().debug_selector(|| "list-source".into()).w(px(160.0)).child(source))
+        });
         let says = match self.gone {
             0 => t("notice-list-limit").replace("{count}", &most.to_string()).into(),
             1 => t("notice-list-gone-one"),
             some => t("notice-list-gone-some").replace("{count}", &some.to_string()).into(),
         };
+        let empty = if hides { t("notice-list-none") } else { t("notice-list-empty") };
         let body = if rows.is_empty() {
             div()
                 .size_full()
@@ -244,8 +380,15 @@ impl Render for List {
                         .id("list-empty")
                         .debug_selector(|| "list-empty".into())
                         .role(Role::Status)
-                        .aria_label(t("notice-list-empty"))
-                        .child(t("notice-list-empty")),
+                        .aria_label(empty.clone())
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let empty = empty.clone();
+                                    move || empty.to_string()
+                                })
+                                .child(empty),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -291,6 +434,7 @@ impl Render for List {
                     )
                     .children(undo)
                     .child(div().flex_1())
+                    .children(chooses)
                     .children(clear),
             )
             .child(div().flex_1().min_h(px(0.0)).child(body))

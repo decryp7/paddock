@@ -561,3 +561,136 @@ fn the_time_of_a_message_waits_until_somebody_is_in_its_window(cx: &mut TestAppC
     wait();
     assert_eq!(cards(&second), [0; 0]);
 }
+
+fn from(source: &str, cause: &str) -> NewNotice {
+    NewNotice::new(cause, source, NoticeSeverity::Error, format!("About {cause}"), NoticeScope::App).body(format!("Why {cause}"))
+}
+
+/// The list in groups.
+fn come_by_source(app: &App) {
+    let list = app.cx.update(|cx| {
+        cx.new(|cx| {
+            let sources = [("job", "Jobs"), ("update", "Updates")].map(|(source, words)| (source.into(), words.into()));
+            List::new(cx).in_zone(TimeZone::UTC).by_source(sources, cx)
+        })
+    });
+    app.set(Some(list));
+}
+
+#[gpui::test(iterations = 10)]
+fn messages_stand_in_groups_and_the_person_chooses_which(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    for (source, cause) in [("update", "a"), ("ai", "b"), ("job", "c"), ("job", "d")] {
+        app.post(from(source, cause));
+    }
+    app.page.click("notice-dismiss-4");
+    come_by_source(&app);
+    // In the program's order, and what it didn't name comes last.
+    assert_eq!(app.listed(), [4, 3, 1, 2]);
+    assert!(app.page.shows("Jobs (2)") && app.page.shows("Updates (1)") && app.page.shows("ai (1)"));
+    app.page.click("list-unread");
+    assert_eq!(app.listed(), [3, 1, 2]);
+    assert!(app.page.shows("Jobs (1)"));
+    app.page.click("list-source").click("entry-job");
+    assert_eq!(app.listed(), [3]);
+    // "Remove" takes only what stands there, and it comes back.
+    assert!(app.page.shows("Remove these"));
+    app.page.click("list-clear");
+    assert!(app.listed().is_empty() && app.page.shows("No message fits what you chose") && app.page.shows("1 message removed"));
+    app.page
+        .click("list-undo")
+        .click("list-source")
+        .click("entry-")
+        .click("list-unread");
+    assert_eq!(app.listed(), [4, 3, 1, 2]);
+    assert!(app.page.shows("Remove all"));
+    // The keyboard goes on to the next one that stands there.
+    app.page.click("list-remove-1").press("enter");
+    assert_eq!(app.listed(), [4, 3]);
+}
+
+#[gpui::test]
+fn only_what_the_person_chose_to_see_is_read(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.post(from("job", "a"));
+    app.post(from("update", "b"));
+    come_by_source(&app);
+    app.set(None);
+    assert_eq!(app.unread(), 0);
+    app.post(from("job", "a"));
+    app.post(from("update", "b"));
+    come_by_source(&app);
+    app.page.click("list-source").click("entry-job");
+    app.set(None);
+    assert_eq!(app.unread(), 1);
+}
+
+#[gpui::test]
+fn the_text_of_a_message_can_be_copied(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.post(from("job", "a"));
+    app.page.click("notice-dismiss-1");
+    come_by_source(&app);
+    app.page.drag("Why a", -800.0, 0.0);
+    app.page.press("secondary-c");
+    let copied = app.cx.read(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Why a"));
+}
+
+#[gpui::test(iterations = 10)]
+fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let asked = Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let ask = asked.clone();
+    app.post(from("job", "before"));
+    assert!(!app.page.shows("notice-lead-1"), "only when the program has such a way");
+    app.cx
+        .update(|cx| notices::lead_to_list("Show in Notifications", move |window, _| ask.borrow_mut().push(window.into()), cx));
+    for cause in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"] {
+        app.post(from("update", cause).quiet());
+    }
+    app.post(from("job", "here").for_window("main"));
+    app.page.click("notice-lead-16");
+    assert_eq!(*asked.borrow(), ["main"]);
+    assert!(!app.page.shows("notice-card-16") && app.unread() == 16);
+    // What was chosen before hides it no longer, it is in sight and the keyboard is on it.
+    come_by_source(&app);
+    assert!(app.page.shows("list-marked-16"));
+    app.page.click("list-source").click("entry-update");
+    let click = |id| {
+        assert!(app.system.click(Click {
+            notice: NoticeId(id),
+            target: Target::Toast
+        }));
+        app.cx.run_until_parked();
+    };
+    click(1);
+    assert_eq!(*asked.borrow(), ["main", ""]);
+    assert!(app.page.shows("list-marked-1") && !app.page.shows("list-marked-16"));
+    click(2);
+    let (row, frame) = (app.page.bounds("list-row-2").unwrap(), app.page.frame());
+    assert!(row.bottom() <= frame.bottom(), "{row:?} {frame:?}");
+    app.page.press("enter");
+    assert!(!app.listed().contains(&2), "the keyboard was on its button");
+}
+
+#[gpui::test]
+fn a_message_of_a_window_leads_to_the_list_of_that_window(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    let (second, _main) = second(&app);
+    app.cx.update(|cx| {
+        windows::to_front("main", cx);
+        let go = |window: &str, cx: &mut gpui::App| _ = windows::to_front(window, cx);
+        notices::lead_to_list("Show in Notifications", go, cx);
+    });
+    app.cx.run_until_parked();
+    app.post(message("two").for_window("second"));
+    assert!(app.system.click(Click {
+        notice: NoticeId(1),
+        target: Target::Toast
+    }));
+    app.cx.run_until_parked();
+    assert!(second.shows("list-marked-1") && !app.page.shows("list-marked-1"));
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(second.window()));
+}
