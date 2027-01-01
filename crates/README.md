@@ -510,7 +510,7 @@ To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `mem
 
 ## `paddock-updater` (plan S11)
 
-Updates, About and What's New: `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`,
+Updates and About: `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`,
 then `Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`);
 `updates::background` does the work at the start and the automatic checks on a thread of its own, and `Updates::at_exit`
 stops it and installs what is ready. A build without a valid key says "Updates are not available in this build".

@@ -5,15 +5,14 @@ use crate::support;
 
 use base64::Engine;
 use paddock_download::{DownloadError, TransportError, TransportErrorKind};
-use paddock_jobs::{CancelReason, JobError};
+use paddock_jobs::CancelReason;
 use paddock_updater::manifest::{self, MAX_MANIFEST_BYTES, MAX_NOTES_CHARS};
-use paddock_updater::notes::{self, MAX_CHANGELOG_CHARS};
+use paddock_updater::notes::{self, MAX_CHANGELOG_CHARS, NotesGroup};
 use paddock_updater::record::{self, FailedInstall, Record, RecordStore};
 use paddock_updater::signature::{self, VerifyError};
 use paddock_updater::state::{AUTO_CHECK_DELAY_SECS, AUTO_CHECK_INTERVAL_SECS, auto_check_due};
 use paddock_updater::*;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use support::*;
 
 fn b64(s: impl AsRef<[u8]>) -> String {
@@ -901,14 +900,14 @@ fn the_record_survives_restarts_and_falls_back_to_defaults() {
     let store = RecordStore::new(Some(dir.path()));
     assert_eq!(store.load(), Record::default());
     let ((), saved) = store.update(|r| {
-        r.whats_new_seen = Some("1.0.0".into());
+        r.services_version = Some("1.0.0".into());
         r.last_checked = Some(7);
     });
     assert!(saved.is_ok());
     let again = RecordStore::new(Some(dir.path())).load();
     assert_eq!(
         (
-            again.whats_new_seen.as_deref(),
+            again.services_version.as_deref(),
             again.last_checked,
             again.version
         ),
@@ -921,13 +920,15 @@ fn the_record_survives_restarts_and_falls_back_to_defaults() {
     }
     std::fs::write(&path, vec![b' '; 70 * 1024]).unwrap();
     assert_eq!(store.load(), Record::default(), "oversized");
-    // Unknown and missing fields are fine (forward compatible within a version).
-    std::fs::write(
-        &path,
-        r#"{"version": 1, "whatsNewSeen": "1.0.0", "later": 1}"#,
-    )
-    .unwrap();
-    assert_eq!(store.load().whats_new_seen.as_deref(), Some("1.0.0"));
+    // Unknown and missing fields are fine (forward compatible within a version). Older versions wrote `whatsNewSeen`; what else they
+    // noted still counts, and the next write leaves that field out.
+    let older = r#"{"version": 1, "lastChecked": 7, "whatsNewSeen": "1.0.0", "later": 1}"#;
+    std::fs::write(&path, older).unwrap();
+    assert_eq!(store.load().last_checked, Some(7));
+    let (known, saved) = store.update(|r| r.last_checked);
+    assert!(saved.is_ok() && known == Some(7));
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(!written.contains("whatsNewSeen"), "{written}");
     // A folder where the file should be, and a parent that is a file: defaults, and the write error is returned.
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -1031,7 +1032,7 @@ fn the_changelog_is_parsed_in_its_usual_forms() {
 }
 
 #[test]
-fn what_is_new_is_the_running_version_only_never_the_newest() {
+fn the_notes_are_of_the_version_asked_for_never_the_newest() {
     assert_eq!(
         notes::release_for(CHANGELOG, "1.1.0").unwrap().groups[0].items,
         ["one fix"]
@@ -1044,19 +1045,6 @@ fn what_is_new_is_the_running_version_only_never_the_newest() {
     assert_eq!(notes::release_for(CHANGELOG, "1.3.0"), None);
     assert_eq!(notes::release_for(CHANGELOG, "1.2.0-dev.1"), None);
     assert_eq!(notes::release_for(CHANGELOG, "garbage"), None);
-}
-
-#[test]
-fn what_is_new_opens_once_after_an_update_to_a_version_with_notes() {
-    use WhatsNewDecision as D;
-    assert_eq!(
-        notes::decide(None, "1.2.0", true),
-        D::Remember,
-        "a first run has nothing new"
-    );
-    assert_eq!(notes::decide(Some("1.1.0"), "1.2.0", true), D::Show);
-    assert_eq!(notes::decide(Some("1.1.0"), "1.2.0", false), D::Remember);
-    assert_eq!(notes::decide(Some("1.2.0"), "1.2.0", true), D::Nothing);
 }
 
 #[test]
@@ -1090,19 +1078,17 @@ fn the_changelog_is_bounded() {
 
 #[test]
 fn about_has_the_running_version_build_facts_and_legal_texts() {
-    let records = Arc::new(RecordStore::new(None));
-    let about = About::new("Demo", "1.2.0", records)
+    let about = About::new("Demo", "1.2.0")
         .build(Some(" abc123 "), Some(""))
         .homepage("https://example.net")
-        .releases_page("https://example.net/releases")
+        .release_page(Some("https://example.net/releases/tag/demo-v1.2.0".into()))
         .updates_available(true)
         .legal("notices", "Third-party notices", "# Notices")
         .unwrap()
         .legal("mit", "MIT licence", String::from("MIT License"))
         .unwrap()
         .legal("notices", "Notices", "# Notices v2")
-        .unwrap()
-        .changelog(CHANGELOG);
+        .unwrap();
     let info = about.info();
     assert_eq!(
         (info.app_name.as_str(), info.version.as_str()),
@@ -1113,10 +1099,10 @@ fn about_has_the_running_version_build_facts_and_legal_texts() {
     assert_eq!(info.arch, std::env::consts::ARCH);
     assert!(info.updates_available);
     assert_eq!(
-        (info.homepage.as_deref(), info.releases_page.as_deref()),
+        (info.homepage.as_deref(), info.release_page.as_deref()),
         (
             Some("https://example.net"),
-            Some("https://example.net/releases")
+            Some("https://example.net/releases/tag/demo-v1.2.0")
         )
     );
     let ids: Vec<_> = info
@@ -1138,44 +1124,10 @@ fn about_has_the_running_version_build_facts_and_legal_texts() {
     let _: &dyn std::error::Error = &e;
     for bad in ["", "Notices", "a b", &"a".repeat(33)] {
         assert!(
-            About::new("D", "1.0.0", Arc::new(RecordStore::new(None)))
-                .legal(bad, "t", "x")
-                .is_err(),
+            About::new("D", "1.0.0").legal(bad, "t", "x").is_err(),
             "{bad:?}"
         );
     }
-    assert_eq!(about.whats_new().release.unwrap().version, "1.2.0");
-}
-
-#[test]
-fn whats_new_at_start_is_decided_once_and_recorded() {
-    let dir = tempfile::tempdir().unwrap();
-    let records = Arc::new(RecordStore::new(Some(dir.path())));
-    let at = |version: &str| About::new("Demo", version, records.clone()).changelog(CHANGELOG);
-    assert_eq!(
-        at("1.1.0").whats_new_on_start(),
-        WhatsNewDecision::Remember,
-        "first run"
-    );
-    assert_eq!(at("1.1.0").whats_new_on_start(), WhatsNewDecision::Nothing);
-    assert_eq!(
-        at("1.2.0").whats_new_on_start(),
-        WhatsNewDecision::Show,
-        "updated to a version with notes"
-    );
-    assert_eq!(
-        at("1.2.0").whats_new_on_start(),
-        WhatsNewDecision::Nothing,
-        "only once"
-    );
-    assert_eq!(
-        at("1.3.0").whats_new_on_start(),
-        WhatsNewDecision::Remember,
-        "no notes for this version: nothing shown"
-    );
-    let w = at("1.3.0").whats_new();
-    assert_eq!((w.version.as_str(), w.release), ("1.3.0", None));
-    let _ = JobError::Failed(String::new());
 }
 
 #[test]

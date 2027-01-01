@@ -12,7 +12,7 @@ use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock}
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::{Ended, Follows, LastWork};
-use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
+use paddock_desktop::{about, app, browser, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
 use paddock_updater::record::FailedInstall;
@@ -224,7 +224,7 @@ impl App {
                 clock: Arc::new(SystemClock),
             };
             notices::start(program, system, cx);
-            let about = About::new("Demo", "1.0.0", records.clone());
+            let about = About::new("Demo", "1.0.0");
             updates::start(updates::Config::of_test(config, how), downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
                 cx.new(|_| Main)
@@ -523,7 +523,7 @@ fn a_copy_that_cannot_install_leads_to_the_releases(cx: &mut TestAppContext) {
     app.page.click("updates-check");
     app.until("updates-releases");
     assert!(!app.page.shows("updates-download"));
-    let opened = app.cx.clone().update(|cx| paddock_desktop::browser::pretend(None, cx));
+    let opened = app.cx.clone().update(|cx| browser::pretend(None, cx));
     app.page.click("updates-releases");
     app.cx.run_until_parked();
     assert_eq!(*opened.lock().unwrap(), ["https://releases.test/"]);
@@ -998,4 +998,32 @@ fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) 
     until(&main, "Version 9.9.9 is available.");
     app.page.click("updates-download");
     until(&main, "Version 9.9.9 could not be downloaded.");
+}
+
+/// A program hands over its [`app::Spec`] and nothing more, and the About window leads to the page of its own release. The list is asked for by
+/// nobody: the automatic check is off until the settings say otherwise.
+#[gpui::test]
+fn about_leads_to_the_release_of_the_running_version(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let fetched = folder.path().join("updates");
+    let list = "https://updates.test/we/ours/releases/download/paddock-demo-latest/latest.json";
+    let spec = app::Spec {
+        id: "demo",
+        name: "Demo",
+        version: "1.0.0",
+        accent: Accent::GRAPHITE,
+        schemes: &[],
+        updates: updates::Published::new("test.demo", Some(text("key.pub").leak()), list),
+    };
+    let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
+        let (config, about) = (updates::config(&spec, fetched).unwrap(), About::new(spec.name, spec.version));
+        updates::start(config, updates::downloader().unwrap(), Arc::new(RecordStore::new(None)), about, cx).unwrap();
+        drop(paddock_desktop::about::show(cx));
+    });
+    cx.run_until_parked();
+    let opened = cx.clone().update(|cx| browser::pretend(None, cx));
+    let page = Page::new("about", cx.read(|cx| windows::get("about", cx)).unwrap(), &cx);
+    page.click("news");
+    cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), ["https://updates.test/we/ours/releases/tag/demo-v1.0.0"]);
 }

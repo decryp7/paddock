@@ -67,11 +67,25 @@ pub fn channels(spec: &Spec) -> Vec<Channel> {
     spec.updates.map(channel).into_iter().collect()
 }
 
+/// The page of this version's release, where a person reads what is new in it. None in a build without updates.
+pub(crate) fn release_page(spec: &Spec) -> Option<String> {
+    let list = spec.updates?.address();
+    match paddock_updater::release::page(list, spec.id, spec.version) {
+        Ok(page) => Some(page),
+        Err(why) => {
+            log::error!("nothing offers what is new in this version, because its release's page is not known: {why}");
+            None
+        }
+    }
+}
+
 /// What the updater knows about the program, and how it installs. A program gets it only by [`config`], so that the updater works with what
 /// the self-test says, and the bundler has checked.
 pub struct Config {
     config: UpdaterConfig,
     installs: Installs,
+    /// Of [`release_page`], for the About window.
+    page: Option<String>,
 }
 
 impl Config {
@@ -82,7 +96,11 @@ impl Config {
     /// Any other, for a test.
     #[cfg(feature = "test-support")]
     pub fn of_test(config: UpdaterConfig, installs: Installs) -> Self {
-        Self { config, installs }
+        Self {
+            config,
+            installs,
+            page: None,
+        }
     }
 }
 
@@ -100,9 +118,12 @@ pub(crate) fn config_by(spec: &Spec, fetched: PathBuf, installs: impl FnOnce(&mu
     let key = UpdateKey::resolve([spec.updates.map(|from| from.key())]).map_err(std::io::Error::other)?;
     let mut config = UpdaterConfig::new(product, spec.version, key, channels(spec), fetched);
     let installs = installs(&mut config, spec.updates.map_or(spec.id, |from| from.identifier()));
-    Ok(Config { config, installs })
+    Ok(Config {
+        config,
+        installs,
+        page: release_page(spec),
+    })
 }
-
 /// What happens on the updater's threads.
 enum News {
     Status,
@@ -154,7 +175,7 @@ pub fn downloader() -> Result<Arc<Downloader>> {
 }
 
 /// Begins to look for new versions, as the [`section`] says, which the settings must have. It takes the place of [`about::start`]: `about`
-/// holds the program's facts and the notes on its versions.
+/// holds the program's facts.
 pub fn start(
     config: Config,
     downloader: Arc<Downloader>,
@@ -168,9 +189,10 @@ pub fn start(
         // A program that ends hears nothing more.
         gpui::if_there(tell.unbounded_send(News::Status));
     });
+    let page = config.page.clone();
     let (config, installs) = config.parts();
     let updater = Updater::new(config, installs, downloader, records, emit);
-    let about = about::complete(about)?.updates_available(updater.available());
+    let about = about::complete(about)?.updates_available(updater.available()).release_page(page);
     let unread = notices::unread(format!("{CAUSE}.install"), cx);
     let updates = Arc::new(Updates::new(updater, about, jobs).with_unread(unread));
     about::share(updates.about.clone(), cx);

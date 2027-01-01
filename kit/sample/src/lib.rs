@@ -84,9 +84,7 @@ pub fn start(
     if Program::starts_hidden(cx) {
         return Ok(None);
     }
-    let main = show(cx);
-    drop(paddock_desktop::about::news_after_update(cx));
-    Ok(Some(main))
+    Ok(Some(show(cx)))
 }
 
 /// Shows what a later start or the system asks for.

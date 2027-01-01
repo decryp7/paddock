@@ -32,6 +32,21 @@ pub fn is_for_everybody(version: &Version) -> bool {
     version.pre.is_empty()
 }
 
+/// The page of the release `version`, on which a person reads what is new in it. `list` is the address where the app `app` looks for updates, such
+/// as `https://a.test/we/ours/releases/download/paddock-dyno-latest/latest.json`: the release's own page is beside it, in the same
+/// repository, under the tag `<app>-v<version>` that `app-release.yml` publishes.
+///
+/// # Errors
+/// `list` is no address of a release, or `version` is no version, so the page isn't known.
+pub fn page(list: &str, app: &str, version: &str) -> Result<String, String> {
+    let version = Version::parse(version).map_err(|e| format!("{version:?} is no version: {e}"))?;
+    let (repository, _) = list
+        .split_once("/releases/download/")
+        .ok_or_else(|| format!("{list:?} is no address of a release"))?;
+    let tag = in_address(&format!("{app}-v{version}"));
+    Ok(format!("{repository}/releases/tag/{tag}"))
+}
+
 /// A checked package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -44,7 +59,7 @@ pub struct Package {
 }
 
 /// The part of `CHANGELOG.md` about `version`, as it was written, without its heading. It is what the release's page and the app's page about
-/// updates show.
+/// updates show. The running version's own stand only on its release's page ([`page`]).
 ///
 /// # Errors
 /// There is no such part, it has no date or no entry.
