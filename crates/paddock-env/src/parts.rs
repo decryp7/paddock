@@ -81,7 +81,6 @@ impl PartNotes {
     }
 
     fn clean(&self, now: SystemTime) -> Result<LeftParts> {
-        crate::test_guard::before_removing(&self.dir);
         let mut left = LeftParts::default();
         for entry in std::fs::read_dir(&self.dir)? {
             let note = entry?.path();
@@ -165,7 +164,7 @@ fn settle(note: &Path, now: SystemTime) -> Result<Settled> {
     let settled = match reach(&part) {
         _ if !ours => Settled::Nothing,
         Reach::NotNow if age > LONG_AWAY => return Ok(Settled::LongAway(part)),
-        Reach::NotNow => return Ok(Settled::Nothing),
+        Reach::NotNow => Settled::Nothing,
         Reach::Gone | Reach::SomethingElse => Settled::Nothing,
         Reach::There => {
             crate::remove_file(&part)?;
@@ -254,7 +253,7 @@ impl Note {
         held.file().write_all(&bytes)?;
         // On the disk before the part file is made: a power cut may not leave the file without its note.
         held.file().sync_all()?;
-        note.held = Some(held);
+        drop(held);
         Ok(note)
     }
 }

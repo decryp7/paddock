@@ -132,7 +132,7 @@ impl<'a> Made<'a> {
 
 impl Drop for Made<'_> {
     fn drop(&mut self) {
-        if !self.in_place {
+        if !self.in_place && self.path.as_os_str().is_empty() {
             remove_left(self.path);
         }
     }
