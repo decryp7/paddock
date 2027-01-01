@@ -156,7 +156,7 @@ jobs:
       # is true when any project runs a smoke set or affected tests only (the run is then never complete). A project run in full is not named.
       selection: ${{ steps.plan.outputs.selection }}
       partial: ${{ steps.plan.outputs.partial }}
-      paddock_dev_whole: ${{ steps.plan.outputs.paddock_dev_whole }}
+      paddock_dev_whole_legs: ${{ steps.plan.outputs.paddock_dev_whole_legs }}
     steps:
       # The whole history: the base (a merge base, the last green commit of main) can be any older commit. Every commit and listing, only
       # this commit's file contents (user decision 792a; the checkout was 91 s of a 164 s job without the filter, 38 to 46 s with it in the
@@ -1136,7 +1136,7 @@ jobs:
         run: ./dev ci run conformance tests --kind test
 
       - name: Tests of the tool that read the contracts
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.paddock_dev_whole != 'true' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.paddock_dev_whole_legs != 'true' }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run conformance toolTests --kind test

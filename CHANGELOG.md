@@ -11,10 +11,15 @@ Conventional Commits; one semver tag for the whole repo.
   and no landing, and says that the code for Windows is not looked at yet.
 - The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
 
+### CI checks our Windows code on Linux too (roadmap 2062)
+
+- `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
+  their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+
 ### The tool's contract tests run once in a run, not twice (roadmap 2065)
 
 - The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
-  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
+  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole_legs` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
 - `./dev ci run <project> <phase> <more phases>` runs several phases in order. The push check's row `conformance-tests` uses it, so it runs the same tests as before.
 
 ### The job that compared the test cache with the plan is gone (roadmap 2042)

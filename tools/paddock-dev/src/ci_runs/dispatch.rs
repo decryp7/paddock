@@ -30,7 +30,7 @@
 //! trial or a stress run. The wait covers the whole landing, its local checks and its CI run, up to `--max`, and is logged with the
 //! first and the last run it waited behind and for how long.
 
-use super::client::{Client, RunInfo};
+use super::client::{Client, RunInfo, RunnerInfo};
 use crate::health::{Health, Ready, wait_held};
 use crate::http::Http;
 use crate::land_hold::Landing;
@@ -59,27 +59,44 @@ impl RunnerClass {
     }
 }
 
-/// Each runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393). `Err` says why the
-/// list of the runners cannot be read. A class that no runner serves is not named.
-fn offline_classes(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Result<Vec<(RunnerClass, String)>, String> {
+/// Why a runner class of a dispatch may have nobody to run its jobs.
+enum Nobody {
+    /// The server calls every runner of the class offline; their names.
+    Offline(String),
+    /// No runner of the class is known to be there, and why that is not "offline".
+    NotKnown(String),
+}
+
+/// Each runner class of `wanted` of which no runner is known to be there. `Err` says why the list of the runners cannot be read.
+fn nobody_for(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Result<Vec<(RunnerClass, Nobody)>, String> {
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
     let runners = Client::new(http, target.server, target.repo, target.token).runners()?;
     let runners = runners.ok_or("the server does not list its runners")?;
-    let offline = wanted.iter().filter_map(|class| {
+    let missing = wanted.iter().filter_map(|class| {
         let key = match class {
             RunnerClass::Macos => "macos",
             RunnerClass::Windows => "windows",
         };
-        let of: Vec<_> = runners
+        let of: Vec<&RunnerInfo> = runners
             .iter()
             .filter(|r| r.labels.iter().any(|l| l.to_ascii_lowercase().contains(key)))
             .collect();
-        (!of.is_empty() && of.iter().all(|r| r.offline()))
-            .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
+        let names = |of: &[&RunnerInfo]| of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+        let silent: Vec<&RunnerInfo> = of.iter().copied().filter(|r| r.status.is_empty()).collect();
+        let nobody = if of.is_empty() {
+            Nobody::NotKnown(format!("the server lists no {} runner", class.name()))
+        } else if of.iter().all(|r| r.offline()) {
+            Nobody::Offline(names(&of))
+        } else if of.iter().all(|r| r.offline() || r.status.is_empty()) {
+            Nobody::NotKnown(format!("the server gives no state for {}", names(&silent)))
+        } else {
+            return None;
+        };
+        Some((*class, nobody))
     });
-    Ok(offline.collect())
+    Ok(missing.collect())
 }
 
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
@@ -455,26 +472,27 @@ pub fn run(
             _ => {}
         }
     }
-    let offline = offline_classes(http, target, &wanted).unwrap_or_else(|why| {
-        paddock_cli::note(
-            log,
-            &format!(
-                "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
-                req.workflow
-            ),
-        );
+    let not_known = |why: &str| {
+        format!(
+            "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
+            req.workflow
+        )
+    };
+    let missing = nobody_for(http, target, &wanted).unwrap_or_else(|why| {
+        paddock_cli::note(log, &not_known(&why));
         Vec::new()
     });
     // The user's decision of 1 January 2027 (roadmap 2036): warn and go on.
-    for (class, runners) in offline {
-        paddock_cli::note(
-            log,
-            &format!(
+    for (class, nobody) in missing {
+        let line = match nobody {
+            Nobody::NotKnown(why) => not_known(&why),
+            Nobody::Offline(runners) => format!(
                 "::warning::dispatch: {}: every {} runner is offline ({runners}). The dispatch goes on, and the jobs wait, at most until the longest time is over. Next step: bring the runner back (the machine, or Gitea's Actions settings).",
                 req.workflow,
                 class.name()
             ),
-        );
+        };
+        paddock_cli::note(log, &line);
     }
     if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
         match yield_to_landings(http, target, req, &Classified { classes: &wanted, read }, clock, log, health)? {
@@ -1448,6 +1466,10 @@ mod tests {
         assert!(!log.contains("mac-1"), "{log}");
         let log = asked("matrix.yml", mac_and_windows("online", "online"));
         assert!(!log.contains("offline"), "one Windows runner is there: {log}");
+        // A state that the answer doesn't give is not "there" and not "offline".
+        let log = asked("matrix.yml", mac_and_windows("", "online"));
+        assert!(log.contains("is not known: the server gives no state for win-2."), "{log}");
+        assert!(!log.contains("every Windows runner is offline"), "{log}");
         let log = asked("both.yml", mac_and_windows("offline", "offline"));
         assert!(log.contains("mac-1") && log.contains("win-1, win-2"), "each system is named: {log}");
     }
@@ -1474,10 +1496,9 @@ mod tests {
         no_windows.runners = Some(
             json!({"total_count": 1, "runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}),
         );
-        assert!(matches!(
-            go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
-            Dispatched::Yes { .. }
-        ));
+        let (sent, log, _) = go(&mut no_windows, "matrix.yml", "10m");
+        assert!(matches!(sent.unwrap(), Dispatched::Yes { .. }));
+        assert!(log.contains("is not known: the server lists no Windows runner."), "{log}");
     }
 
     #[test]

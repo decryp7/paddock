@@ -23,6 +23,8 @@ profile = "ci"
 # time and is never stored either (a never-cached, blind or dirty target is not looked up, so its record would be replaced unread, and nothing
 # reads it: user, 2026-11-28) until those tests get their own tree-keyed target; then remove this entry
 # (a weakening: it needs the user's approval in that change).
+# The job `conformance` relies on it too: it leaves the tool's contract tests out when the jobs `paddock-dev` run the whole suite
+# (`plan_whole_tree::runs_whole`), which is true only while the cache leaves none of them out.
 no_test_cache = ["crate:tools/paddock-dev"]
 
 # The switch (ER-41): reuse is report-only (shadow) until the first two green landing runs with zero soundness findings are recorded (the cache stays off meanwhile: decision 901 of 2026-12-22; the count is of landing runs, decision 932 of 2026-12-23)

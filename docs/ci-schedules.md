@@ -163,7 +163,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - An app's own gates (`PLAN_APP`, a release workflow's tag gates) and an app's own workflow on a tag of the app run that app whatever
   the set says.
 - **The push check** (`./dev check --pre-push`) reads the same set through the same accessor. An inactive app's own build checks are not run: format, Clippy,
-  the Windows (xwin) and Linux Clippy of its workspaces, its host tests (`tests`), and Pitwall's script tests and `cargo deny`. Each such row is
+  the Windows Clippy (xwin; CI runs it on Linux too, roadmap 2062) and the Linux Clippy of its workspaces, its host tests (`tests`), and Pitwall's script tests and `cargo deny`. Each such row is
   printed as `inactive      <row>  inactive (docs/ci-active-apps.toml): <app> is not an active app ...`, counted apart in the
   summary (`N inactive (not checked ...)`, `"inactive"` in the JSON), and never counted as passed. The foundation's rows (crates,
   tools/paddock-dev and the other tools, conformance and its tests, the member audits, the gates register, commit-lint) always

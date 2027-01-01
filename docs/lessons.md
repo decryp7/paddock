@@ -5570,7 +5570,8 @@ must never share comes from a counter or a create-new, never from a clock readin
   `ci rule54` reruns the failed job once, never counting it as a pass without that rerun. The runners come from the read-only
   `GET /api/v1/admin/actions/runners` (the repository's own list is empty on this server; the answer has the status now, no time of the
   last contact, so a runner that came back reads as an unknown red, ER-33). `./dev ci dispatch` asks the same list up front and ends with
-  `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline. Replay shape `runner-lost`
+  `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline (since 1 January 2027 it warns,
+  names them and sends: roadmap 2036). Replay shape `runner-lost`
   (run 10237, with `runners.json` as the fake API).
 
 ## Gitea's state disagreed with the job's log, and one such job had been ruled a real failure (2026-12-12, fix/ci-gitea-state-mismatch, ER-33, user decision 388 over 137)

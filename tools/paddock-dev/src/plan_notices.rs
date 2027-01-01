@@ -1,7 +1,7 @@
 //! Whether an app's licence list is looked at in this run (roadmap 2065). The step takes about a minute of the app's Linux job, and its answer can
 //! only change with the files the list is made from. `docs/generators.toml` names them (`notices-<app>`), and the same question decides the push check's
-//! row ([`crate::generators::row_due_in`]). The run's base was green for its own changes and the nightly makes every list anew, so a list that is left out
-//! rests on a real look. Whatever is not known makes the list run: no base, a register or a model that cannot be read, an app without an entry.
+//! row ([`crate::generators::row_due_in`]). The run's base was green for its own changes, and the nightly (for an app that waits, the weekly run) makes
+//! the list anew, so a list that is left out rests on a real look. Whatever is not known makes the list run: no base, a register or a model that cannot be read, an app without an entry.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use serde_json::{Value, json};
