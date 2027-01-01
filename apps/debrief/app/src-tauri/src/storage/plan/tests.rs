@@ -1,6 +1,8 @@
 use super::*;
 use crate::storage::model::Kind;
-use crate::storage::walk::tests::{hold, link_dir, release, write};
+#[cfg(not(target_os = "macos"))]
+use crate::storage::walk::tests::{hold, release};
+use crate::storage::walk::tests::{link_dir, write, write_too_deep};
 use crate::test_support::TempDir;
 use std::time::Duration;
 
@@ -58,7 +60,7 @@ fn find(cats: &[Category], id: CategoryId) -> &Category {
 
 fn clear_one(f: &Folders, id: CategoryId) -> CategoryClearResult {
     let cats = categories(f);
-    clear(find(&cats, id), &AtomicBool::new(false), &mut || {})
+    clear(find(&cats, id), &AtomicBool::new(false), &mut |_| {})
 }
 
 #[test]
@@ -81,7 +83,7 @@ fn every_category_resolves_from_the_app_folders() {
     let cats = categories(&f);
     let stores = find(&cats, CategoryId::Stores);
     assert!(stores.clearable.is_err(), "stores are listed, not cleared, until ADR 0010 lands");
-    assert!(clear(stores, &AtomicBool::new(false), &mut || {}).error.is_some());
+    assert!(clear(stores, &AtomicBool::new(false), &mut |_| {}).error.is_some());
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         assert!(c.clearable.is_err(), "{:?}", c.id);
         let row = usage(c, &mut Budget::standard());
         assert!(!row.clearable && row.note.is_some() && !row.exists);
-        assert!(clear(c, &AtomicBool::new(false), &mut || {}).error.is_some());
+        assert!(clear(c, &AtomicBool::new(false), &mut |_| {}).error.is_some());
     }
 }
 
@@ -324,17 +326,22 @@ fn only_the_webview_caches_are_cleared_never_its_storage() {
     assert!(keep.is_file(), "local storage holds the UI's preferences");
 }
 
+// On macOS the web view's caches are not below Debrief's folder.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn files_in_use_are_skipped_and_the_rest_is_cleared() {
     let d = TempDir::new("storage-plan-in-use");
     let local = d.0.join("local");
-    let Some(cache) = webview_cache_dirs(&local).into_iter().next() else {
-        return;
-    };
+    let cache = webview_cache_dirs(&local).into_iter().next().unwrap();
     let busy = cache.join("index").join("busy");
     write(&busy, 3);
     write(&cache.join("free"), 5);
-    let Some(_hold) = hold(&busy) else { return };
+    let Some(_hold) = hold(&busy) else {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    };
     let r = clear_one(&folders(&d.0, None), CategoryId::WebviewCache);
     release(&busy);
     assert!(busy.is_file());
@@ -363,7 +370,7 @@ fn clearing_refuses_anything_outside_the_category_root() {
         note: None,
         partial: false,
     };
-    let r = clear(&c, &AtomicBool::new(false), &mut || {});
+    let r = clear(&c, &AtomicBool::new(false), &mut |_| {});
     assert!(victim.is_file());
     assert_eq!(r.skipped_count, 2);
     assert!(r.skipped.iter().all(|s| s.reason.contains("outside")));
@@ -379,7 +386,7 @@ fn a_link_inside_a_category_is_removed_without_touching_its_target() {
     let root = d.0.join("tmp").join("debrief-bundles");
     std::fs::create_dir_all(&root).unwrap();
     if !link_dir(&outside, &root.join("evil")) {
-        return;
+        paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
     }
     let f = folders(&d.0, Some(t.new + Duration::from_secs(3600)));
     let cats = categories(&f);
@@ -401,7 +408,9 @@ fn a_missing_folder_has_nothing_to_clear_and_progress_steps_per_item() {
     write(&d.0.join("logs").join("debrief.2026-01-02.log"), 1);
     let cats = categories(&f);
     let mut steps = 0;
-    clear(find(&cats, CategoryId::Logs), &AtomicBool::new(false), &mut || steps += 1);
+    clear(find(&cats, CategoryId::Logs), &AtomicBool::new(false), &mut |s| {
+        steps += usize::from(s == Step::Item)
+    });
     assert_eq!(steps, 2);
 }
 
@@ -431,15 +440,19 @@ fn ids_from_the_ui_are_parsed_and_unknown_ones_refused() {
     assert!(parse_ids(&vec!["logs".to_string(); 100]).is_err());
 }
 
-/// A file in the place of a folder: reading it as one fails on every system, for an administrator too.
+/// A file in the place of a folder: reading it as one fails on every system, for an administrator too. The file stands in the
+/// place of the category's own folder: below a file, Windows says that there is nothing.
 #[test]
 fn a_category_whose_folder_cannot_be_read_is_not_empty_and_cannot_be_cleared() {
-    let d = TempDir::new("storage-plan-unread");
-    let f = folders(&d.0, Some(SystemTime::now()));
-    write(&d.0.join("tmp").join("debrief-bundles"), 1);
-    write(&d.0.join("logs"), 1);
-    let cats = categories(&f);
-    for id in [CategoryId::BundleExtracts, CategoryId::Logs, CategoryId::ErrorSnapshots] {
+    for (id, place) in [
+        (CategoryId::BundleExtracts, "tmp/debrief-bundles"),
+        (CategoryId::Logs, "logs"),
+        (CategoryId::ErrorSnapshots, "logs/snapshots"),
+    ] {
+        let d = TempDir::new("storage-plan-unread");
+        let f = folders(&d.0, Some(SystemTime::now()));
+        write(&d.0.join(place), 1);
+        let cats = categories(&f);
         let row = usage(find(&cats, id), &mut Budget::standard());
         assert!(!row.clearable && row.capped, "{row:?}");
         assert!(row.note.unwrap().contains("is not known"), "{id:?}");
@@ -547,4 +560,39 @@ fn an_item_with_an_unreadable_part_deep_inside_stays_whole() {
     let r = clear_one(&f, CategoryId::BundleExtracts);
     assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
     assert!(item.join("project.debriefproj").try_exists().unwrap());
+}
+
+/// An item that is nested deeper than is looked at was not looked at in full: nothing of it goes.
+#[test]
+fn an_item_over_the_depth_limit_stays_whole() {
+    let d = TempDir::new("storage-plan-too-deep");
+    let t = clock();
+    let bundles = d.0.join("tmp").join("debrief-bundles");
+    file_at(&bundles.join("old").join("project.debriefproj"), 50, t.old);
+    let deep = write_too_deep(&bundles.join("old"));
+    marked(&bundles, "old", t.old);
+    let r = clear_one(
+        &folders(&d.0, Some(SystemTime::now() + Duration::from_secs(60))),
+        CategoryId::BundleExtracts,
+    );
+    assert_eq!((r.freed_bytes, r.skipped_count), (0, 1), "{r:?}");
+    assert!(r.skipped[0].reason.contains("nested too deeply"), "{r:?}");
+    assert!(bundles.join("old").join("project.debriefproj").is_file() && deep.is_file());
+}
+
+/// Cancel while the first item is looked at: nothing was removed, and nothing is called skipped.
+#[test]
+fn a_clean_up_cancelled_during_the_look_removes_nothing() {
+    let d = TempDir::new("storage-plan-cancel-look");
+    for day in 1..=3 {
+        write(&d.0.join("logs").join(format!("debrief.2026-01-0{day}.log")), 1);
+    }
+    let cats = categories(&folders(&d.0, None));
+    let cancel = AtomicBool::new(false);
+    let mut steps = Vec::new();
+    let r = clear(find(&cats, CategoryId::Logs), &cancel, &mut |s| {
+        cancel.store(true, Ordering::Relaxed);
+        steps.push(s);
+    });
+    assert_eq!((steps, r.removed_files, r.skipped_count), (vec![Step::Looked(1)], 0, 0));
 }
