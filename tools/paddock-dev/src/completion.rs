@@ -1,5 +1,6 @@
 //! What Tab offers behind `./dev` (roadmap 1993): read from the command tree, so a new command, option or fixed value needs nothing here.
 //! Only which arguments mean an entry of the roadmap, a branch or a CI run is written down ([`kind`]); who asks looks those up.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use clap::{Arg, Command};
 
