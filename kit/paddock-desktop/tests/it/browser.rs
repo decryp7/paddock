@@ -41,6 +41,32 @@ fn an_address_that_no_browser_takes_is_given_to_the_person(cx: &mut TestAppConte
     assert!(cx.read(|cx| dialogs::blocking(main.window_id(), cx)).is_none());
 }
 
+#[gpui::test]
+fn a_folder_that_does_not_open_is_given_to_the_person(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        drop(windows::show("main", frame::window_options(), cx, |_, cx| cx.new(|_| Empty)));
+    });
+    cx.run_until_parked();
+    let main = cx.read(|cx| windows::get("main", cx)).unwrap();
+    let folder = std::path::absolute("made up").unwrap();
+    let place = folder.display().to_string();
+    let open = |fails| {
+        let got = cx.clone().update(|cx| browser::pretend(fails, cx));
+        cx.clone().update(|cx| browser::open_folder(&folder, cx)).detach();
+        cx.run_until_parked();
+        assert_eq!(*got.lock().unwrap(), [place.as_str()]);
+        cx.read(|cx| dialogs::blocking(main.window_id(), cx))
+    };
+    assert!(open(None).is_none(), "it is open");
+    let dialog = Page::new("dialog", open(Some("this folder is not there")).unwrap(), &cx);
+    assert!(dialog.shows("The folder did not open"));
+    assert!(dialog.shows(&format!("Reason: this folder is not there.\n\nOpen this folder yourself:\n{place}")));
+    dialog.click("copy-folder");
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text);
+    assert_eq!(copied.as_deref(), Some(&*place));
+}
+
 /// A program that isn't started by `app::run`, as in a test, opens no browser.
 #[gpui::test]
 fn no_test_reaches_the_real_browser(cx: &mut TestAppContext) {

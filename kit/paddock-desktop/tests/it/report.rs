@@ -4,7 +4,7 @@ use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::jobs::{self, JobRegistry};
 use paddock_desktop::report::{self, AppInfo, Content, Section, SectionContext, SectionFile, SectionOutput};
-use paddock_desktop::{dialogs, layout, windows};
+use paddock_desktop::{browser, dialogs, layout, save, windows};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -122,7 +122,8 @@ fn the_person_sees_what_is_in_it_and_chooses_the_place(cx: &mut TestAppContext) 
         "Passwords, tokens and keys. They are replaced where the program can recognise them.",
         "Your user name, home folder, computer name, e-mail addresses and IP addresses. They are replaced. Addresses of this computer and \
          of private networks stay, because they help to find the fault.",
-        "File names outside your home folder may remain, and so may other computers' names and text that the program imported or showed.",
+        "Names of files and folders become codes where the program recognises them. In the middle of a sentence one may remain, and so may \
+         other computers' names and text that the program imported or showed.",
     ] {
         assert!(app.page.shows(words), "{words}");
     }
@@ -142,11 +143,19 @@ fn the_person_sees_what_is_in_it_and_chooses_the_place(cx: &mut TestAppContext) 
     assert_eq!(files["description.txt"], "It stops at noon.");
     for (name, text) in &files {
         assert!(app.page.shows(name), "{name} is in the file, and nobody saw it before");
-        for hidden in [&home(), "x7Q", "ann@example.org"] {
+        for hidden in [&home(), "x7Q", "ann@example.org", "plans"] {
             assert!(!text.contains(hidden), "{name} holds what must not get out");
         }
     }
-    assert!(files["notes.txt"].contains("plans.txt"));
+    // The name is a code, and what it stands for is on this computer only.
+    let notes = &files["notes.txt"];
+    let code = &notes[notes.find("name-").unwrap()..];
+    let code = &code[..code.find('\n').unwrap()];
+    assert!(code.ends_with(".txt"), "{code}");
+    let list = crate::app::dirs(folder.path()).1.logs().join("kit-test-names.txt");
+    assert!(app.page.shows("names-place") && app.page.shows(&list.display().to_string()));
+    let names = std::fs::read_to_string(&list).unwrap();
+    assert!(names.contains(&format!("{code} stands for plans.txt\n")), "{names}");
     app.page.click("done");
     app.cx.run_until_parked();
     assert!(app.cx.read(|cx| windows::get("report", cx)).is_none());
@@ -253,4 +262,41 @@ fn what_is_typed_is_in_what_the_person_sees(cx: &mut TestAppContext) {
     app.cx.executor().advance_clock(Duration::from_secs(1));
     app.cx.run_until_parked();
     assert!(app.page.shows("Your description (4 characters)"));
+}
+
+#[gpui::test]
+fn the_log_folder_opens_from_there(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let app = App::new(cx, folder.path());
+    let opened = app.cx.clone().update(|cx| browser::pretend(None, cx));
+    app.page.click("open-logs");
+    app.cx.run_until_parked();
+    let logs = crate::app::dirs(folder.path()).1.logs().display().to_string();
+    assert_eq!(*opened.lock().unwrap(), [logs]);
+}
+
+/// The report doesn't land where another file was saved last, such as beside a log.
+#[gpui::test]
+fn a_report_has_a_last_folder_of_its_own(cx: &mut TestAppContext) {
+    let (other, folder) = (paddock_testkit::tempdir(), paddock_testkit::tempdir());
+    let app = App::new(cx, folder.path());
+    app.cx.update(|cx| layout::start_with(None, cx));
+    // Where the system's window begins.
+    let begins = |place: PathBuf| {
+        app.cx.run_until_parked();
+        let begins = Rc::<RefCell<PathBuf>>::default();
+        let tell = begins.clone();
+        app.cx.simulate_new_path_selection(move |folder| {
+            *tell.borrow_mut() = folder.to_path_buf();
+            Some(place)
+        });
+        app.cx.run_until_parked();
+        begins.take()
+    };
+    app.cx.update(|cx| save::ask_where("a.txt", cx)).detach();
+    begins(other.path().join("a.txt"));
+    app.page.click("save-report");
+    assert_ne!(begins(folder.path().join("report.txt")), other.path());
+    app.page.click("save-report");
+    assert_eq!(begins(folder.path().join("report.zip")), folder.path());
 }
