@@ -312,14 +312,14 @@ fn every_cargo_test_target_and_package_the_registry_names_exists() {
                 .iter()
                 .any(|f| f == &format!("{dir}/{target}.rs") || f == &format!("{dir}/{target}/main.rs"));
             assert!(found, "{}: no test target {target} in {dir}", g.id);
-            // The filter after the target names a test module of it.
+            // The filter after the target names a test module of it, or with `--lib` one of the library.
             if let Some(filter) = argv.iter().skip_while(|a| a.as_str() != target).nth(1) {
-                let module = format!("{dir}/{target}/{filter}.rs");
-                assert!(
-                    files.contains(&module) || files.contains(&format!("{dir}/{target}.rs")),
-                    "{}: no module {filter}",
-                    g.id
-                );
+                let module = filter.split("::").next().unwrap();
+                let mut places = vec![format!("{dir}/{target}/{module}.rs"), format!("{dir}/{target}.rs")];
+                if argv.iter().any(|a| a == "--lib") {
+                    places.extend([format!("{}/src/{module}.rs", g.cwd), format!("{}/src/{module}/mod.rs", g.cwd)]);
+                }
+                assert!(places.iter().any(|place| files.contains(place)), "{}: no module {module}", g.id);
             }
             targets += 1;
         }
