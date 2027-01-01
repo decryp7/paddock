@@ -366,6 +366,30 @@ fn detached_calls_finish_time_out_or_report_panics() {
     assert_eq!(g.call_detached(CallKind::Service, "inline", || Ok(2)).unwrap(), 2);
 }
 
+/// A plugin in a process of its own has no time budget here, except what a tool's operation declares.
+#[test]
+fn a_plugin_in_its_own_process_has_only_the_budgets_of_its_tools() {
+    let h = Arc::new(Health::default());
+    let g = Guard::new("d", h.clone());
+    let short = Some(Duration::from_millis(1));
+    h.set_budgets(Budgets {
+        sniff: short,
+        service: short,
+        ..Budgets::default()
+    });
+    h.runs_apart("d");
+    let late = || {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(1)
+    };
+    assert_eq!(g.call(CallKind::Sniff, "late", late).unwrap(), 1);
+    assert_eq!(g.call_detached(CallKind::Service, "late", late).unwrap(), 1);
+    assert_eq!(g.call_detached_within(CallKind::Service, short, "late", late).unwrap(), 1);
+    assert_eq!((h.get("d").failures, h.get("d").hung), (0, false));
+    let e = g.call_detached_within(CallKind::Tool, short, "late", late).unwrap_err().to_string();
+    assert!(e.contains("did not finish within 1 ms; the call was abandoned"), "{e}");
+}
+
 #[test]
 fn quarantine_notifies_the_observer_once() {
     let h = Health::default();

@@ -3,7 +3,8 @@
 //! settings, profile importers), whose calls go to the process. The registry wraps them in the same guarded
 //! adapters as any contribution, so quarantine, status, settings and the UI see no difference.
 //!
-//! Every call has a deadline just under its watchdog budget ([`deadline_for`]). A crash, a missed deadline,
+//! A call ends when the plugin answers or when its process no longer works on it ([`crate::working`]), never because time has
+//! passed; only the operations of its tools have the time that they declare ([`deadline_for`]). A crash, a call given up,
 //! garbage on the wire or a panic in the plugin's code counts as a failure of the plugin (towards its quarantine)
 //! and stops its process; the supervisor starts a fresh one, with backoff, on the next call. A typed error of the
 //! plugin's code is just an error.
@@ -11,7 +12,7 @@
 use crate::process::{Lent, PluginProcess};
 use anyhow::{anyhow, Result};
 use debrief_core::config::{ConfigError, ConfigParser, ConfigTree, Limits, PARSERS_POINT};
-use debrief_core::guard::{CallKind, Health};
+use debrief_core::guard::Health;
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer};
 use debrief_core::model::Record;
 use debrief_core::plugin::annotate::{Annotation, AnnotationView, Annotator, RecordCursor};
@@ -30,14 +31,11 @@ use debrief_plugin_api::protocol::*;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The deadline of a call whose watchdog budget is `budget`: 90% of it, so the call fails (and the process is
-/// stopped) before the watchdog marks the plugin hung for the same call.
+/// The deadline of a tool's operation that declares `budget`: 90% of it, so the call fails (and the process is
+/// stopped) before the guard gives it up too.
 pub fn deadline_for(budget: Duration) -> Duration {
     budget.mul_f64(0.9)
 }
-
-/// Settings and sniffing a configuration have no watchdog budget in the engine; out of process they get this.
-const DEFAULT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A plugin process registered like an in-process plugin.
 pub struct RemotePlugin {
@@ -66,11 +64,8 @@ impl Ctx {
         self.process.id()
     }
 
-    fn deadline(&self, kind: CallKind) -> Option<Duration> {
-        self.health.budgets().get(kind).map(deadline_for)
-    }
-
     /// Turns a failed call into the plugin's error; process failures and panics count against the plugin.
+    /// `timeout` is the one of a tool's operation; any other call has none.
     fn fail(&self, what: &str, timeout: Option<Duration>, e: IpcError) -> anyhow::Error {
         let id = self.id();
         match e {
@@ -86,10 +81,13 @@ impl Ctx {
                     _ => None,
                 };
                 let message = match &e {
-                    IpcError::Timeout => format!(
-                        "plugin \"{id}\" ({what}) did not finish within {}; its process was stopped",
-                        timeout.map_or("its deadline".into(), |t| format!("{:.1} s", t.as_secs_f64()))
-                    ),
+                    IpcError::Timeout => match timeout {
+                        Some(t) => format!(
+                            "plugin \"{id}\" ({what}) did not finish within {:.1} s; its process was stopped",
+                            t.as_secs_f64()
+                        ),
+                        None => format!("plugin \"{id}\" ({what}) no longer worked on the call; its process was stopped"),
+                    },
                     IpcError::Died(m) => format!("plugin \"{id}\" ({what}) crashed: {m}"),
                     IpcError::Remote(r) => format!("plugin \"{id}\" ({what}) crashed: {}", r.message),
                     other => format!("plugin \"{id}\" ({what}) failed: {other}"),
@@ -107,8 +105,8 @@ impl Ctx {
         }
     }
 
-    fn call<Rep: serde::de::DeserializeOwned>(&self, what: &str, req: &PluginRequest, timeout: Option<Duration>) -> Result<Rep> {
-        let reply = self.process.call(req, timeout, false).map_err(|e| self.fail(what, timeout, e));
+    fn call<Rep: serde::de::DeserializeOwned>(&self, what: &str, req: PluginRequest) -> Result<Rep> {
+        let reply = self.process.ask(req).map_err(|e| self.fail(what, None, e));
         // The process may have started for this call: what its launcher reported joins the plugin's status.
         self.note_sandbox();
         reply
@@ -145,11 +143,9 @@ impl Ctx {
     fn import_call<Rep: serde::de::DeserializeOwned>(
         &self,
         what: &str,
-        kind: CallKind,
         files: Vec<&[u8]>,
         make: impl FnOnce(&[HostFileRef]) -> PluginRequest,
     ) -> Result<(Rep, Vec<Record>)> {
-        let timeout = self.deadline(kind);
         let mut records = Vec::new();
         let lent = Lent { files, ..Lent::default() };
         let rep = self
@@ -157,14 +153,13 @@ impl Ctx {
             .call_lending(
                 |refs, _| make(refs),
                 &lent,
-                timeout,
                 |item| {
                     let events: Vec<WireEvent> = debrief_ipc::wire::decode(&item).map_err(IpcError::Protocol)?;
                     records.extend(events.into_iter().map(WireEvent::into_record));
                     Ok(())
                 },
             )
-            .map_err(|e| self.fail(what, timeout, e));
+            .map_err(|e| self.fail(what, None, e));
         self.note_sandbox();
         Ok((rep?, records))
     }
@@ -186,19 +181,19 @@ impl Importer for RemoteImporter {
             file: self.ctx.file_info(ctx),
             head: head.as_bytes().to_vec(),
         };
-        self.ctx.call("sniff", &req, self.ctx.deadline(CallKind::Sniff)).unwrap_or(0)
+        self.ctx.call("sniff", req).unwrap_or(0)
     }
 
     fn import(&self, ctx: &ImportCtx, content: &str) -> Result<Imported> {
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let (done, records): (ImportDone, _) =
-            self.ctx
-                .import_call("import", CallKind::Import, vec![content.as_bytes()], |refs| PluginRequest::Import {
-                    importer,
-                    file,
-                    content: refs[0],
-                })?;
+        let (done, records): (ImportDone, _) = self
+            .ctx
+            .import_call("import", vec![content.as_bytes()], |refs| PluginRequest::Import {
+                importer,
+                file,
+                content: refs[0],
+            })?;
         Ok(Imported {
             records,
             skipped: done.skipped as usize,
@@ -212,16 +207,14 @@ impl Importer for RemoteImporter {
         }
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let r: Result<(TailDone, Vec<Record>)> =
-            self.ctx
-                .import_call("import_tail", CallKind::Tail, vec![head.as_bytes(), tail.as_bytes()], |refs| {
-                    PluginRequest::ImportTail {
-                        importer,
-                        file,
-                        head: refs[0],
-                        tail: refs[1],
-                    }
-                });
+        let r: Result<(TailDone, Vec<Record>)> = self.ctx.import_call("import_tail", vec![head.as_bytes(), tail.as_bytes()], |refs| {
+            PluginRequest::ImportTail {
+                importer,
+                file,
+                head: refs[0],
+                tail: refs[1],
+            }
+        });
         match r {
             Ok((done, _)) if !done.supported => None,
             Ok((done, records)) => Some(Ok(Imported {
@@ -262,19 +255,17 @@ impl BinaryImporter for RemoteBinaryImporter {
             file: self.ctx.file_info(ctx),
             head: head.to_vec(),
         };
-        self.ctx.call("sniff", &req, self.ctx.deadline(CallKind::Sniff)).unwrap_or(0)
+        self.ctx.call("sniff", req).unwrap_or(0)
     }
 
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported> {
         let file = self.ctx.file_info(ctx);
         let importer = self.cap.id.clone();
-        let (done, records): (ImportDone, _) =
-            self.ctx
-                .import_call("import", CallKind::Import, vec![bytes], |refs| PluginRequest::Import {
-                    importer,
-                    file,
-                    content: refs[0],
-                })?;
+        let (done, records): (ImportDone, _) = self.ctx.import_call("import", vec![bytes], |refs| PluginRequest::Import {
+            importer,
+            file,
+            content: refs[0],
+        })?;
         Ok(Imported {
             records,
             skipped: done.skipped as usize,
@@ -307,7 +298,7 @@ impl ConfigParser for RemoteConfigParser {
             file_name: file_name.into(),
             head: head.into(),
         };
-        self.ctx.call("sniff", &req, Some(DEFAULT_DEADLINE)).unwrap_or(0)
+        self.ctx.call("sniff", req).unwrap_or(0)
     }
 
     fn parse(&self, content: &str, limits: &Limits) -> Result<ConfigTree, ConfigError> {
@@ -317,7 +308,6 @@ impl ConfigParser for RemoteConfigParser {
             files: vec![content.as_bytes()],
             ..Lent::default()
         };
-        let timeout = self.ctx.deadline(CallKind::Import);
         self.ctx
             .process
             .call_lending::<Result<ConfigTree, ConfigError>>(
@@ -327,10 +317,9 @@ impl ConfigParser for RemoteConfigParser {
                     limits,
                 },
                 &lent,
-                timeout,
                 |_| Err(IpcError::Protocol("unexpected item".into())),
             )
-            .map_err(|e| ConfigError::Plugin(format!("{:#}", self.ctx.fail("parse", timeout, e))))?
+            .map_err(|e| ConfigError::Plugin(format!("{:#}", self.ctx.fail("parse", None, e))))?
     }
 }
 
@@ -371,7 +360,6 @@ impl Annotator for RemoteAnnotator {
     }
 
     fn annotate(&self, view: &dyn AnnotationView, since: Option<RecordCursor>) -> Result<Vec<Annotation>> {
-        let timeout = self.ctx.deadline(CallKind::Annotate);
         let lent = Lent {
             view: Some(view),
             ..Lent::default()
@@ -383,10 +371,9 @@ impl Annotator for RemoteAnnotator {
             .call_lending(
                 |_, ticket| PluginRequest::Annotate { annotator, ticket, since },
                 &lent,
-                timeout,
                 |_| Err(IpcError::Protocol("unexpected item".into())),
             )
-            .map_err(|e| self.ctx.fail("annotate", timeout, e))?;
+            .map_err(|e| self.ctx.fail("annotate", None, e))?;
         Ok(list
             .into_iter()
             .map(|a| Annotation {
@@ -430,12 +417,7 @@ impl RecordTransform for RemoteTransform {
             source_name: ctx.source_name.into(),
             rows: records.iter().map(WireEvent::of).collect(),
         };
-        // The budget is per record; a batch gets it per row, within reason.
-        let timeout = self
-            .ctx
-            .deadline(CallKind::Transform)
-            .map(|t| (t * records.len().max(1) as u32).min(Duration::from_secs(120)));
-        let out: TransformOut = match self.ctx.call("transform", &req, timeout) {
+        let out: TransformOut = match self.ctx.call("transform", req) {
             Ok(o) => o,
             // A failed step keeps every record unchanged (the failure is counted and noted on the plugin).
             Err(_) => return vec![Verdict::Keep; records.len()],
@@ -539,11 +521,7 @@ impl Configurable for RemoteSettings {
     fn apply_settings(&self, values: &ValidValues) -> Result<()> {
         let json = values.to_json();
         self.ctx.process.remember_settings(json.clone());
-        self.ctx.call::<()>(
-            "settings",
-            &PluginRequest::ApplySettings { values: Json(json) },
-            Some(DEFAULT_DEADLINE),
-        )
+        self.ctx.call::<()>("settings", PluginRequest::ApplySettings { values: Json(json) })
     }
 }
 
@@ -570,6 +548,7 @@ impl Plugin for RemotePlugin {
             process: self.process.clone(),
             health: registry.health(),
         };
+        ctx.health.runs_apart(ctx.id());
         ctx.note_sandbox();
         let m = self.process.manifest().clone();
         for cap in &m.importers {
