@@ -74,7 +74,7 @@ impl<T: Query + Analysis + ?Sized> SearchSource for T {
         Query::facet(self, req)
     }
     fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
-        Analysis::exception_groups(self, &crate::api::QueryRequest { query: Default::default() }).map(|a| a.result)
+        Analysis::exception_groups(self, &crate::api::QueryRequest { query: Default::default() }).map(|a| a.result.into_result())
     }
     fn catalogue(&self, req: &crate::catalogue::CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
         Query::catalogue(self, req)

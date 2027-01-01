@@ -198,40 +198,40 @@ impl<S: Positions> Positions for Delegating<'_, S> {
 }
 
 impl<S: Analysis> Analysis for Delegating<'_, S> {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
         self.inner.patterns(req)
     }
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
         self.inner.exception_groups(req)
     }
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         match &self.anomalies_error {
             Some(e) => Err(e.clone()),
             None => self.inner.anomalies(req),
         }
     }
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         match &self.anomalies_error {
             Some(e) => Err(e.clone()),
             None => self.inner.last_words(req),
         }
     }
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
         self.inner.compare(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
         self.inner.correlate(req)
     }
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
         self.inner.traces(req)
     }
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
         self.inner.requests(req)
     }
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
         self.inner.moment(req)
     }
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
         self.inner.overview(req)
     }
     fn runs(&self, req: &debrief_core::spans::RunsRequest) -> StoreResult<debrief_core::spans::RunsReply> {
@@ -282,7 +282,7 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     fn evaluate_span_rule(
         &self,
         req: &debrief_core::spans::infer::SpanRuleCheck,
-    ) -> StoreResult<Analyzed<debrief_core::spans::infer::SpanEvaluation>> {
+    ) -> StoreResult<Bounded<debrief_core::spans::infer::SpanEvaluation>> {
         self.inner.evaluate_span_rule(req)
     }
 }

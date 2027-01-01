@@ -2,17 +2,18 @@
 //! [`Workspace`] is the in-memory implementation; another backend (for example
 //! DuckDB) can be swapped in by implementing [`LogStore`].
 
-use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExportResult, ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, Page,
     PageRequest, SourceContext, Timeline, TimelineRequest, WorkspaceState, WorkspaceSummary,
 };
 use crate::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, QueryRequest, RequestsRequest,
-    TraceRequest, TraceSummary,
+    TraceRequest,
 };
 use crate::exceptions::ExceptionGroup;
 use crate::patterns::Pattern;
+use crate::ports::{Bounded, TracesReply};
 use crate::profile::Profile;
 use crate::ql::{Completion, QlError, QlResult, QueryControl, RunError};
 use crate::workspace::Workspace;
@@ -118,13 +119,13 @@ pub trait LogStore: Send + Sync {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats>;
 
     /// Ids of every event with `field = value`, across all sources.
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<crate::batch::EventId>;
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<crate::batch::EventId>>;
 
     /// Traces (no trace id) or one trace's waterfall.
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)>;
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply>;
 
     /// Requests grouped by an id field, longest first.
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>>;
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>>;
 
     /// What was happening in a time window, across every source.
     fn moment(&self, req: &MomentRequest) -> Result<MomentSummary>;
@@ -423,15 +424,15 @@ impl LogStore for Workspace {
         Workspace::field_stats(self, req)
     }
 
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<crate::batch::EventId> {
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<crate::batch::EventId>> {
         Workspace::correlate(self, req)
     }
 
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         Workspace::traces(self, req)
     }
 
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         Workspace::requests(self, req)
     }
 

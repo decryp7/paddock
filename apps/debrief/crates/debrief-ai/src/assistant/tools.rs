@@ -8,8 +8,7 @@ use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
 use debrief_core::batch::EventId;
-use debrief_core::ports::Store;
-use debrief_core::ports::{EventsRequest, StoreError};
+use debrief_core::ports::{Bounded, EventsRequest, Store, StoreError};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::time_span::TimeSpan;
@@ -598,7 +597,7 @@ impl EngineTools<'_> {
             }
             "patterns" => {
                 let a = parse!(OptQl);
-                match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
+                match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result.into_result()) {
                     Ok(p) => {
                         let n = p.len();
                         let top: Vec<_> = p.into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
@@ -613,7 +612,10 @@ impl EngineTools<'_> {
             }
             "exception_groups" => {
                 let a = parse!(OptQl);
-                match s.exception_groups(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
+                match s
+                    .exception_groups(&QueryRequest { query: query_of(&a.ql) })
+                    .map(|a| a.result.into_result())
+                {
                     Ok(g) => {
                         let n = g.len();
                         self.finish(json!({"total": n, "groups": g}), format!("{n} exception groups"), vec![])
@@ -621,7 +623,7 @@ impl EngineTools<'_> {
                     Err(e) => ToolOutcome::err(format!("{e:#}")),
                 }
             }
-            "overview" => match s.overview(&QueryRequest { query: Query::default() }).map(|a| a.result) {
+            "overview" => match s.overview(&QueryRequest { query: Query::default() }).map(Bounded::into_result) {
                 Ok(f) => {
                     let n = f.len();
                     self.finish(json!({"findings": f}), format!("{n} findings"), vec![])
@@ -636,7 +638,7 @@ impl EngineTools<'_> {
                         // The model names two times; both belong to the range.
                         span: TimeSpan::holding(a.from, a.to),
                     })
-                    .map(|a| a.result)
+                    .map(Bounded::into_result)
                 {
                     Ok(m) => {
                         let total = m.total;

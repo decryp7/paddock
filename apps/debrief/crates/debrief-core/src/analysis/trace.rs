@@ -3,15 +3,16 @@
 
 use super::util::truncate;
 use crate::batch::EventId;
+use crate::limits::{highest, REQUESTS};
 use crate::model::Level;
 use crate::row::RowRef;
+use paddock_limits::{Bounded, FieldPath};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const TRACE_FIELDS: [&str; 3] = ["TraceId", "trace_id", "@tr"];
 const SPAN_FIELDS: [&str; 3] = ["SpanId", "span_id", "@sp"];
 const PARENT_FIELDS: [&str; 3] = ["ParentSpanId", "ParentId", "parent_span_id"];
-/// An event's id as the DTOs carry it (saturating until 6c widens them).
 const DURATION_FIELDS: [&str; 4] = ["ElapsedMs", "Elapsed", "DurationMs", "Duration"];
 
 /// Every field [`spans`] reads (a store reads only these).
@@ -251,13 +252,10 @@ pub fn request_durations<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<It
     out
 }
 
-/// Most requests listed.
-pub const MAX_REQUESTS: usize = 500;
-
-/// Requests longest first (ties by id), at most [`MAX_REQUESTS`].
-pub fn rank_requests(out: &mut Vec<RequestSpan>) {
+/// Requests longest first (ties by id).
+pub fn rank_requests(mut out: Vec<RequestSpan>) -> Bounded<Vec<RequestSpan>> {
     out.sort_by(|a, b| (b.last - b.first).cmp(&(a.last - a.first)).then_with(|| a.id.cmp(&b.id)));
-    out.truncate(MAX_REQUESTS);
+    Bounded::ranked(out, &REQUESTS, FieldPath::lit("requests"), highest("duration"))
 }
 
 #[cfg(test)]

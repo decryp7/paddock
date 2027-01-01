@@ -3,10 +3,10 @@
 //! gives the same answer.)
 
 use crate::common;
-use debrief_core::analysis::outliers::{error_outliers, OutlierRequest, DEFAULT_SUBSET};
+use debrief_core::analysis::outliers::{error_outliers, OutlierReport, OutlierRequest, DEFAULT_SUBSET};
 
 use common::delegate::Delegating;
-use debrief_core::ports::{PageQuery, Query, StoreError};
+use debrief_core::ports::{PageQuery, Query, StoreError, Total};
 use debrief_core::query::Query as Filter;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
@@ -40,20 +40,26 @@ fn store_of(text: &str) -> (WorkspaceStore, std::path::PathBuf) {
     (WorkspaceStore::new(ws), dir)
 }
 
+/// What the report left out: of which list, how many are there, and of how many.
+fn said(report: &OutlierReport) -> Vec<(String, u64, Total)> {
+    let cuts = report.outliers.cuts().iter();
+    cuts.map(|c| (c.of().as_str().to_owned(), c.shown(), c.total())).collect()
+}
+
 #[test]
 fn the_planted_cause_is_found_with_its_evidence() {
     let (store, dir) = store();
     let report = error_outliers(&store, &OutlierRequest::default()).unwrap();
-    let r = &report.result;
+    let r = &report;
     assert_eq!(r.subset, DEFAULT_SUBSET);
     assert_eq!((r.subset_total, r.rest_total), (60, 540));
-    let top: Vec<(&str, &str)> = r.outliers.iter().map(|o| (o.field.as_str(), o.value.as_str())).collect();
+    let top: Vec<(&str, &str)> = r.outliers.result().iter().map(|o| (o.field.as_str(), o.value.as_str())).collect();
     assert!(top.contains(&("Host", "B")) && top.contains(&("Build", "3.1")), "{top:?}");
     assert!(
         !top.iter().any(|(f, _)| *f == "Region"),
         "an unrelated field is not an outlier: {top:?}"
     );
-    let host = r.outliers.iter().find(|o| o.field == "Host").unwrap();
+    let host = r.outliers.result().iter().find(|o| o.field == "Host").unwrap();
     assert_eq!((host.subset_count, host.rest_count), (60, 240));
     assert!(host.lift > 1.5 && host.p_value < 0.001);
     assert_eq!(host.sample_ids.len(), 5);
@@ -86,14 +92,14 @@ fn a_chosen_subset_fields_and_limit_are_honoured() {
     };
     let report = error_outliers(&store, &req).unwrap();
     let found: Vec<_> = report
-        .result
         .outliers
+        .result()
         .iter()
         .map(|o| (o.field.as_str(), o.value.as_str()))
         .collect();
     assert!(found.contains(&("Build", "3.1")), "{found:?}");
-    assert_eq!(report.result.fields_checked, 3);
-    assert!(report.result.outliers.len() <= 5);
+    assert_eq!(report.fields_checked, 3);
+    assert!(report.outliers.result().len() <= 5);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -150,7 +156,7 @@ fn bad_requests_fail_with_a_message_and_empty_sets_are_not_an_error() {
             },
         )
         .unwrap();
-        assert!(none.result.outliers.is_empty() && none.result.subset_total == 0);
+        assert!(none.outliers.result().is_empty() && none.subset_total == 0);
         // Everything is in the subset: nothing to compare with.
         let all = error_outliers(
             store,
@@ -160,7 +166,7 @@ fn bad_requests_fail_with_a_message_and_empty_sets_are_not_an_error() {
             },
         )
         .unwrap();
-        assert!(all.result.outliers.is_empty() && all.result.rest_total == 0);
+        assert!(all.outliers.result().is_empty() && all.rest_total == 0);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -229,34 +235,25 @@ fn values_that_cannot_be_judged_or_are_too_weak_are_skipped_and_the_limits_are_r
     };
     let report = error_outliers(&store, &req).unwrap();
     let found: Vec<(&str, &str)> = report
-        .result
         .outliers
+        .result()
         .iter()
         .map(|o| (o.field.as_str(), o.value.as_str()))
         .collect();
-    assert_eq!(report.result.fields_checked, 7);
+    assert_eq!(report.fields_checked, 7);
     assert!(found.contains(&("Cause", "bad")) && found.contains(&("Host", "B")), "{found:?}");
     // An identifier-like field (5200 values), a field absent from the subset, values too rare to prove anything or
     // beyond the window's top values, and an association that is not significant are all left out.
     for skipped in ["Uniq", "Rare", "Few", "Mild", "Missing"] {
         assert!(!found.iter().any(|(f, _)| *f == skipped), "{skipped}: {found:?}");
     }
-    let limits = report.coverage.limits.join("\n");
-    assert!(
-        limits.contains("Rare: the 100 most frequent of 150 values in the subset"),
-        "{limits}"
-    );
+    let cuts = said(&report);
+    assert!(cuts.contains(&("values.Rare".into(), 100, Total::Exact { n: 150 })), "{cuts:?}");
     // Only the strongest are shown when the request caps them.
     let one = error_outliers(&store, &OutlierRequest { limit: 1, ..req }).unwrap();
-    assert_eq!(one.result.outliers.len(), 1);
-    assert!(
-        one.coverage
-            .limits
-            .iter()
-            .any(|l| l.contains("outliers found; the 1 strongest are shown")),
-        "{:?}",
-        one.coverage.limits
-    );
+    assert_eq!(one.outliers.result().len(), 1);
+    let all = Total::Exact { n: found.len() as u64 };
+    assert!(said(&one).contains(&("outliers".into(), 1, all)), "{:?}", said(&one));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -279,18 +276,11 @@ fn the_window_is_a_filter_the_subset_narrows_and_the_candidate_fields_are_capped
         ..OutlierRequest::default()
     };
     let report = error_outliers(&store, &req).unwrap();
-    assert_eq!((report.result.subset_total, report.result.rest_total), (12, 48));
-    assert_eq!(report.result.fields_checked, debrief_core::analysis::outliers::MAX_FIELDS);
-    assert!(
-        report
-            .coverage
-            .limits
-            .iter()
-            .any(|l| l.contains("the 60 most populated were examined")),
-        "{:?}",
-        report.coverage.limits
-    );
-    assert!(!report.result.outliers.is_empty());
+    assert_eq!((report.subset_total, report.rest_total), (12, 48));
+    assert_eq!(report.fields_checked, debrief_core::analysis::outliers::MAX_FIELDS);
+    let cuts = said(&report);
+    assert!(cuts.contains(&("fields".into(), 60, Total::Exact { n: 70 })), "{cuts:?}");
+    assert!(!report.outliers.result().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -300,7 +290,7 @@ fn an_outlier_whose_evidence_cannot_be_listed_is_still_reported() {
     // The two counts of the window and the subset are answered; the pages that list the evidence fail.
     let wrapped = Delegating::failing_pages_from(&store, 2);
     let report = error_outliers(&wrapped, &OutlierRequest::default()).unwrap();
-    assert!(!report.result.outliers.is_empty());
-    assert!(report.result.outliers.iter().all(|o| o.sample_ids.is_empty()));
+    assert!(!report.outliers.result().is_empty());
+    assert!(report.outliers.result().iter().all(|o| o.sample_ids.is_empty()));
     let _ = std::fs::remove_dir_all(dir);
 }

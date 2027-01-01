@@ -5,10 +5,10 @@
 //! The old forms are named here too, until commit 6b of roadmap 2047 changes them. [`ANSWERS`] says which rows still have one.
 
 use crate::port_table::ty::*;
-use debrief_core::analysis::run::{AnalysisRun, GroupsReply, TracesReply};
+use debrief_core::analysis::run::GroupsReply;
 use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
-use debrief_core::ports::{Bounded, ImportReport, OpenedFiles};
+use debrief_core::ports::{ImportReport, OpenedFiles};
 use debrief_core::workspace::ProgressSnapshot;
 
 /// How the one who reads an answer learns that something is missing in it.
@@ -35,10 +35,6 @@ impl<T> Answer for Bounded<T> {
 /// A kept result tells what its lists tell.
 impl<T: Answer> Answer for AnalysisRun<T> {
     const TELLS: Tells = T::TELLS;
-}
-
-impl<T> Answer for Analyzed<T> {
-    const TELLS: Tells = Tells::NotYet;
 }
 
 macro_rules! answers {
@@ -154,16 +150,6 @@ mod tests {
             "CompleteQuery",
             "Catalogue",
             "RunQuery",
-            "Patterns",
-            "ExceptionGroups",
-            "Anomalies",
-            "LastWords",
-            "Compare",
-            "Correlate",
-            "Traces",
-            "Requests",
-            "Moment",
-            "Overview",
             "Runs",
             "PreviewParse",
             "PreviewExtractor",
@@ -171,7 +157,6 @@ mod tests {
             "ClassifyParser",
             "PreviewSpans",
             "ProposeSpanRule",
-            "EvaluateSpanRule",
             "SetParsers",
             "Problems",
             "Search",

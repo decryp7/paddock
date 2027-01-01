@@ -164,11 +164,17 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     b.section("Summary", intro);
 
     // Analyses: each is optional; one failing analysis leaves its section out and never the whole report.
-    let anomalies: Vec<Anomaly> = store.anomalies(&request(opts, "")).map(|a| a.result).unwrap_or_default();
-    let groups = store.exception_groups(&request(opts, "")).map(|a| a.result).unwrap_or_default();
+    let anomalies: Vec<Anomaly> = store
+        .anomalies(&request(opts, ""))
+        .map(|a| a.result.into_result())
+        .unwrap_or_default();
+    let groups = store
+        .exception_groups(&request(opts, ""))
+        .map(|a| a.result.into_result())
+        .unwrap_or_default();
     let patterns = store
         .patterns(&request(opts, "level >= error"))
-        .map(|a| a.result)
+        .map(|a| a.result.into_result())
         .unwrap_or_default();
 
     // Key moments: anomaly windows and the first time each exception type appeared, in time order.

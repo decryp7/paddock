@@ -49,7 +49,8 @@ pub fn evaluate<S: TileStore + ?Sized>(
                 .anomalies(&QueryRequest {
                     query: with_ql(base, tile.query.as_deref()),
                 })?
-                .result;
+                .result
+                .into_result();
             items.truncate(tile.limit_or(20, 200));
             Ok(TileData::Alerts { items })
         }

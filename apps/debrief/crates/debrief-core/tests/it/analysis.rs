@@ -407,9 +407,9 @@ fn compare_two_windows() {
     let cfg = CompareConfig::default();
     let c = compare_windows(a.iter(), b.iter(), &cfg);
     // Numeric text counts as a number (stores keep undeclared fields as text): the status codes too.
-    assert_eq!(c.numeric_changes.len(), 3);
-    assert!(c.numeric_changes.iter().any(|n| n.field == "Elapsed"));
-    assert!(c.numeric_changes.iter().any(|n| n.field == "StatusCode"));
+    assert_eq!(c.numeric_changes.result().len(), 3);
+    assert!(c.numeric_changes.result().iter().any(|n| n.field == "Elapsed"));
+    assert!(c.numeric_changes.result().iter().any(|n| n.field == "StatusCode"));
     assert_eq!(c.a.count, 60);
     assert_eq!(c.b.count, 120);
     assert_eq!(c.a.levels.len(), 6);
@@ -419,27 +419,45 @@ fn compare_two_windows() {
 
     let status = c
         .changed_fields
+        .result()
         .iter()
         .find(|f| f.field == "StatusCode")
         .expect("StatusCode shifted");
     assert!(status.distance > 0.5);
-    assert!(status.top.len() <= cfg.top_values);
-    assert!(status.top.iter().any(|t| t.value == "500" && t.share_a == 0.0));
-    assert!(c.changed_fields[0].distance >= c.changed_fields.last().unwrap().distance);
+    assert!(status.top.result().len() <= cfg.top_values);
+    assert!(status.top.result().iter().any(|t| t.value == "500" && t.share_a == 0.0));
+    assert!(c.changed_fields.result()[0].distance >= c.changed_fields.result().last().unwrap().distance);
     // High-cardinality fields (unique per event) are not compared as categories.
-    assert!(c.changed_fields.iter().all(|f| f.field != "Note"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "Note"));
     // The template did not change at all.
-    assert!(c.changed_fields.iter().all(|f| f.field != "@template"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "@template"));
 
-    let elapsed = c.numeric_changes.iter().find(|n| n.field == "Elapsed").expect("Elapsed shifted");
+    let elapsed = c
+        .numeric_changes
+        .result()
+        .iter()
+        .find(|n| n.field == "Elapsed")
+        .expect("Elapsed shifted");
     assert!(elapsed.b.median > elapsed.a.median * 3.0);
     assert!(elapsed.median_change_pct.unwrap() > 200.0);
-    assert!(c.numeric_changes.iter().all(|n| n.field != "Note"));
+    assert!(c.numeric_changes.result().iter().all(|n| n.field != "Note"));
 
-    assert!(c.new_values.iter().any(|v| v.field == "StatusCode" && v.values[0].value == "500"));
-    assert!(c.new_values.iter().any(|v| v.field == "Region" && v.values[0].count == 4));
-    assert!(c.gone_values.iter().any(|v| v.field == "Region" && v.values[0].value == "us"));
-    assert!(c.gone_values.iter().all(|v| v.field != "StatusCode"));
+    assert!(c
+        .new_values
+        .result()
+        .iter()
+        .any(|v| v.field == "StatusCode" && v.values.result()[0].value == "500"));
+    assert!(c
+        .new_values
+        .result()
+        .iter()
+        .any(|v| v.field == "Region" && v.values.result()[0].count == 4));
+    assert!(c
+        .gone_values
+        .result()
+        .iter()
+        .any(|v| v.field == "Region" && v.values.result()[0].value == "us"));
+    assert!(c.gone_values.result().iter().all(|v| v.field != "StatusCode"));
 
     assert!(
         c.summary[0].contains("2x the events per minute") || c.summary[0].contains("x the events"),
@@ -456,7 +474,7 @@ fn compare_two_windows() {
     assert!(c.summary.iter().any(|s| s.starts_with("New in B: ")), "{:?}", c.summary);
     assert!(c.summary.iter().any(|s| s.starts_with("Only in A: Region")), "{:?}", c.summary);
     let v = serde_json::to_value(&c).unwrap();
-    assert!(v["changedFields"].is_array() && v["a"]["perMinute"].is_number() && v["b"]["durationMs"].is_number());
+    assert!(v["changedFields"]["result"].is_array() && v["a"]["perMinute"].is_number() && v["b"]["durationMs"].is_number());
 }
 
 #[test]
@@ -475,7 +493,7 @@ fn compare_edge_cases() {
     let c = compare_windows(some.iter(), some.iter(), &cfg);
     assert!(c.summary[0].starts_with("Event rate is similar"), "{:?}", c.summary);
     assert_eq!(c.summary.len(), 1);
-    assert!(c.changed_fields.is_empty() && c.numeric_changes.is_empty() && c.new_values.is_empty());
+    assert!(c.changed_fields.result().is_empty() && c.numeric_changes.result().is_empty() && c.new_values.result().is_empty());
 
     // Less of everything, errors falling, baseline-zero numerics, untimed events.
     let busy = window(100, 50, "500", 0.0, 10 * SEC);
@@ -483,12 +501,12 @@ fn compare_edge_cases() {
     let c = compare_windows(busy.iter(), calm.iter(), &cfg);
     assert!(c.summary[0].starts_with("B logs 0.11x the events"), "{:?}", c.summary);
     assert!(c.summary.iter().any(|s| s.starts_with("Errors fell from ")));
-    let e = c.numeric_changes.iter().find(|n| n.field == "Elapsed").unwrap();
-    assert_eq!(e.median_change_pct, Some(c.numeric_changes[0].median_change_pct.unwrap()));
+    let e = c.numeric_changes.result().iter().find(|n| n.field == "Elapsed").unwrap();
+    assert_eq!(e.median_change_pct, Some(c.numeric_changes.result()[0].median_change_pct.unwrap()));
     let zero_to = window(10, 0, "200", 0.0, 10 * SEC);
     let zero_base: Vec<Record> = zero_to.iter().cloned().map(|r| with(r, "Elapsed", json!(0))).collect();
     let c = compare_windows(zero_base.iter(), calm.iter(), &cfg);
-    let e = c.numeric_changes.iter().find(|n| n.field == "Elapsed").unwrap();
+    let e = c.numeric_changes.result().iter().find(|n| n.field == "Elapsed").unwrap();
     assert_eq!(e.median_change_pct, None);
     assert!(c.summary.iter().any(|s| s.starts_with("Elapsed rose")));
     let c = compare_windows(calm.iter(), zero_base.iter(), &cfg);
@@ -502,22 +520,22 @@ fn compare_edge_cases() {
     let flat: Vec<Record> = (0..10).map(|i| with(rec(i, Some(T0), Level::Information), "k", json!(5))).collect();
     let other: Vec<Record> = (0..10).map(|i| with(rec(i, Some(T0), Level::Information), "j", json!(5))).collect();
     let c = compare_windows(flat.iter(), flat.iter(), &cfg);
-    assert!(c.numeric_changes.is_empty());
+    assert!(c.numeric_changes.result().is_empty());
     let c = compare_windows(flat.iter(), other.iter(), &cfg);
-    assert_eq!(c.changed_fields.len(), 2);
-    assert!(c.new_values.is_empty() && c.gone_values.is_empty());
+    assert_eq!(c.changed_fields.result().len(), 2);
+    assert!(c.new_values.result().is_empty() && c.gone_values.result().is_empty());
     // Fewer than five numeric values per side are not compared.
     let few: Vec<Record> = (0..3)
         .map(|i| with(rec(i, Some(T0), Level::Information), "k", json!(500)))
         .collect();
-    assert!(compare_windows(flat.iter(), few.iter(), &cfg).numeric_changes.is_empty());
+    assert!(compare_windows(flat.iter(), few.iter(), &cfg).numeric_changes.result().is_empty());
     // The section limits apply.
     let tight = CompareConfig {
         max_fields: 1,
         ..CompareConfig::default()
     };
     let c = compare_windows(busy.iter(), calm.iter(), &tight);
-    assert!(c.changed_fields.len() <= 1 && c.numeric_changes.len() <= 1);
+    assert!(c.changed_fields.result().len() <= 1 && c.numeric_changes.result().len() <= 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -833,7 +851,10 @@ fn ties_sort_by_name() {
         .map(|i| with(with(rec(i, Some(T0), Level::Debug), "x", json!(20)), "y", json!(20)))
         .collect();
     let c = compare_windows(a.iter(), b.iter(), &CompareConfig::default());
-    assert_eq!(c.numeric_changes.iter().map(|n| n.field.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+    assert_eq!(
+        c.numeric_changes.result().iter().map(|n| n.field.as_str()).collect::<Vec<_>>(),
+        ["x", "y"]
+    );
 }
 
 /// Two services on one machine: one logs an exception and is idle, the other one writes now and then (finding 2341).
@@ -869,9 +890,9 @@ fn compare_bounds_the_values_it_tracks() {
     let (a, b) = (side(0), side(1000));
     let c = compare_windows(a.iter(), b.iter(), &cfg);
     // High-cardinality fields are not compared; a low-cardinality shift is.
-    assert!(c.changed_fields.iter().all(|f| f.field != "Unique"));
-    assert!(c.new_values.iter().all(|f| f.field != "Unique"));
-    assert!(c.changed_fields.iter().any(|f| f.field == "Mode"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "Unique"));
+    assert!(c.new_values.result().iter().all(|f| f.field != "Unique"));
+    assert!(c.changed_fields.result().iter().any(|f| f.field == "Mode"));
 }
 
 #[test]
@@ -915,5 +936,5 @@ fn an_analysis_names_events_beyond_u32_with_their_own_ids() {
         .collect();
     assert_eq!(correlate(rows.iter(), "MachineName", "WEB02"), big);
     let words = last_words_of(rows.iter().map(|r| (r, "WEB02")), &AnomalyConfig::default());
-    assert!(words[0].sample_ids.iter().all(|id| big.contains(id)), "{:?}", words[0].sample_ids);
+    assert!(words.result()[0].sample_ids.iter().all(|id| big.contains(id)), "{words:?}");
 }

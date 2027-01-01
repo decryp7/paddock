@@ -1512,7 +1512,7 @@ impl Search for DuckStore {
         })?;
         Ok(debrief_core::ports::PartialMatches {
             added,
-            complete: coverage.complete(),
+            complete: coverage.is_complete(),
         })
     }
 

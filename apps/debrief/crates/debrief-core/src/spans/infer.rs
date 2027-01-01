@@ -13,10 +13,12 @@ use super::pairing::{Edge, Pairer, RunStatus};
 use super::{SpanCfg, SpanRule};
 use crate::batch::EventId;
 use crate::condition::{CondValue, ConditionCfg};
+use crate::limits::SPAN_SAMPLES;
 use crate::model::Record;
 use crate::profile::{CompiledProfile, ExtractCfg, FieldSpec, FieldType, MarkerCfg, Profile};
 use crate::row::RowRef;
 use anyhow::{anyhow, bail, Result};
+use paddock_limits::{Bounded, FieldPath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -24,8 +26,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub const MAX_EXAMPLES: usize = 20;
 /// Most key candidates proposed.
 pub const MAX_CANDIDATES: usize = 3;
-/// Sample pairs in an evaluation.
-pub const MAX_SAMPLES: usize = 20;
 /// Characters of an example message looked at.
 const MAX_MESSAGE: usize = 2000;
 /// The class of characters a key consists of (bounded by the regex size limits of `user_regex`).
@@ -77,7 +77,7 @@ pub struct SpanCandidate {
 }
 
 /// What a rule does on the data.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanEvaluation {
     /// Runs with a start and a stop.
@@ -94,7 +94,8 @@ pub struct SpanEvaluation {
     pub shortest_ms: Option<i64>,
     /// Most runs open at the same time in one lane (overlapping keys).
     pub max_concurrent: usize,
-    pub samples: Vec<SpanSample>,
+    /// The first runs.
+    pub samples: Bounded<Vec<SpanSample>>,
     /// Events looked at.
     pub events: u64,
     /// Runs beyond the per-lane limit (the oldest are dropped from the figures above) and events ignored
@@ -620,8 +621,17 @@ impl<'p> SpanEvaluator<'p> {
         let mut e = SpanEvaluation {
             events: self.events,
             dropped: self.pairer.dropped_runs + self.pairer.ignored_events,
-            ..SpanEvaluation::default()
+            spans: 0,
+            distinct_keys: 0,
+            open: 0,
+            unmatched_starts: 0,
+            unmatched_ends: 0,
+            longest_ms: None,
+            shortest_ms: None,
+            max_concurrent: 0,
+            samples: Bounded::complete(Vec::new()),
         };
+        let mut samples = Vec::new();
         let mut keys = BTreeSet::new();
         let mut by_lane: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
         for r in &runs {
@@ -640,8 +650,8 @@ impl<'p> SpanEvaluator<'p> {
                 keys.insert(r.group.clone().unwrap_or_default());
                 by_lane.entry(r.lane.as_str()).or_default().push((r.from, r.to));
             }
-            if e.samples.len() < MAX_SAMPLES {
-                e.samples.push(SpanSample {
+            if (samples.len() as u64) < SPAN_SAMPLES.limit() {
+                samples.push(SpanSample {
                     key: r.group.clone().unwrap_or_default(),
                     lane: r.lane.clone(),
                     start_id: r.start.as_ref().map(|s| s.id),
@@ -652,6 +662,7 @@ impl<'p> SpanEvaluator<'p> {
                 });
             }
         }
+        e.samples = Bounded::counted(samples, runs.len() as u64, &SPAN_SAMPLES, FieldPath::lit("samples"));
         e.distinct_keys = keys.len();
         // Most runs open at once per lane: a sweep over starts (+1) and ends (-1), ends first at a tie.
         for intervals in by_lane.values() {

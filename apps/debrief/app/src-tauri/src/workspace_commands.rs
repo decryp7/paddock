@@ -19,7 +19,7 @@ use debrief_core::batch::SourceId;
 use debrief_core::events::SubscriberMetrics;
 use debrief_core::package::ProjectManifest;
 use debrief_core::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
+use debrief_core::ports::{Bounded, ImportReport, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -427,7 +427,7 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Analyzed<Vec<Finding>>> {
+pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Bounded<Vec<Finding>>> {
     let ql = request.query.ql.clone();
     crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
 }

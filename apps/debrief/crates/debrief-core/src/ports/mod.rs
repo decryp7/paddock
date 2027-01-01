@@ -37,22 +37,22 @@ pub use inspect::{
 };
 
 pub use dto::{
-    content_hash, mark_search_matches, Analyzed, Coverage, DiagnosticFix, DiagnosticRow, EventView, EventsRequest, FixEvaluation,
-    ImportReport, IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix,
-    SearchMatch, SearchReply, SearchRequest, SummaryReply, MAX_PAGE_ROWS,
+    content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsRequest, FixEvaluation, ImportReport, IndexStatus,
+    OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchReply,
+    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use session::ImportSession;
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
+pub use crate::analysis::run::{AnalysisRun, TracesReply};
 pub use paddock_limits::{Bounded, Cut, Page, Total};
 
-use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-    WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -237,20 +237,20 @@ pub trait Positions: Send + Sync {
 }
 
 /// Analyses that need code over event batches (patterns, exceptions, anomalies...). Each result says
-/// how much of the matching data it covers ([`Coverage`]).
+/// what was left out of it ([`Bounded`]), the events that were not looked at too.
 pub trait Analysis: Send + Sync {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>>;
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>>;
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>>;
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>>;
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>>;
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>>;
     /// The instances whose last events hold a fatal event or an exception, whatever came of them: live tail judges that itself.
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>>;
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>>;
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>>;
     /// Every event (whatever the query) whose field equals the value, in time order.
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>>;
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>>;
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>>;
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>>;
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>>;
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>>;
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>>;
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>>;
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>>;
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>>;
     fn runs(&self, req: &crate::spans::RunsRequest) -> StoreResult<crate::spans::RunsReply>;
 }
 
@@ -280,7 +280,7 @@ pub trait Profiles: Send + Sync {
     /// The Runs editor's preview of a draft rule: checked against the profile and paired over the events.
     fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<crate::spans::SpanPreview>;
     /// What a rule (a profile override adding a `[[span]]`) does on the data; verifies AI-proposed rules.
-    fn evaluate_span_rule(&self, req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Analyzed<crate::spans::infer::SpanEvaluation>>;
+    fn evaluate_span_rule(&self, req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Bounded<crate::spans::infer::SpanEvaluation>>;
 }
 
 /// Import problems and engine-verified quick fixes (ADR 0014 §5).

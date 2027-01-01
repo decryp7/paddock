@@ -107,7 +107,7 @@ fn maintenance_compacts_reindexes_and_clears_the_cache() {
     let req = debrief_core::api::QueryRequest {
         query: debrief_core::ports::Filter::default(),
     };
-    debrief_core::ports::Analysis::anomalies(&store, &req).unwrap();
+    drop(debrief_core::ports::Analysis::anomalies(&store, &req).unwrap());
     assert!(store.store_memory().unwrap().cached_analyses >= 1);
     let cleared = store.maintain(MaintenanceAction::ClearCachedAnalyses).unwrap();
     assert!(cleared.message.starts_with("Cleared"), "{cleared:?}");

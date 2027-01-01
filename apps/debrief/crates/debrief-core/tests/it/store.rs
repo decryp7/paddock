@@ -2,16 +2,17 @@
 //! the defaults a store without live tail or plugins inherits from the trait.
 
 use anyhow::Result;
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, Page,
     PageRequest, ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest,
-    TraceSummary, WorkspaceState, WorkspaceSummary,
+    WorkspaceState, WorkspaceSummary,
 };
 use debrief_core::batch::EventId;
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::patterns::Pattern;
+use debrief_core::ports::{Bounded, TracesReply};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::workspace::{ImportProgress, OpenOptions, TailOptions};
 use debrief_core::{LogStore, Profile, Workspace};
@@ -201,13 +202,13 @@ impl LogStore for Minimal {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats> {
         self.0.field_stats(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<EventId> {
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<EventId>> {
         self.0.correlate(req)
     }
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         self.0.traces(req)
     }
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         self.0.requests(req)
     }
     fn moment(&self, req: &MomentRequest) -> Result<MomentSummary> {

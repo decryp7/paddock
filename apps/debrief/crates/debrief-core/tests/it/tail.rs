@@ -787,7 +787,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     trace_id: String::new(),
                 })
                 .unwrap()
-                .0,
+                .traces,
             ),
         ),
         (

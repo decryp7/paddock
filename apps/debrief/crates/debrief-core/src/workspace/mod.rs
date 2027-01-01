@@ -940,6 +940,11 @@ impl Workspace {
         id
     }
 
+    /// The version of the records: it changes with every change of them. Appended ones only change their number.
+    pub(crate) fn data_version(&self) -> crate::ports::page::DataVersion {
+        crate::ports::page::DataVersion::new((self.generation << 32) + self.records.len() as u64)
+    }
+
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
     fn rebuild(&mut self) {
         self.records.par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.line));

@@ -8,6 +8,8 @@
 pub mod anomaly;
 mod anomaly_events;
 pub mod compare;
+#[cfg(test)]
+mod cut_tests;
 pub mod field_stats;
 pub mod moment;
 pub mod outliers;

@@ -40,12 +40,12 @@ pub mod ty {
     pub use debrief_core::parser::ParserSetup;
     pub use debrief_core::patterns::Pattern;
     pub use debrief_core::ports::{
-        Analysis, Analyzed, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession,
-        IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange, ParserDef,
-        ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchReply, SearchRequest,
-        SegmentsPage, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage, SqlPageRequest, SqlRequest,
-        SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail, TailAppend,
-        TailFile,
+        Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation,
+        ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
+        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchReply,
+        SearchRequest, SegmentsPage, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage,
+        SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+        SummaryReply, Tail, TailAppend, TailFile, TracesReply,
     };
     pub use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
     pub use debrief_core::redact::copy::{RedactedExport, RedactedExportRequest};
@@ -107,16 +107,16 @@ macro_rules! store_port_table {
             }
             Analysis {
                 plain {
-                    analysis Patterns: fn patterns(req: &QueryRequest) -> Analyzed<Vec<Pattern>>;
-                    analysis ExceptionGroups: fn exception_groups(req: &QueryRequest) -> Analyzed<Vec<ExceptionGroup>>;
-                    analysis Anomalies: fn anomalies(req: &QueryRequest) -> Analyzed<Vec<Anomaly>>;
-                    analysis LastWords: fn last_words(req: &QueryRequest) -> Analyzed<Vec<LastWords>>;
-                    analysis Compare: fn compare(req: &CompareRequest) -> Analyzed<Comparison>;
-                    analysis Correlate: fn correlate(req: &CorrelateRequest) -> Analyzed<Vec<EventId>>;
-                    analysis Traces: fn traces(req: &TraceRequest) -> Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>;
-                    analysis Requests: fn requests(req: &RequestsRequest) -> Analyzed<Vec<RequestSpan>>;
-                    analysis Moment: fn moment(req: &MomentRequest) -> Analyzed<MomentSummary>;
-                    analysis Overview: fn overview(req: &QueryRequest) -> Analyzed<Vec<Finding>>;
+                    analysis Patterns: fn patterns(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<Pattern>>>;
+                    analysis ExceptionGroups: fn exception_groups(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<ExceptionGroup>>>;
+                    analysis Anomalies: fn anomalies(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<Anomaly>>>;
+                    analysis LastWords: fn last_words(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<LastWords>>>;
+                    analysis Compare: fn compare(req: &CompareRequest) -> Bounded<Comparison>;
+                    analysis Correlate: fn correlate(req: &CorrelateRequest) -> AnalysisRun<Bounded<Vec<EventId>>>;
+                    analysis Traces: fn traces(req: &TraceRequest) -> AnalysisRun<TracesReply>;
+                    analysis Requests: fn requests(req: &RequestsRequest) -> AnalysisRun<Bounded<Vec<RequestSpan>>>;
+                    analysis Moment: fn moment(req: &MomentRequest) -> Bounded<MomentSummary>;
+                    analysis Overview: fn overview(req: &QueryRequest) -> Bounded<Vec<Finding>>;
                     analysis Runs: fn runs(req: &RunsRequest) -> RunsReply;
                 }
                 custom {}
@@ -131,7 +131,7 @@ macro_rules! store_port_table {
                     call ClassifyParser: fn classify_parser(parser: &ParserDef) -> ParserChange;
                     analysis PreviewSpans: fn preview_spans(req: &SpanPreviewRequest) -> SpanPreview;
                     analysis ProposeSpanRule: fn propose_span_rule(req: &SpanRuleRequest) -> SpanProposal;
-                    analysis EvaluateSpanRule: fn evaluate_span_rule(req: &SpanRuleCheck) -> Analyzed<SpanEvaluation>;
+                    analysis EvaluateSpanRule: fn evaluate_span_rule(req: &SpanRuleCheck) -> Bounded<SpanEvaluation>;
                 }
                 custom {
                     SetProfile: fn set_profile(profile: Profile) -> ImportSession = client remote_set_profile, server serve_set_profile;

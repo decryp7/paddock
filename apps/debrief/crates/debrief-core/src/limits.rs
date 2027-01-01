@@ -1,0 +1,93 @@
+//! The limits that cut a list of an answer (family ADR 0065): each has one row here, and the [`Cut`](paddock_limits::Cut) in
+//! the answer names it. Where the code needs the number, it reads it from the row.
+
+pub use paddock_limits::{FieldPath, Selection};
+
+use paddock_limits::{
+    CutRow, First, Last, LimitId, LimitRow, Maybe, Order, Quantity, Remedy, RowKind, RowValue, SelectionKind, SelectionMarker, SortKey,
+    TopBy, Unit,
+};
+
+const fn row(id: &'static str, limit: u64, selections: &'static [SelectionKind]) -> LimitRow {
+    LimitRow {
+        id: LimitId::new(id),
+        unit: Unit::Count,
+        default: Quantity::Count(limit),
+        min: Quantity::Count(limit),
+        max: Quantity::Count(limit),
+        value: RowValue::Hard,
+        kind: RowKind::Cut,
+        selections,
+        remedy: Remedy::Narrow,
+    }
+}
+
+macro_rules! rows {
+    ($( $(#[$doc:meta])* $name:ident: $selection:ident = $id:literal, $limit:expr; )*) => {
+        $( $(#[$doc])* pub const $name: CutRow<$selection> = {
+            const ROW: &LimitRow = &row($id, $limit, &[<$selection as SelectionMarker>::KIND]);
+            CutRow::of(ROW)
+        }; )*
+        /// Every row.
+        pub const ROWS: &[LimitRow] = &[$( *$name.row() ),*];
+    };
+}
+
+rows! {
+    /// Events that one analysis looks at, in the order of time.
+    EVENTS: First = "analysis.events", 2_000_000;
+    /// Events of its window that the Moment reads: it is asked while somebody waits. Two million took 15 to 30 s and 300 MB in
+    /// a store of ten million events.
+    MOMENT_EVENTS: First = "analysis.moment_events", 250_000;
+    /// Different patterns that are told apart; the events of the others are counted together as other messages.
+    PATTERNS: Maybe = "analysis.patterns", crate::patterns::MAX_CLUSTERS as u64;
+    /// Events with the same value.
+    CORRELATED: First = "analysis.correlated", 10_000;
+    /// Ends of programs, the newest ones of each instance.
+    ENDS: Last = "analysis.ends", 1_000;
+    /// Traces, the longest ones.
+    TRACES: TopBy = "analysis.traces", 200;
+    /// Requests, the longest ones.
+    REQUESTS: TopBy = "analysis.requests", 500;
+    /// Patterns of one instance in the Moment.
+    MOMENT_PATTERNS: TopBy = "moment.patterns", 3;
+    /// Users in the Moment, the most active ones.
+    MOMENT_USERS: TopBy = "moment.users", 20;
+    /// What users did in the Moment.
+    MOMENT_ACTIVITY: First = "moment.activity", 200;
+    /// Fields of one side that a comparison follows.
+    COMPARED_FIELDS: Maybe = "compare.followed_fields", 1_000;
+    /// Changed fields that a comparison lists.
+    CHANGED_FIELDS: TopBy = "compare.changed_fields", 10;
+    /// Fields with values of one side only that a comparison lists.
+    ONE_SIDED_FIELDS: First = "compare.one_sided_fields", 10;
+    /// Values of a field that a comparison lists.
+    COMPARED_VALUES: TopBy = "compare.values", 5;
+    /// Fields that the search for outliers examines, the most used ones.
+    OUTLIER_FIELDS: TopBy = "outliers.fields", 60;
+    /// Values of a field in the selected events that the search for outliers examines.
+    OUTLIER_VALUES: TopBy = "outliers.values", 100;
+    /// Outliers listed, the strongest ones.
+    OUTLIERS: TopBy = "outliers.shown", 200;
+    /// Runs that show what a proposed rule pairs.
+    SPAN_SAMPLES: First = "spans.samples", 20;
+}
+
+/// The highest first, by the field `name` of the rows.
+pub const fn highest(name: &'static str) -> SortKey {
+    SortKey {
+        field: FieldPath::lit(name),
+        order: Order::Desc,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_is_sound_and_has_an_id_of_its_own() {
+        paddock_limits::Registry::new(ROWS).check().unwrap();
+        assert!(ROWS.len() > 15);
+    }
+}

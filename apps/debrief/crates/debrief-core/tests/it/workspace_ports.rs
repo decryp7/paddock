@@ -6,7 +6,7 @@ use debrief_core::api::{
     ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExtractPreviewRequest, FacetRequest,
     FieldStatsRequest, MomentRequest, ParsePreviewRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest,
 };
-use debrief_core::batch::{EventId, SourceId};
+use debrief_core::batch::SourceId;
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, ParserDef, Positions, Profiles, Projects, Query as QueryPort, QuickFix, Search, StoreError,
 };
@@ -89,9 +89,8 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     same(store.patterns(&q).unwrap().result, ws.patterns(&q).unwrap());
     same(store.exception_groups(&q).unwrap().result, ws.exception_groups(&q).unwrap());
     same(store.anomalies(&q).unwrap().result, ws.anomalies(&q).unwrap());
-    same(store.overview(&q).unwrap().result, ws.overview(&q).unwrap());
-    let analysed = store.patterns(&q).unwrap().coverage;
-    assert!(analysed.analysed > 0 && analysed.analysed <= analysed.matched, "{analysed:?}");
+    same(store.overview(&q).unwrap(), ws.overview(&q).unwrap());
+    assert!(store.patterns(&q).unwrap().result.is_complete());
 
     let summary = QueryPort::summary(&store).unwrap();
     let (from, to) = (summary.from.unwrap(), summary.to.unwrap());
@@ -106,10 +105,10 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         },
     };
     let compared = store.compare(&cmp).unwrap();
-    same(&compared.result, ws.compare(&cmp).unwrap());
-    assert!(compared.coverage.matched > 0);
+    same(&compared, ws.compare(&cmp).unwrap());
+    assert!(compared.result().a.count > 0);
     let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
-    same(store.moment(&m).unwrap().result, ws.moment(&m).unwrap());
+    same(store.moment(&m).unwrap(), ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());
     let rq: RequestsRequest = req(json!({}));
@@ -118,12 +117,9 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         field: "MachineName".into(),
         value: "WEB01".into(),
     };
-    let correlated = store.correlate(&corr).unwrap();
-    assert_eq!(correlated.result.len() as u64, correlated.coverage.matched);
-    assert_eq!(
-        correlated.result,
-        ws.correlate(&corr).into_iter().map(|i| EventId(u64::from(i))).collect::<Vec<_>>()
-    );
+    let correlated = store.correlate(&corr).unwrap().result;
+    assert!(correlated.is_complete());
+    assert_eq!(correlated, ws.correlate(&corr));
     same(store.runs(&Default::default()).unwrap(), ws.runs(&Default::default()));
 
     // Bad input is a typed error, not a panic.

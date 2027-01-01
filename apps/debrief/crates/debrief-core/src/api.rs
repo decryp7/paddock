@@ -6,6 +6,7 @@ use crate::chart::ChartDef;
 use crate::model::Level;
 use crate::query::Query;
 use crate::time_span::TimeSpan;
+use paddock_limits::{Bounded, Cut, CutRow, FieldPath, First};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -307,16 +308,16 @@ pub struct MomentRequest {
 
 /// How much of a query's matching records the analyses look at: at most a fixed number (the first in
 /// time order), so a huge selection stays responsive. `analysed < total` means the results are partial.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub struct AnalysisCoverage {
-    pub analysed: usize,
-    pub total: usize,
+    pub analysed: u64,
+    pub total: u64,
 }
 
 impl AnalysisCoverage {
     /// Coverage of `total` matching records under the limit `max`.
-    pub fn of(total: usize, max: usize) -> AnalysisCoverage {
+    pub fn of(total: u64, max: u64) -> AnalysisCoverage {
         AnalysisCoverage {
             analysed: total.min(max),
             total,
@@ -326,6 +327,11 @@ impl AnalysisCoverage {
     pub fn is_complete(&self) -> bool {
         self.analysed >= self.total
     }
+
+    /// What the answer `of` these events says about it: `None` when all were looked at.
+    pub fn cut(&self, row: &CutRow<First>, of: FieldPath) -> Option<Cut> {
+        Cut::counted_first(row, of, self.analysed, self.total, 0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -334,12 +340,12 @@ pub struct MomentSummary {
     pub span: TimeSpan,
     pub total: usize,
     pub levels: BTreeMap<Level, usize>,
-    pub instances: Vec<MomentInstance>,
-    pub metrics: Vec<MetricWindow>,
+    pub instances: Bounded<Vec<MomentInstance>>,
+    pub metrics: Bounded<Vec<MetricWindow>>,
     /// Most active users, each with the field it was read from so the UI can filter by `field = value`.
-    pub users: Vec<UserCount>,
-    pub activity: Vec<ActivityItem>,
-    pub anomalies: Vec<crate::analysis::Anomaly>,
+    pub users: Bounded<Vec<UserCount>>,
+    pub activity: Bounded<Vec<ActivityItem>>,
+    pub anomalies: Bounded<Vec<crate::analysis::Anomaly>>,
 }
 
 /// How many events in a moment came from one user, and the field that named them.
@@ -359,7 +365,7 @@ pub struct MomentInstance {
     pub events: usize,
     pub warnings: usize,
     pub errors: usize,
-    pub patterns: Vec<crate::patterns::Pattern>,
+    pub patterns: Bounded<Vec<crate::patterns::Pattern>>,
     /// First error or fatal event in the window.
     pub first_error: Option<EventId>,
 }

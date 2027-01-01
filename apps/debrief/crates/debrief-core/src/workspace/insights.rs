@@ -3,25 +3,26 @@
 //! Moment summary ("what was happening between from and to").
 
 use super::Workspace;
-use crate::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, RequestSpan};
 use crate::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, QueryRequest, RequestsRequest,
-    TraceRequest, TraceSummary,
+    TraceRequest,
 };
 use crate::batch::EventId;
 use crate::exceptions::{self, ExceptionGroup};
+use crate::limits::CORRELATED;
 use crate::model::Record;
 use crate::patterns::Pattern;
+use crate::ports::{Bounded, TracesReply};
 use crate::ql::{self, Cancelled, Completion, QlError, QlResult, QueryControl, RunError};
 use crate::query::{group_key, Query};
 use crate::row::RecordRow;
 use anyhow::Result;
+use paddock_limits::FieldPath;
 
 /// Most records any single analysis looks at, to keep the UI responsive; [`Workspace::analysis_coverage`]
 /// tells the UI when a selection is larger (the results then cover its first records only).
-pub const MAX_ANALYSED: usize = 2_000_000;
-/// Most events a correlation lists.
-pub const MAX_CORRELATED: usize = 10_000;
+pub const MAX_ANALYSED: usize = crate::limits::EVENTS.limit() as usize;
 
 impl Workspace {
     fn matched(&self, q: &Query) -> Result<Vec<&Record>> {
@@ -92,15 +93,15 @@ impl Workspace {
 
     /// How many of the records matching the query the analyses look at, of how many.
     pub fn analysis_coverage(&self, req: &QueryRequest) -> Result<crate::api::AnalysisCoverage> {
-        self.analysis_coverage_under(req, MAX_ANALYSED)
+        self.analysis_coverage_under(req, MAX_ANALYSED as u64)
     }
 
-    fn analysis_coverage_under(&self, req: &QueryRequest, max: usize) -> Result<crate::api::AnalysisCoverage> {
+    fn analysis_coverage_under(&self, req: &QueryRequest, max: u64) -> Result<crate::api::AnalysisCoverage> {
         let base = Query {
             ql: String::new(),
             ..req.query.clone()
         };
-        Ok(crate::api::AnalysisCoverage::of(self.matching(&base)?.len(), max))
+        Ok(crate::api::AnalysisCoverage::of(self.matching(&base)?.len() as u64, max))
     }
 
     pub fn exception_groups(&self, req: &QueryRequest) -> Result<Vec<ExceptionGroup>> {
@@ -126,7 +127,7 @@ impl Workspace {
     }
 
     /// The last words of the instances among the records matching the query (see [`analysis::LastWords`]).
-    pub fn last_words(&self, req: &QueryRequest) -> Result<Vec<analysis::LastWords>> {
+    pub fn last_words(&self, req: &QueryRequest) -> Result<Bounded<Vec<analysis::LastWords>>> {
         let records = self.matched(&req.query)?;
         let keyed = self.keyed(&records, &req.query);
         Ok(analysis::last_words_of(
@@ -154,31 +155,31 @@ impl Workspace {
         ))
     }
 
-    /// Ids (time order) of every event carrying `field = value`, across all sources.
-    pub fn correlate(&self, req: &CorrelateRequest) -> Vec<EventId> {
+    /// Ids (time order) of the events carrying `field = value`, across all sources.
+    pub fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<EventId>> {
         let mut ids = analysis::correlate(self.records.iter().map(|r| self.row(r)), &req.field, &req.value);
-        ids.truncate(MAX_CORRELATED);
-        ids
+        let all = ids.len() as u64;
+        ids.truncate(CORRELATED.limit() as usize);
+        Bounded::counted(ids, all, &CORRELATED, FieldPath::lit("ids"))
     }
 
     /// Without a trace id: the traces in the matching records, longest first.
     /// With one: that trace's waterfall.
-    pub fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    pub fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         let records = self.matched(&req.query)?;
         let spans = analysis::spans(records.iter().copied());
         if !req.trace_id.is_empty() {
-            return Ok((Vec::new(), analysis::waterfall(&spans, &req.trace_id)));
+            return Ok(TracesReply::waterfall_of(analysis::waterfall(&spans, &req.trace_id)));
         }
-        Ok((analysis::moment::trace_summaries(&spans), Vec::new()))
+        Ok(TracesReply::list_of(analysis::moment::trace_summaries(&spans)))
     }
 
     /// Requests (by id field) in the matching records, longest first.
-    pub fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    pub fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         let records = self.matched(&req.query)?;
         let keyed = self.keyed(&records, &req.query);
-        let mut out = analysis::request_durations(keyed.iter().map(|(r, k)| (*r, k.as_str())), &req.id_field);
-        analysis::trace::rank_requests(&mut out);
-        Ok(out)
+        let out = analysis::request_durations(keyed.iter().map(|(r, k)| (*r, k.as_str())), &req.id_field);
+        Ok(analysis::trace::rank_requests(out))
     }
 
     /// What was happening in a range of time, across every source.

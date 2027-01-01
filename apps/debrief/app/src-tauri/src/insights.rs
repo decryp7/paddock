@@ -1,21 +1,21 @@
 //! Commands for analyses over the loaded events (query language, patterns, exceptions, anomalies,
 //! comparisons, traces, the Moment view, parse preview). Each runs in the window's store (the store worker);
 //! the slow ones are cancellable analysis jobs (Cancel interrupts the store's statements), and every analysis
-//! says how much of the matching data it covered (`Analyzed`).
+//! says what it left out (`Bounded`).
 
 use crate::app::App;
 use crate::engine::with_store;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
-use debrief_core::analysis::{error_outliers, Anomaly, Comparison, FieldStats, OutlierReport, OutlierRequest, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{error_outliers, Anomaly, Comparison, FieldStats, OutlierReport, OutlierRequest, RequestSpan};
 use debrief_core::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest, TraceSummary,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest,
 };
 use debrief_core::batch::EventId;
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::patterns::Pattern;
-use debrief_core::ports::{Analyzed, Coverage, Store, StoreError, StoreResult};
+use debrief_core::ports::{AnalysisRun, Bounded, Store, StoreError, StoreResult, TracesReply};
 use debrief_core::ql::{classify_input, Completion, InputKind, QlError, QlResult};
 use serde::Serialize;
 
@@ -88,12 +88,16 @@ pub async fn complete_query(state: CurrentWindow, request: CompletionRequest) ->
     with_store(&state, move |s| s.complete_query(&request)).await
 }
 
-pub async fn query_patterns(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<Pattern>>> {
+pub async fn query_patterns(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
     let ql = request.query.ql.clone();
     analysis(&app, &state, "Find patterns", "patterns", &ql, move |s| s.patterns(&request)).await
 }
 
-pub async fn query_exceptions(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<ExceptionGroup>>> {
+pub async fn query_exceptions(
+    app: App,
+    state: CurrentWindow,
+    request: QueryRequest,
+) -> CmdResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
     let ql = request.query.ql.clone();
     analysis(&app, &state, "Group exceptions", "exceptions", &ql, move |s| {
         s.exception_groups(&request)
@@ -101,13 +105,13 @@ pub async fn query_exceptions(app: App, state: CurrentWindow, request: QueryRequ
     .await
 }
 
-pub async fn query_anomalies(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<Anomaly>>> {
+pub async fn query_anomalies(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
     let ql = request.query.ql.clone();
     analysis(&app, &state, "Detect anomalies", "anomalies", &ql, move |s| s.anomalies(&request)).await
 }
 
 /// Values over-represented among errors (or any subset) against the rest of the same window (ADR 0045).
-pub async fn query_outliers(app: App, state: CurrentWindow, request: OutlierRequest) -> CmdResult<Analyzed<OutlierReport>> {
+pub async fn query_outliers(app: App, state: CurrentWindow, request: OutlierRequest) -> CmdResult<OutlierReport> {
     let ql = request.query.ql.clone();
     analysis(&app, &state, "Find error outliers", "outliers", &ql, move |s| {
         error_outliers(s, &request)
@@ -115,7 +119,7 @@ pub async fn query_outliers(app: App, state: CurrentWindow, request: OutlierRequ
     .await
 }
 
-pub async fn compare_windows(app: App, state: CurrentWindow, request: CompareRequest) -> CmdResult<Analyzed<Comparison>> {
+pub async fn compare_windows(app: App, state: CurrentWindow, request: CompareRequest) -> CmdResult<Bounded<Comparison>> {
     analysis(&app, &state, "Compare two time windows", "compare", "", move |s| {
         s.compare(&request)
     })
@@ -126,37 +130,20 @@ pub async fn field_stats(state: CurrentWindow, request: FieldStatsRequest) -> Cm
     with_store(&state, move |s| s.field_stats(&request)).await
 }
 
-pub async fn correlate(app: App, state: CurrentWindow, request: CorrelateRequest) -> CmdResult<Analyzed<Vec<EventId>>> {
+pub async fn correlate(app: App, state: CurrentWindow, request: CorrelateRequest) -> CmdResult<AnalysisRun<Bounded<Vec<EventId>>>> {
     analysis(&app, &state, "Correlate events", "correlate", "", move |s| s.correlate(&request)).await
 }
 
-/// The trace list, or one trace's waterfall when `traceId` is set, with the coverage.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TracesReply {
-    traces: Vec<TraceSummary>,
-    waterfall: Vec<WaterfallRow>,
-    coverage: Coverage,
+/// The trace list, or one trace's waterfall when `traceId` is set.
+pub async fn query_traces(app: App, state: CurrentWindow, request: TraceRequest) -> CmdResult<AnalysisRun<TracesReply>> {
+    analysis(&app, &state, "Find traces", "traces", "", move |s| s.traces(&request)).await
 }
 
-pub async fn query_traces(app: App, state: CurrentWindow, request: TraceRequest) -> CmdResult<TracesReply> {
-    analysis(&app, &state, "Find traces", "traces", "", move |s| {
-        let a = s.traces(&request)?;
-        let (traces, waterfall) = a.result;
-        Ok(TracesReply {
-            traces,
-            waterfall,
-            coverage: a.coverage,
-        })
-    })
-    .await
-}
-
-pub async fn query_requests(app: App, state: CurrentWindow, request: RequestsRequest) -> CmdResult<Analyzed<Vec<RequestSpan>>> {
+pub async fn query_requests(app: App, state: CurrentWindow, request: RequestsRequest) -> CmdResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
     analysis(&app, &state, "Find requests", "requests", "", move |s| s.requests(&request)).await
 }
 
-pub async fn query_moment(app: App, state: CurrentWindow, request: MomentRequest) -> CmdResult<Analyzed<MomentSummary>> {
+pub async fn query_moment(app: App, state: CurrentWindow, request: MomentRequest) -> CmdResult<Bounded<MomentSummary>> {
     analysis(&app, &state, "Analyse a moment", "moment", "", move |s| s.moment(&request)).await
 }
 

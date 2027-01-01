@@ -6,7 +6,7 @@
 use crate::analysis::Anomaly;
 use crate::api::{QueryRequest, Timeline, TimelineRequest, DEFAULT_LANES};
 use crate::model::Level;
-use crate::ports::{Analysis, Analyzed, Coverage, Query as QueryPort, StoreResult};
+use crate::ports::{Analysis, Cut, Query as QueryPort, StoreResult};
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
@@ -102,8 +102,8 @@ pub struct HomeSummary {
     /// Whether the analyses ran (the request's `analyses`): when false the anomaly and exception numbers are zero
     /// because they were not asked for, not because none were found.
     pub analysed: bool,
-    /// How much of the data the analyses (anomalies, exceptions) covered.
-    pub coverage: Coverage,
+    /// What the analyses (anomalies, exceptions) left out. Empty: nothing, or they did not run.
+    pub left_out: Vec<Cut>,
 }
 
 impl HomeSummary {
@@ -116,14 +116,6 @@ impl HomeSummary {
     }
 }
 
-/// The result of an analysis that was not asked for: empty, covering nothing.
-fn not_run<T>() -> Analyzed<Vec<T>> {
-    Analyzed {
-        result: Vec::new(),
-        coverage: Coverage::default(),
-    }
-}
-
 /// What the summary needs from the store.
 pub trait HomeStore: QueryPort + Analysis {}
 impl<T: QueryPort + Analysis + ?Sized> HomeStore for T {}
@@ -133,11 +125,14 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     let summary = store.summary()?;
     let level = |l: Level| summary.levels.get(&l).copied().unwrap_or(0);
     let analysis = QueryRequest { query: req.query.clone() };
-    let (anomalies, groups) = if req.analyses {
-        (store.anomalies(&analysis)?, store.exception_groups(&analysis)?)
-    } else {
-        (not_run(), not_run())
-    };
+    let mut left_out: Vec<Cut> = Vec::new();
+    let (mut anomalies, mut groups) = (Vec::new(), Vec::new());
+    if req.analyses {
+        let found = (store.anomalies(&analysis)?.result, store.exception_groups(&analysis)?.result);
+        left_out.extend(found.0.cuts().iter().chain(found.1.cuts()).cloned());
+        left_out.dedup();
+        (anomalies, groups) = (found.0.into_result(), found.1.into_result());
+    }
     let timed = summary.from.is_some() && summary.to.is_some();
     let timeline = if timed {
         Some(store.timeline(&TimelineRequest {
@@ -171,12 +166,12 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
         warning_trend: histogram.iter().map(|b| b[Level::Warning.index()]).collect(),
         histogram,
         markers,
-        anomaly_count: anomalies.result.len(),
-        anomalies: marks_of(&anomalies.result),
-        exception_groups: groups.result.len(),
-        exception_events: groups.result.iter().map(|g| g.count).sum(),
+        anomaly_count: anomalies.len(),
+        anomalies: marks_of(&anomalies),
+        exception_groups: groups.len(),
+        exception_events: groups.iter().map(|g| g.count).sum(),
         analysed: req.analyses,
-        coverage: anomalies.coverage.and(groups.coverage),
+        left_out,
     })
 }
 

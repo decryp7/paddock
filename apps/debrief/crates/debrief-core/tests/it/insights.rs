@@ -185,30 +185,31 @@ fn compare_stats_correlate_traces_and_requests() {
         field: "CorrelationId".into(),
         value: id,
     });
-    assert!(!ids.is_empty());
+    assert!(!ids.result().is_empty());
 
-    let (traces, rows) = s
+    let all = s
         .traces(&TraceRequest {
             query: Query::default(),
             trace_id: String::new(),
         })
         .unwrap();
-    assert!(rows.is_empty());
-    if let Some(t) = traces.first() {
-        let (_, waterfall) = s
+    assert!(all.waterfall.result().is_empty());
+    if let Some(t) = all.traces.result().first() {
+        let one = s
             .traces(&TraceRequest {
                 query: Query::default(),
                 trace_id: t.trace_id.clone(),
             })
             .unwrap();
-        assert!(!waterfall.is_empty());
+        assert!(!one.waterfall.result().is_empty());
     }
     let reqs = s
         .requests(&RequestsRequest {
             query: Query::default(),
             id_field: "CorrelationId".into(),
         })
-        .unwrap();
+        .unwrap()
+        .into_result();
     assert!(!reqs.is_empty() && reqs.len() <= 500);
     let ordered = reqs.windows(2).all(|w| (w[0].last - w[0].first) >= (w[1].last - w[1].first));
     assert!(ordered);
@@ -226,18 +227,20 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     assert!(m.total > 0);
     let web02 = m
         .instances
+        .result()
         .iter()
         .find(|i| i.key.contains("WEB02") && i.key.contains("4120"))
         .expect("web02 instance");
-    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.is_empty());
+    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.result().is_empty());
     assert!(
-        m.instances.first().unwrap().errors >= m.instances.last().unwrap().errors,
+        m.instances.result().first().unwrap().errors >= m.instances.result().last().unwrap().errors,
         "busiest-with-errors first"
     );
 
     // Metrics: the monitor fields, compared with the preceding window.
     let cpu = m
         .metrics
+        .result()
         .iter()
         .find(|x| x.metric == "CpuPercent" && x.series.contains("4120"))
         .expect("cpu of 4120");
@@ -246,17 +249,19 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     // PerfMon long-format counters from the CSV sample count too.
     assert!(
         m.metrics
+            .result()
             .iter()
             .any(|x| x.metric.contains("Processor") || x.metric.contains("Memory")),
         "{:?}",
-        m.metrics.iter().map(|x| &x.metric).collect::<Vec<_>>()
+        m.metrics.result().iter().map(|x| &x.metric).collect::<Vec<_>>()
     );
 
     // Activity: RequestPath acts as the action, ClientIp/users absent in the samples.
-    assert!(!m.activity.is_empty());
-    assert!(m.activity.iter().any(|a| a.action.contains("/api/")));
+    assert!(!m.activity.result().is_empty());
+    assert!(m.activity.result().iter().any(|a| a.action.contains("/api/")));
     assert!(m
         .anomalies
+        .result()
         .iter()
         .any(|a| matches!(a.kind, AnomalyKind::Crash | AnomalyKind::ErrorSpike)));
 

@@ -676,12 +676,17 @@ fn moment_users_carry_the_field_they_were_read_from() {
             span: TimeSpan::holding(from, from + 10_000),
         })
         .unwrap();
-    let users: Vec<(&str, &str, u64)> = m.users.iter().map(|u| (u.field.as_str(), u.value.as_str(), u.count)).collect();
+    let users: Vec<(&str, &str, u64)> = m
+        .users
+        .result()
+        .iter()
+        .map(|u| (u.field.as_str(), u.value.as_str(), u.count))
+        .collect();
     assert_eq!(
         users,
         vec![("UserName", "alice", 2), ("ClientIp", "10.0.0.7", 1), ("UserName", "bob", 1)]
     );
-    let json = serde_json::to_value(&m.users[0]).unwrap();
+    let json = serde_json::to_value(&m.users.result()[0]).unwrap();
     assert_eq!(json, serde_json::json!({"field": "UserName", "value": "alice", "count": 2}));
 }
 

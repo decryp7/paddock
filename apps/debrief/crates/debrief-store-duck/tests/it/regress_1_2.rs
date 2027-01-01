@@ -95,18 +95,13 @@ fn an_exceptions_view_with_50_000_groups_returns_at_most_its_limit_and_says_trun
     let dir = TempDir::new("regress-groups-store");
     let (store, _report) = common::store_with(&dir, Profile::default_profile(), std::slice::from_ref(&path)).unwrap();
     let req = QueryRequest { query: Default::default() };
-    let answer = store.exception_groups(&req).unwrap();
+    let answer = store.exception_groups(&req).unwrap().result;
     assert!(
-        answer.result.len() <= GROUP_LIMIT,
+        answer.result().len() <= GROUP_LIMIT,
         "the exceptions view returned {} groups; a view returns at most its limit ({GROUP_LIMIT})",
-        answer.result.len()
+        answer.result().len()
     );
-    let json = serde_json::to_value(&answer).unwrap();
-    assert!(
-        !json["truncated"]["limit"].is_null(),
-        "the answer says it was truncated: {:?}",
-        answer.coverage
-    );
+    assert!(!answer.is_complete(), "the answer says it was cut");
 }
 
 /// Rows of the permanent catalogue of a store that imported about 7.6 GB (docs/research/2026-10-28-cpu-memory.md, H3).

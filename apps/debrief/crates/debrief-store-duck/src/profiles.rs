@@ -209,7 +209,7 @@ impl Profiles for DuckStore {
     fn evaluate_span_rule(
         &self,
         req: &debrief_core::spans::infer::SpanRuleCheck,
-    ) -> StoreResult<debrief_core::ports::Analyzed<debrief_core::spans::infer::SpanEvaluation>> {
+    ) -> StoreResult<debrief_core::ports::Bounded<debrief_core::spans::infer::SpanEvaluation>> {
         self.inner.evaluate_span_rule(req)
     }
 
@@ -224,7 +224,9 @@ impl Profiles for DuckStore {
             }
         };
         let mut previewer = ExtractPreviewer::new(&compiled.extractors[i], req.limit);
-        self.inner
+        // The preview can't say yet that it stopped early: its form is still the old one (`PreviewExtractor`, 6b).
+        let _ = self
+            .inner
             .stream_rows(&req.query, MAX_PREVIEWED, &mut |r| previewer.add(&r.rec, &r.source))?;
         Ok(previewer.finish())
     }

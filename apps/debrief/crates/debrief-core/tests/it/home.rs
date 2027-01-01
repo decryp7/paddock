@@ -35,14 +35,14 @@ fn counts_agree_with_the_store_queries() {
     assert_eq!(home.sources, summary.sources.len());
     assert_eq!((home.from, home.to), (summary.from, summary.to));
     let all = QueryRequest { query: Query::default() };
-    let anomalies = s.anomalies(&all).unwrap().result;
+    let anomalies = s.anomalies(&all).unwrap().result.into_result();
     assert_eq!(home.anomaly_count, anomalies.len());
     assert_eq!(home.anomalies.len(), anomalies.len().min(MAX_HOME_MARKS));
     assert!(
         home.anomalies.windows(2).all(|w| w[0].span.from() <= w[1].span.from()),
         "anomalies by start time"
     );
-    let groups = s.exception_groups(&all).unwrap().result;
+    let groups = s.exception_groups(&all).unwrap().result.into_result();
     assert_eq!(home.exception_groups, groups.len());
     assert_eq!(home.exception_events, groups.iter().map(|g| g.count).sum::<usize>());
 }
@@ -131,5 +131,5 @@ fn without_analyses_the_counts_and_history_come_back_and_the_slow_parts_are_skip
     assert_eq!(fast.markers, full.markers);
     assert_eq!((fast.anomaly_count, fast.exception_groups, fast.exception_events), (0, 0, 0));
     assert!(fast.anomalies.is_empty());
-    assert_eq!(fast.coverage.matched, 0, "no analysis ran, so nothing was covered");
+    assert!(fast.left_out.is_empty());
 }

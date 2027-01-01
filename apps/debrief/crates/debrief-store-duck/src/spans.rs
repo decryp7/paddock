@@ -6,7 +6,8 @@ use crate::analysis::{EventStream, MAX_ANALYSED};
 use crate::sql::{expr_sql, order_by, row_columns, Columns, FROM};
 use crate::Inner;
 use debrief_core::batch::EventId;
-use debrief_core::ports::{Analyzed, Filter, StoreError, StoreResult};
+use debrief_core::limits::{FieldPath, EVENTS};
+use debrief_core::ports::{Bounded, Filter, StoreError, StoreResult};
 use debrief_core::query::{group_key_in, CompiledQuery};
 use debrief_core::row::{OwnedRow, RowRef};
 use debrief_core::spans::infer::{
@@ -32,7 +33,7 @@ impl Inner {
         );
         let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
         let rows: HashMap<EventId, OwnedRow> = stream.by_ref().map(|r| (r.id, r)).collect();
-        stream.finish()?;
+        stream.finish_all()?;
         Ok(rows)
     }
 
@@ -60,12 +61,10 @@ impl Inner {
                 kind: candidate.kind.clone(),
             };
             let evaluated = self.evaluate_span_rule(&check)?;
-            if !evaluated.coverage.complete() {
-                out.notes.extend(evaluated.coverage.limits.iter().cloned());
-            }
+            out.notes.extend(evaluated.cuts().iter().map(debrief_core::ports::Cut::describe));
             out.candidates.push(EvaluatedCandidate {
                 candidate,
-                evaluation: evaluated.result,
+                evaluation: evaluated.into_result(),
             });
         }
         // The rule that pairs the most events cleanly first.
@@ -86,7 +85,8 @@ impl Inner {
         drop(conn);
         if p.wants_events() {
             let (group_by, scopes) = (ctx.default_group_by.clone(), ctx.key_scopes.clone());
-            self.stream_rows(&Filter::default(), MAX_ANALYSED, &mut |r| {
+            // The preview can't say yet that it stopped early: its form is still the old one (`PreviewSpans`, 6b).
+            let _ = self.stream_rows(&Filter::default(), MAX_ANALYSED, &mut |r| {
                 if r.rec.ts.is_some() {
                     let lane = group_key_in(&group_by, &scopes, &r.rec, &r.source);
                     p.add(&r.rec, &r.source, &lane);
@@ -96,7 +96,7 @@ impl Inner {
         Ok(p.finish())
     }
 
-    pub(crate) fn evaluate_span_rule(&self, req: &SpanRuleCheck) -> StoreResult<Analyzed<SpanEvaluation>> {
+    pub(crate) fn evaluate_span_rule(&self, req: &SpanRuleCheck) -> StoreResult<Bounded<SpanEvaluation>> {
         let active = self.profile();
         let candidate = active
             .profile
@@ -135,10 +135,7 @@ impl Inner {
             let lane = group_key_in(&ctx.default_group_by, &ctx.key_scopes, &r.rec, &r.source);
             evaluator.add(&r.rec, &r.source, &lane);
         }
-        let coverage = stream.finish()?;
-        Ok(Analyzed {
-            result: evaluator.finish(),
-            coverage,
-        })
+        let looked_at = stream.finish()?;
+        Ok(Bounded::with(evaluator.finish(), looked_at.cut(&EVENTS, FieldPath::lit("events"))))
     }
 }

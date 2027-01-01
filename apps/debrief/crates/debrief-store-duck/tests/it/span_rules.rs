@@ -72,8 +72,8 @@ fn a_rule_is_proposed_from_examples_evaluated_and_applied() {
         kind: "view".into(),
     };
     let again = store.evaluate_span_rule(&check).unwrap();
-    assert_eq!(&again.result, e);
-    assert!(again.coverage.complete());
+    assert_eq!(again.result(), e);
+    assert!(again.is_complete());
     let wrong = SpanRuleCheck {
         profile_override: "[[span]]\nkind = \"x\"\nstart = \"nope\"\nstop = \"nope\"".into(),
         kind: "x".into(),

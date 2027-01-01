@@ -10,9 +10,11 @@ use super::trend::{judge_series, GrowthSeries, TrendConfig};
 use super::util::{fmt_clock, fmt_duration, fmt_num, mad, median, truncate};
 use crate::batch::EventId;
 use crate::chart::nice_bucket;
+use crate::limits::ENDS;
 use crate::model::Level;
 use crate::row::RowRef;
 use crate::time_span::TimeSpan;
+use paddock_limits::{Bounded, FieldPath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -122,9 +124,6 @@ pub const MIN_SILENCE: i64 = 5_000;
 /// A line that follows sooner than this belongs to the same end (ms).
 pub const SAME_END: i64 = 5_000;
 
-/// Ends that are kept per instance; the newest ones.
-const MAX_ENDS: usize = 1_000;
-
 impl LastWords {
     /// Whether it says something, as far as the log goes (`until`): a fatal event always does, an exception when no line follows
     /// for longer than this instance was ever silent before.
@@ -190,6 +189,8 @@ struct Ends {
     /// The ends whose last lines may still come, each with its last line.
     open: Vec<(LastWords, EventId)>,
     done: VecDeque<LastWords>,
+    /// How many ends were told apart, with those no longer in `done`.
+    all: u64,
 }
 
 impl Ends {
@@ -246,17 +247,20 @@ impl Ends {
         // Lines came again, and nothing was to be told until then: the program went on.
         if words.again.is_none() || words.tells(i64::MIN) {
             self.done.push_back(words);
+            self.all += 1;
         }
-        if self.done.len() > MAX_ENDS {
+        if self.done.len() as u64 > ENDS.limit() {
             self.done.pop_front();
         }
     }
 
-    fn end(mut self) -> impl Iterator<Item = LastWords> {
+    /// Adds the ends to `out`, and how many there were to `all`.
+    fn end(mut self, out: &mut Vec<LastWords>, all: &mut u64) {
         for (words, last) in std::mem::take(&mut self.open) {
             self.close(words, last);
         }
-        self.done.into_iter()
+        out.extend(self.done);
+        *all += self.all;
     }
 }
 
@@ -542,7 +546,7 @@ pub fn detect<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)
 }
 
 /// [`last_words`] of `(event, instance key)` pairs.
-pub fn last_words_of<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>, cfg: &AnomalyConfig) -> Vec<LastWords> {
+pub fn last_words_of<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>, cfg: &AnomalyConfig) -> Bounded<Vec<LastWords>> {
     let names = SlimNames::of(cfg);
     match last_words(&mut EventInputs::new(records, &names)) {
         Ok(found) => found,
@@ -559,7 +563,7 @@ pub fn detect_with<I: AnomalyInputs + ?Sized>(inputs: &mut I, cfg: &AnomalyConfi
     let counts = inputs.bucket_counts(&layout)?;
     let mut out = error_spikes(inputs, &layout, &instances, &counts, cfg)?;
     // Here only how each instance ends; the last one of several.
-    let ends = words_of(inputs, &instances)?.into_iter().filter(|w| w.again.is_none());
+    let ends = words_of(inputs, &instances)?.0.into_iter().filter(|w| w.again.is_none());
     let ends: BTreeMap<String, LastWords> = ends.map(|w| (w.instance.clone(), w)).collect();
     let crashes: Vec<Anomaly> = ends.values().filter_map(|w| w.finding(layout.end, fmt_clock)).collect();
     out.extend(silences(inputs, &layout, &instances, &crashes, cfg)?);
@@ -698,25 +702,31 @@ fn silences<I: AnomalyInputs + ?Sized>(
 
 /// The ends in the logs of the instances, one instance after the other and each in time order (see [`LastWords`]). Those that lines
 /// followed are among them only when they say something.
-pub fn last_words<I: AnomalyInputs + ?Sized>(inputs: &mut I) -> Result<Vec<LastWords>, I::Error> {
+pub fn last_words<I: AnomalyInputs + ?Sized>(inputs: &mut I) -> Result<Bounded<Vec<LastWords>>, I::Error> {
     let instances = inputs.instances()?;
-    words_of(inputs, &instances)
+    let (ends, all) = words_of(inputs, &instances)?;
+    Ok(Bounded::last(ends, all, &ENDS, FieldPath::lit("ends")))
 }
 
-fn words_of<I: AnomalyInputs + ?Sized>(inputs: &mut I, instances: &[Instance]) -> Result<Vec<LastWords>, I::Error> {
-    let mut out = Vec::new();
+/// The newest ends of each instance, and how many there were.
+fn words_of<I: AnomalyInputs + ?Sized>(inputs: &mut I, instances: &[Instance]) -> Result<(Vec<LastWords>, u64), I::Error> {
+    let (mut out, mut all) = (Vec::new(), 0);
     let mut current: Option<(usize, Ends)> = None;
     inputs.lines(&mut |i, line| {
         let Some(instance) = instances.get(i) else { return };
         if current.as_ref().is_none_or(|c| c.0 != i) {
-            out.extend(current.replace((i, Ends::default())).into_iter().flat_map(|c| c.1.end()));
+            if let Some((_, ends)) = current.replace((i, Ends::default())) {
+                ends.end(&mut out, &mut all);
+            }
         }
         if let Some((_, ends)) = &mut current {
             ends.line(&instance.key, line);
         }
     })?;
-    out.extend(current.into_iter().flat_map(|c| c.1.end()));
-    Ok(out)
+    if let Some((_, ends)) = current {
+        ends.end(&mut out, &mut all);
+    }
+    Ok((out, all))
 }
 
 /// The ranks a percentile (`p` in 0..=100) of `n` sorted values interpolates between, and the weight of the
@@ -922,7 +932,9 @@ mod tests {
             };
             ends.line("A", line);
         }
-        let told = ends.end().filter_map(|w| w.finding(until * 1_000, |ts| (ts / 1_000).to_string()));
+        let mut found = Vec::new();
+        ends.end(&mut found, &mut 0);
+        let told = found.iter().filter_map(|w| w.finding(until * 1_000, |ts| (ts / 1_000).to_string()));
         told.map(|a| a.message).collect()
     }
 

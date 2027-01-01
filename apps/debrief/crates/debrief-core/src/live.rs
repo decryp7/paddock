@@ -195,7 +195,10 @@ fn last_words(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<Str
             ..Query::default()
         },
     })?;
-    Ok(found.result)
+    for cut in found.result.cuts() {
+        log::warn!("live alerts: not every end of a program is looked at; {}", cut.describe());
+    }
+    Ok(found.result.into_result())
 }
 
 /// Says of each line that came again whether another process wrote it, when both numbers are known.
@@ -754,6 +757,7 @@ impl LiveSession {
             let others = [AnomalyKind::Silence, AnomalyKind::Crash, AnomalyKind::PossibleCrash];
             let found = found
                 .result
+                .into_result()
                 .into_iter()
                 .filter(|a| !others.contains(&a.kind) && rules.kinds.contains(&a.kind));
             findings.extend(found.map(|a| self.finding(a, rules.cooldown)));

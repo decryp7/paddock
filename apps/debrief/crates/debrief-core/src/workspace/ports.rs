@@ -7,24 +7,26 @@
 //! search, projects, quick fixes, span rule inference).
 
 use super::Workspace;
-use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-    WorkspaceState, WorkspaceSummary,
+    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
+    WorkspaceSummary,
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
+use crate::limits::EVENTS;
 use crate::patterns::Pattern;
 use crate::ports::{
-    Analysis, Analyzed, Coverage, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportReport, ImportSession,
-    IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search, SearchReply,
-    SearchRequest, StoreError, StoreResult, SummaryReply,
+    Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportReport,
+    ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search,
+    SearchReply, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
 };
 use crate::ql::{Completion, QlError, QlResult, QueryControl, RunError};
 use crate::store::LogStore;
 use crate::Profile;
+use paddock_limits::FieldPath;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -75,23 +77,23 @@ impl WorkspaceStore {
         ImportSession::spawn(progress, move |_| Ok(report))
     }
 
-    fn coverage(&self, query: &crate::query::Query) -> Coverage {
-        match self.read().analysis_coverage(&QueryRequest { query: query.clone() }) {
-            Ok(c) => Coverage {
-                matched: c.total as u64,
-                analysed: c.analysed as u64,
-                limits: Vec::new(),
-            },
-            Err(_) => Coverage::default(),
-        }
+    /// What an analysis of `query` says about the events it didn't look at, in its list `of`.
+    fn unread(&self, query: &crate::query::Query, of: &'static str) -> StoreResult<Option<Cut>> {
+        let looked_at = self
+            .read()
+            .analysis_coverage(&QueryRequest { query: query.clone() })
+            .map_err(invalid)?;
+        Ok(looked_at.cut(&EVENTS, FieldPath::lit(of)))
     }
 
-    fn analysed<T>(&self, query: &crate::query::Query, r: anyhow::Result<T>) -> StoreResult<Analyzed<T>> {
-        let result = r.map_err(invalid)?;
-        Ok(Analyzed {
-            result,
-            coverage: self.coverage(query),
-        })
+    fn run<T>(&self, result: T) -> AnalysisRun<T> {
+        AnalysisRun::not_kept(result, self.read().data_version())
+    }
+
+    /// The answer of an analysis that lists `found` from the events of `query`.
+    fn listed<T>(&self, query: &crate::query::Query, found: anyhow::Result<Vec<T>>) -> StoreResult<AnalysisRun<Bounded<Vec<T>>>> {
+        let found = Bounded::with(found.map_err(invalid)?, self.unread(query, "events")?);
+        Ok(self.run(found))
     }
 }
 
@@ -284,48 +286,48 @@ impl Positions for WorkspaceStore {
 }
 
 impl Analysis for WorkspaceStore {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
-        self.analysed(&req.query, self.read().patterns(req))
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
+        // 7a: the events beyond `analysis.patterns` are counted as other messages, and the live index doesn't say so.
+        self.listed(&req.query, self.read().patterns(req))
     }
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
-        self.analysed(&req.query, self.read().exception_groups(req))
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
+        self.listed(&req.query, self.read().exception_groups(req))
     }
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
-        self.analysed(&req.query, self.read().anomalies(req))
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
+        self.listed(&req.query, self.read().anomalies(req))
     }
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
-        self.analysed(&req.query, self.read().last_words(req))
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+        let found = self.read().last_words(req).map_err(invalid)?;
+        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
     }
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
-        let result = self.read().compare(req).map_err(invalid)?;
-        Ok(Analyzed {
-            result,
-            coverage: self.coverage(&req.a).and(self.coverage(&req.b)),
-        })
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
+        let found = self.read().compare(req).map_err(invalid)?;
+        let (a, b) = (self.unread(&req.a, "a.events")?, self.unread(&req.b, "b.events")?);
+        Ok(Bounded::with(found, a).and(b))
     }
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
-        let ids: Vec<EventId> = self.read().correlate(req);
-        let n = ids.len() as u64;
-        Ok(Analyzed {
-            result: ids,
-            coverage: Coverage {
-                matched: n,
-                analysed: n,
-                limits: Vec::new(),
-            },
-        })
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
+        let found = self.read().correlate(req);
+        Ok(self.run(found))
     }
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
-        self.analysed(&req.query, self.read().traces(req))
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
+        let found = self.read().traces(req).map_err(invalid)?;
+        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
     }
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
-        self.analysed(&req.query, self.read().requests(req))
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
+        let found = self.read().requests(req).map_err(invalid)?;
+        Ok(self.run(found.and(self.unread(&req.query, "events")?)))
     }
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
-        self.analysed(&req.query, self.read().moment(req))
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
+        let found = self.read().moment(req).map_err(invalid)?;
+        let (window, previous, all) = crate::analysis::moment::moment_queries(&req.query, req.span);
+        let before = previous.map(|q| self.unread(&q, "before.events")).transpose()?.flatten();
+        Ok(Bounded::with(found, self.unread(&window, "events")?)
+            .and(before)
+            .and(self.unread(&all, "anomalies.events")?))
     }
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
-        self.analysed(&req.query, self.read().overview(req))
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
+        let found = self.read().overview(req).map_err(invalid)?;
+        Ok(Bounded::with(found, self.unread(&req.query, "events")?))
     }
     fn runs(&self, req: &crate::spans::RunsRequest) -> StoreResult<crate::spans::RunsReply> {
         Ok(self.read().runs(req))
@@ -430,7 +432,7 @@ impl Profiles for WorkspaceStore {
     fn propose_span_rule(&self, _req: &crate::spans::infer::SpanRuleRequest) -> StoreResult<crate::spans::infer::SpanProposal> {
         Err(unsupported("span rule inference"))
     }
-    fn evaluate_span_rule(&self, _req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Analyzed<crate::spans::infer::SpanEvaluation>> {
+    fn evaluate_span_rule(&self, _req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Bounded<crate::spans::infer::SpanEvaluation>> {
         Err(unsupported("span rule evaluation"))
     }
 }
@@ -619,14 +621,8 @@ mod tests {
             .unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].message, page.rows[2].message);
-        assert!(
-            store
-                .patterns(&QueryRequest { query: Filter::default() })
-                .unwrap()
-                .coverage
-                .analysed
-                > 0
-        );
+        let patterns = store.patterns(&QueryRequest { query: Filter::default() }).unwrap().result;
+        assert!(patterns.is_complete() && !patterns.result().is_empty());
         let first = page.rows[0].message.split_whitespace().next().unwrap_or_default().to_string();
         let hits = store
             .search(&SearchRequest {

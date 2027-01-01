@@ -65,6 +65,7 @@ fn check_lifecycle(e: &SpanEvaluation) {
     assert_eq!(e.events, 11);
     assert!(
         e.samples
+            .result()
             .iter()
             .any(|s| s.key == "A1" && s.status == RunStatus::Closed && s.start_id == Some(0.into()) && s.stop_id == Some(3.into())),
         "{:#?}",

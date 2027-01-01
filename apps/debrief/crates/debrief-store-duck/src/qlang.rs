@@ -72,10 +72,10 @@ impl Inner {
             RunError::Cancelled => StoreError::Cancelled,
             RunError::Invalid(q) => StoreError::Query(q),
         })?;
-        if !coverage.complete() {
+        if !coverage.is_complete() {
             return Err(StoreError::Invalid(format!(
                 "the query matches {} events, more than the {MAX_ANALYSED} the query language evaluates; narrow it (time range, levels, a filter) first",
-                coverage.matched
+                coverage.total
             )));
         }
         Ok(result)
