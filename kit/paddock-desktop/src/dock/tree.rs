@@ -1,8 +1,8 @@
 //! Where a panel stood in the dock, so that it can go back there.
 
-use gpui::Axis;
 use gpui::component::Placement;
-use gpui::component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState};
+use gpui::component::dock::{DockArea, DockAreaState, DockPlacement, DockState, NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState};
+use gpui::{Axis, px};
 use serde::{Deserialize, Serialize};
 
 /// A part of the dock.
@@ -196,4 +196,66 @@ fn sizes_around(state: &PanelState, id: &str) -> Option<Vec<f32>> {
         return Some(sizes.iter().map(|s| f32::from(*s)).collect());
     }
     state.children.iter().find_map(|c| sizes_around(c, id))
+}
+
+/// The sizes that the parts of this split have on the screen. The tree only has those of the last drag.
+pub(super) fn on_screen(dock: &DockArea, node: NodeId, cx: &gpui::App) -> Option<Vec<f32>> {
+    let saved = dock.dump(cx);
+    let parts = [
+        (Area::Center, Some(&saved.center)),
+        (Area::Left, saved.left_dock.as_ref().map(|d| d.panel())),
+        (Area::Right, saved.right_dock.as_ref().map(|d| d.panel())),
+        (Area::Bottom, saved.bottom_dock.as_ref().map(|d| d.panel())),
+    ];
+    parts.into_iter().find_map(|(area, state)| {
+        let root = dock.layout(area.placement())?.root();
+        sizes_at(root, state?, node)
+    })
+}
+
+/// The same place in the tree and in what was saved of it.
+fn sizes_at(tree: &PaneNode, saved: &PanelState, node: NodeId) -> Option<Vec<f32>> {
+    if tree.id() == node {
+        return Some(saved.info.sizes()?.iter().map(|s| f32::from(*s)).collect());
+    }
+    let PaneRef::Split { children, .. } = tree.kind() else {
+        return None;
+    };
+    children
+        .iter()
+        .zip(&saved.children)
+        .find_map(|(child, saved)| sizes_at(child, saved, node))
+}
+
+/// Writes these sizes of a split into what is saved of the dock.
+pub(super) fn save_sizes(dock: &DockArea, saved: &mut DockAreaState, node: NodeId, sizes: &[f32]) {
+    fn write(tree: &PaneNode, saved: &mut PanelState, node: NodeId, new: &[f32]) {
+        if tree.id() == node {
+            if let PanelInfo::Stack { sizes, .. } = &mut saved.info {
+                *sizes = new.iter().copied().map(px).collect();
+            }
+        } else if let PaneRef::Split { children, .. } = tree.kind() {
+            for (child, saved) in children.iter().zip(&mut saved.children) {
+                write(child, saved, node, new);
+            }
+        }
+    }
+    for area in Area::ALL {
+        let Some(tree) = dock.layout(area.placement()) else { continue };
+        // GPUI Kit's `DockState` gives its panels only to read, so a changed part is made anew.
+        let outer = match area {
+            Area::Center => {
+                write(tree.root(), &mut saved.center, node, sizes);
+                continue;
+            }
+            Area::Left => &mut saved.left_dock,
+            Area::Right => &mut saved.right_dock,
+            Area::Bottom => &mut saved.bottom_dock,
+        };
+        if let Some(part) = outer {
+            let mut panel = part.panel().clone();
+            write(tree.root(), &mut panel, node, sizes);
+            *part = DockState::new(panel, part.placement(), part.size(), part.open());
+        }
+    }
 }

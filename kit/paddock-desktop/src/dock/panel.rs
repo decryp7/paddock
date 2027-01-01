@@ -1,7 +1,7 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
 use super::drafts::{Fate, Typed, Way, fate};
-use super::{Changed, Dock, Place};
+use super::{Changed, Dock, Place, Sizes};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
@@ -101,6 +101,7 @@ pub struct Kind {
     pub(super) icon: IconName,
     /// What the person works on, such as a file. The others are tools.
     pub(super) is_document: bool,
+    pub(super) sizes: Sizes,
     open: Open,
 }
 
@@ -118,6 +119,7 @@ impl Kind {
             title: title.into(),
             icon,
             is_document: false,
+            sizes: Sizes::default(),
             open: Rc::new(move |key, before, window, cx| Rc::new(open(key, before, window, cx))),
         }
     }
@@ -128,6 +130,12 @@ impl Kind {
     /// the side.
     pub fn document(mut self) -> Self {
         self.is_document = true;
+        self
+    }
+
+    /// How much room its panels want, and how much they need: no divider makes one smaller than that.
+    pub fn sizes(mut self, sizes: Sizes) -> Self {
+        self.sizes = sizes;
         self
     }
 }

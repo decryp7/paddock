@@ -8,7 +8,7 @@ use gpui::{
     ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use paddock_desktop::beside::beside;
-use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start, Typed};
+use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Sizes, Start, Typed};
 use paddock_desktop::{dialogs, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -185,6 +185,8 @@ const COUNTER: &str = "sample.counter";
 const TWO: &str = "sample.counter#two";
 
 const MEMO: &str = "sample.memo";
+/// It says how much room it wants and needs.
+const WIDE: &str = "sample.wide";
 
 fn draft(id: &'static str, in_file: bool) -> Kind {
     Kind::new(id, "Draft", IconName::File, move |key, saved, _, cx| {
@@ -218,6 +220,10 @@ fn kinds() -> Vec<Kind> {
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
+        text(WIDE, "Wide").sizes(Sizes {
+            wanted: Some((300.0, 200.0)),
+            least: (180.0, 250.0),
+        }),
     ]
 }
 
@@ -255,6 +261,10 @@ fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
 
 /// A second dock of the same program.
 fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
+    open_with(cx, parts(), saved)
+}
+
+fn open_with(cx: &TestAppContext, parts: Vec<Start>, saved: Option<Value>) -> Bench {
     let cx = cx.clone();
     let name = format!("main-{}", cx.windows().len());
     let shown = name.clone();
@@ -262,7 +272,7 @@ fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
     let made = dock.clone();
     drop(cx.update(|cx| {
         windows::show(shown, WindowOptions::default(), cx, move |window, cx| {
-            let dock = cx.new(|cx| Dock::new(parts(), saved.as_ref(), window, cx));
+            let dock = cx.new(|cx| Dock::new(parts, saved.as_ref(), window, cx));
             made.set(Some(dock.downgrade()));
             dock
         })
@@ -1610,4 +1620,121 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
         bench.close();
         assert_eq!(cx.windows(), []);
     });
+}
+
+/// A dock whose left side has a panel that says how much room it wants and needs.
+fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        cx.set_global(Disk::default());
+        dock::start(kinds(), cx);
+    });
+    let mut parts = parts();
+    (parts[0].size, parts[0].panels) = (named, vec![WIDE]);
+    open_with(&cx, parts, saved)
+}
+
+fn size_of(b: &Bench, name: &str) -> (f32, f32) {
+    let size = b.page.bounds(name).unwrap_or_else(|| panic!("{name} is on the screen")).size;
+    (size.width.into(), size.height.into())
+}
+
+fn is_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
+#[gpui::test]
+fn a_side_opens_as_wide_as_its_panel_wants(cx: &mut TestAppContext) {
+    for (named, wide) in [(0.0, 300.0), (220.0, 220.0), (60.0, 180.0)] {
+        let b = measured(cx, named, None);
+        let (width, _) = size_of(&b, "panel-sample.wide");
+        assert!(is_near(width, wide), "{named}: {width}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn the_divider_of_a_side_stops_at_the_least_size_of_its_panel(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 50.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 350.0), "it goes with the pointer");
+    b.page.hold("divider-left", -300.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0), "also while it is dragged");
+    b.page.release();
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0));
+    b.page.drag("divider-left", 2000.0, 0.0);
+    assert!(size_of(&b, "panel-sample.counter").0 > 98.0, "the middle keeps its least size too");
+}
+
+/// Puts the log below the wide panel, as a group of its own.
+fn log_below_wide(b: &Bench) {
+    let [from, to] = ["title-sample.log", "panel-sample.wide"].map(|name| b.page.bounds(name).unwrap());
+    let down = to.bottom() - from.center().y - px(12.0);
+    b.page
+        .drag("title-sample.log", (to.center().x - from.center().x).into(), down.into());
+}
+
+fn heights(b: &Bench) -> (f32, f32) {
+    (size_of(b, "panel-sample.wide").1, size_of(b, "panel-sample.log").1)
+}
+
+#[gpui::test]
+fn the_divider_between_two_groups_stops_at_the_least_size_of_each(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    let heights = || heights(&b);
+    let before = heights();
+    b.page.drag("divider-below", 0.0, 40.0);
+    let after = heights();
+    assert!(
+        is_near(after.0, before.0 + 40.0) && is_near(after.1, before.1 - 40.0),
+        "{before:?} {after:?}"
+    );
+    for (by, what) in [(2000.0, "the lower one"), (-2000.0, "the upper one")] {
+        b.page.drag("divider-below", 0.0, by);
+        let (upper, lower) = heights();
+        // A title stands above each panel.
+        let (least, whole) = if by > 0.0 { (100.0, lower) } else { (250.0, upper) };
+        assert!((least - 30.0..=least + 1.0).contains(&whole), "{what}: {upper} {lower}");
+    }
+}
+
+#[gpui::test]
+fn sizes_come_back_and_a_window_that_was_small_forgets_none(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 100.0, 0.0);
+    b.page.resize(360.0, 500.0);
+    let (small, middle) = (size_of(&b, "panel-sample.wide").0, size_of(&b, "panel-sample.counter").0);
+    assert!(small >= 178.0 && middle >= 98.0, "{small} {middle}");
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    assert!(
+        is_near(size_of(&b, "panel-sample.wide").0, 400.0),
+        "the larger window has room again"
+    );
+    b.close();
+    let b = measured(cx, 0.0, Some(saved));
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 400.0), "and so has the next start");
+    b.page.resize(150.0, 300.0);
+    assert!(b.page.shows("panel-sample.wide"), "nothing disappears");
+}
+
+#[gpui::test]
+fn two_groups_keep_their_proportion_through_a_window_that_was_small(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.resize(1100.0, 400.0);
+    let small = heights(&b);
+    assert!(
+        small.0 >= 220.0 && small.0 < before.0,
+        "the upper one has its least size: {small:?}"
+    );
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+    b.close();
+    let after = heights(&measured(cx, 0.0, Some(saved)));
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
 }

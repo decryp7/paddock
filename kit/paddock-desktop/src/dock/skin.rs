@@ -1,6 +1,8 @@
 //! How the dock looks. Documents have their tabs above, as GPUI Kit draws them. Tools have their title above, over the whole width, and
 //! their tabs below, when they are several. GPUI Kit draws the lines between the parts too.
 
+use super::Dock;
+use super::divider::{self, Splits};
 use super::panel::DockPanel;
 use gpui::base::ResizeHandleContext;
 use gpui::button::IconButton;
@@ -18,7 +20,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, Axis, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, size,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,19 +29,25 @@ const ROW: f32 = 26.0;
 /// The width of what follows the pointer while a panel is dragged.
 const DRAGGED: f32 = 120.0;
 
-/// An empty dock that looks like this.
-pub(super) fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
+/// An empty dock that looks like this, and where its splits stand once it was drawn. `dock` moves its dividers.
+pub(super) fn area(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) -> (Entity<DockArea>, Splits) {
     let mut skin = None;
+    let splits = Rc::new(RefCell::new(Vec::new()));
     let area = cx.new(|cx| {
         let (area, plain) = (cx.weak_entity(), DockSkin::new(cx));
         skin = Some(plain.clone());
-        DockArea::new("dock", None, window, cx).with_renderer(Rc::new(Skin { area, plain }))
+        DockArea::new("dock", None, window, cx).with_renderer(Rc::new(Skin {
+            area,
+            plain,
+            dock,
+            splits: splits.clone(),
+        }))
     });
     // One document has a tab too. This tells the area, so the area has to be there.
     if let Some(skin) = skin {
         skin.set_panel_style(PanelStyle::TabBar, cx);
     }
-    area
+    (area, splits)
 }
 
 /// The row with the title of a tool, in the dock and beside it. What stands at its end is added to it.
@@ -75,15 +83,20 @@ pub(super) fn title_row(id: &SharedString, name: SharedString, before: Vec<IconB
 struct Skin {
     area: WeakEntity<DockArea>,
     plain: Rc<DockSkin>,
+    dock: WeakEntity<Dock>,
+    splits: Splits,
 }
 
 impl DockAreaRenderer for Skin {
     fn frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        // It is drawn first, and the splits note themselves anew.
+        self.splits.borrow_mut().clear();
         self.plain.frame(window, cx)
     }
 
     fn split_frame(&self, node: NodeId, axis: Axis, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        self.plain.split_frame(node, axis, window, cx)
+        let frame = self.plain.split_frame(node, axis, window, cx);
+        frame.relative().child(divider::notes(&self.splits, node, axis))
     }
 
     fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -91,7 +104,8 @@ impl DockAreaRenderer for Skin {
     }
 
     fn render_split_handle(&self, handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        self.plain.render_split_handle(handle, window, cx)
+        let look = self.plain.render_split_handle(handle, window, cx);
+        Some(divider::between(&self.dock, handle.axis(), look))
     }
 
     fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
@@ -99,7 +113,8 @@ impl DockAreaRenderer for Skin {
     }
 
     fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
-        self.plain.render_dock(dock, content, window, cx)
+        let drawn = self.plain.render_dock(dock, content, window, cx);
+        divider::edge(&self.dock, dock, drawn)
     }
 
     fn build_placeholder(&self, state: &PanelState, window: &mut Window, cx: &mut App) -> Option<Arc<dyn BasePanelView>> {
