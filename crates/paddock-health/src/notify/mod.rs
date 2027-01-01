@@ -311,8 +311,19 @@ impl NotificationCentre {
             .is_some()
     }
 
-    /// The cause cleared for this window alone: its own message goes. True when one was removed.
-    pub fn resolve_in(&self, window: &str, cause: &str) -> bool {
+    /// The cause cleared for this window alone, or without one for the whole app alone: its own message goes. True when one was removed.
+    pub fn resolve_in(&self, window: Option<&str>, cause: &str) -> bool {
+        let Some(window) = window else {
+            for removed in lock(&self.removed).values_mut() {
+                removed.app.retain(|n| n.cause != cause);
+            }
+            let mut app = lock(&self.app);
+            let gone = app.resolve_cause(cause).is_some();
+            if gone {
+                self.save_app(&app);
+            }
+            return self.changed_if(gone);
+        };
         if let Some(removed) = lock(&self.removed).get_mut(window) {
             removed.project.retain(|n| n.cause != cause);
         }

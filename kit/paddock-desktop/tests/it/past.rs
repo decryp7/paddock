@@ -13,7 +13,7 @@ use paddock_desktop::notices::{
 };
 use paddock_desktop::windows;
 use paddock_health::FakeClock;
-use paddock_health::notify::os::{Click, Target};
+use paddock_health::notify::os::Target;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -292,10 +292,7 @@ fn what_was_held_back_leads_to_the_list(cx: &mut TestAppContext) {
     assert_eq!(shown[0].title, "2 notifications held during quiet hours");
     app.come();
     assert_eq!(app.listed(), [2, 1], "the count itself is no message");
-    app.system.click(Click {
-        notice: NoticeId(shown[0].notice.0),
-        target: Target::Toast,
-    });
+    app.system.click(shown[0].tag.notice(), Target::Toast);
     app.cx.run_until_parked();
     assert_eq!(app.asked.get(), 1);
     assert!(!app.page.shows("2 notifications held during quiet hours"));
@@ -553,11 +550,13 @@ fn the_messages_of_a_window_go_with_it_and_come_back_from_what_was_saved(cx: &mu
         let here = app.cx.read(|cx| notices::saved(before, cx)).notices.len();
         assert_eq!((app.unread(), here), (2, 1), "{who}");
         let saved = app.cx.read(|cx| serde_json::to_value(notices::saved(before, cx)).unwrap());
+        let (shown, withdrawn) = (app.system.shown(), app.system.withdrawn().len());
+        let last = shown.last().unwrap().tag.notice();
         goes(&app, &page);
         app.cx.run_until_parked();
         assert_eq!(app.unread(), 1, "only the one of the program is left: {who}");
-        let last = app.system.withdrawn().len();
-        assert!(last > 0, "a click on the system's notification would lead nowhere: {who}");
+        // A click on it would lead nowhere.
+        assert_eq!(app.system.withdrawn()[withdrawn..], [last], "{who}");
         // A later window has the name, and nothing of the earlier one.
         let (page, _main) = second(&app);
         assert!(app.opening("second") != before && rows(&page) == [1], "{who}");
@@ -584,12 +583,23 @@ fn a_message_for_a_window_that_has_gone_is_for_the_program(cx: &mut TestAppConte
     let (page, _main) = second(&app);
     app.post_to(before, message("late"));
     assert_eq!((rows(&app.page), rows(&page), cards(&app.page)), (vec![1], vec![1], vec![1]));
+    // Whoever posted it knows its window only, and can take it back all the same.
+    app.cx.update(|cx| notices::resolve_in(before, "late", cx));
+    app.cx.run_until_parked();
+    assert_eq!((rows(&app.page).len(), cards(&app.page).len()), (0, 0));
 }
 
 #[gpui::test]
 fn undo_brings_nothing_of_what_was_open_before(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
     let (page, _main) = second(&app);
+    app.post_in("second", message("of project A"));
+    let (new, here) = (app.system.shown().last().unwrap().tag.notice(), app.opening("second"));
+    assert_eq!(app.system.withdrawn(), []);
+    app.cx.update(|cx| notices::restore(here, None, cx));
+    app.cx.run_until_parked();
+    assert_eq!(app.system.withdrawn(), [new], "a click on it would lead nowhere");
+    app.clock.advance_ms(3_600_000);
     app.post_in("second", message("of project A"));
     page.click("list-clear");
     assert!(page.shows("list-undo"));
@@ -604,7 +614,7 @@ fn undo_brings_nothing_of_what_was_open_before(cx: &mut TestAppContext) {
     app.cx.update(|cx| notices::restore(here, None, cx));
     app.cx.run_until_parked();
     page.click("list-undo");
-    assert_eq!(rows(&page), [2]);
+    assert_eq!(rows(&page), [3]);
 }
 
 #[gpui::test]
@@ -739,7 +749,11 @@ fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestA
     let app = App::new(cx, None);
     let asked = Rc::<std::cell::RefCell<Vec<Option<windows::Opening>>>>::default();
     let ask = asked.clone();
+    // The system shows it only while nobody looks.
+    VisualTestContext::from_window(app.page.window(), &app.cx).deactivate_window();
     app.post(from("job", "before"));
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
     assert!(!app.page.shows("notice-lead-1"), "only when the program has such a way");
     app.cx
         .update(|cx| notices::lead_to_list("Show in Notifications", move |window, _| ask.borrow_mut().push(window), cx));
@@ -755,21 +769,14 @@ fn a_message_in_the_corner_and_one_of_the_system_lead_to_the_list(cx: &mut TestA
     come_by_source(&app);
     assert!(app.page.shows("list-marked-16"));
     app.page.click("list-source").click("list-source-update").press("escape");
-    let click = |id| {
-        assert!(app.system.click(Click {
-            notice: NoticeId(id),
-            target: Target::Toast
-        }));
-        app.cx.run_until_parked();
-    };
-    click(1);
+    assert!(app.system.click(NoticeId(1), Target::Toast));
+    app.cx.run_until_parked();
     assert_eq!(*asked.borrow(), [Some(main), None]);
     assert!(app.page.shows("list-marked-1") && !app.page.shows("list-marked-16"));
-    click(2);
-    let (row, frame) = (app.page.bounds("list-row-2").unwrap(), app.page.frame());
+    let (row, frame) = (app.page.bounds("list-row-1").unwrap(), app.page.frame());
     assert!(row.bottom() <= frame.bottom(), "{row:?} {frame:?}");
     app.page.press("enter");
-    assert!(!app.listed().contains(&2), "the keyboard was on its button");
+    assert!(!app.listed().contains(&1), "the keyboard was on its button");
 }
 
 #[gpui::test]
@@ -787,10 +794,7 @@ fn a_message_of_a_window_leads_to_the_list_of_that_window(cx: &mut TestAppContex
     });
     app.cx.run_until_parked();
     app.post_in("second", message("two"));
-    assert!(app.system.click(Click {
-        notice: NoticeId(1),
-        target: Target::Toast
-    }));
+    assert!(app.system.click(NoticeId(1), Target::Toast));
     app.cx.run_until_parked();
     assert!(second.shows("list-marked-1") && !app.page.shows("list-marked-1"));
     assert_eq!(app.cx.read(|cx| cx.active_window()), Some(second.window()));

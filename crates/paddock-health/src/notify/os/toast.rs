@@ -4,7 +4,7 @@
 //! what a click does is read from the centre's message again, never from the OS's payload.
 
 use crate::notify::Words;
-use crate::notify::centre::{MAX_KEY, Notice, NoticeAction, NoticeId, one_line};
+use crate::notify::centre::{MAX_KEY, Notice, NoticeAction, NoticeId, NoticeScope, one_line};
 use std::collections::HashMap;
 
 /// The longest toast title, in characters (the OSes cut long ones; this keeps them readable).
@@ -52,6 +52,68 @@ impl Slot {
     }
 }
 
+/// What the OS knows a message by: its number, and its cause in the window that it is for. Two windows can have one cause, each with a toast and a
+/// cool-down of its own. Made only from a message; the OS gives it back as text, and only equal tags are about the same message.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Tag {
+    notice: NoticeId,
+    cause: ToastCause,
+}
+
+/// The cause of a message as the limits and the OS get it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ToastCause(String);
+
+impl ToastCause {
+    /// A cause of the whole app.
+    pub(super) fn of_app(cause: &str) -> ToastCause {
+        ToastCause(cause.to_string())
+    }
+}
+
+impl Tag {
+    /// The one of this message.
+    pub fn of(notice: &Notice) -> Tag {
+        let window = notice.link.window.as_ref();
+        let window = window.filter(|_| notice.scope == NoticeScope::Project);
+        let cause = match window {
+            Some(window) => ToastCause(format!("{}@{window}", notice.cause)),
+            None => ToastCause::of_app(&notice.cause),
+        };
+        Tag {
+            notice: notice.id,
+            cause,
+        }
+    }
+
+    /// From the text that the OS gives back. None when it is no tag.
+    pub fn from_text(text: &str) -> Option<Tag> {
+        let (id, cause) = text.split_once(':')?;
+        Some(Tag {
+            // conformance: dropped-error — a text without a number is no tag, and the OS's payload is not trusted
+            notice: NoticeId(id.parse().ok()?),
+            cause: ToastCause(cause.to_string()),
+        })
+    }
+
+    /// The message that it names. Whether it still is that message says [`Tag::of`].
+    pub fn notice(&self) -> NoticeId {
+        self.notice
+    }
+
+    /// What the limits count by.
+    pub fn cause(&self) -> &ToastCause {
+        &self.cause
+    }
+}
+
+/// As the OS gets it.
+impl std::fmt::Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.notice.0, self.cause.0)
+    }
+}
+
 /// One button of a toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastButton {
@@ -65,9 +127,7 @@ pub struct ToastButton {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OsToast {
     /// The message it is about (what a click reports back).
-    pub notice: NoticeId,
-    /// The message's cause key.
-    pub cause: String,
+    pub tag: Tag,
     /// The title (with a count when the message happened more than once).
     pub title: Words,
     /// The body.
@@ -148,8 +208,7 @@ pub fn toast_for(notice: &Notice, labels: &ActionLabels) -> OsToast {
         })
         .collect();
     OsToast {
-        notice: notice.id,
-        cause: notice.cause.clone(),
+        tag: Tag::of(notice),
         title: title.into(),
         body: one_line(notice.body.shown(), MAX_TOAST_BODY).into(),
         buttons,

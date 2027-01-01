@@ -18,7 +18,7 @@ use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, NoticeId, Pro
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{crash, layout, login, removal, report, settings, updates, windows};
-use paddock_health::notify::os::{Click, Target};
+use paddock_health::notify::os::Target;
 use paddock_sample::{Charts, Editor, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -662,20 +662,16 @@ fn the_past_messages_in_groups_look_as_stored() -> Result<(), NotMeasured> {
             notices::start(program, toaster, cx);
             notices::lead_to_list("Show in past messages", |_, _| {}, cx);
         });
-        let window = studio.open(900.0, 620.0, |_, cx| {
-            cx.new(|cx| Past(cx.new(|cx| paddock_sample::notices::past(cx).in_zone(TimeZone::UTC))))
-        });
+        // Nobody has a window of the program open, so the system shows them.
         for name in ["copied", "update", "space", "save"] {
             studio.update(|cx| paddock_sample::notices::post(name, cx));
             clock.advance_ms(47 * 60_000);
         }
-        studio.picture(window)?;
-        // On the system's notification of the newest, which is about the file that was not saved.
-        let click = Click {
-            notice: NoticeId(4),
-            target: Target::Toast,
-        };
-        assert!(system.click(click));
+        let window = studio.open(900.0, 620.0, |_, cx| {
+            cx.new(|cx| Past(cx.new(|cx| paddock_sample::notices::past(cx).in_zone(TimeZone::UTC))))
+        });
+        // On the newest, which is about the file that was not saved.
+        assert!(system.click(NoticeId(4), Target::Toast));
         studio.update(|cx| window.update(cx, |_, w, _| w.refresh())).unwrap();
         is_as_stored(&mut studio, window, &format!("past-groups{end}"), "list-marked-4")?;
         studio.click(window, "list-source");
