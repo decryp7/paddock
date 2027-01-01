@@ -10,7 +10,8 @@
 //!
 //! The pieces are reused, never copied (ER-22): the dispatch is [`crate::ci_runs::held_dispatch::dispatch_held`] (the runner-busy guard of
 //! `ci dispatch`, the `dispatch_id` token and the run found by that token: the handle held, ER-51), the wait is
-//! [`crate::wait::CiRunProbe`] under the one `--max`, the jobs and logs are read through [`super::client::Client`], and a failed step's
+//! [`crate::wait::CiRunProbe`] under the one `--max`, ended by the test job and not by the run, whose page is made after it ([`watch`]),
+//! the jobs and logs are read through [`super::client::Client`], and a failed step's
 //! first error is [`super::step_log::first_error`]. The server and the repository are the `ci` commands' `--server` and `--repo`
 //! (their defaults are [`crate::ci_server`]'s); the workflow file is read from the checkout's `.gitea/workflows`, as `ci dispatch`
 //! reads it.
@@ -27,9 +28,10 @@ mod mounts;
 pub mod new;
 #[cfg(test)]
 mod tests;
+mod watch;
 mod work;
 
-use crate::ci_runs::client::{Client, TimedJob};
+use crate::ci_runs::client::{Client, RunInfo, TimedJob};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::nextest_list::Listing;
@@ -76,7 +78,9 @@ pub const POLL: Duration = Duration::from_secs(15);
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
 /// The step of the workflow that makes the list and then runs the tests.
-pub const TESTS_STEP: &str = "Tests (stress)";
+pub const TESTS_STEP: &str = "Tests";
+/// Its name until January 2027. A new run can still be compared with one from before that, or with one of a branch without the new name.
+pub const OLD_TESTS_STEP: &str = "Tests (stress)";
 /// How often `--new` runs each new or changed test on Linux and on Windows when `--stress` is not given: once (decision 1994). Repeating a
 /// test proves nothing about a race; its cause is planted instead.
 pub const NEW_STRESS_DEFAULT: u32 = 1;
@@ -134,8 +138,8 @@ pub struct RunTestArgs {
     /// Required, except with `--new`, which runs each test once without it.
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
-    /// Take the path of a release tag without a tag: `./dev` is built from source, no shared cache is read, and the run fails when that did not
-    /// happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
+    /// Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the
+    /// run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
     #[arg(long, conflicts_with = "new")]
     pub rehearsal: bool,
     /// Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool
@@ -259,7 +263,9 @@ pub fn choose_tool(
     published: &mut dyn FnMut(&str) -> Result<bool, String>,
 ) -> Result<Tool, String> {
     if req.rehearsal {
-        return Ok(Tool::Own("a rehearsal builds it from source, as a release does".into()));
+        return Ok(Tool::Own(
+            "a rehearsal takes it from main's store alone or builds it, as a release does".into(),
+        ));
     }
     if req.own_tool {
         return Ok(Tool::Own("--own-tool".into()));
@@ -693,7 +699,7 @@ impl Verdict {
     }
 }
 
-/// What a finished run shows.
+/// What the tests of a run show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     /// The run's id.
@@ -729,6 +735,8 @@ pub struct RunReport {
     pub release_path: Option<String>,
     /// Whose `./dev` the job started, as its log says; `None`: the log does not say it.
     pub tool: Option<String>,
+    /// The tests are over and the run's page is still being made.
+    pub page_to_come: bool,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -914,46 +922,44 @@ fn every_one_passed(stress: &StressLog, asked: u32) -> bool {
     !stress.tests.is_empty() && stress.tests.values().all(|t| t.passed == asked && t.failed() == 0)
 }
 
-/// The run's one test job: the job that ran (a matrix of one OS has exactly one).
+/// What the name of run-test.yml's test job begins with; its system stands behind it.
+pub const TEST_JOB: &str = "run-test (";
+
+/// The run's one test job, by its name (a matrix of one OS has exactly one): the job that makes the page is listed beside it.
 fn test_job(jobs: &[TimedJob]) -> Option<&TimedJob> {
-    jobs.iter().find(|j| !matches!(j.outcome, JobOutcome::Skipped) && !j.is_caller())
+    jobs.iter()
+        .find(|j| j.name.starts_with(TEST_JOB) && !matches!(j.outcome, JobOutcome::Skipped))
 }
 
-/// Reads finished run `run`, asked for `asked` iterations.
+/// Whether `job` is over, whatever the rest of its run still does. A word that this reader doesn't know is no end.
+fn has_ended(job: &TimedJob) -> bool {
+    matches!(job.outcome, JobOutcome::Passed | JobOutcome::Failed | JobOutcome::Cancelled)
+}
+
+/// What is known of a run's tests.
+enum Reading {
+    /// The test job is over, or the whole run is.
+    Over(Box<RunReport>),
+    /// The test job goes on, or waits for a runner.
+    Going(Box<RunReport>),
+}
+
+/// Reads run `run`, asked for `asked` iterations. Its tests are judged as soon as their job has ended; the page of the run may still be made.
+///
+/// # Errors
+/// The server could not be asked, or the test job has ended and its log or its results can't be read yet.
 pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, String> {
     let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
-    if !info.finished() {
-        return Ok(RunReport {
-            run,
-            job: None,
-            job_url: None,
-            job_error: None,
-            stress: StressLog::default(),
-            artifact: None,
-            asked,
-            head: info.head_sha.clone(),
-            counts: Counts::Log("the run has not finished".to_string()),
-            differences: Vec::new(),
-            ran: Err("the run has not finished".to_string()),
-            not_measured: CouldNotLook::Unknown("the run has not finished".to_string()),
-            only_blind: false,
-            built: Err(Unlisted::NotThere("the run has not finished".to_string())),
-            release_path: None,
-            tool: None,
-            verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
-        });
-    }
-    let jobs = client
-        .all_jobs(run)?
-        .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let artifact = crate::log_text::or_warn(
-        client.run_artifacts(run, ARTIFACT),
-        &format!("whether run {run} has kept its results is not known"),
-    )
-    .flatten()
-    .map(|a| a.iter().any(|x| x.name == ARTIFACT));
-    let Some(job) = test_job(&jobs) else {
-        return Ok(RunReport {
+    Ok(match reading(client, &info, asked)? {
+        Reading::Over(report) | Reading::Going(report) => *report,
+    })
+}
+
+/// [`read`] for a run that the server has just told of.
+fn reading(client: &mut Client, info: &RunInfo, asked: u32) -> Result<Reading, String> {
+    let run = info.id;
+    let nothing = |artifact: Option<bool>, why: &str, verdict: String| {
+        Box::new(RunReport {
             run,
             job: None,
             job_url: None,
@@ -962,22 +968,54 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             artifact,
             asked,
             head: info.head_sha.clone(),
-            counts: Counts::Log("the run has no job that ran".to_string()),
+            counts: Counts::Log(why.to_string()),
             differences: Vec::new(),
-            ran: Err("the run has no job that ran".to_string()),
-            not_measured: CouldNotLook::Unknown("the run has no job that ran".to_string()),
+            ran: Err(why.to_string()),
+            not_measured: CouldNotLook::Unknown(why.to_string()),
             only_blind: false,
-            built: Err(Unlisted::NotThere("the run has no job that ran".to_string())),
+            built: Err(Unlisted::NotThere(why.to_string())),
             release_path: None,
             tool: None,
-            verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
-        });
+            page_to_come: false,
+            verdict: Verdict::NotMeasured(verdict),
+        })
+    };
+    let jobs = client
+        .all_jobs(run)?
+        .ok_or_else(|| format!("the server has no job list for run {run}"))?;
+    let job = test_job(&jobs);
+    if !info.finished() && !job.is_some_and(has_ended) {
+        let why = format!("run {run} has not finished ({})", info.status);
+        return Ok(Reading::Going(nothing(None, "the run has not finished", why)));
+    }
+    let artifact = crate::log_text::or_warn(
+        client.run_artifacts(run, ARTIFACT),
+        &format!("whether run {run} has kept its results is not known"),
+    )
+    .flatten()
+    .map(|a| a.iter().any(|x| x.name == ARTIFACT));
+    let Some(job) = job else {
+        let why = format!("run {run} has no job that ran (conclusion {:?})", info.conclusion);
+        return Ok(Reading::Over(nothing(artifact, "the run has no job that ran", why)));
     };
     let log = client.log(job.id)?;
     let job_failed = job.outcome == JobOutcome::Failed;
     let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
     // The counts come from the results file when it is there, the log only as the fallback that names itself.
     let files = read_artifact(client, run);
+    // The job has only just ended, and the server may not have stored everything yet. The log alone is no result then.
+    if !info.finished() && job.outcome != JobOutcome::Cancelled {
+        let unread = match (&log, &files) {
+            (None, _) => Some("its log is not there"),
+            (_, Err(why)) => Some(why.as_str()),
+            _ => None,
+        };
+        if let Some(why) = unread {
+            return Err(format!(
+                "the tests of run {run} have ended, and what they did can't be read yet: {why}"
+            ));
+        }
+    }
     let results = files.as_ref().map_err(String::clone).and_then(|zip| results_of(zip, run));
     let not_measured = files
         .as_ref()
@@ -1034,7 +1072,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         (_, CouldNotLook::Asked(n)) if !n.is_clean() => Verdict::NotMeasured(looked(&stress, n)),
         (v, _) => v,
     };
-    Ok(RunReport {
+    Ok(Reading::Over(Box::new(RunReport {
         run,
         job: Some(job.name.clone()),
         job_url: Some(job.html_url.clone()).filter(|u| !u.is_empty()),
@@ -1051,11 +1089,12 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         built,
         release_path: log.as_deref().and_then(release_path),
         tool: log.as_deref().and_then(tool_line),
+        page_to_come: !info.finished(),
         verdict,
-    })
+    })))
 }
 
-/// Whose tool the step `Tests (stress)` of run-test.yml started, as it printed it (read as [`release_path`] reads its line).
+/// Whose tool the step [`TESTS_STEP`] of run-test.yml started, as it printed it (read as [`release_path`] reads its line).
 fn tool_line(log: &str) -> Option<String> {
     log.lines()
         .find_map(|raw| Some(plain(raw).strip_prefix("::notice::run-test: ./dev is ")?.trim_end().to_string()))
@@ -1192,6 +1231,12 @@ pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
 }
 
 impl RunReport {
+    /// Where the run's page will stand, while it is being made: the address of the run, which the test job's begins with.
+    fn page(&self) -> Option<&str> {
+        let job = self.job_url.as_deref().filter(|_| self.page_to_come)?;
+        Some(job.split_once("/jobs/").map_or(job, |(run, _)| run))
+    }
+
     /// The text lines.
     pub fn text(&self) -> String {
         let mut t = format!(
@@ -1264,6 +1309,9 @@ impl RunReport {
             Some(false) => format!("results: artifact {ARTIFACT} is missing from run {}\n", self.run),
             None => format!("results: the artifact list of run {} could not be read\n", self.run),
         });
+        if let Some(page) = self.page() {
+            t.push_str(&format!("page: still being made; it will stand at {page}\n"));
+        }
         t.push_str(&match &self.verdict {
             Verdict::Green => "verdict: green".to_string(),
             Verdict::Red => "verdict: red".to_string(),
@@ -1298,6 +1346,8 @@ impl RunReport {
             "head": self.head,
             "release_path": self.release_path,
             "tool": self.tool,
+            "page_to_come": self.page_to_come,
+            "page_at": self.page(),
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
@@ -1411,7 +1461,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     Ok(paddock_cli::Report::new(data, text).with_exit(report.verdict.exit()))
 }
 
-/// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reads the run.
+/// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` until the tests are over and reads them.
 fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::CliError> {
     use paddock_cli::CliError;
     let hint = "Run `./dev ci run-test --help`.";
@@ -1508,28 +1558,16 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
     // The handle first, so a caller that is stopped during the wait still has it (ER-51).
     println!("run {run}");
     left(&begun.clock, "the run was started")?;
-    let mut probe = crate::wait::CiRunProbe::new(&mut begun.http, &a.server, &a.repo, run, token.clone());
-    match crate::wait::wait_for(&mut probe, &mut begun.clock, begun.until.on_clock(), POLL, &mut std::io::stderr()) {
-        crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => {}
-        crate::wait::Outcome::TimedOut { last, .. } => {
-            end("not measured");
-            return Err(
-                CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
-                    "Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`, then read it on the server."
-                )),
-            );
-        }
-        crate::wait::Outcome::Broken { error, .. } | crate::wait::Outcome::Told { detail: error, .. } => {
-            end("not measured");
-            return Err(CliError::failure(format!("run {run} could not be watched: {error}."))
-                .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --to-end --max <duration>`.")));
-        }
-    }
-    let read = if req.rehearsal { read_rehearsal } else { read };
-    let report = read(&mut Client::new(&mut begun.http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
-        end("not measured");
-        CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")
-    })?;
+    let report = watch::tests_of(
+        &mut begun.http,
+        &mut begun.clock,
+        begun.until.on_clock(),
+        &d.target,
+        run,
+        &req,
+        &mut std::io::stderr(),
+    )
+    .inspect_err(|_| end("not measured"))?;
     end(match report.verdict {
         Verdict::Green => "green",
         Verdict::Red => "red",

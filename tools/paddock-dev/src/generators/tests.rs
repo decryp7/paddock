@@ -88,10 +88,11 @@ impl Runner for Fake {
     }
 }
 
-/// Every fast check starts at once, with no thread limit of ours (user decision 652): each one returns only when all of them are in the
-/// call together, which a limit of fewer threads than checks cannot give.
+/// Every lane starts at once, with no thread limit of ours (user decision 652): each check returns only when all of them are in the
+/// call together, which a limit of fewer threads than lanes cannot give. Here two fast ones and three heavy ones, each in a workspace of
+/// its own.
 #[test]
-fn every_fast_check_runs_at_once() {
+fn every_lane_runs_at_once() {
     use crate::fan_out::rendezvous::Rendezvous;
     struct AllAtOnce(Rendezvous);
     impl Runner for AllAtOnce {
@@ -108,20 +109,54 @@ fn every_fast_check_runs_at_once() {
     }
     let entry = |i: usize| {
         format!(
-            "[[generator]]\nid = \"g{i}\"\nwhat = \"w\"\ncheck = [\"echo\", \"c{i}\"]\nregenerate = \"echo r\"\npaths = [\"p{i}/**\"]\ncost = \"fast\"\n"
+            "[[generator]]\nid = \"g{i}\"\nwhat = \"w\"\ncheck = [\"echo\", \"c{i}\"]\nregenerate = \"echo r\"\npaths = [\"p{i}/**\"]\ncwd = \"w{i}\"\ncost = \"{}\"\n",
+            if i < 2 { "fast" } else { "heavy" }
         )
     };
-    let toml: String = std::iter::once("version = 1\n".to_string()).chain((0..9).map(entry)).collect();
+    let toml: String = std::iter::once("version = 1\n".to_string()).chain((0..5).map(entry)).collect();
     let reg = Registry::parse(&toml).unwrap();
     let due: Vec<&crate::generators::registry::Generator> = reg.generators.iter().collect();
-    assert_eq!(due.len(), 9);
-    let runner = AllAtOnce(Rendezvous::new(9));
+    assert_eq!(due.len(), 5);
+    let runner = AllAtOnce(Rendezvous::new(5));
     let done = super::run::execute(Path::new("repo"), &due, &runner, &|_| {});
-    assert_eq!(done.len(), 9);
-    assert!(
-        runner.0.all_together(),
-        "fewer threads than checks: the fast checks did not run at once"
-    );
+    assert_eq!(done.len(), 5);
+    assert!(runner.0.all_together(), "fewer threads than lanes: the checks did not run at once");
+}
+
+/// The heavy checks of one workspace build in one folder, so the second starts after the first has ended: one thread runs both, in the
+/// order of the registry. Which thread a check ran on shows that on a machine of any speed.
+#[test]
+fn two_heavy_checks_of_one_workspace_run_one_after_the_other() {
+    #[derive(Default)]
+    struct Threads(Mutex<Vec<(String, std::thread::ThreadId)>>);
+    impl Runner for Threads {
+        fn run(&self, _dir: &Path, _argv: &[String], spec: &super::run::Spec) -> Ran {
+            self.0.lock().unwrap().push((spec.id.into(), std::thread::current().id()));
+            Ran::exit(0, "")
+        }
+        fn subject(&self, _root: &Path) -> paddock_cli::Subject {
+            Fake::default().subject(Path::new("repo"))
+        }
+        fn exists(&self, _path: &Path) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+    let entry = |(id, cwd): (&str, &str)| {
+        format!(
+            "[[generator]]\nid = \"{id}\"\nwhat = \"w\"\ncheck = [\"echo\"]\nregenerate = \"echo r\"\npaths = [\"p\"]\ncwd = \"{cwd}\"\ncost = \"heavy\"\n"
+        )
+    };
+    let entries = [("first", "tool"), ("other", "crates"), ("second", "tool")];
+    let toml: String = std::iter::once("version = 1\n".to_string()).chain(entries.map(entry)).collect();
+    let reg = Registry::parse(&toml).unwrap();
+    let due: Vec<&crate::generators::registry::Generator> = reg.generators.iter().collect();
+    let runner = Threads::default();
+    super::run::execute(Path::new("repo"), &due, &runner, &|_| {});
+    let ran = runner.0.into_inner().unwrap();
+    let at = |id: &str| ran.iter().position(|(name, _)| name == id).unwrap();
+    assert!(at("first") < at("second"), "{ran:?}");
+    assert_eq!(ran[at("first")].1, ran[at("second")].1, "both on one thread: {ran:?}");
+    assert_ne!(ran[at("first")].1, ran[at("other")].1, "another workspace has its own: {ran:?}");
 }
 
 fn run(fake: &Fake, changed: &[&str], all: bool, only: &[&str]) -> Report {
@@ -349,6 +384,12 @@ fn a_crash_is_never_stale() {
     let (exit, text) = verdict_of(Ran::exit(101, "thread panicked at src/lib.rs"));
     assert_eq!(exit, Exit::NotMeasured, "{text}");
     assert!(text.contains("without saying the files are stale"), "{text}");
+    // nextest found no test to run: a renamed test, never a stale file.
+    let (exit, text) = verdict_of(Ran::exit(
+        4,
+        "Starting 0 tests across 1 binary (120 tests skipped)\nerror: no tests to run",
+    ));
+    assert_eq!(exit, Exit::NotMeasured, "{text}");
     // The marker makes it drift.
     let (exit, _) = verdict_of(Ran::exit(
         101,

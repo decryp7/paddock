@@ -2,7 +2,7 @@
 
 Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
 signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
-log. Nothing queues; the first compile or test step of a run waits while the machine is full ([below](#the-short-wait)).
+log. Nothing queues; each step that compiles or runs tests waits while the machine is full ([below](#the-short-wait)).
 
 The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
 a project or a machine knows comes in through `program::Around`.
@@ -203,17 +203,20 @@ crashes refuses too:
 
 ## The short wait
 
-A run waits once, before its first command that compiles or runs tests, while the machine is full. Later steps of the run and everything
-below it do not wait again.
+Each step that compiles or runs tests waits while the machine is full, and then starts. A step that does neither never waits, and nothing below
+a step that has waited waits again.
 
-- **Full** means: under 5 % of the processor time was idle over 3 seconds, or less memory is free than the step needs: the most it used in
-  its last three good runs here, known only where it was recorded, else 8 GB. A figure that cannot be read holds nobody up.
-- **One after the other.** Whoever looks holds a lock in the state folder, and keeps it for 5 seconds after the start, so the next one sees
-  what this one brought. Everyone with the same state folder waits in one line. A run with `DEVKIT_RUN_FIRST=1` goes first.
-- **The longest wait is 10 minutes,** the time behind others included. Then the step starts with one thread and a warning. It is never
+- **The rule:** look at the processors, pause 1 to 5 seconds (a random time), look again, and start when both looks found room. So a calm
+  machine costs a few seconds for each such step.
+- **Full** means that less than 5 % of the processor time was idle: over a quarter of a second, and when that finds none, over 3 seconds. A
+  figure that cannot be read holds nobody up. The free memory is only shown (`run --look`).
+- **No line.** Programs know nothing of each other and share no folder for this. The random pause keeps two that look at the same moment
+  from starting at the same moment; now and then two start together all the same. Of the steps that one program runs side by side, such as
+  the rows of a push, one looks at a time, so each sees what the one before it brought.
+- **The longest wait is 10 minutes.** Then the step starts with one thread and a warning. It is never
   refused. Cargo's own build commands, `cargo xwin`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything
-  else (`cargo fuzz build`, `cargo deny check`) starts as it is, and the warning says "threads unchanged".
-- While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
+  else (`cargo fuzz build`) starts as it is, and the warning says "threads unchanged".
+- While it waits it says once a minute what is in the way and which steps run. At the end it says how long it waited and why.
 
 Options: `--max-wait <time>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
 
@@ -221,8 +224,7 @@ Options: `--max-wait <time>`, `--no-wait`, `--threads <n>`. `run --look` only an
 | --- | --- | --- |
 | `wait_idle` | `DEVKIT_RUN_WAIT_IDLE` | 5 (percent of the processor time) |
 | `wait_look` | `DEVKIT_RUN_WAIT_LOOK` | 3 (seconds) |
-| `wait_memory_gb` | `DEVKIT_RUN_WAIT_MEMORY_GB` | 8 |
-| `wait_apart` | `DEVKIT_RUN_WAIT_APART` | 5 (seconds) |
+| `wait_pause` | `DEVKIT_RUN_WAIT_PAUSE` | 5 (seconds: the longest pause; the shortest is a fifth of it) |
 | `wait_max` | `DEVKIT_RUN_WAIT_MAX` | 600 (seconds; 0: no wait) |
 
 ## Where things are
@@ -236,7 +238,7 @@ The keys of `config.toml` stand before the first table: `dir = "/absolute/folder
 this machine's own commands (off without it), and the numbers of [the short wait](#the-short-wait). A Windows path is easiest in single quotes: `dir = 'D:\state'`.
 
 The state folder is the first of `DEVKIT_RUN_DIR`, `dir` in `config.toml`, the one the program around the crate names, and the default above;
-`run dir` prints it. It holds the history of how long commands took and what memory they needed, the line of those who wait, the marks of running steps and the troubleshooting log
+`run dir` prints it. It holds the history of how long commands took, the marks of running steps and the troubleshooting log
 (`logs/run.<day>.log`, CLEF). The run logs are in `DEVKIT_RUN_LOGS`, else where the program around it says, else in `runs` below the state
 folder. A process without `HOME` finds its home through the user database.
 
@@ -256,13 +258,13 @@ writes "The orphan guard is off" with the reason into its troubleshooting log; a
 | `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
 | `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
 | `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
-| `DEVKIT_RUN_FIRST=1` | this run waits before all others ([the short wait](#the-short-wait)) |
 | `DEVKIT_RUN_ROOM` | given to the command: its run has waited for room, so nothing below it does |
 | `DEVKIT_RUN_DISK_WAIT` | for tests only: how long the program they start waits for its small writes and, at the end of a step, for the step's record, or at the end of a typed command for its record and lines; it has no effect in any other build |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
-`PLOCK_*`) is named as without effect.
+`PLOCK_*`) is named as without effect, and so are `DEVKIT_RUN_FIRST`, `DEVKIT_RUN_WAIT_APART` and `DEVKIT_RUN_WAIT_MEMORY_GB`, which belonged to
+an earlier wait for room.
 
 ## Tests
 

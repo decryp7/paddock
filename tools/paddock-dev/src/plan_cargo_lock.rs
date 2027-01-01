@@ -13,18 +13,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A package's key in the lock: `(name, version)`, the pair a dependency line can always be resolved to.
-type Key = (String, String);
+pub(crate) type Key = (String, String);
+
+/// The packages of a lock.
+pub(crate) type Entries = BTreeMap<Key, Entry>;
 
 /// One `[[package]]` entry as the closure compares it: everything the lock records about it, dependencies included.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    source: Option<String>,
-    checksum: Option<String>,
-    deps: Vec<String>,
+pub(crate) struct Entry {
+    pub(crate) source: Option<String>,
+    pub(crate) checksum: Option<String>,
+    pub(crate) deps: Vec<String>,
 }
 
 /// The entries of a lock text, `None` when the text is not a lockfile this reads.
-fn entries(text: &str) -> Option<BTreeMap<Key, Entry>> {
+pub(crate) fn entries(text: &str) -> Option<Entries> {
     let table: toml::Table = text.parse().ok()?;
     let mut out = BTreeMap::new();
     for p in table.get("package")?.as_array()? {
@@ -49,7 +52,7 @@ fn entries(text: &str) -> Option<BTreeMap<Key, Entry>> {
 
 /// The key a dependency line (`name`, `name version` or `name version (source)`) names; a bare name resolves when the lock holds one
 /// version of it, as Cargo writes it. `None` when it names nothing in the lock.
-fn resolve(all: &BTreeMap<Key, Entry>, line: &str) -> Option<Key> {
+pub(crate) fn resolve(all: &Entries, line: &str) -> Option<Key> {
     let mut words = line.split_whitespace();
     let name = words.next()?;
     match words.next() {
@@ -67,7 +70,7 @@ fn resolve(all: &BTreeMap<Key, Entry>, line: &str) -> Option<Key> {
 
 /// Every entry reachable from `start` (itself included), as the closure of one package. A dependency line that names nothing in the
 /// lock is kept as a marker, so a lock that gains or loses it differs.
-fn closure(all: &BTreeMap<Key, Entry>, start: &Key) -> BTreeMap<Key, Entry> {
+fn closure(all: &Entries, start: &Key) -> BTreeMap<Key, Entry> {
     let mut seen: BTreeMap<Key, Entry> = BTreeMap::new();
     let mut todo = vec![start.clone()];
     while let Some(key) = todo.pop() {

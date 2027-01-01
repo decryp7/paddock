@@ -87,11 +87,10 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
     assert_eq!(missed, [("out/none-*", Missing::NotThere)]);
 }
 
-/// What the wait for room could not do stands in the step's record: the runner's other jobs were not seen, and a late command that takes
-/// no number of threads was left as it was.
+/// What the wait for room could not do stands in the step's record: a late command that takes no number of threads was left as it was.
 #[cfg(unix)]
 #[test]
-fn a_late_step_that_saw_no_other_job_says_so_in_its_record() {
+fn a_late_step_says_so_in_its_record() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -102,8 +101,8 @@ fn a_late_step_that_saw_no_other_job_says_so_in_its_record() {
         .current_dir(&repo);
     c.env("GITHUB_JOB", "parts").env("GITHUB_RUN_ID", "3").env("DEVKIT_RECORD", "1");
     c.env("RUNNER_TEMP", dir.path().join("temp"));
-    // A limit that no machine meets, and a short longest wait.
-    c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+    // By this limit every machine is full; and a short longest wait.
+    c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
     c.env_remove("DEVKIT_RUN_DIR").env_remove("DEVKIT_RUN_ROOM");
     let out = c.output().unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -119,7 +118,7 @@ fn a_late_step_that_saw_no_other_job_says_so_in_its_record() {
             _ => None,
         })
         .collect();
-    assert!(said.contains(&"room-others") && said.contains(&"room-threads"), "{said:?} {out:?}");
+    assert_eq!(said, ["room-processor", "room-threads"], "{out:?}");
 }
 
 /// A step that could not be recorded at all still shows where the record is read: not measured, with why, never nothing.

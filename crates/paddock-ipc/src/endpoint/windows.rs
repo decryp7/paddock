@@ -18,7 +18,7 @@ use crate::token::random_hex;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
@@ -361,7 +361,10 @@ impl Stream {
     }
 
     pub(super) fn closer(&self) -> io::Result<Closer> {
-        Ok(Closer(self.shutdown.clone()))
+        Ok(Closer {
+            shutdown: self.shutdown.clone(),
+            pipe: Arc::downgrade(&self.pipe),
+        })
     }
 
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -406,10 +409,25 @@ impl Stream {
     }
 }
 
-pub(super) struct Closer(Arc<Event>);
+pub(super) struct Closer {
+    shutdown: Arc<Event>,
+    /// Never keeps the pipe open: the other side sees the end once every handle of it is gone.
+    pipe: Weak<OwnedHandle>,
+}
 
 impl Closer {
     pub(super) fn close(&self) {
-        self.0.set();
+        self.shutdown.set();
+    }
+
+    /// The facts of the client; not readable once the connection is gone.
+    pub(super) fn raw_peer(&self) -> Result<crate::identity::RawPeer, crate::identity::PeerError> {
+        let Some(pipe) = self.pipe.upgrade() else {
+            return Err(crate::identity::PeerError::Unreadable {
+                what: "the pipe",
+                cause: "the connection has ended".into(),
+            });
+        };
+        super::windows_peer::raw_peer(pipe.as_raw_handle())
     }
 }

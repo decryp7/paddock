@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and leaves that one as it is. An update from 1.2.1 or later works as before.
+- When Dyno finds a settings file from an older version, it says so. Before, it called the file damaged. Dyno keeps the file beside its own as `settings.json.old-form` and begins with the defaults.
+
+### Fixed
+
+- Quit: when the system didn't say whether the service of Dyno's agent runs, Dyno could take that for a no and end the measuring. Now it goes on with what it knew before, and asks again.
+- On Windows, when you turn on the administrator readings, Dyno checks that Windows took over how the helper starts and restarts. If not, Dyno removes the helper's service again and says why.
+- In the file for a problem report, sign-in data from web requests is now hidden also where its name and its value stand apart.
+
+## [1.2.3] - 2027-01-02
+
+You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
+
+### Fixed
+
+- On Windows, Dyno showed the time in which the processor has nothing to do as a program named "[System Process]". It stood in the lists with a high CPU share, and after 15 quiet minutes an alarm said that it used over 50% CPU. Now it is no program any more. The history and the weekly report can still show the name for the days before the update, until Dyno deletes those measurements.
+- "Other users" in the administrator readings on Windows counted one process too many.
+- On Windows, the popup at the icon no longer has a pale strip and a shadow around the space above it.
+- On Windows, the installer could stop with "Dyno could not be closed for every signed-in user", although Dyno was just closing by itself. Now it waits a moment for that.
+
+## [1.2.2] - 2027-01-01
+
+You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
+
+### Fixed
+
+- Dyno can be installed on a Windows PC that doesn't have it yet. In 1.2.1 the installer stopped with a message about its updates folder.
+
 ## [1.2.1] - 2027-01-01
 
 Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.

@@ -7,8 +7,9 @@
 use super::log::clock;
 use super::model::{Micros, human};
 use super::programs::{DiskAnswers, JobPrograms, StepView, disk_text, partly, size};
+use crate::env_health::config::DEFAULT_MEMORY_LOW_MIB;
 use paddock_run::programs::{DiskAnswer, Hundredths, Sample};
-use paddock_run::room::{Limits, Seen};
+use paddock_run::room::Limits;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -136,18 +137,15 @@ impl<'a> Machine<'a> {
         // conformance: dropped-error — only Linux has it
         widen(&mut self.pressure, s.pressure.ok());
         self.disk.add(s.disk_answer);
-        // The one rule for a full machine is that of the wait before a heavy step.
-        let seen = Seen {
-            idle: busy.zip(step.cores).map(|(b, all)| 100.0 - f64::from(b.0) / all.max(1) as f64),
-            memory_mb: free.map(|b| b >> 20),
-        };
-        if seen.full(&Limits::default()).is_some() {
+        // The processors by the rule of the wait before a heavy step, the memory by the one of `./dev health`.
+        let idle = busy.zip(step.cores).map(|(b, all)| 100.0 - f64::from(b.0) / all.max(1) as f64);
+        let processors = Limits::default().full(idle);
+        let memory = free.is_some_and(|b| b >> 20 < DEFAULT_MEMORY_LOW_MIB);
+        if memory || processors {
             self.full += 1;
-            // It names one cause, so each is asked alone.
-            let alone = |idle, memory_mb| Seen { idle, memory_mb }.full(&Limits::default()).is_some();
-            self.of.0 |= alone(None, seen.memory_mb);
-            self.of.1 |= alone(seen.idle, None);
-        } else if seen.idle.is_some() && seen.memory_mb.is_some() {
+            self.of.0 |= memory;
+            self.of.1 |= processors;
+        } else if idle.is_some() && free.is_some() {
             self.not_full += 1;
         }
     }
@@ -671,15 +669,15 @@ mod tests {
         );
     }
 
-    /// Which of the two was full: the numbers alone look like a mistake when 7 GiB are free.
+    /// Which of the two was full: the numbers alone look like a mistake when 1 GiB is free.
     #[test]
     fn what_was_full_is_said() {
-        let (memory, processors) = ((8, Some(20), Some(7)), (16, Some(1600), Some(20)));
+        let (memory, processors) = ((8, Some(20), Some(1)), (16, Some(1600), Some(20)));
         for (readings, says) in [
             (vec![memory], "full (memory) at 1 of 1 readings"),
             (vec![processors], "full (processors) at 1 of 1 readings"),
             (vec![memory, processors], "full (memory and processors) at 2 of 2 readings"),
-            (vec![(8, Some(1600), Some(7))], "full (memory and processors) at 1 of 1 readings"),
+            (vec![(8, Some(1600), Some(1))], "full (memory and processors) at 1 of 1 readings"),
         ] {
             let own = record(vec![step(Some(16), &readings)]);
             let (text, json) = at_red(&[on("tests", "small", Ok(&own))], "tests", &[red("parts a", 5, 15)]);

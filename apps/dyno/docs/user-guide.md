@@ -145,8 +145,9 @@ launchctl bootout gui/$(id -u)/net.decryptology.dyno.agent.ondemand
 
 With the AppImage, do steps 1 and 2, delete the file and do step 4.
 
-**If you leave the old files there,** Dyno may say once that a settings file is damaged. It means the old `settings.json`: Dyno moves it aside,
-deletes nothing and begins with its own settings. You can ignore the message.
+**If you leave the old files there,** Dyno may say once that these settings have a form that this version doesn't use, probably from an
+older version. It means the old `settings.json`: Dyno keeps it beside its own as `settings.json.old-form`, deletes nothing and begins with the
+defaults. You can ignore the message.
 
 **What else is different:**
 

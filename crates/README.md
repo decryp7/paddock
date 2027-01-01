@@ -484,6 +484,7 @@ let models: ModelsSettings = settings.decode("pw.models")?;                     
   `decode::<T>()`.
 - File: `settings.json` `{ version: 1, sections: { id: { key: value } } }`, at most 1 MiB, read once. Missing: defaults.
   Damaged (not JSON, wrong shape, too large): defaults, kept as `settings.json.corrupt` (five slots), one `LoadProblem`.
+  Another form (a field besides these two, as an older version of an app wrote it): defaults, kept as `settings.json.old-form`.
   Newer format: defaults, kept as `settings.json.v<N>`. Unreadable: defaults, left alone. Sections nobody registers are
   kept and written back. Writes are atomic (temp file, `sync_all`, rename, folder sync on Unix) and serialised.
 - `Settings::set(id, changes)` lays changes over the current values (`null` = default), validates, applies (a failing or
@@ -603,20 +604,23 @@ sampling, HTTP transport (stdio and loopback only, as ADR 0007 decides).
 ## `paddock-archive` (plan X24)
 
 ```rust
-use paddock_archive::{extract, extract_job, Layout, Links, Modes, NoControl, Options};
+use paddock_archive::{expand_xz, extract, extract_job, Layout, Limits, Links, Modes, NoControl, Options};
 
 let opts = Options { layout: Layout::Flat { max_depth: 2 }, links: Links::Copy, modes: Modes::AllExecutable, ..Options::default() }
     .filter(|name| name == "llama-server" || name.ends_with(".so") || name.starts_with("LICENSE"));
 let report = extract(&archive, &runtime_dir, &opts, &NoControl)?;          // all or nothing: staging folder, then a rename
-// As a job (Jobs list, phases "Expanding"/"Unpacking" in bytes, Cancel):
+// As a job (Jobs list, phase "Unpacking" in bytes, Cancel):
 pool.spawn_job(registry.register("unpack", "Unpacking the runtime", None), move |ctx| extract_job(ctx, &archive, &dest, &opts))?;
+// One file that was packed as .xz: written beside `program`, then moved there. Returns its size:
+let bytes = expand_xz(&packed, &program, &Limits { max_file_bytes: 64 << 20, ..Limits::default() }, &NoControl)?;
 ```
 
 The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per file, 8 GiB in all, at most 200 times the archive's size
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
 Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
-the only copy. The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+the only copy. Limits and Cancel hold while the content is written, whatever the archive says about its size; an `.xz` that needs more than
+128 MiB of memory is refused (`xz -9` needs 65). The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
@@ -872,6 +876,10 @@ let client = LinkClient::start(ClientConfig::new(dirs.runtime().join("agent.json
 - `peer`: `call`/`request` (timeout, then cancel and `cancel_grace`), `stream`/`CallStream` (credits; drop cancels),
   `push`/`on_push` (bounded, dropped and counted when the listener lags), `Handler`/`typed`, `CallCtx` (`send_item`,
   `is_cancelled`, `cancel_probe`, call back into the other side), `max_concurrent_calls` (`busy`). Codes in `codes`.
+- `identity`: who is on the other end, from the OS and never from a pid. A handler asks `caller_of(ctx.peer(), &rule)` for the account
+  and whether it administers the machine; its error says that the caller isn't known, and then the answer is no.
+  On Windows `is_admin()` is also yes for an administrator's program without raised rights: for a change that needs raised rights, ask
+  there for `elevated() == Some(true)`.
 - `launch`/`child`: `ChildSpec` → `paddock_proc::Supervised` (no console window, own process group, tree ended on drop,
   optional `MemoryCap`, clean environment), the `Bootstrap` JSON line on stdin (stdin stays open as the lifeline), and the
   child's `serve`/`read_bootstrap`/`connect`/`lifeline`. `Bootstrap::extra` carries what an app adds (Debrief's sandbox).
@@ -1410,6 +1418,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `tests/vm/windows.rs`.
 - **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
   `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
+  With `PADDOCK_SETUP_TEST_ACCOUNT=1` the user plays Administrators and the person at the desktop. `paddock-bundle-test-setup` is the whole program with the seams, for `paddock-bundle`'s tests of a whole install.
   `self-test` prints `seams=present` with it and `seams=absent` without; a release
   must refuse a program that says anything but `seams=absent`, which `paddock-bundle` does. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
@@ -1441,7 +1450,7 @@ let preview = report.preview();                                          // the 
 report.save(&path_the_user_chose, &cancel, &progress)?;                   // zip built in memory, then replaces the file atomically
 ```
 
-- `Redactor`: `redact_secrets` (Pitcrew's patterns + Debrief's detectors: tokens, passwords, keys, JWTs, URL credentials, Luhn-checked
+- `Redactor`: `redact_secrets` (Pitcrew's patterns + Debrief's detectors: tokens, passwords, keys, whole sign-in headers, JWTs, URL credentials, Luhn-checked
   card numbers), `Personal` (Dyno: user names, home folders, profile paths, machine name, e-mail and IP addresses) and
   `paddock-log`'s field rules (secret keys masked, file contents replaced by a size). A CLEF log line is parsed and each string
   property redacted, so a replacement never breaks a line. Apps add `with_pattern` (limited like user regexes: 500 characters,

@@ -185,6 +185,20 @@ pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
     Some((format!("{binary} {test}"), e.secs))
 }
 
+/// Where the `[` of the time can stand in a status line of nextest itself: the word before it is set right in twelve columns, and a long one such as
+/// `TRY 2 SIGABRT` takes a little more. What a test printed stands four columns further in, also when it looks like such a line.
+const TIME_AT: std::ops::Range<usize> = 13..17;
+
+/// The test that `line` (ANSI codes and the log's time removed) says has failed for good: at its second try, or at the only one where the run
+/// gives no other.
+pub fn failed_for_good(line: &str) -> Option<String> {
+    let e = ended(line).filter(|e| e.last == Last::Failed && e.nth.is_none_or(|n| n > 1))?;
+    let ((binary, test), _) = e.test;
+    line.find('[')
+        .is_some_and(|at| TIME_AT.contains(&at))
+        .then(|| format!("{binary} {test}"))
+}
+
 /// One finished try of a test.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Try {

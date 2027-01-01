@@ -4,7 +4,7 @@ use crate::writer::Report;
 use paddock_jobs::{JobContext, JobError};
 use std::path::Path;
 
-/// Runs [`extract`] as the body of a `paddock-jobs` job: phases "Expanding" (xz only) and "Unpacking" in bytes, Cancel honoured
+/// Runs [`extract`] as the body of a `paddock-jobs` job: phase "Unpacking" in bytes, Cancel honoured
 /// within a chunk, one terminal state. Register the job with `JobRegistry::register` and call this from a `JobPool::spawn_job` body.
 ///
 /// ```ignore

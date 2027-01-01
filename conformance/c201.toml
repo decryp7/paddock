@@ -2,6 +2,9 @@
 # clock-port types and methods (a function on one of them has no wall clock: the verdict goes through the port, never the machine).
 # There is no baseline and no report-only entry (ER-41): an area is listed only at zero findings.
 areas = [
+  "crates/paddock-assistant/",
+  "crates/paddock-download/",
+  "crates/paddock-pitwall/",
   "crates/paddock-net/tests/",
   "crates/paddock-ipc/tests/",
   "crates/paddock-mcp/tests/",

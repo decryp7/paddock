@@ -367,10 +367,10 @@ pub enum Finish {
     Unread(String),
 }
 
-/// [`Finish`] of `job` in attempt `attempt` of `run`.
-pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob) -> Finish {
+/// [`Finish`] of `job` in attempt `attempt` of `run`, whose log is `log`, as the client read it.
+pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob, log: &Result<Option<String>, String>) -> Finish {
     let name = &job.name;
-    let log = match client.log(job.id) {
+    let log = match log {
         Ok(l) => l,
         Err(e) => return Finish::Unread(format!("the log of job {name:?} could not be read: {e}")),
     };
@@ -1060,6 +1060,13 @@ mod tests {
 
     const CUT_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:00:01Z Starting 2691 tests across 46 binaries\n2026-11-29T10:00:02Z         PASS [   0.002s] ( 659/2691) a b::c d\n";
 
+    /// Job 1 with the log that the server has of it.
+    fn read_and_ask(f: &mut Fake) -> Finish {
+        let mut client = client(f);
+        let log = client.log(1);
+        finished(&mut client, 77, 1, &job(1), &log)
+    }
+
     #[test]
     fn a_job_is_finished_by_its_log_or_by_its_record_and_a_cut_log_alone_is_not_complete() {
         let ok = record("success", &[("tests", "success")]);
@@ -1068,7 +1075,7 @@ mod tests {
             if let Some(l) = log {
                 f.log(1, l);
             }
-            finished(&mut client(&mut f), 77, 1, &job(1))
+            read_and_ask(&mut f)
         };
         // The log shows the finished run: no record is asked for.
         assert_eq!(ask(Some(PASSED_LOG), None), Finish::Finished(None));
@@ -1094,7 +1101,7 @@ mod tests {
         // An unreadable log is not measured, and asks no record.
         let mut f = server_with(&ok);
         f.fail(1, "curl exited with 28: timed out");
-        assert!(matches!(finished(&mut client(&mut f), 77, 1, &job(1)), Finish::Unread(_)));
+        assert!(matches!(read_and_ask(&mut f), Finish::Unread(_)));
     }
 
     #[test]

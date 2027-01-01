@@ -515,7 +515,7 @@ impl WindowsService {
     }
 
     /// Reads the registration back before anything starts it (ADR 0054 §1.1): the service manager must hold exactly the
-    /// command line that was written, the checked program with its arguments.
+    /// command line that was written, the checked program with its arguments, and the start and the restarts that were written.
     fn verify_before_start(&mut self, config: &ScmConfig) -> Result<(), RegisterError> {
         let out = self
             .answered(SC, &["qc", &config.name])
@@ -529,6 +529,17 @@ impl WindowsService {
             .as_deref()
             .is_some_and(|h| h.trim().eq_ignore_ascii_case(config.command_line.trim()))
         {
+            let wrong = match self.said(REG, &["query", &scm_setup::key(&config.name)]) {
+                Ok(registry) => scm_setup::not_started_as_asked(&registry, config),
+                Err(why) => Some(why),
+            };
+            if let Some(wrong) = wrong {
+                let why = format!(
+                    "the start and the restarts of the service {} do not read back as written: {wrong}",
+                    config.name
+                );
+                return Err(self.take_back(&config.name, why));
+            }
             log::info!(service = config.name.as_str(); "windows: the registration read back as written, before the start");
             return Ok(());
         }

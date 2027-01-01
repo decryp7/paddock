@@ -92,7 +92,7 @@ impl SocketOwnerStep {
     /// A step that reads the parents from this computer's process table.
     pub fn for_this_os(seam: HelperFirst<SocketOwnerReading>) -> SocketOwnerStep {
         SocketOwnerStep {
-            counts: dyno_core::limits::at_most(OWNERS_TTL),
+            counts: paddock_env::hang_guard::at_most(OWNERS_TTL),
             ..SocketOwnerStep::new(seam, Box::new(os_parents))
         }
     }

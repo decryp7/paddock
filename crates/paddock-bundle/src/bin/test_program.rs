@@ -66,7 +66,7 @@ impl paddock_setup::log::Sink for Quiet {
 }
 
 /// Writes the call into the log and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
-/// `EXIT_<COMMAND>` is its exit code and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
+/// `EXIT_<COMMAND>` is its exit code (`0,7` for 0 the first time and 7 from then on) and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
 /// `DROP_AFTER` the installed copy, as when Windows Security takes it.
 fn stand_in(log: &Path) -> std::io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,8 +75,13 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
         .create(true)
         .append(true)
         .open(log)?;
+    let line = match args.is_empty() {
+        // The installer started the app.
+        true => format!("started {}", std::env::current_exe()?.display()),
+        false => args.join(" "),
+    };
     // In one piece: another program may write at the same time.
-    file.write_all(format!("{}\n", args.join(" ")).as_bytes())?;
+    file.write_all(format!("{line}\n").as_bytes())?;
     let chosen = |what: &str| {
         let text = std::env::var_os(format!("PADDOCK_STUB_{what}"));
         text.map(|text| text.to_string_lossy().into_owned())
@@ -119,6 +124,13 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
         std::fs::remove_file(folder()?.join("paddock-setup.exe"))?;
     }
     if let Some(code) = chosen(&format!("EXIT_{name}")) {
+        let codes: Vec<&str> = code.split(',').collect();
+        let calls = std::fs::read_to_string(log)?;
+        let asked = calls
+            .lines()
+            .filter(|line| line.split(' ').next() == Some(&command))
+            .count();
+        let code = codes[asked.clamp(1, codes.len()) - 1];
         return code.parse().map_err(std::io::Error::other);
     }
     Ok(0)

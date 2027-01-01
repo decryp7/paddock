@@ -13,12 +13,15 @@ writes no green marker; it runs again on the next schedule after the landing. Su
 nor when its last measured scheduled run is older than 36 h, so a long landing costs at
 most one skipped night. When the Actions API cannot be read the run proceeds (fail open) and says so in its summary. A run still listed as running after 24 h is named but not counted, so a lost runner cannot stop every schedule.
 
-**A landing run tests the apps the branch reaches (user decision 382, 2026-12-11).** The planner switches on, for a landing run (its role, `ci_runs/role.rs`) with
-`PLAN_LANDING_BASE`, each inactive app the diff reaches, so the counting `ci.yml` run tests it; rule 54 then needs only the installers
-(`gates=false`) for it, and `landing-held` holds that record because the run's declared scope names the app's legs (rule 54 (a4)).
-**While the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch), it switches on only the
-phase's apps (none since 23 December 2026); a product the branch reaches is named `landing run: <app> is not switched on` and its legs run in the weekly
-run while it is inactive, in the nightly while it is active (user decision 508, 2026-12-17; decision 892 of 2026-12-22). Removing the phase brings back the switch for every reached app.
+**During development only the app in work is built (decision 2060 of 2027-01-01).** A push, a trial and a landing build and test the foundation and the apps of
+[ci-active-apps.toml](ci-active-apps.toml); the night does the same, whole. A waiting app runs once a week, whole, and in full before the first change at its turn;
+in between not even its code is compiled. So a break that a shared change brings into a waiting app shows in its next weekly run, as a fix item of that app: a week later, two at most when a landing held one run back. This replaces
+decision 306 (a trial switched on the apps it reached), 218 and 229 (the push check's Clippys of inactive apps), and 382 for waiting apps.
+
+**What decision 382 (2026-12-11) built is off while the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch). Without the phase the planner
+switches on, for a landing run (its role, `ci_runs/role.rs`) with `PLAN_LANDING_BASE`, each inactive app the diff reaches, and rule 54 then needs only the installers (`gates=false`)
+for it (rule 54 (a4)). With the phase it switches on only the phase's apps (none since 23 December 2026), and a product the branch reaches is named
+`landing run: <app> is not switched on` (user decision 508, 2026-12-17; decision 892 of 2026-12-22). The switch goes before the phase ends.
 
 **A push to main reuses a green landing run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
 to main: when `./dev ci verdict`'s reader finds a complete green run of the same workflow on that exact commit (the landing's
@@ -87,14 +90,14 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
-| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
+| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its seven fuzz calls are chained in two chains, so at most 2 at once |
 | mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to landings) | the runner's capacity |
 | debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00 | uncapped (parallel jobs, 4 e2e shards) |
 | weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 
-The Linux-only block (22:03-23:13) is serial so that fuzz, which takes two slots, runs after the small jobs have ended.
-nightly and debrief hold many unrelated jobs; only the stagger and the runner's capacity limit them. nightly chains the five
+The Linux-only block (22:03-23:13) is serial so that fuzz, which takes as many places as the runner has, runs after the small jobs have ended.
+nightly and debrief hold many unrelated jobs; only the stagger and the runner's capacity limit them. nightly chains the seven
 `app-fuzz.yml` callers with `needs:` instead.
 
 ## Active apps
@@ -178,7 +181,7 @@ Taking an app out again is the same line removed.
 The workflow that rehearsed a tag for the web apps (`tag-rehearsal.yml`, user, 2026-11-20) went with their release workflows (roadmap 1706). The next release path gets
 its own rehearsal; the scripts it can use are still there (`request-tag.mjs --dry-run true`, `is-tag-run.mjs`).
 On a branch, `./dev ci run-test --rehearsal --os <linux|macos|windows> ...` takes the same release path through the shared steps (`./dev` from
-source, no shared cache) without an installer: run it when a change touches what those steps do on a release.
+source, a new build folder) without an installer: run it when a change touches what those steps do on a release.
 
 ## Dependency audits
 
@@ -192,6 +195,8 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
   exception with a reason and no date (decision 526; `deny.toml` `ignore` for cargo; `scripts/npm-audit-allow.json` for npm, the family's list that
   `./dev audit npm` (the apps' plain audit) also reads, which `./dev audit` reads in the same format: an approved entry warns, and one that has ended counts as a finding
   again: a fixed version exists in the allowed range, or the advisory no longer applies), which needs the user's approval (ER-46), or a fix. The failed job is the nightly's failure path.
+- **Does what we are about to release have one?** tag.yml runs `./dev audit nightly --only apps/<app> --enforce` (`crates` for a `v*` tag) before the tag is
+  made, and asks GitHub's own list, as the tag's run will. A hole in another app doesn't stop it, and if the list can't be reached no tag is made (roadmap 2027).
 - **Does this change add one?** The audit step of ci.yml's `quick` job runs `./dev audit compare --base <merge base ref>` on every change. It audits the
   merge base's lockfiles with the same tools, only when the change has a finding. An advisory main has too is a `::warning::` ("already
   present on main, decided there"); only an advisory the change introduces fails. What is accepted stands in `ignore` of

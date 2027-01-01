@@ -1,5 +1,5 @@
-//! Running the checks of the due generators: bounded, each command and duration logged, fast ones side by side and heavy ones
-//! one after another. A check that cannot run is NOT MEASURED, never a pass (ER-33, ADR 0089): a missing tool, a file the
+//! Running the checks of the due generators: bounded, each command and duration logged, all side by side except the heavy ones
+//! of one workspace, which share a build folder ([`lanes`]). A check that cannot run is NOT MEASURED, never a pass (ER-33, ADR 0089): a missing tool, a file the
 //! entry requires, a timeout.
 
 use super::registry::{Cost, Generator};
@@ -12,7 +12,7 @@ use paddock_run::program::{Around, Job};
 use paddock_run::runner::{Given, Over, RunOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -291,7 +291,7 @@ impl Runner for Real {
         };
         let mut full: Vec<String> = Vec::new();
         // A cargo call whose subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
-        // `cargo nextest`) keeps the variable, as there is no argument to put it in, and is not compiled through the wrapper.
+        // `cargo hakari`) keeps the variable, as there is no argument to put it in, and is not compiled through the wrapper.
         let cargo = argv
             .split_first()
             .is_some_and(|(p, rest)| crate::cargo_target::is_cargo(p) && crate::cargo_target::takes_config(rest));
@@ -415,27 +415,37 @@ pub struct Checked {
     pub needs: Vec<String>,
 }
 
-/// Runs the checks of `due` in `root`: every fast one at once, then the heavy ones one by one. Results are
-/// in the order of `due`. `log` gets one line when a check starts and one when it ends.
+/// What runs side by side: each fast check in a lane of its own, and one lane for the heavy checks of a workspace, in the order of `due`.
+/// They build in one folder, which cargo locks, so two of them would only wait for each other, and the second finds what the first built.
+fn lanes(due: &[&Generator]) -> Vec<Vec<usize>> {
+    let mut lanes: Vec<Vec<usize>> = Vec::new();
+    for (i, g) in due.iter().enumerate() {
+        let shared = |lane: &&mut Vec<usize>| {
+            let first = due[lane[0]];
+            g.cost == Cost::Heavy && first.cost == Cost::Heavy && first.cwd == g.cwd
+        };
+        match lanes.iter_mut().find(shared) {
+            Some(lane) => lane.push(i),
+            None => lanes.push(vec![i]),
+        }
+    }
+    lanes
+}
+
+/// Runs the checks of `due` in `root`, all [`lanes`] at once. Results are in the order of `due`. `log` gets one line when a check starts and one when it ends.
 pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Vec<Checked> {
     let subject = runner.subject(root);
     let slots: Vec<Mutex<Option<Checked>>> = due.iter().map(|_| Mutex::new(None)).collect();
-    let fast: Vec<usize> = (0..due.len()).filter(|&i| due[i].cost == Cost::Fast).collect();
-    let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..crate::fan_out::one_per_item(fast.len()) {
-            s.spawn(|| {
-                loop {
-                    let k = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(&i) = fast.get(k) else { break };
-                    store(&slots[i], one(root, due[i], runner, &subject, log));
+        let (slots, subject) = (&slots, &subject);
+        for lane in lanes(due) {
+            s.spawn(move || {
+                for i in lane {
+                    store(&slots[i], one(root, due[i], runner, subject, log));
                 }
             });
         }
     });
-    for (i, g) in due.iter().enumerate().filter(|(_, g)| g.cost == Cost::Heavy) {
-        store(&slots[i], one(root, g, runner, &subject, log));
-    }
     slots
         .into_iter()
         .zip(due)
@@ -608,6 +618,28 @@ fn build_failed(ran: Ran) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_checks_of_one_workspace_share_a_lane_and_every_other_check_has_its_own() {
+        let entry = |(id, cwd, cost): (&str, &str, &str)| {
+            format!(
+                "[[generator]]\nid = \"{id}\"\nwhat = \"w\"\ncheck = [\"x\"]\nregenerate = \"r\"\npaths = [\"p\"]\ncwd = \"{cwd}\"\ncost = \"{cost}\"\n"
+            )
+        };
+        let entries = [
+            ("lock", "crates", "fast"),
+            ("hakari", "crates", "heavy"),
+            ("golden", "tool", "heavy"),
+            ("list", "crates", "fast"),
+            ("include", "crates", "heavy"),
+            ("plan", "tool", "heavy"),
+        ];
+        let text: String = std::iter::once("version = 1\n".into()).chain(entries.map(entry)).collect();
+        let registry = super::super::registry::Registry::parse(&text).unwrap();
+        let due: Vec<&Generator> = registry.generators.iter().collect();
+        assert_eq!(lanes(&due), [vec![0], vec![1, 4], vec![2, 5], vec![3]]);
+        assert!(lanes(&[]).is_empty());
+    }
 
     #[test]
     fn the_text_of_a_hung_check_names_the_time_of_its_guard() {

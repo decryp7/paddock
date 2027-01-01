@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// The shell's own settings file in the app's config folder. It is never `settings.json`: an app may keep its own
 /// file of that name in the same folder in another format (Dyno's agent does), and the settings service moves a file
-/// of the wrong shape aside as `.corrupt`.
+/// of another form aside.
 pub const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
 
 /// The path of the shell's settings file for `dirs`: what the log reads first and what the settings

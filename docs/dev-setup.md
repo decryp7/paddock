@@ -379,7 +379,7 @@ since Rust 1.90), where mold saves a little more per link. macOS keeps the defau
 CI Rust jobs use sccache's **local disk first, the shared RustFS store behind it** on every OS (user decision 2026-11-21): the
 job slot's kept folder on a host runner, `/sccache` in a container, then the store. The `setup-rust` input `sccache-backend` and
 `./dev ci setup-rust` (`ci_setup_rust.rs`) default to `s3`; no repository variable switches it, and ci.yml's dispatch input
-`sccache_backend` (`local` or `s3`) overrides one run for a measurement. A release, rule 54 or tag run stays on the plain local disk
+`sccache_backend` (`local` or `s3`) overrides one run for a measurement. A release uses it like every other run
 (below). The shared Dragonfly (Redis-compatible) server at `172.16.1.188:6379` was CI's backend until 2026-10-25: it
 filled up, the Mac job's sccache server failed to start and every rustc call failed (commit 1383e9898); the user decided against a
 shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot caches). The Redis path is kept for a deliberate trial:
@@ -394,11 +394,14 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   variables `PADDOCK_SCCACHE_S3_ENDPOINT` (`http://172.16.1.220:15000`) and `PADDOCK_SCCACHE_S3_BUCKET` (`sccache-paddock`), the
   secrets `PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` (one key for every runner class, scoped to
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
-  checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
-  later step only the local disk. **A release or tag run never reads the shared store** (any branch could have written to
-  it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a release run (`release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`, the one definition: a tag ref, a tag rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release workflows set on a tag; a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383; a job without a read token is no release run) with a
-  `::notice::` that names the trigger, and a release run keeps its compile cache in the job's own folder, takes no lane and links no cargo downloads to the shared mount (ADR 0085); tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
-  `the_release_paths_shell_steps_never_use_s3`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
+  checks that); the sccache server gets the chain and the key, every
+  later step only the local disk. **A release compiles from it too**, reading
+  and writing (roadmap 2064, [amendment to ADR 0085](adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md); test:
+  `a_release_uses_the_shared_compile_cache_as_every_run_does`). Its build folder is a new, empty one of the job (`./dev ci build-folder`, rule 78; test:
+  `a_release_does_not_build_in_a_folder_that_holds_something`), so cargo asks the cache for every crate. On Linux it finds what any run stored. On macOS and Windows it
+  finds only what an earlier release, a rehearsal with `as_tag` or a local build with the same flags stored: CI's jobs with a kept build folder compile with `CARGO_INCREMENTAL=1`, a new folder has 0, and sccache
+  makes that variable part of the key. What counts as a release is asked in one place, `release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`: a tag ref, a tag
+  rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` of the jobs that publish or make a tag. A rule-54 run is a branch run (decision 383), and so is a job without a read token. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
   is cut by the **timeout guard** (`paddock_net::stall_guard`, a localhost proxy `setup-rust` starts in front of the store: a request with no
   byte for 10 s fails, then new connections are refused for 60 s, so sccache uses its local disk; the job log shows what it cut).
@@ -420,7 +423,8 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
 (`paddock-build-ci/generic`, written only by landing runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
-job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+job with `PADDOCK_DEV_DOWNLOAD=0` (the jobs that publish crates or make a tag) never downloads at all; a release (a tag, a rehearsal of one) asks the main store only, keeps the tool in `bin-release` in folders
+of its own job, and builds it there when the store has none (roadmap 2066); a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
 | Variable | Meaning |
@@ -448,6 +452,10 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   on it, so all builds share one compiled copy. After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
   published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
+- **One package raised in every lock file (`./dev locks raise <package> --to <version>`).** For a security fix, for example. `cargo update -p`
+  also lets other packages go back to older versions of what they use, and doesn't say so: four times errno, rustix and tempfile took an older
+  windows-sys. This command changes the package and what has to move with it, in each Cargo.lock that has it; a file in which more would change
+  stays as it was, and the change is named. Where a file has two versions, name the old one: `zbus@5.19.2`.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
   dependency of a shared crate changed the workspace hack and the features Cargo resolves for `serde_json` (oxc_resolver forces
   `preserve_order`), so every app's `Cargo.lock` changed and Clippy broke in paddock-mcp under `--all-features`. `./dev locks guard`
@@ -497,11 +505,10 @@ how long steps took, the marks of running steps, a troubleshooting log) and its 
 ([where it is on each system](../crates/paddock-run/README.md#where-things-are)). The history of `<dev-targets>/throttle` goes on by itself; that
 folder and a `throttle` settings folder are read by older worktrees only and can go once none is left.
 
-**How many at a time.** As many as the machine has room for. A run waits once, before its first compile or test step, while every processor is
-in use or too little memory is free, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
+**How many at a time.** As many as the machine has room for. Each compile or test step waits while every processor is
+in use, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
 says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 15m` waits for a yes): ask it before starting
-another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
-a folder that all its jobs share, else each job looks for itself.
+another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings.
 
 ### The watcher that wakes a session
 

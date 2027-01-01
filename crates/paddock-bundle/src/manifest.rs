@@ -33,6 +33,10 @@
 //! program = "sample-helper"                     # one of `side_programs`
 //! service = "SampleHelper"                      # the service that it runs as
 //!
+//! [windows.service]                             # for an app with a service that runs from the app's folder
+//! program = "sample-server"                     # one of `side_programs`
+//! name = "Sample"                               # the name of the service
+//!
 //! [linux]                                       # without it there is no package for Linux. Its fields stand in linux.rs
 //! ```
 

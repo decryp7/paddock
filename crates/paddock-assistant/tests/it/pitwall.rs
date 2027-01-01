@@ -6,7 +6,7 @@ use paddock_assistant::pitwall::needs_ai;
 use paddock_assistant::*;
 use paddock_health::FakeClock;
 use paddock_pitwall::retry::Sleeper;
-use paddock_pitwall::testing::{ChatScript, Failure, FakePitwall, FakeState, PATIENT, PairMode};
+use paddock_pitwall::testing::{ChatScript, Failure, FakePitwall, FakeState, PairMode};
 use paddock_pitwall::{
     AiState, AppIdentity, CancelToken, KeyVault, Link, LinkConfig, Locator, PitwallError,
 };
@@ -161,7 +161,6 @@ fn world(state: FakeState, store_key: bool, api: u32, tools: Vec<Arc<dyn Assista
         secrets,
     );
     cfg.sleeper = Arc::new(NoSleep);
-    (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
     let link = Link::new(cfg);
     link.probe();
     let clock = FakeClock::at_wall_ms(1_700_000_000_000);

@@ -1,6 +1,9 @@
 //! Builders for hostile and honest archives, in memory.
 #![allow(dead_code)]
 
+use paddock_archive::Control;
+use paddock_jobs::{CancelReason, Cancelled};
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -62,9 +65,10 @@ pub fn gz(data: &[u8]) -> Vec<u8> {
 }
 
 pub fn xz(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut &data[..], &mut out).unwrap();
-    out
+    let mut w =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    w.write_all(data).unwrap();
+    w.finish().unwrap()
 }
 
 pub fn zip_bytes(entries: &[E]) -> Vec<u8> {
@@ -128,4 +132,40 @@ pub fn tree(root: &Path) -> Vec<String> {
     walk(root, root, &mut v);
     v.sort();
     v
+}
+
+/// Records what the extraction told its Control, and can cancel after a number of checks.
+pub struct Probe {
+    pub phases: RefCell<Vec<(String, Option<u64>)>>,
+    pub progress: RefCell<Vec<u64>>,
+    pub checks: Cell<u32>,
+    cancel_after: u32,
+}
+
+impl Probe {
+    pub fn new(cancel_after: u32) -> Probe {
+        Probe {
+            phases: RefCell::new(vec![]),
+            progress: RefCell::new(vec![]),
+            checks: Cell::new(0),
+            cancel_after,
+        }
+    }
+}
+
+impl Control for Probe {
+    fn phase(&self, id: &str, _: &str, total: Option<u64>) {
+        self.phases.borrow_mut().push((id.into(), total));
+    }
+    fn progress(&self, done: u64) {
+        self.progress.borrow_mut().push(done);
+    }
+    fn check(&self) -> Result<(), Cancelled> {
+        self.checks.set(self.checks.get() + 1);
+        if self.checks.get() > self.cancel_after {
+            Err(Cancelled(CancelReason::User))
+        } else {
+            Ok(())
+        }
+    }
 }

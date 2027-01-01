@@ -4,10 +4,99 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A settings file of an older version is not called damaged (roadmap 2050)
+
+- `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an
+  older version, and the file is kept as `settings.json.old-form`. Before, it was called damaged and kept as `settings.json.corrupt`. Dyno meets this with a file of 1.1.0.
+- `paddock-settings`: a file of a newer version that has more fields than we know is called newer. Before, it was called damaged.
+
+### A release compiles from the shared compile cache (roadmap 2064)
+
+- `./dev ci setup-rust`: a run for a tag, and a rehearsal `as_tag`, reads and writes the same compile cache as every other run. Its build folder is still new and empty.
+- `ci.yml` gets the cache's key from every workflow that calls it: the tests of a release, the nightly and the weekly runs. Before, they had only the cache of their own computer.
+  Conformance C141 checks it.
+- A release takes the `./dev` that main published for its commit, and builds it only when there is none (roadmap 2066). It never takes one of a branch, a landing run or another job
+  of the same computer. The jobs that publish crates or make a tag still build their own.
+- `./dev ci release-isolation` is gone. No workflow ever called it.
+
+### A release takes no build folder or `./dev` of another job (roadmap 2055)
+
+- `./dev ci build-folder`: in a run for a tag the folder is a new one in the job's temp folder, on every system. The job stops when something is in it and says what. Before,
+  Windows and the Mac built the packages in the kept folder that other jobs write to.
+- `./dev` itself is built in new folders of the job on Windows and the Mac as well. Before, it was built in a kept folder, and a finished one of the same inputs was taken from there.
+- `dyno-release.yml` has the choice `as_tag`: a rehearsal that builds the way a tag does. Without it a rehearsal uses the kept folder and a downloaded `./dev`, as
+  before. `./dev ci run-test --rehearsal` always goes the tag's way.
+
+### One release workflow for every app (roadmap 2013)
+
+- `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.
+
+### Each heavy step waits for room by itself (roadmap 1775)
+
+- `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program
+  waited once and then started all its steps together: 15 builds of one push, each with a thread for every processor. Of the steps of one program one looks at a time.
+- `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
+  step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
+- `dev ci step`, `dev ci run`: each heavy step of a CI job asks for room. Before, only the first one of a job did. The steps of a landing still start at once.
+- `paddock-run`: `cargo deny check` compiles nothing and no longer waits. `cargo install` compiles and waits.
+- `dev check dropped-errors` waits for room itself before its Clippy, so it does so beside another step of CI (`ci step --beside`), on the Mac and when it is called by hand.
+
+### The build folder of single test runs is emptied once a day (roadmap 1971)
+
+- `conformance/ci/kept-folders.txt`: `target-run-test-<slot>` goes whole with the first job after the day on which it was made, on the Mac and the Windows PC (decision of 1 January
+  2027). It holds only build output that is made again. A folder whose slot another job holds stays, and no other build folder goes this way.
+
+### One file that was packed as `.xz` (roadmap 2033)
+
+- `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
+- `paddock-archive`: the limits and Cancel now hold while an `.xz` or `.tar.xz` is unpacked. Before, its whole content was in memory first, and a small file could ask for
+  gigabytes. One that needs more than 128 MiB of memory is refused. `.tar.xz` is no longer unpacked to a file of its own first, so the phase "Expanding" is gone.
+- `paddock-archive`: `lzma-rust2` takes the place of `lzma-rs`. It also reads programs that were packed with the filter for them (`xz --x86`).
+
+### An app's own service in the Windows installer (roadmap 2033)
+
+- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`,
+  an uninstall with `uninstall`. An update has Windows stop the service by its name before the files and start it after them, so it asks nothing of the installed version. A service
+  that was switched off stays so. When it doesn't stop, no file is replaced; when it is missing or can't be started, the installer says so.
+- `paddock-bundle`: the installer for Windows refuses while an app from an older form of installer is there, and says to uninstall that one first. Nothing of it is touched (exit code 50).
+
+### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
+
+- `paddock-service`: before the first start, the start kind, its delay and the restarts are read from the registry too, not only the command line. Another value, or one that can't be
+  read, is treated like a wrong command line: the service is deleted before it runs, and the error says what Windows holds. Windows is asked one question more for each new service.
+
+### A sign-in header is masked whole
+
+- `paddock-env`: `secret_names::mask_sign_in` masks the whole value of `Authorization`, `Proxy-Authorization`, `WWW-Authenticate`, `Proxy-Authenticate`, `Cookie` and `Set-Cookie` in a
+  text, whatever the scheme: `Negotiate`, `NTLM`, `Digest` or one that nobody knows here. The report of a problem (`paddock-diag`) and the run logs' masking (`paddock-run`) use it;
+  before, only the scheme's word or the first cookie went. What stands behind such a value in the same line goes too. `paddock-log` masks fields of these names.
+
+### A system service on the Mac can run as a person's account (roadmap 2033)
+
+- `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
+  service; systemd and Windows ignore it.
+
+### A handler can ask who is calling (roadmap 2033)
+
+- `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never
+  from a process id. When the system doesn't say, it gives an error. On Windows `is_admin()` is also yes for an administrator's program without raised rights, so a
+  change that needs raised rights asks there for `elevated() == Some(true)`. Until now only a server with a listener of its own could ask.
+
 ### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
 
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
   a service on D-Bus could stop answering until it was restarted. Nothing else in these files changes.
+
+### The first install on Windows works, and the app starts at its end (roadmap 2048)
+
+- `paddock-setup` 1.3.1: `check-dir` accepts a folder that isn't there yet and makes nothing in it. Before, every first install of an app packed by `paddock-bundle` was refused.
+- `start-as-user --dir <dir> --program <exe>` (breaking: `--dir` is new) starts the app with a copy of the token of the person at the desktop. Before, Windows refused every
+  start with error 1375. It says `started`, or why not, and writes that into `setup.log`.
+- `setup.log` names the command in each line with an exit code. `note` no longer says that it wrote something when there is no log.
+- The installer (include 17) shows the reason that `check-dir` gives, and says so when the app did not start.
+- `paddock-proc`: `stop_all` reads the list of programs again, at most three times together, when one is still there at the end: a window may start its agent again before it is ended
+  itself. A program that ends by itself meanwhile counts as ended.
+- `paddock-service`: an elevated program that Windows gives no process for is an error, no longer exit code 0.
 
 ### Two more known holes in D-Bus crates are repaired for Dyno and the kit (roadmap 937)
 

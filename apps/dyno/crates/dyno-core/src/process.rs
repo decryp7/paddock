@@ -186,6 +186,17 @@ impl ProcessSample {
     }
 }
 
+/// The name that Windows' list of processes gives its number 0. History that was stored before [`is_program`] can hold it.
+pub const IDLE_NAME: &str = "[System Process]";
+
+/// Whether the number `pid` in the list of processes of the system `os` (as [`std::env::consts::OS`] names it) stands for a program.
+///
+/// On Windows number 0 stands for the time in which no processor had work, and that time is given as its load. On macOS number 0 is
+/// `kernel_task`, which works. Linux lists no number 0. Decided by the number, because a program may have any name.
+pub fn is_program(os: &str, pid: Pid) -> bool {
+    os != "windows" || pid != 0
+}
+
 /// A process's run state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -478,6 +489,19 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::proc;
     use super::*;
+
+    #[test]
+    fn only_the_idle_time_of_windows_is_no_program() {
+        for (os, pid, wanted) in [
+            ("windows", 0, false),
+            ("windows", 4, true),
+            ("macos", 0, true),
+            ("macos", 1, true),
+            ("linux", 1, true),
+        ] {
+            assert_eq!(is_program(os, pid), wanted, "{os} {pid}");
+        }
+    }
 
     #[test]
     fn finding_nothing_is_an_answer_only_when_every_process_was_in_sight() {

@@ -35,7 +35,6 @@ const NOT_KIT: &[&str] = &[
     "dev-tool-store",
     "boot-volume",
     "prune-agent-builds",
-    "release-isolation",
     "conformance-args",
     "triage",
     "trace",

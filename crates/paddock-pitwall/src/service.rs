@@ -115,8 +115,8 @@ impl Default for Tuning {
     fn default() -> Self {
         Tuning {
             poll_every: Duration::from_secs(1),
-            quick: Timeouts::QUICK,
-            chat: Timeouts::CHAT,
+            quick: Timeouts::QUICK.in_this_build(),
+            chat: Timeouts::CHAT.in_this_build(),
             retry: None,
         }
     }
@@ -708,7 +708,7 @@ impl Drop for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakePitwall, FakeState, PATIENT, PairMode};
+    use crate::testing::{FakePitwall, FakeState, PairMode};
     use paddock_secrets::MemorySecrets;
 
     #[test]
@@ -737,7 +737,6 @@ mod tests {
             }
         }
         cfg.sleeper = Arc::new(Never);
-        (cfg.tuning.quick, cfg.tuning.chat) = (PATIENT, PATIENT);
         let link = Link::new(cfg);
         let events = Arc::new(Mutex::new(Vec::new()));
         let e = events.clone();
