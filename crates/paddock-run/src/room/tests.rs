@@ -354,6 +354,10 @@ fn threads_go_where_the_command_takes_them() {
             "playwright test --workers 4 a.spec",
             "playwright test --workers=1 a.spec",
         ),
+        (
+            "cargo install cargo-x --locked",
+            "cargo install --jobs=1 cargo-x --locked",
+        ),
         ("vitest run --maxWorkers=9", "vitest --maxWorkers=1 run"),
     ] {
         assert!(is_heavy(&words(line)), "{line}");

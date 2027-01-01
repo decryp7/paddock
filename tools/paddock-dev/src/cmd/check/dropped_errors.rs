@@ -1,7 +1,10 @@
 use crate::check::c202::types;
+use crate::ci_runs::role;
 use crate::cmd::{Flow, Io};
+use crate::run_step::after_room;
 use paddock_cli::Exit;
 use std::path::PathBuf;
+use std::process::Command;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 65;
@@ -42,7 +45,10 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
         (_, true) => types::Area::Kit,
         _ => types::Area::Crates,
     };
-    let done = types::command(area, root, target_dir, windows, &types::start);
+    // CI starts this look beside a whole Clippy (roadmap 1924), so what compiles waits for room first; not in a run that goes first.
+    let first = role::of_env(&crate::process_env::var).goes_first();
+    let start = |c: Command| types::start(if first { c } else { after_room(c) });
+    let done = types::command(area, root, target_dir, windows, &start);
     // CI shows a line as an annotation only when `::error::` begins it.
     if let Err(e) = &done
         && e.exit == Exit::NotMeasured

@@ -1,7 +1,8 @@
 //! A second command that runs at the same time as the step's own (`ci step --beside`, roadmap 1924): CI's Clippy and its look by type read
 //! the same code, and most of the time each uses one processor.
 //!
-//! Each of the two waits for room by itself and has a record, a name and a result of its own. Both results count, and a stop reaches both. The
+//! Each of the two waits for room by itself: here when its kind or its own words say that it compiles, else the command asks when it starts a
+//! compiler (`dev check dropped-errors` does, `run_step::after_room`; tests/it/room_in_ci.rs reads every step line of CI). Each has a record, a name and a result of its own. Both results count, and a stop reaches both. The
 //! first prints as it goes; what the second prints comes whole after it, so that the two don't mix.
 
 use super::{Recorder, StepArgs, code_of, command_of, find_recorder, launched, room_or_stop};

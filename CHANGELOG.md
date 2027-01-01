@@ -11,7 +11,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
   step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
 - `dev ci step`, `dev ci run`: each heavy step of a CI job asks for room. Before, only the first one of a job did. The steps of a landing still start at once.
-- `paddock-run`: `cargo deny check` compiles nothing and no longer waits.
+- `paddock-run`: `cargo deny check` compiles nothing and no longer waits. `cargo install` compiles and waits.
+- `dev check dropped-errors` waits for room itself before its Clippy, so it does so beside another step of CI (`ci step --beside`), on the Mac and when it is called by hand.
 
 ### One file that was packed as `.xz` (roadmap 2033)
 

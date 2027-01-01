@@ -332,7 +332,7 @@ pub fn passed(get: &dyn Fn(&str) -> Option<String>) -> bool {
 
 /// The subcommands of cargo that build and take `--jobs`; `cargo xwin` hands the same ones on.
 const BUILDS: &[&str] = &[
-    "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench",
+    "build", "b", "check", "c", "clippy", "test", "t", "doc", "d", "bench", "install",
 ];
 
 /// Where the subcommand stands that comes after `args[from - 1]`: the first word that is no option, and no value of one of `valued`. `None`:
