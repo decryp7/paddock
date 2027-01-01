@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::{assert_blocks_consistent, assert_blocks_consistent_with, pair_of, store_with, TempDir};
-use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, PageQuery, Positions, Query, Search, SearchRequest, Skew};
+use debrief_core::ports::{Filter, Ingest, Maintain, MaintenanceAction, PageQuery, Query, Search, SearchRequest, Skew};
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SuggestRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;

@@ -58,7 +58,7 @@ fn leak_is_detected() {
         "{}",
         a.message
     );
-    assert_eq!((a.from, a.to), (T0, T0 + 100 * MIN));
+    assert_eq!((a.span.from(), a.span.last()), (T0, T0 + 100 * MIN));
     assert!(a.score > 1.0 && !a.sample_ids.is_empty() && a.sample_ids.len() <= 5);
     assert_eq!(*a.sample_ids.last().unwrap(), 100);
 }

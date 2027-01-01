@@ -3,6 +3,8 @@
 //! compared with every event id replaced by its source path and line.
 
 use crate::common;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 
 use common::{pair, ranged, sample_profile, Pair};
 use debrief_core::api::QueryRequest;
@@ -228,14 +230,14 @@ fn check_analyses(p: &Pair) {
     }
     // Compare two halves of the samples.
     let cr = req(json!({
-        "a": Filter { to: Some(mid), ..all.clone() },
-        "b": Filter { from: Some(mid + 1), ..all.clone() },
+        "a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..all.clone() },
+        "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..all.clone() },
     }));
     let d = p.duck.compare(&cr).unwrap();
     assert!(d.coverage.complete());
     same("compare", to(p.ws.compare(&cr).unwrap()), to(d.result), &ids);
     // The moment around the middle.
-    let mr = req(json!({"query": Filter::default(), "from": mid - 1_800_000, "to": mid + 1_800_000}));
+    let mr = req(json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}));
     same(
         "moment",
         to(p.ws.moment(&mr).unwrap()),

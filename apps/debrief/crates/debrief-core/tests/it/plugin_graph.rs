@@ -16,6 +16,7 @@ use debrief_core::plugin::annotate::{
 use debrief_core::plugin::markers::{MarkerRole, PluginMarkerKind};
 use debrief_core::plugin::{ActivationCtx, Manifest, PluginStatus, RecordTransform, Service, TransformCtx, Verdict};
 use debrief_core::query::Query;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{Plugin, PluginRegistry, Profile, Workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1013,8 +1014,7 @@ impl Annotator for Spans {
             .iter()
             .map(|r| Annotation {
                 kind: "error-point".into(),
-                from: r.record.ts.unwrap(),
-                to: r.record.ts.unwrap(),
+                span: TimeSpan::of_times(r.record.ts).unwrap(),
                 instance: Some(r.instance.clone()),
                 on: None,
                 label: r.record.message.clone(),
@@ -1024,8 +1024,7 @@ impl Annotator for Spans {
             .collect();
         out.push(Annotation {
             kind: "acme/whole".into(),
-            from: to,
-            to: from, // reversed on purpose: stored normalised
+            span: TimeSpan::holding(to, from),
             instance: None,
             on: None,
             label: "everything".into(),
@@ -1034,8 +1033,7 @@ impl Annotator for Spans {
         });
         out.extend((0..self.count).map(|i| Annotation {
             kind: "filler".into(),
-            from: i as i64,
-            to: i as i64,
+            span: TimeSpan::holding(i as i64, i as i64),
             instance: None,
             on: None,
             label: String::new(),
@@ -1115,9 +1113,9 @@ fn annotators_run_after_import_and_appends_are_capped_and_contained() {
         let all = ws.annotations(&AnnotationsRequest::default());
         assert_eq!(all.len(), MAX_ANNOTATIONS, "capped per annotator");
         let point = all.iter().find(|a| a.kind == "acme/error-point").unwrap();
-        assert_eq!((point.label.as_str(), point.from == point.to), ("bad", true));
+        assert_eq!((point.label.as_str(), point.span.from() == point.span.last()), ("bad", true));
         let whole = all.iter().find(|a| a.kind == "acme/whole").unwrap();
-        assert!(whole.from < whole.to);
+        assert!(whole.span.from() < whole.span.last());
         let acme = ws.summary().plugins.into_iter().find(|p| p.id == "acme").unwrap();
         assert!(acme.warnings.iter().any(|w| w.contains("only the first 10000 are kept")));
         assert!(acme.warnings.iter().any(|w| w.contains("annotator \"test.failing\" failed")));

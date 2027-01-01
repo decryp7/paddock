@@ -4,7 +4,7 @@ use crate::common;
 
 use common::{assert_blocks_consistent, log_samples, store_with, TempDir};
 use debrief_core::batch::{EventId, SourceId};
-use debrief_core::ports::{Ingest, PageQuery, Positions, Query, StoreError};
+use debrief_core::ports::{Ingest, PageQuery, Query, StoreError};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::segments::SEGMENTS_DIR;
 use debrief_store_duck::{DuckStore, StoreOptions};

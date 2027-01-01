@@ -211,7 +211,7 @@ impl Workspace {
 
     /// The query with a sliding window resolved into `from`.
     pub fn resolve_window<'q>(&self, q: &'q Query) -> Cow<'q, Query> {
-        if q.window.is_none() {
+        if !matches!(q.time, crate::query::Times::Live { .. }) {
             return Cow::Borrowed(q);
         }
         crate::query::resolve_live_window(q, self.live_now())

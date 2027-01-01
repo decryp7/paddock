@@ -472,15 +472,6 @@ mod tests {
     struct Incomplete;
 
     impl debrief_core::ports::Positions for Incomplete {
-        fn ids_at(&self, _from: u64, _len: usize) -> debrief_core::ports::StoreResult<Vec<debrief_core::batch::EventId>> {
-            Ok(Vec::new())
-        }
-        fn position_of(&self, _id: debrief_core::batch::EventId) -> debrief_core::ports::StoreResult<Option<u64>> {
-            Ok(None)
-        }
-        fn positioned(&self) -> debrief_core::ports::StoreResult<u64> {
-            Ok(0)
-        }
         fn order_complete(&self) -> debrief_core::ports::StoreResult<bool> {
             Ok(false)
         }

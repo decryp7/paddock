@@ -19,7 +19,7 @@ pub fn suggested_prompts<'s>(store: impl Into<StoreRef<'s>>) -> Vec<String> {
     if let Ok(findings) = store.into().with(|s| s.overview(&QueryRequest { query: Query::default() })) {
         for f in findings.result.iter().take(4) {
             let q = match &f.action {
-                Some(FindingAction::Zoom { from, .. }) => format!("What happened around {} ({})?", format_hm(*from), f.title),
+                Some(FindingAction::Zoom { span, .. }) => format!("What happened around {} ({})?", format_hm(span.from()), f.title),
                 Some(FindingAction::Exception { .. }) => format!("Why is \"{}\" happening and what should I do?", f.title),
                 _ => format!("Explain this finding: {}", f.title),
             };

@@ -329,12 +329,6 @@ pub struct ExportProject {
     pub out: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct IdsAt {
-    pub from: u64,
-    pub len: usize,
-}
-
 /// What the worker process is doing (tests and the supervisor's view).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

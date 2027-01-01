@@ -6,7 +6,9 @@ use debrief_core::bundle::{self, BundleContent, BundleOptions};
 use debrief_core::dashboard::{TileCfg, TileData, TileRequest};
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::report::Report;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest};
 use debrief_core::{LogStore, Profile, Workspace};
 use serde_json::{json, Value};
@@ -357,7 +359,7 @@ fn report(ids: &[u32]) -> Report {
                 {"id": "b3", "type": "timeline", "svg": "<svg><text>10.0.0.1</text></svg>"},
                 {"id": "b4", "type": "table", "columns": ["User"], "rows": [["bob@contoso.com"], [3], [null]]},
                 {"id": "b5", "type": "finding", "severity": "warning", "title": "t", "detail": "carol@contoso.com"},
-                {"id": "b6", "type": "annotations", "items": [{"from": 1, "label": "reboot of 10.0.0.2"}]},
+                {"id": "b6", "type": "annotations", "items": [{"span": {"from": 1, "until": 2}, "label": "reboot of 10.0.0.2"}]},
                 {"id": "b7", "type": "text", "markdown": "mail **alice@contoso.com**"},
                 {"id": "b8", "type": "future", "x": 1}
             ]
@@ -601,8 +603,7 @@ fn everything_works_through_the_store_trait() {
     assert!(!d.0.join("taken.debriefz.part").exists());
     let tile: TileCfg = toml::from_str("id='s'\ntype='stat'\nquery='| stats count()'").unwrap();
     let ranged = Query {
-        from: Some(1_791_972_000_000),
-        to: Some(1_791_972_001_500),
+        time: Times::During(TimeSpan::holding(1_791_972_000_000, 1_791_972_001_500)),
         ..Default::default()
     };
     let TileData::Stat { value, sparkline, .. } = store.dashboard_tile(&TileRequest { tile, query: ranged }).unwrap() else {

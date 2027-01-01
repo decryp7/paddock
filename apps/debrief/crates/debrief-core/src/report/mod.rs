@@ -15,6 +15,7 @@ mod tests;
 
 use crate::chart::ChartDef;
 use crate::redact::RuleHits;
+use crate::time_span::TimeSpan;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -87,9 +88,8 @@ pub struct BlockItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationItem {
-    pub from: i64,
-    #[serde(default)]
-    pub to: Option<i64>,
+    /// One millisecond long for a moment.
+    pub span: TimeSpan,
     pub label: String,
     #[serde(default)]
     pub kind: String,
@@ -128,9 +128,7 @@ pub enum Block {
         #[serde(default)]
         svg: Option<String>,
         #[serde(default)]
-        from: Option<i64>,
-        #[serde(default)]
-        to: Option<i64>,
+        span: Option<TimeSpan>,
     },
     /// A query-language result.
     Table {

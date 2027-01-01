@@ -328,7 +328,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             ranges
                 .iter()
                 .enumerate()
-                .map(|(r, x)| format!("{r}, {}, {}, {}", x.instance, x.from, x.to)),
+                .map(|(r, x)| format!("{r}, {}, {}, {}", x.instance, x.span.from(), x.span.last())),
             "r, i, a, z",
         ) else {
             return Ok(Vec::new());

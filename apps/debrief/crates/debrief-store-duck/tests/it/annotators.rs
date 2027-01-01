@@ -3,6 +3,7 @@
 //! store keeps answering).
 
 use crate::common;
+use debrief_core::time_span::TimeSpan;
 
 use anyhow::Result;
 use common::{store_with, TempDir};
@@ -24,8 +25,7 @@ impl Annotator for Spans {
         let errors = view.select(&ViewFilter::default(), 100)?;
         Ok(vec![Annotation {
             kind: "window".into(),
-            from,
-            to,
+            span: TimeSpan::holding(from, to),
             instance: None,
             on: None,
             label: format!("{} events, {} instances", errors.len(), view.instances().len()),

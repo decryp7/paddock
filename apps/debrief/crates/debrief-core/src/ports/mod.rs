@@ -220,20 +220,13 @@ pub trait Query: Send + Sync {
     }
 }
 
-/// Time-order positions of all events (unfiltered): position `p` is the `p`-th event in time order
-/// (untimed last), so an unfiltered page or an anchor is a range lookup instead of a sort. Positions are
-/// renumbered after imports and removals; events imported since have none yet.
+/// The time order of all events that the store keeps, so that a page without a filter is a range lookup instead of a sort.
+/// Where one event stands says [`Query::page`].
 pub trait Positions: Send + Sync {
-    /// Ids of the events at positions `from .. from + len` (at most [`MAX_PAGE_ROWS`]), in time order.
-    fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>>;
-    /// The position of an event, if it has one.
-    fn position_of(&self, id: EventId) -> StoreResult<Option<u64>>;
-    /// Events that have a position.
-    fn positioned(&self) -> StoreResult<u64>;
-    /// Whether the positions are a complete, current time order: every visible event has one and no ordering failed
-    /// since (a failed ordering leaves the old positions, which may hold the right number in the wrong order). A flag
-    /// and two counts; counting the visible events reads one column of every segment, so it is cheap next to an
-    /// ordering but not free. The app orders the events again as a job when it is false.
+    /// Whether the order is complete and current: every visible event has a place and no ordering failed since (a failed
+    /// ordering leaves the old places, which may be the right number in the wrong order). A flag and two counts; counting
+    /// the visible events reads one column of every segment, so it is cheap next to an ordering but not free. The app
+    /// orders the events again as a job when it is false.
     fn order_complete(&self) -> StoreResult<bool>;
 }
 

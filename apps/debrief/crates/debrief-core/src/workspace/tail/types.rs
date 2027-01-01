@@ -4,6 +4,7 @@
 use crate::analysis::AnomalyKind;
 use crate::api::Severity;
 use crate::query::Query;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// What happens to the records of a file that disappears while tailed.
@@ -98,9 +99,12 @@ pub struct TailReport {
     /// Files whose live state changed in this refresh (new files included;
     /// files dropped with `deletedFiles: drop` are listed in `deleted` only).
     pub file_states: Vec<TailFileChange>,
-    /// Number of `debrief://live-alert` alerts raised by this refresh.
+    /// What the live alerts could not look at in this refresh, and why, for a person to read. They look again in the next one.
+    pub not_judged: Vec<String>,
+    /// Number of `debrief://live-alert` alerts in this report.
     pub alerts_raised: usize,
-    /// The alerts themselves (emitted one by one as `debrief://live-alert`).
+    /// All alerts that nobody has taken yet (emitted one by one as `debrief://live-alert`). Whoever shows them says so with
+    /// [`LiveSession::handed_over`](crate::live::LiveSession::handed_over); else they come again with the next refresh.
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
     pub elapsed_ms: f64,
@@ -119,6 +123,7 @@ impl TailReport {
             && self.reimported.is_empty()
             && self.file_states.is_empty()
             && self.alerts.is_empty()
+            && self.not_judged.is_empty()
     }
 
     /// Number of sources (re)imported, appended to or added.
@@ -201,8 +206,6 @@ pub struct TailStatus {
     pub totals: TailTotals,
 }
 
-pub use crate::query::TimeWindow;
-
 /// A finding of the live detectors or a user alert rule; the payload of `debrief://live-alert`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,8 +223,7 @@ pub struct LiveAlert {
     pub rule: Option<String>,
     pub instance: Option<String>,
     pub severity: Severity,
-    pub from: i64,
-    pub to: i64,
+    pub span: TimeSpan,
     pub message: String,
     /// The query that shows the evidence (time range, instance, levels).
     pub evidence_query: Query,

@@ -170,32 +170,25 @@ impl Workspace {
         Ok(out)
     }
 
-    /// What was happening between `from` and `to`, across every source.
+    /// What was happening in a range of time, across every source.
     pub fn moment(&self, req: &MomentRequest) -> Result<MomentSummary> {
-        let (from, to) = match req.query.window {
-            // A live window: the last N ms up to now.
-            Some(_) => (self.resolve_window(&req.query).from.unwrap_or(req.from), self.live_now()),
-            None => (req.from.min(req.to), req.from.max(req.to)),
-        };
-        let base = Query {
-            window: None,
-            ..req.query.clone()
-        };
-        let [window, previous, all] = analysis::moment::moment_queries(&base, from, to);
+        let (window, previous, all) = analysis::moment::moment_queries(&req.query, req.span);
         let activity_cfg = &self.profile.profile.activity;
         let records = self.matched(&window)?;
-        let mut builder = analysis::moment::MomentBuilder::new(activity_cfg, from);
+        let mut builder = analysis::moment::MomentBuilder::new(activity_cfg, req.span);
         for (r, key) in self.keyed(&records, &window) {
             builder.add(&self.row(r), &key);
         }
         let mut before = analysis::moment::MetricCollector::new(&activity_cfg.metrics);
-        let prev_records = self.matched(&previous)?;
-        for (r, key) in self.keyed(&prev_records, &previous) {
-            before.add(&self.row(r), &key);
+        if let Some(previous) = previous {
+            let records = self.matched(&previous)?;
+            for (r, key) in self.keyed(&records, &previous) {
+                before.add(&self.row(r), &key);
+            }
         }
         let all = self.anomalies(&QueryRequest { query: all })?;
-        let anomalies = all.into_iter().filter(|a| a.from <= to && a.to >= from).collect();
-        Ok(builder.finish(to, before, anomalies))
+        let anomalies = all.into_iter().filter(|a| a.span.overlaps(req.span)).collect();
+        Ok(builder.finish(before, anomalies))
     }
 
     /// A record with its source name.

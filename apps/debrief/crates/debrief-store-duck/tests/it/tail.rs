@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::api::WorkspaceState;
-use debrief_core::ports::{Ingest, PageQuery, Positions, Query, Search, SearchRequest, Tail, TailRead};
+use debrief_core::ports::{Ingest, PageQuery, Query, Search, SearchRequest, Tail, TailRead};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::io::Write;

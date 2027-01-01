@@ -36,7 +36,9 @@ fn options() -> TailOptions {
 
 fn refresh(store: &DuckStore, session: &mut LiveSession, file: &Path) -> debrief_core::workspace::TailReport {
     let appended = debrief_core::ports::Ingest::append_tail(store, &[file.to_path_buf()]).unwrap();
-    session.after_refresh(store, &appended, &options())
+    let report = session.after_refresh(store, &appended, &options());
+    session.handed_over(&report.alerts);
+    report
 }
 
 fn store_with_profile(toml: &str, file: &str, text: &str) -> (TempDir, TempDir, DuckStore, std::path::PathBuf) {

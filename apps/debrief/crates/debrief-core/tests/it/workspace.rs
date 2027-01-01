@@ -4,7 +4,9 @@ use anyhow::Result;
 use debrief_core::chart::ChartDef;
 use debrief_core::importers::{ImportCtx, Imported, Importer, Importers};
 use debrief_core::model::{Level, Record};
+use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{ChartRequest, ExtractPreviewRequest, FacetRequest, PageRequest, TimelineRequest};
 use debrief_core::{LogStore, Profile, Workspace, DEFAULT_PROFILE_TOML};
 use std::path::{Path, PathBuf};
@@ -288,8 +290,7 @@ fn timeline_ranges_groups_and_lifecycle() {
 
     // Explicit range and instance selection; lifecycle hidden on request.
     let q = Query {
-        from: Some(1_791_972_000_000 + 1_000),
-        to: Some(1_791_972_000_000 + 40_000),
+        time: Times::During(TimeSpan::holding(1_791_972_000_000 + 1_000, 1_791_972_000_000 + 40_000)),
         groups: vec!["WEB02".into()],
         levels: vec![Level::Fatal],
         ..Default::default()
@@ -319,8 +320,7 @@ fn timeline_ranges_groups_and_lifecycle() {
 
     // Nothing with a timestamp in range.
     let empty = Query {
-        from: Some(0),
-        to: Some(1),
+        time: Times::During(TimeSpan::holding(0, 1)),
         ..Default::default()
     };
     let tl = ws
@@ -473,8 +473,7 @@ fn charts() {
 
     // Ranged query.
     let q = Query {
-        from: Some(1_791_972_000_000),
-        to: Some(1_791_972_000_000 + 120_000),
+        time: Times::During(TimeSpan::holding(1_791_972_000_000, 1_791_972_000_000 + 120_000)),
         ..Default::default()
     };
     let c = ws
@@ -674,8 +673,7 @@ fn moment_users_carry_the_field_they_were_read_from() {
     let m = ws
         .moment(&MomentRequest {
             query: Query::default(),
-            from,
-            to: from + 10_000,
+            span: TimeSpan::holding(from, from + 10_000),
         })
         .unwrap();
     let users: Vec<(&str, &str, u64)> = m.users.iter().map(|u| (u.field.as_str(), u.value.as_str(), u.count)).collect();

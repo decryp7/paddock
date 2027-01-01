@@ -3,6 +3,7 @@
 
 use debrief_core::api::{Finding, FindingAction, MomentRequest, QueryRequest, Severity, TraceRequest};
 use debrief_core::query::Query;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::path::PathBuf;
 
@@ -182,8 +183,7 @@ fn perfmon_counters_are_series_per_machine_and_instance() {
     let m = ws
         .moment(&MomentRequest {
             query: Query::default(),
-            from: ms("2026-10-14T10:00:10Z"),
-            to: ms("2026-10-14T10:00:19Z"),
+            span: TimeSpan::holding(ms("2026-10-14T10:00:10Z"), ms("2026-10-14T10:00:19Z")),
         })
         .unwrap();
     let series: Vec<(&str, &str, usize, f64, Option<f64>)> = m

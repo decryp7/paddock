@@ -6,6 +6,7 @@
 use crate::api::FieldInfo;
 use crate::model::{value_number, value_text, Record};
 use crate::patterns::{MinerConfig, Pattern, PatternMiner};
+use crate::query::Times;
 use crate::query::{CompiledQuery, Query};
 use crate::workspace::cache_key::CacheKey;
 use std::collections::{HashMap, HashSet};
@@ -177,20 +178,17 @@ impl MatchCache {
     pub fn get(&mut self, key: CacheKey, resolved: &Query, records: &[Record]) -> Option<Arc<Vec<u32>>> {
         let i = self.entries.iter().position(|e| e.key == key)?;
         let e = &mut self.entries[i];
-        if e.query.to != resolved.to {
-            return None;
-        }
-        if e.query.from != resolved.from {
-            let (Some(old), Some(new)) = (e.query.from, resolved.from) else {
+        if e.query.time != resolved.time {
+            let (Times::During(old), Times::During(new)) = (e.query.time, resolved.time) else {
                 return None;
             };
-            if !e.live || new < old {
+            if !e.live || new.until() != old.until() || new.from() < old.from() {
                 return None;
             }
             let ids = Arc::make_mut(&mut e.ids);
-            let drop = ids.partition_point(|&id| records.get(id as usize).and_then(|r| r.ts).is_some_and(|t| t < new));
+            let drop = ids.partition_point(|&id| records.get(id as usize).and_then(|r| r.ts).is_some_and(|t| t < new.from()));
             ids.drain(..drop);
-            e.query.from = Some(new);
+            e.query.time = resolved.time;
         }
         let ids = e.ids.clone();
         let entry = self.entries.remove(i);
@@ -295,6 +293,7 @@ impl PatternCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_span::TimeSpan;
     use serde_json::json;
 
     fn rec(id: u32, ts: i64, msg: &str, fields: serde_json::Value) -> Record {
@@ -405,20 +404,23 @@ mod tests {
         );
         assert_eq!(*cache.get(k("k"), &q, &records).unwrap(), vec![0, 1, 3, 5]);
         // A different `to` misses; a live window that slid forward drops old ids.
-        let moved = Query { to: Some(1), ..q.clone() };
+        let moved = Query {
+            time: Times::During(TimeSpan::up_to(1)),
+            ..q.clone()
+        };
         assert!(cache.get(k("k"), &moved, &records).is_none());
         let live = Query {
-            from: Some(0),
+            time: Times::During(TimeSpan::since(0)),
             ..q.clone()
         };
         cache.put(k("live"), live.clone(), true, Arc::new(vec![0, 1, 3, 5]));
         let slid = Query {
-            from: Some(30),
+            time: Times::During(TimeSpan::since(30)),
             ..q.clone()
         };
         assert_eq!(*cache.get(k("live"), &slid, &records).unwrap(), vec![3, 5]);
         let back = Query {
-            from: Some(0),
+            time: Times::During(TimeSpan::since(0)),
             ..q.clone()
         };
         assert!(cache.get(k("live"), &back, &records).is_none());
@@ -477,7 +479,7 @@ mod tests {
             ..Query::default()
         };
         let from = Query {
-            from: Some(10),
+            time: Times::During(TimeSpan::since(10)),
             ..open.clone()
         };
         let mut cache = MatchCache::default();

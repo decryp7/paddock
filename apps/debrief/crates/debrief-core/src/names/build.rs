@@ -13,7 +13,9 @@ use crate::catalogue::{Candidate, CatalogueRequest, CatalogueStatusRequest};
 use crate::find::{self, NameLayer, Resolved};
 use crate::ports::{Filter, PageQuery, StoreResult};
 use crate::query::TextMode;
+use crate::query::Times;
 use crate::search_all::SearchSource;
+use crate::time_span::TimeSpan;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
@@ -124,8 +126,7 @@ fn events_naming(store: &(impl SearchSource + Sync + ?Sized), name: &str, range:
             query: Filter {
                 text: name.to_string(),
                 text_mode: TextMode::Substring,
-                from: range.0,
-                to: range.1,
+                time: TimeSpan::open(range.0, range.1).map_or(Times::All, Times::During),
                 ..Filter::default()
             },
             offset: 0,
@@ -697,7 +698,7 @@ mod tests {
     }
 
     /// What a recorded search asked for: the text, its mode and the time range.
-    type Asked = (String, TextMode, Option<i64>, Option<i64>);
+    type Asked = (String, TextMode, Times);
 
     /// [`Together`] that records how each look-alike was searched for, and can fail every search.
     struct Recording {
@@ -724,7 +725,7 @@ mod tests {
             self.asked
                 .lock()
                 .unwrap()
-                .push((q.query.text.clone(), q.query.text_mode, q.query.from, q.query.to));
+                .push((q.query.text.clone(), q.query.text_mode, q.query.time));
             if self.fail {
                 return Err(crate::ports::StoreError::Invalid("the search failed".into()));
             }
@@ -754,16 +755,13 @@ mod tests {
         Names::default().rebuild(&store, &RebuildControl::none()).unwrap();
         let asked = store.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 2);
-        let mut ranges: Vec<_> = asked
-            .iter()
-            .map(|(text, mode, from, to)| (text.as_str(), *mode, *from, *to))
-            .collect();
+        let mut ranges: Vec<_> = asked.iter().map(|(text, mode, time)| (text.as_str(), *mode, *time)).collect();
         ranges.sort_by_key(|r| r.0);
         assert_eq!(
             ranges,
             vec![
-                ("gfx-bilder.exe", TextMode::Substring, Some(150), Some(300)),
-                ("gfxbuilder.exe", TextMode::Substring, Some(100), Some(200))
+                ("gfx-bilder.exe", TextMode::Substring, Times::During(TimeSpan::holding(150, 300))),
+                ("gfxbuilder.exe", TextMode::Substring, Times::During(TimeSpan::holding(100, 200)))
             ]
         );
         // A group whose times are unknown is read without a bound.
@@ -776,9 +774,7 @@ mod tests {
         );
         Names::default().rebuild(&unknown, &RebuildControl::none()).unwrap();
         let asked = unknown.asked.lock().unwrap().clone();
-        assert!(asked
-            .iter()
-            .any(|(t, _, from, to)| t == "gfxbuilder.exe" && from.is_none() && to.is_none()));
+        assert!(asked.iter().any(|(t, _, time)| t == "gfxbuilder.exe" && time.is_all()));
     }
 
     #[test]

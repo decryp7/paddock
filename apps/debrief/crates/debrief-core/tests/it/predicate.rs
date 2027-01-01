@@ -6,8 +6,10 @@
 use debrief_core::batch::{EventBatchBuilder, EventId, EventSchema, EventTime, FieldValue, LevelCode, NewEvent, SourceId};
 use debrief_core::condition::Condition;
 use debrief_core::model::{value_text, Record};
+use debrief_core::query::Times;
 use debrief_core::query::{CompiledQuery, FieldFilter, Query};
 use debrief_core::row::{ArrowRow, BatchSlots, RecordRow};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{Profile, Workspace};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -223,8 +225,7 @@ fn queries_decide_the_same_on_records_and_arrow_rows() {
     queries.push(Query {
         text: "Order".into(),
         case_sensitive: true,
-        from: Some(mid - 86_400_000),
-        to: Some(mid + 86_400_000),
+        time: Times::During(TimeSpan::holding(mid - 86_400_000, mid + 86_400_000)),
         levels: vec![debrief_core::model::Level::Information],
         sources: (0..20).collect(),
         ..Query::default()

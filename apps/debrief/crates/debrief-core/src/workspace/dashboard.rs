@@ -9,7 +9,10 @@ use crate::model::value_number;
 use crate::plugin::annotate::AnnotationsRequest;
 use crate::ql::QlResult;
 use crate::query::Query;
+use crate::query::Times;
+use crate::tiles::sparkline_pieces;
 use crate::tiles::{first_value, tile_query, with_ql};
+use crate::time_span::TimeSpan;
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
@@ -40,8 +43,7 @@ impl Workspace {
             TileKind::Annotations => {
                 let q = self.resolve_window(&base);
                 let mut items = self.annotations(&AnnotationsRequest {
-                    from: q.from,
-                    to: q.to,
+                    time: q.time.span(),
                     instance: None,
                 });
                 items.truncate(tile.limit_or(20, 200));
@@ -87,29 +89,19 @@ impl Workspace {
         let program = tile.query.clone().unwrap_or_default();
         let (label, value) = first_value(self.ql(with_ql(base.clone(), Some(&program)))?);
         let resolved = self.resolve_window(&base).into_owned();
-        let (from, to) = match (resolved.from, resolved.to) {
-            (Some(f), Some(t)) => (f, t),
-            (f, t) => {
+        let whole = match resolved.time {
+            Times::During(span) if span.closed() => Some(span),
+            open => {
                 let ids = self.matching(&resolved)?;
-                let ts = |i: Option<&u32>| i.and_then(|&id| self.records[id as usize].ts);
-                (f.or(ts(ids.first())).unwrap_or(0), t.or(ts(ids.last())).unwrap_or(0))
+                open.shown(TimeSpan::of_times(ids.iter().filter_map(|&id| self.records[id as usize].ts)))
             }
         };
-        let step = ((to - from) / SPARKLINE_POINTS as i64).max(1);
         let mut sparkline = Vec::with_capacity(SPARKLINE_POINTS);
-        for i in 0..SPARKLINE_POINTS as i64 {
-            let start = from + i * step;
-            let bucket = Query {
-                from: Some(start),
-                to: Some(if i + 1 == SPARKLINE_POINTS as i64 {
-                    to.max(start)
-                } else {
-                    start + step - 1
-                }),
-                ..resolved.clone()
-            };
+        for piece in whole.map(sparkline_pieces).unwrap_or_default() {
+            let mut bucket = resolved.clone();
+            bucket.during(piece);
             let (_, v) = first_value(self.ql(with_ql(bucket, Some(&program)))?);
-            sparkline.push((start, v.as_ref().and_then(value_number)));
+            sparkline.push((piece.from(), v.as_ref().and_then(value_number)));
         }
         Ok(TileData::Stat {
             value: value.as_ref().and_then(value_number),

@@ -223,6 +223,13 @@ fn watch_settings(debounce: Duration, options: &LiveOptions) -> WatchSettings {
     }
 }
 
+/// Shows a refresh's report ([`emit_report`]) and tells the session that its alerts have arrived. An alert has arrived when it
+/// stands in the notification centre; one that didn't get there comes again with the next refresh.
+fn deliver(app: &App, label: &str, state: &WindowState, report: &TailReport) {
+    emit_report(app, label, report);
+    state.live.session().handed_over(&report.alerts);
+}
+
 /// Tells the owning window what a refresh changed, and raises its alerts
 /// (also as a desktop notification while the window is hidden or minimised).
 pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
@@ -332,7 +339,7 @@ pub(crate) fn set(app: &App, state: &Arc<WindowState>, enabled: bool, options: L
             }
             let Some(state) = weak.upgrade() else { return };
             if let Some(report) = apply_unless_stopped(&state, &paths, &batch_stop) {
-                emit_report(&handle, &owner, &report);
+                deliver(&handle, &owner, &state, &report);
             }
             post_notices(&handle, &owner, &state);
             if state.live.flush_wanted.load(Ordering::SeqCst) {
@@ -529,7 +536,7 @@ fn flush_loop(app: &App, state: &Weak<WindowState>, label: &str, first: StopToke
             }
         }
         if let Some(report) = apply_unless_stopped(&win, &[], &stop) {
-            emit_report(app, label, &report);
+            deliver(app, label, &win, &report);
         }
         post_notices(app, label, &win);
         // Read under the lock a request asks under, so a request that came after the refresh is seen here or starts a loop of its own.
@@ -600,6 +607,7 @@ mod tests {
     use super::*;
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
+    use debrief_core::time_span::TimeSpan;
 
     #[test]
     fn lost_changes_ask_for_a_look_at_everything() {
@@ -1107,8 +1115,7 @@ mod tests {
             rule: rule.map(String::from),
             instance: instance.map(String::from),
             severity: debrief_core::api::Severity::Critical,
-            from: 0,
-            to: 1,
+            span: TimeSpan::holding(0, 1),
             message: "12 errors in a minute".into(),
             evidence_query: Default::default(),
         };

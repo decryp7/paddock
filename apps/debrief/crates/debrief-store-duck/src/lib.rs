@@ -745,7 +745,7 @@ impl Inner {
             progress,
             window: {
                 let w = *read_lock(&self.import_window);
-                (w.from.is_some() || w.to.is_some()).then_some(w)
+                w.span.is_some().then_some(w)
             },
         };
         // Parsing is CPU bound (the parse threads); the folder walkers mostly wait for the disk or the network, so
@@ -1002,7 +1002,7 @@ impl DuckStore {
             log::warn!("the id blocks of older segments could not be filled in: {e}");
         }
         // Positions a failed ordering left stale (pos::STALE) or that are missing are not rebuilt here, inside the
-        // open call: the app sees `positioned() < total` and runs MaintenanceAction::OrderEvents as a job.
+        // open call: the app asks `order_complete()` and runs MaintenanceAction::OrderEvents as a job.
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }
@@ -1227,7 +1227,6 @@ impl DuckStore {
 
 impl Ingest for DuckStore {
     fn set_import_window(&self, window: &debrief_core::ingest::ImportWindow) -> StoreResult<()> {
-        debrief_core::ingest::ImportWindow::new(window.from, window.to).map_err(StoreError::Invalid)?;
         *write_lock(&self.inner.import_window) = *window;
         Ok(())
     }

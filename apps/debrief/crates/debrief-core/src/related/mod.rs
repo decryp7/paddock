@@ -19,6 +19,8 @@ pub use port::{LogStoreSource, QuerySource, RelatedSource};
 
 use crate::model::Level;
 use crate::ports::{Filter, StoreResult};
+use crate::query::Times;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -333,8 +335,7 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
         let slack = window.max(t.precision_ms * 2);
         add(src.events(
             &Filter {
-                from: Some(t.at_ms.saturating_sub(slack)),
-                to: Some(t.at_ms.saturating_add(slack)),
+                time: Times::During(TimeSpan::holding(t.at_ms.saturating_sub(slack), t.at_ms.saturating_add(slack))),
                 ..Filter::default()
             },
             WINDOW_EVENTS,

@@ -87,14 +87,6 @@ impl Worker {
         reply(&Query::check_query(s, &body::<String>(b)?)?)
     }
 
-    fn serve_ids_at(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        let r: IdsAt = body(b)?;
-        reply(&Positions::ids_at(s, r.from, r.len)?)
-    }
-    fn serve_position_of(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        reply(&Positions::position_of(s, body(b)?)?)
-    }
-
     fn serve_set_profile(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         reply(&self.session(Profiles::set_profile(s, body::<Profile>(b)?)?))
     }

@@ -6,6 +6,8 @@ pub mod corpus;
 pub mod rss;
 
 use debrief_core::ports::{Filter, Ingest, Query, StoreResult};
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Workspace;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -159,8 +161,10 @@ pub fn pair_of_with(profile: Profile, paths: &[PathBuf], opts: debrief_store_duc
 
 pub fn ranged(p: &Pair, q: Filter) -> Filter {
     Filter {
-        from: q.from.or(Some(p.range.0)),
-        to: q.to.or(Some(p.range.1)),
+        time: q
+            .time
+            .shown(Some(TimeSpan::holding(p.range.0, p.range.1)))
+            .map_or(q.time, Times::During),
         ..q
     }
 }

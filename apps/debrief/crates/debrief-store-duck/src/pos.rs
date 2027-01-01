@@ -1,7 +1,7 @@
 //! Time-order positions (ADR 0014 R2b): `ord(pos, id)` numbers every visible event in time order
 //! (`coalesce(ts, i64::MAX), source, line, id`, untimed last), stored sorted by `pos` so DuckDB's zone maps
 //! turn a position range into a short scan. It is rebuilt at the end of every import and after a source is
-//! removed; events imported since have no position until then ([`Positions::positioned`] tells).
+//! removed; events imported since have no position until then ([`Positions::order_complete`] tells).
 
 use crate::schema::{canonical_columns, parquet_from, READY};
 use crate::segments::SEGMENTS_DIR;
@@ -179,8 +179,11 @@ pub(crate) fn append(conn: &Connection, first_new: u64, before: u64) -> duckdb::
     Ok(true)
 }
 
-impl Positions for DuckStore {
-    fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
+#[cfg(any(test, feature = "test-support"))]
+/// What is in the kept order, for the tests of the store. Everybody else asks for a page.
+impl DuckStore {
+    /// Ids of the events at the places `from .. from + len` (at most [`MAX_PAGE_ROWS`]), in time order.
+    pub fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
         let conn = self.inner.conn()?;
         let len = len.min(MAX_PAGE_ROWS) as u64;
         let mut stmt = conn
@@ -192,7 +195,8 @@ impl Positions for DuckStore {
         rows.map(|r| r.map(EventId).map_err(engine)).collect()
     }
 
-    fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
+    /// The place of an event, if it has one.
+    pub fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
         let conn = self.inner.conn()?;
         match conn.query_row("SELECT pos FROM ord WHERE id = ?", params![id.0], |r| r.get::<_, u64>(0)) {
             Ok(p) => Ok(Some(p)),
@@ -201,12 +205,15 @@ impl Positions for DuckStore {
         }
     }
 
-    fn positioned(&self) -> StoreResult<u64> {
+    /// How many events have a place.
+    pub fn positioned(&self) -> StoreResult<u64> {
         let conn = self.inner.conn()?;
         conn.query_row("SELECT count(*) FROM ord", [], |r| r.get::<_, u64>(0))
             .map_err(engine)
     }
+}
 
+impl Positions for DuckStore {
     fn order_complete(&self) -> StoreResult<bool> {
         let conn = self.inner.conn()?;
         Ok(!is_stale(&conn) && complete(&conn).map_err(engine)?)

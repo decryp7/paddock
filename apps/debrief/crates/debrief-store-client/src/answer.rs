@@ -57,10 +57,10 @@ answers! {
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, ImportReport, Option<u64>, PageReply, ParsePreview, ParserChange,
+    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, ImportReport, PageReply, ParsePreview, ParserChange,
         PartialMatches, QlResult, RedactionSummary, RunsReply, SearchReply, SegmentsPage, SourceContext, SpanPreview, SpanProposal,
         SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SuggestResult, SummaryReply, TailAppend, Timeline,
-        Vec<Completion>, Vec<DiagnosticRow>, Vec<EventId>, Vec<EventView>, Vec<ParserUse>, Vec<SourceId>, Vec<TailFile>;
+        Vec<Completion>, Vec<DiagnosticRow>, Vec<EventView>, Vec<ParserUse>, Vec<SourceId>, Vec<TailFile>;
 }
 
 /// One row of the port table and what its answer tells.
@@ -150,8 +150,6 @@ mod tests {
             "CompleteQuery",
             "Catalogue",
             "RunQuery",
-            "IdsAt",
-            "PositionOf",
             "Patterns",
             "ExceptionGroups",
             "Anomalies",

@@ -17,6 +17,8 @@ use common::rss::{current as rss, Sampler};
 use common::TempDir;
 use debrief_core::api::QueryRequest;
 use debrief_core::ports::{Analysis, Filter, Query};
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use serde_json::json;
 use std::time::Instant;
@@ -180,7 +182,7 @@ fn analyses_stay_within_the_query_budget() {
     measure("moment", &mut || {
         let m = store
             .moment(&req(
-                json!({"query": Filter::default(), "from": mid - 1_800_000, "to": mid + 1_800_000}),
+                json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}),
             ))
             .unwrap();
         m.result.anomalies.len()
@@ -188,7 +190,7 @@ fn analyses_stay_within_the_query_budget() {
     measure("compare", &mut || {
         let c = store
             .compare(&req(
-                json!({"a": Filter { to: Some(mid), ..Filter::default() }, "b": Filter { from: Some(mid + 1), ..Filter::default() }}),
+                json!({"a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..Filter::default() }, "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..Filter::default() }}),
             ))
             .unwrap();
         c.result.changed_fields.len()

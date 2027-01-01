@@ -11,6 +11,7 @@ use debrief_core::ports::Store;
 use debrief_core::ports::{EventsRequest, StoreError};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
+use debrief_core::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -631,8 +632,8 @@ impl EngineTools<'_> {
                 match s
                     .moment(&MomentRequest {
                         query: Query::default(),
-                        from: a.from,
-                        to: a.to,
+                        // The model names two times; both belong to the range.
+                        span: TimeSpan::holding(a.from, a.to),
                     })
                     .map(|a| a.result)
                 {

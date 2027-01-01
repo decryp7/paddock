@@ -50,16 +50,34 @@ fn open_store(profile: &str, dir: &Dir, text: &str) -> (WorkspaceStore, PathBuf)
     (WorkspaceStore::new(ws), path)
 }
 
-fn refresh(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
+fn options() -> TailOptions {
+    TailOptions {
+        detect_every_ms: 0,
+        ..TailOptions::default()
+    }
+}
+
+/// One refresh whose alerts nobody takes.
+fn refresh_only(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
     let appended = store.append_tail(&[path.to_path_buf()]).unwrap();
-    session.after_refresh(
-        store,
-        &appended,
-        &TailOptions {
-            detect_every_ms: 0,
-            ..TailOptions::default()
-        },
-    )
+    session.after_refresh(store, &appended, &options())
+}
+
+/// One refresh whose alerts the person gets.
+fn refresh(store: &WorkspaceStore, session: &mut LiveSession, path: &Path) -> TailReport {
+    let report = refresh_only(store, session, path);
+    session.handed_over(&report.alerts);
+    report
+}
+
+/// Alerts of this kind, by rule or instance.
+fn of_kind(report: &TailReport, kind: &str) -> Vec<String> {
+    report
+        .alerts
+        .iter()
+        .filter(|a| a.kind == kind)
+        .map(|a| a.rule.clone().or_else(|| a.instance.clone()).unwrap_or_default())
+        .collect()
 }
 
 #[test]
@@ -233,15 +251,15 @@ fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
     assert_eq!(a.severity, Severity::Warning);
     assert!(a.message.starts_with("WEB02 has not logged for 25"), "{}", a.message);
     assert_eq!(a.evidence_query.groups, ["WEB02"]);
-    assert_eq!(a.to - a.from, 25_000);
+    assert_eq!(a.span.last() - a.span.from(), 25_000);
     assert!(a.id.starts_with("silence:WEB02:"));
     // The cooldown keeps it from being raised again on the next refresh; unmuting nothing changes that.
     append(&path, &line(50, "INF", "WEB01", "tick"));
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
 }
 
-/// The silence alerts of each refresh, and the notice that not all are watched, in a store where `instances` instances fall silent at the first one, `late` being the
-/// newest of them, while one more goes on logging at the seconds `later`.
+/// The silence alerts of each refresh, and the notice that not all are watched. In the store `instances` instances fall silent at
+/// the first refresh, `late` being the newest of them, while one more goes on logging at the seconds `later`.
 fn silences_of(tag: &str, instances: usize, cooldown: &str, later: &[u32], mute: Option<AlertTarget>) -> Vec<Vec<LiveAlert>> {
     let toml = format!("[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"{cooldown}\"\n");
     let dir = Dir::new(tag);
@@ -302,6 +320,123 @@ fn the_notice_is_muted_alone_and_the_silence_alerts_go_on() {
     let alerts = silences_of("silence-muted", 2_001, "1h", &[30], Some(AlertTarget::Unwatched)).remove(0);
     assert_eq!(alerts.len(), 1_999);
     assert!(alerts.iter().all(|a| a.kind == "silence"));
+}
+
+/// WEB02 logs until the 20th second, WEB01 goes on; silent is who logged nothing for 20 seconds.
+fn one_falls_silent(tag: &str) -> (Dir, WorkspaceStore, PathBuf, LiveSession) {
+    let dir = Dir::new(tag);
+    let mut base = String::new();
+    for i in 0..31 {
+        base += &line(i, "INF", "WEB01", "tick");
+        if i <= 20 {
+            base += &line(i, "INF", "WEB02", "tick");
+        }
+    }
+    let (store, path) = open_store("[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n", &dir, &base);
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(&path, &line(31, "INF", "WEB01", "tick"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+    (dir, store, path, session)
+}
+
+#[test]
+fn a_round_that_could_not_look_loses_no_silence() {
+    let (_dir, store, path, mut session) = one_falls_silent("no-answer");
+    // WEB02 passes its limit in this round, and the store gives no answer.
+    append(&path, &line(45, "INF", "WEB01", "tick"));
+    let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+    let mut failing = Delegating::new(&store);
+    failing.timeline_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    let round = session.after_refresh(&failing, &appended, &options());
+    assert!(round.alerts.is_empty() && !round.is_empty());
+    assert_eq!(round.not_judged, ["instances that fall silent: busy: reading in"]);
+    append(&path, &line(60, "INF", "WEB01", "tick"));
+    let next = refresh(&store, &mut session, &path);
+    assert_eq!((of_kind(&next, "silence"), next.not_judged), (vec!["WEB02".to_string()], vec![]));
+}
+
+#[test]
+fn detectors_that_fail_take_no_other_alert_with_them() {
+    let (_dir, store, path, mut session) = one_falls_silent("detectors");
+    append(&path, &line(45, "INF", "WEB01", "tick"));
+    let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+    let mut failing = Delegating::new(&store);
+    failing.anomalies_error = Some(debrief_core::ports::StoreError::Busy("reading in".into()));
+    let round = session.after_refresh(&failing, &appended, &options());
+    assert_eq!(of_kind(&round, "silence"), ["WEB02"]);
+    assert_eq!(round.not_judged, ["the live detectors: busy: reading in"]);
+    // They look again though nothing new came.
+    let again = session.after_refresh(&failing, &TailAppend::default(), &options());
+    assert_eq!(again.not_judged, ["the live detectors: busy: reading in"]);
+    assert_eq!(
+        session.after_refresh(&store, &TailAppend::default(), &options()).not_judged,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_rule_that_fails_takes_no_other_rule_with_it_and_looks_again() {
+    let rule = |name: &str| format!("[[live.rule]]\nname = '{name}'\nwhen = 'level = \"Error\"'\nthreshold = 1\nwindow = \"1m\"\n");
+    let dir = Dir::new("second-rule");
+    let (store, path) = open_store(&format!("{}{}", rule("first"), rule("second")), &dir, &line(0, "INF", "A", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(&path, &line(1, "ERR", "A", "boom"));
+    let appended = store.append_tail(std::slice::from_ref(&path)).unwrap();
+    let round = session.after_refresh(&Delegating::failing_pages_from(&store, 1), &appended, &options());
+    assert_eq!(of_kind(&round, "rule"), ["first"]);
+    assert_eq!(round.not_judged, ["the rule \"second\": busy: paging is unavailable"]);
+    session.handed_over(&round.alerts);
+    let next = session.after_refresh(&store, &TailAppend::default(), &options());
+    assert_eq!(of_kind(&next, "rule"), ["second"], "the first one has its pause");
+}
+
+#[test]
+fn an_alert_comes_again_until_somebody_has_it() {
+    let (_dir, store, path, mut session) = one_falls_silent("taken");
+    append(&path, &line(45, "INF", "WEB01", "tick"));
+    assert_eq!(of_kind(&refresh_only(&store, &mut session, &path), "silence"), ["WEB02"]);
+    append(&path, &line(50, "INF", "WEB01", "tick"));
+    assert_eq!(of_kind(&refresh(&store, &mut session, &path), "silence"), ["WEB02"]);
+    append(&path, &line(55, "INF", "WEB01", "tick"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
+}
+
+#[test]
+fn too_many_instances_are_named_again_when_they_had_been_fewer_in_between() {
+    let many = |second: u32| -> String { (0..2_001).map(|i| line(second, "INF", &format!("M{i:04}"), "tick")).collect() };
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\nwindow = \"1m\"\ncooldown = \"10s\"\n";
+    let dir = Dir::new("down-and-up");
+    let (store, path) = open_store(toml, &dir, &many(0));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let mut told = Vec::new();
+    for (second, more) in [
+        (1, false),
+        (5, false),
+        (9, false),
+        (300, false),
+        (600, false),
+        (610, true),
+        (640, false),
+    ] {
+        append(&path, &if more { many(second) } else { line(second, "INF", "alive", "tick") });
+        told.push((second, of_kind(&refresh(&store, &mut session, &path), "unwatched").len()));
+    }
+    assert_eq!(told, [(1, 0), (5, 1), (9, 0), (300, 0), (600, 0), (610, 1), (640, 0)]);
+}
+
+#[test]
+fn a_rule_does_not_count_what_was_there_before_live_tail_started() {
+    let rule = "[[live.rule]]\nname = 'errors'\nwhen = 'level = \"Error\"'\nthreshold = 1\nwindow = \"1m\"\n";
+    let dir = Dir::new("old-events");
+    let (store, path) = open_store(rule, &dir, &line(5, "ERR", "A", "old"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    // It comes late: the newest time stays what it was.
+    append(&path, &line(3, "INF", "A", "late"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "rule").is_empty());
 }
 
 #[test]

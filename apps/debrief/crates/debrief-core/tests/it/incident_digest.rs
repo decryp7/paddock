@@ -3,6 +3,7 @@
 
 use debrief_core::incident::digest;
 use debrief_core::report::{AnnotationItem, Block, BlockItem, Report, Section, StoredBlock};
+use debrief_core::time_span::TimeSpan;
 use serde_json::json;
 
 fn item(id: &str, block: Block) -> StoredBlock {
@@ -74,8 +75,7 @@ fn sample() -> Report {
                     Block::Annotations {
                         caption: "Marks".into(),
                         items: vec![AnnotationItem {
-                            from: 1_791_972_000_000,
-                            to: None,
+                            span: TimeSpan::holding(1_791_972_000_000, 1_791_972_000_000),
                             label: "deploy".into(),
                             kind: "deploy".into(),
                         }],
@@ -87,8 +87,7 @@ fn sample() -> Report {
                     Block::Timeline {
                         caption: "tl".into(),
                         svg: None,
-                        from: None,
-                        to: None,
+                        span: None,
                     },
                 ),
                 StoredBlock::Unknown(json!({"type": "hologram"})),
@@ -148,8 +147,7 @@ fn an_unrepresentable_time_is_shown_as_the_raw_number() {
             Block::Annotations {
                 caption: "c".into(),
                 items: vec![AnnotationItem {
-                    from: i64::MAX,
-                    to: None,
+                    span: TimeSpan::holding(i64::MAX, i64::MAX),
                     label: "far future".into(),
                     kind: String::new(),
                 }],

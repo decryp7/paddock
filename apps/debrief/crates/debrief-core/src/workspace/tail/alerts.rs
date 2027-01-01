@@ -10,7 +10,9 @@ use super::types::LiveAlert;
 use crate::analysis::{self, AnomalyConfig, AnomalyKind};
 use crate::api::Severity;
 use crate::model::{Level, Record};
+use crate::query::Times;
 use crate::query::{group_key_in, CompiledQuery, Query};
+use crate::time_span::TimeSpan;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -232,7 +234,7 @@ pub fn duration_ms(text: &str) -> Result<i64> {
 /// The stable id of an alert (see [`LiveAlert::id`]).
 fn alert_id(a: &LiveAlert, cooldown: i64) -> String {
     let who = a.rule.as_deref().or(a.instance.as_deref()).unwrap_or("");
-    format!("{}:{who}:{}", a.kind, a.from.div_euclid(cooldown.max(1)))
+    format!("{}:{who}:{}", a.kind, a.span.from().div_euclid(cooldown.max(1)))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -352,8 +354,7 @@ impl AlertState {
                         rule: Some(rule.name.clone()),
                         instance: None,
                         severity: rule.severity,
-                        from,
-                        to: b.now,
+                        span: TimeSpan::holding(from, b.now),
                         message: format!(
                             "{}: {n} matching events in the last {}",
                             rule.name,
@@ -361,8 +362,7 @@ impl AlertState {
                         ),
                         evidence_query: Query {
                             ql: rule.query.ql.clone(),
-                            from: Some(from),
-                            to: Some(b.now),
+                            time: Times::During(TimeSpan::holding(from, b.now)),
                             ..Query::default()
                         },
                     });
@@ -389,12 +389,10 @@ impl AlertState {
                     rule: None,
                     instance: Some(key.clone()),
                     severity: kind_severity(AnomalyKind::Silence),
-                    from: seen.last_ts,
-                    to: b.now,
+                    span: TimeSpan::holding(seen.last_ts, b.now),
                     message: format!("{key} has not logged for {}", analysis::util::fmt_duration(b.now - seen.last_ts)),
                     evidence_query: Query {
-                        from: Some(seen.last_ts - rules.window),
-                        to: Some(b.now),
+                        time: Times::During(TimeSpan::holding(seen.last_ts - rules.window, b.now)),
                         groups: vec![key.clone()],
                         ..Query::default()
                     },
@@ -417,7 +415,7 @@ impl AlertState {
         let prev = self.prev_detect.replace(b.now);
         for a in found {
             // Silence has its own live detector; old findings were reported (or not) before.
-            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.to < p) {
+            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.span.last() < p) {
                 continue;
             }
             let kind = kind_name(a.kind);
@@ -433,12 +431,10 @@ impl AlertState {
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),
-                from: a.from,
-                to: a.to,
+                span: a.span,
                 message: a.message.clone(),
                 evidence_query: Query {
-                    from: Some(a.from),
-                    to: Some(a.to),
+                    time: Times::During(a.span),
                     groups: a.instance.iter().cloned().collect(),
                     levels,
                     ..Query::default()

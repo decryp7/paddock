@@ -91,8 +91,8 @@ fn incident_scenario_finds_spike_and_crash_with_restart() {
     assert_eq!(crash.len(), 1, "{found:#?}");
     let c = crash[0];
     assert_eq!(c.instance.as_deref(), Some("WEB02 · 4120"));
-    assert_eq!(c.from, T0 + 101 * MIN + 24 * SEC);
-    assert_eq!(c.to, c.from + 46 * SEC);
+    assert_eq!(c.span.from(), T0 + 101 * MIN + 24 * SEC);
+    assert_eq!(c.span.last(), c.span.from() + 46 * SEC);
     assert!(c.message.starts_with("WEB02 · 4120 crashed at 10:41:24"), "{}", c.message);
     assert!(c.message.contains("restarted as WEB02 · 5532 46 s later"), "{}", c.message);
     assert!(c.sample_ids.len() <= 5 && !c.sample_ids.is_empty());
@@ -102,7 +102,7 @@ fn incident_scenario_finds_spike_and_crash_with_restart() {
     assert_eq!(spikes.len(), 1, "{spikes:#?}");
     let s = spikes[0];
     assert_eq!(s.instance.as_deref(), Some("WEB02 · 4120"));
-    assert!(s.to <= c.from + 60_000 && s.from < c.from);
+    assert!(s.span.last() <= c.span.from() + 60_000 && s.span.from() < c.span.from());
     assert!(s.message.starts_with("Error rate on WEB02 · 4120 rose to "), "{}", s.message);
     assert!(s.message.ends_with("(baseline 0/min)"), "{}", s.message);
     assert_eq!(s.sample_ids.len(), 5);
@@ -112,7 +112,7 @@ fn incident_scenario_finds_spike_and_crash_with_restart() {
     assert!(of_kind(&found, AnomalyKind::Silence)
         .iter()
         .all(|a| a.instance.as_deref() != Some("WEB02 · 4120")));
-    assert!(found.windows(2).all(|w| w[0].from <= w[1].from));
+    assert!(found.windows(2).all(|w| w[0].span.from() <= w[1].span.from()));
 }
 
 #[test]
@@ -173,7 +173,11 @@ fn adjacent_flagged_buckets_merge_and_distant_ones_do_not() {
     let found = log.detect(&AnomalyConfig::default());
     let spikes = of_kind(&found, AnomalyKind::ErrorSpike);
     assert_eq!(spikes.len(), 2, "{spikes:#?}");
-    assert_eq!(spikes[0].to - spikes[0].from, 3 * MIN);
+    assert_eq!(
+        spikes[0].span.last() - spikes[0].span.from(),
+        3 * MIN - 1,
+        "it ends where the next bucket begins"
+    );
 }
 
 #[test]
@@ -233,7 +237,7 @@ fn crash_from_exception_without_restart() {
     assert_eq!(c.instance.as_deref(), Some("M1 · 1"));
     assert_eq!(c.score, 5.0);
     assert!(!c.message.contains("restarted"));
-    assert_eq!(c.to, c.from);
+    assert_eq!(c.span.last(), c.span.from());
     assert_eq!(c.sample_ids.len(), 2);
     // A later start on another machine, or beyond the window, is not a restart.
     let mut log = Log::new();
@@ -789,7 +793,12 @@ fn detect_on_the_generated_samples() {
         .iter()
         .find(|a| a.kind == AnomalyKind::ErrorSpike && a.instance.as_deref() == crash.instance.as_deref())
         .unwrap_or_else(|| panic!("no error spike in {found:#?}"));
-    assert!(spike.from < crash.from, "{} !< {}", spike.from, crash.from);
+    assert!(
+        spike.span.from() < crash.span.from(),
+        "{} !< {}",
+        spike.span.from(),
+        crash.span.from()
+    );
     assert!(spike.message.starts_with("Error rate on OrderService · WEB02 · 4120 rose to "));
     // Besides WEB02, the billing log stopping after an error and the shop app crashing on the QA phone (logcat,
     // pid 4211), only the diagnostics sample's child processes crash (a plugin crashing repeatedly, the AI runtime;

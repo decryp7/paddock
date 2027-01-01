@@ -1,10 +1,11 @@
 //! Time-window import (ADR 0047): only events inside the window reach the store; old files are not opened.
 
 use crate::common;
+use debrief_core::time_span::TimeSpan;
 
 use common::{store_with, TempDir};
 use debrief_core::ingest::ImportWindow;
-use debrief_core::ports::{Ingest, Query, StoreError};
+use debrief_core::ports::{Ingest, Query};
 use debrief_core::PluginRegistry;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
@@ -38,8 +39,7 @@ fn only_events_inside_the_window_are_imported() {
     let to = DAY_OF_LOG + 3 * HOUR + 30 * 60_000;
     store
         .set_import_window(&ImportWindow {
-            from: Some(from),
-            to: Some(to),
+            span: Some(TimeSpan::holding(from, to)),
         })
         .unwrap();
     let report = store.open(std::slice::from_ref(&file)).unwrap().wait().unwrap();
@@ -59,27 +59,13 @@ fn an_open_ended_window_and_clearing_it() {
     let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
     store
         .set_import_window(&ImportWindow {
-            from: Some(DAY_OF_LOG + 5 * HOUR),
-            to: None,
+            span: Some(TimeSpan::since(DAY_OF_LOG + 5 * HOUR)),
         })
         .unwrap();
     assert_eq!(store.open(std::slice::from_ref(&file)).unwrap().wait().unwrap().events, 10);
     store.clear().unwrap();
     store.set_import_window(&ImportWindow::default()).unwrap();
     assert_eq!(store.open(&[file]).unwrap().wait().unwrap().events, 60);
-}
-
-#[test]
-fn a_backwards_window_is_refused() {
-    let dir = TempDir::new("win-store3");
-    let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
-    let e = store
-        .set_import_window(&ImportWindow {
-            from: Some(5),
-            to: Some(1),
-        })
-        .unwrap_err();
-    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("before")), "{e:?}");
 }
 
 #[test]
@@ -98,8 +84,7 @@ fn files_that_stopped_growing_before_the_window_are_not_read() {
     let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
     store
         .set_import_window(&ImportWindow {
-            from: Some(DAY_OF_LOG),
-            to: None,
+            span: Some(TimeSpan::since(DAY_OF_LOG)),
         })
         .unwrap();
     let report = store.open(&[old, fresh]).unwrap().wait().unwrap();

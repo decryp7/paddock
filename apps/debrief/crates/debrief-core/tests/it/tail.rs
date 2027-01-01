@@ -11,9 +11,11 @@ use debrief_core::api::{
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer, Importers};
 use debrief_core::model::{Level, Record};
 use debrief_core::query::Query;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{
-    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, TimeWindow, WatchMode,
-    WatchPreference, WatchSettings, WatchSignal, WatchSink, WatcherFactory,
+    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, WatchMode, WatchPreference,
+    WatchSettings, WatchSignal, WatchSink, WatcherFactory,
 };
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -793,8 +795,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
             json(
                 ws.moment(&MomentRequest {
                     query: q.clone(),
-                    from: 0,
-                    to: i64::MAX / 2,
+                    span: TimeSpan::holding(0, i64::MAX / 2),
                 })
                 .unwrap(),
             ),
@@ -877,7 +878,7 @@ fn live_windows_slide_with_new_records() {
     let p = d.write("app.log", &lines(0..30, "A"));
     let mut ws = ws_on(&d.0);
     let q = Query {
-        window: Some(TimeWindow::Live { last_ms: 10_000 }),
+        time: Times::Live { last_ms: 10_000 },
         ..Query::default()
     };
     let count = |ws: &Workspace| ws.matching(&q).unwrap().len();
@@ -894,12 +895,11 @@ fn live_windows_slide_with_new_records() {
             lanes: DEFAULT_LANES,
         })
         .unwrap();
-    assert_eq!(json(&tl)["from"], json(ws.records()[29].ts));
+    assert_eq!(json(&tl)["span"]["from"], json(ws.records()[29].ts));
     let m = ws
         .moment(&MomentRequest {
             query: q.clone(),
-            from: 0,
-            to: 0,
+            span: TimeSpan::holding(0, 0),
         })
         .unwrap();
     assert_eq!(m.total, 11);

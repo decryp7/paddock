@@ -122,13 +122,6 @@ impl RemoteStore {
         self.call(StoreOp::CheckQuery, &text)
     }
 
-    fn remote_ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
-        self.call(StoreOp::IdsAt, &IdsAt { from, len })
-    }
-    fn remote_position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
-        self.call(StoreOp::PositionOf, &id)
-    }
-
     fn remote_set_profile(&self, profile: Profile) -> StoreResult<ImportSession> {
         let s = self.call(StoreOp::SetProfile, &profile)?;
         self.remember_profile(&profile);

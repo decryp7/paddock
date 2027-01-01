@@ -249,7 +249,7 @@ impl AnomalyInputs for EventInputs<'_> {
             .map(|r| {
                 self.events(r.instance)
                     .iter()
-                    .filter(|(ts, e)| is_error(e) && *ts >= r.from && *ts <= r.to)
+                    .filter(|(ts, e)| is_error(e) && r.span.contains(*ts))
                     .map(|(_, e)| sample_id(e.id))
                     .take(n)
                     .collect()
@@ -478,8 +478,7 @@ mod tests {
                 .error_ids(
                     &[InstanceRange {
                         instance: 3,
-                        from: 0,
-                        to: 1
+                        span: crate::time_span::TimeSpan::holding(0, 1)
                     }],
                     5
                 )

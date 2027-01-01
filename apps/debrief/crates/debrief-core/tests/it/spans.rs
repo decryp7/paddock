@@ -4,6 +4,7 @@
 
 use debrief_core::plugin::annotate::AnnotationsRequest;
 use debrief_core::spans::{RunSort, RunStatus, RunsRequest, SpanPreviewRequest};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{Profile, Workspace};
 use std::path::PathBuf;
 
@@ -83,7 +84,13 @@ fn shared_file_runs_per_instance_lane() {
     let got: Vec<(String, RunStatus, i64)> = reply
         .runs
         .iter()
-        .map(|a| (a.instance.clone().unwrap(), a.run.as_ref().unwrap().status, (a.to - a.from) / MIN))
+        .map(|a| {
+            (
+                a.instance.clone().unwrap(),
+                a.run.as_ref().unwrap().status,
+                (a.span.last() - a.span.from()) / MIN,
+            )
+        })
         .collect();
     assert_eq!(
         got,
@@ -105,8 +112,7 @@ fn shared_file_runs_per_instance_lane() {
 
     // The same runs are annotations, within the requested range and lane.
     let anns = ws.annotations(&AnnotationsRequest {
-        from: Some(first.from + 35 * MIN),
-        to: None,
+        time: Some(TimeSpan::since(first.span.from() + 35 * MIN)),
         instance: Some("2210".into()),
     });
     assert_eq!(anns.len(), 1);
@@ -173,7 +179,13 @@ fn the_runs_table_sorts_filters_and_pages() {
     let dir = Dir::new("table");
     dir.write("worker.txt", &shared_file());
     let ws = open(&dir);
-    let durations = |req: RunsRequest| ws.runs(&req).runs.iter().map(|a| (a.to - a.from) / MIN).collect::<Vec<_>>();
+    let durations = |req: RunsRequest| {
+        ws.runs(&req)
+            .runs
+            .iter()
+            .map(|a| (a.span.last() - a.span.from()) / MIN)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         durations(RunsRequest {
             sort: RunSort::Duration,
@@ -236,8 +248,7 @@ fn the_runs_table_sorts_filters_and_pages() {
     // A time range keeps the summaries to the runs overlapping it.
     let from = ws.records()[0].ts.unwrap();
     let early = ws.runs(&RunsRequest {
-        from: Some(from),
-        to: Some(from + 3 * MIN),
+        time: Some(TimeSpan::holding(from, from + 3 * MIN)),
         ..Default::default()
     });
     assert_eq!(early.summaries[0].runs, 1);

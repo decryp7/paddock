@@ -78,7 +78,7 @@ impl Workspace {
         self.with_runs(|_, _, anns| {
             anns.iter()
                 .flatten()
-                .filter(|a| book::overlaps(a, req.from, req.to))
+                .filter(|a| book::overlaps(a, req.time))
                 .filter(|a| req.instance.as_ref().is_none_or(|i| a.instance.as_ref() == Some(i)))
                 .cloned()
                 .collect()

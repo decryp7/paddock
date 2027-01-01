@@ -12,6 +12,7 @@ use debrief_core::ports::{
 };
 use debrief_core::profile_change::ChangeClass;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{LogStore, Profile, Workspace};
@@ -96,20 +97,18 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     let (from, to) = (summary.from.unwrap(), summary.to.unwrap());
     let cmp = CompareRequest {
         a: Query {
-            from: Some(from),
-            to: Some((from + to) / 2),
+            time: Times::During(TimeSpan::holding(from, (from + to) / 2)),
             ..Query::default()
         },
         b: Query {
-            from: Some((from + to) / 2 + 1),
-            to: Some(to),
+            time: Times::During(TimeSpan::holding((from + to) / 2 + 1, to)),
             ..Query::default()
         },
     };
     let compared = store.compare(&cmp).unwrap();
     same(&compared.result, ws.compare(&cmp).unwrap());
     assert!(compared.coverage.matched > 0);
-    let m: MomentRequest = req(json!({"from": from, "to": from + 60_000}));
+    let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
     same(store.moment(&m).unwrap().result, ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());
@@ -351,9 +350,7 @@ fn exports_go_through_the_port() {
 fn what_the_workspace_cannot_do_is_unsupported() {
     let store = opened(&[samples().join("serilog-clef")]);
     let unsupported = |r: Result<(), StoreError>| assert!(matches!(r, Err(StoreError::Unsupported { .. })), "{r:?}");
-    unsupported(store.ids_at(0, 1).map(|_| ()));
-    unsupported(store.position_of(EventId(0)).map(|_| ()));
-    unsupported(store.positioned().map(|_| ()));
+    unsupported(store.order_complete().map(|_| ()));
     unsupported(store.scan(&Default::default(), &mut |_| std::ops::ControlFlow::Continue(())));
     unsupported(store.propose_span_rule(&req(json!({"field": "x"}))).map(|_| ()));
     unsupported(store.export_project(&Default::default(), Path::new("x.debriefz")).map(|_| ()));

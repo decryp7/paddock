@@ -12,10 +12,11 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+// A field it doesn't know may be a limit: refused, never answered as if it weren't there.
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Query {
-    pub from: Option<i64>,
-    pub to: Option<i64>,
+    #[serde(skip_serializing_if = "Times::is_all")]
+    pub time: Times,
     pub levels: Vec<Level>,
     pub text: String,
     pub regex: bool,
@@ -34,10 +35,6 @@ pub struct Query {
     /// A query-language expression (see [`crate::ql`]); its filter and any
     /// `where` stages before `stats` apply like the other criteria.
     pub ql: String,
-    /// A sliding time window; the workspace resolves it into `from` before
-    /// evaluating (live tail).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub window: Option<TimeWindow>,
     /// Only records from these source ids (`SourceInfo::id`); empty = all
     /// sources. Unknown ids simply match nothing; at most [`MAX_QUERY_SOURCES`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -45,10 +42,49 @@ pub struct Query {
 }
 
 impl Query {
-    /// Only the events of this range from now on. [`Query::to`] is a last time that counts; nobody has to work it out.
+    /// Only the events of this range from now on; "the last 5 minutes" ends with it.
     pub fn during(&mut self, span: TimeSpan) {
-        self.from = Some(span.from());
-        self.to = Some(span.last());
+        self.time = Times::During(span);
+    }
+}
+
+/// Which time a [`Query`] asks for: one of these, never two at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Times {
+    /// Every event, also one without a time.
+    #[default]
+    All,
+    /// The events of this range. An event without a time is in none.
+    During(TimeSpan),
+    /// The last `last_ms` milliseconds, sliding as new events arrive. The store makes a range of it before it looks.
+    Live { last_ms: i64 },
+}
+
+impl Times {
+    pub fn is_all(&self) -> bool {
+        *self == Times::All
+    }
+
+    /// The range, `None` for all times. A live window is none until [`resolve_live_window`] has made it one.
+    pub fn span(self) -> Option<TimeSpan> {
+        match self {
+            Times::During(span) => Some(span),
+            Times::All | Times::Live { .. } => None,
+        }
+    }
+
+    /// The range that a picture of the answer shows, when `data` is the time of the events in it: an end that the query leaves
+    /// open is the data's. `None`: neither says anything.
+    pub fn shown(self, data: Option<TimeSpan>) -> Option<TimeSpan> {
+        let Some(asked) = self.span() else { return data };
+        let from = asked.begin().or(data.map(TimeSpan::from));
+        let last = asked.until().map(|_| asked.last()).or(data.map(TimeSpan::last));
+        match (from, last) {
+            (Some(from), Some(last)) => Some(TimeSpan::holding(from, last.max(from))),
+            (Some(one), None) | (None, Some(one)) => Some(TimeSpan::holding(one, one)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -89,19 +125,15 @@ impl TextIn {
     }
 }
 
-/// The query with its sliding window resolved into `from` for "now" = `now` (ms): the last `last_ms` before
-/// it, narrowing a `from` the query already has. A query without a window is returned as it is.
-pub fn resolve_live_window(q: &Query, now: i64) -> std::borrow::Cow<'_, Query> {
-    match q.window {
-        None => std::borrow::Cow::Borrowed(q),
-        Some(TimeWindow::Live { last_ms }) => {
-            let since = now.saturating_sub(last_ms.max(0));
-            std::borrow::Cow::Owned(Query {
-                from: Some(q.from.map_or(since, |f| f.max(since))),
-                window: None,
-                ..q.clone()
-            })
-        }
+/// The query with its live window made a range for "now" = `now` (ms): from `last_ms` before it on, without an end. A query
+/// without a live window is returned as it is.
+pub fn resolve_live_window(q: &Query, now: i64) -> Cow<'_, Query> {
+    match q.time {
+        Times::All | Times::During(_) => Cow::Borrowed(q),
+        Times::Live { last_ms } => Cow::Owned(Query {
+            time: Times::During(TimeSpan::since(now.saturating_sub(last_ms.max(0)))),
+            ..q.clone()
+        }),
     }
 }
 
@@ -121,15 +153,6 @@ pub fn wall_ms() -> i64 {
 /// evaluation allocate an unbounded set.
 pub const MAX_QUERY_SOURCES: usize = 10_000;
 
-/// A time window relative to "now": the newest record (default) or the wall
-/// clock (`[live] clock = "wall"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum TimeWindow {
-    /// The last `last_ms` milliseconds, sliding as new records arrive.
-    Live { last_ms: i64 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldFilter {
@@ -146,8 +169,7 @@ const MISSING: &str = "–";
 /// Split in two parts so the timeline can show instance lifetimes (structural) separately from what
 /// matches (content).
 pub struct CompiledQuery {
-    from: Option<i64>,
-    to: Option<i64>,
+    span: Option<TimeSpan>,
     pub group_by: Vec<String>,
     keys: FieldKeys,
     group_keys: Vec<FieldKey>,
@@ -220,9 +242,12 @@ impl CompiledQuery {
         if !q.sources.is_empty() {
             structural.push(Expr::Sources(Arc::new(q.sources.iter().copied().collect())));
         }
-        if q.from.is_some() || q.to.is_some() {
-            structural.push(Expr::Time { from: q.from, to: q.to });
-        }
+        let span = match q.time {
+            Times::All => None,
+            Times::During(span) => Some(span),
+            Times::Live { .. } => anyhow::bail!("a live window has to be made a range first"),
+        };
+        structural.extend(span.map(Expr::Time));
         for f in &q.filters {
             structural.push(Condition::new(&f.field, &f.op, f.value.as_deref())?.check().lower(&mut keys));
         }
@@ -240,8 +265,7 @@ impl CompiledQuery {
             });
         }
         Ok(CompiledQuery {
-            from: q.from,
-            to: q.to,
+            span,
             group_by,
             keys,
             group_keys,
@@ -257,11 +281,11 @@ impl CompiledQuery {
     }
 
     pub fn has_range(&self) -> bool {
-        self.from.is_some() || self.to.is_some()
+        self.span.is_some()
     }
 
     pub fn in_range(&self, rec: &Record) -> bool {
-        in_range(self.from, self.to, rec.ts)
+        self.span.is_none_or(|span| rec.ts.is_some_and(|ts| span.contains(ts)))
     }
 
     /// The structural criteria (sources, time range, field filters, instance selection), all of which must hold.
@@ -320,13 +344,6 @@ impl CompiledQuery {
 
     pub fn group_key_of(&self, row: &dyn RowRef) -> String {
         group_key_row_in(&self.group_keys, &self.scopes, row)
-    }
-}
-
-fn in_range(from: Option<i64>, to: Option<i64>, ts: Option<i64>) -> bool {
-    match ts {
-        Some(ts) => from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t),
-        None => from.is_none() && to.is_none(),
     }
 }
 
@@ -404,8 +421,7 @@ mod tests {
     #[test]
     fn a_compiled_query_exposes_its_structural_and_content_criteria_and_instance_key() {
         let q = Query {
-            from: Some(10),
-            to: Some(20),
+            time: Times::During(TimeSpan::holding(10, 20)),
             levels: vec![crate::model::Level::Error],
             text: "boom".into(),
             sources: vec![3],
@@ -544,28 +560,57 @@ mod tests {
     }
 
     #[test]
-    fn live_windows_resolve_into_from() {
-        let q = Query {
-            window: Some(TimeWindow::Live { last_ms: 1_000 }),
-            ..Default::default()
+    fn a_live_window_becomes_a_range_without_an_end_and_a_chosen_range_ends_it() {
+        let live = |last_ms: i64| Query {
+            time: Times::Live { last_ms },
+            ..Query::default()
         };
-        let r = resolve_live_window(&q, 10_000);
-        assert_eq!((r.from, r.window), (Some(9_000), None));
-        let narrower = Query {
-            from: Some(9_500),
-            ..q.clone()
-        };
-        assert_eq!(
-            resolve_live_window(&narrower, 10_000).from,
-            Some(9_500),
-            "an existing from that is later stays"
-        );
-        let negative = Query {
-            window: Some(TimeWindow::Live { last_ms: -5 }),
-            ..Default::default()
-        };
-        assert_eq!(resolve_live_window(&negative, 10_000).from, Some(10_000));
-        assert!(matches!(resolve_live_window(&Query::default(), 1), std::borrow::Cow::Borrowed(_)));
+        let asked = |q: &Query| resolve_live_window(q, 10_000).time;
+        assert_eq!(asked(&live(1_000)), Times::During(TimeSpan::since(9_000)));
+        assert_eq!(asked(&live(-5)), Times::During(TimeSpan::since(10_000)));
+        let mut q = live(1_000);
+        let hour_ago = TimeSpan::new(0, 60).unwrap();
+        q.during(hour_ago);
+        assert_eq!(asked(&q), Times::During(hour_ago));
+        assert!(matches!(resolve_live_window(&Query::default(), 1), Cow::Borrowed(_)));
+        // Nobody can take it for "all times" by leaving the step out.
+        assert!(CompiledQuery::new(&live(1_000), &[], &[]).is_err());
+    }
+
+    #[test]
+    fn a_picture_shows_what_was_asked_and_an_open_end_is_the_datas() {
+        let data = Some(TimeSpan::holding(100, 200));
+        for (asked, shown) in [
+            (Times::All, data),
+            (Times::During(TimeSpan::holding(0, 500)), Some(TimeSpan::holding(0, 500))),
+            (Times::During(TimeSpan::since(150)), Some(TimeSpan::holding(150, 200))),
+            (Times::During(TimeSpan::since(300)), Some(TimeSpan::holding(300, 300))),
+            (Times::During(TimeSpan::up_to(150)), Some(TimeSpan::holding(100, 150))),
+        ] {
+            assert_eq!(asked.shown(data), shown, "{asked:?}");
+        }
+        assert_eq!(Times::All.shown(None), None);
+        assert_eq!(Times::During(TimeSpan::up_to(7)).shown(None), Some(TimeSpan::holding(7, 7)));
+    }
+
+    #[test]
+    fn a_limit_that_is_not_known_is_refused_and_never_dropped() {
+        for old in [
+            r#"{"from": 5}"#,
+            r#"{"to": 5}"#,
+            r#"{"window": {"lastMs": 5}}"#,
+            r#"{"time": {"during": {"from": 5}}}"#,
+        ] {
+            assert!(serde_json::from_str::<Query>(old).is_err(), "{old}");
+        }
+        for time in [Times::All, Times::During(TimeSpan::holding(1, 2)), Times::Live { last_ms: 3 }] {
+            let text = serde_json::to_string(&Query { time, ..Query::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<Query>(&text).unwrap().time, time);
+        }
+    }
+
+    #[test]
+    fn the_system_clock_is_now_only_when_the_profile_says_so() {
         assert!(wall_ms() > 1_700_000_000_000);
         let mut p = crate::Profile::default_profile();
         assert!(!live_clock_is_wall(&p));
@@ -634,8 +679,7 @@ mod tests {
 
         let range = CompiledQuery::new(
             &Query {
-                from: Some(5),
-                to: Some(9),
+                time: Times::During(TimeSpan::holding(5, 9)),
                 ..Default::default()
             },
             &[],
