@@ -2,10 +2,10 @@
 //!
 //! Still to come with the page (B2): pinned lanes, which are asked for by their names, and the controls for search and order.
 
-use super::counts::{Lane, Refused};
+use super::counts::Lane;
 use super::view::Span;
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 /// So many lanes a page has. The store would give ten times as many.
@@ -80,17 +80,6 @@ pub struct List {
     pub whole: Span,
 }
 
-/// What became of an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Took {
-    /// Nobody waited for it any more.
-    Nothing,
-    /// It is taken in.
-    News,
-    /// It is taken in, and all numbers of lanes are new: counts from before belong to nobody.
-    NewNumbers,
-}
-
 #[derive(Debug)]
 struct Page {
     lanes: Vec<Lane>,
@@ -109,10 +98,7 @@ pub struct Lanes {
     all: u64,
     search: Option<Arc<str>>,
     order: LaneOrder,
-    asked: u64,
-    /// The question at work, and the change when it was asked.
-    at_work: Option<(Wanted, u64)>,
-    failed: Option<String>,
+    /// It goes on with every change.
     change: u64,
 }
 
@@ -143,81 +129,58 @@ impl Lanes {
         self.names.get(lane.0 as usize)
     }
 
-    /// Why there is no list.
-    pub fn failed(&self) -> Option<&str> {
-        self.failed.as_deref()
-    }
-
-    /// "Try again".
-    pub fn retry(&mut self) {
-        self.failed = None;
+    /// The change that came last. A page that is asked for now knows all up to it.
+    pub fn now(&self) -> u64 {
+        self.change
     }
 
     /// The events changed, and with them perhaps the lanes and their order. What is there is shown until the new one comes.
-    pub fn changed(&mut self) {
+    pub fn outdate(&mut self) {
         self.change += 1;
-        self.failed = None;
     }
 
-    /// Only the lanes whose names hold this, and in this order. The counts of the lanes stay.
-    pub fn choose(&mut self, search: Option<Arc<str>>, order: LaneOrder) {
-        if (&self.search, self.order) != (&search, order) {
+    /// Only the lanes whose names hold this, and in this order. The counts of the lanes stay. Says whether that is another list.
+    pub fn choose(&mut self, search: Option<Arc<str>>, order: LaneOrder) -> bool {
+        let other = (&self.search, self.order) != (&search, order);
+        if other {
             (self.search, self.order) = (search, order);
             self.pages.clear();
-            (self.found, self.at_work, self.failed) = (None, None, None);
+            self.found = None;
         }
+        other
     }
 
-    /// The page to ask for now, when these places are in view.
-    pub fn next(&mut self, seen: Range<u64>) -> Option<Wanted> {
-        if self.failed.is_some() {
-            return None;
-        }
+    /// The pages of these places. There is always one: without it nobody knows how many places there are.
+    pub fn pages(&self, seen: &Range<u64>) -> RangeInclusive<u64> {
         let end = seen.end.min(self.found.unwrap_or(1)).max(seen.start + 1);
-        let pages = seen.start / PAGE..=(end - 1) / PAGE;
-        if let Some((at, _)) = &self.at_work {
-            if pages.contains(&(at.from / PAGE)) {
-                return None;
-            }
-        }
+        seen.start / PAGE..=(end - 1) / PAGE
+    }
+
+    /// The first of these pages that isn't there, or else the first one that is old.
+    pub fn lacks(&self, pages: RangeInclusive<u64>) -> Option<u64> {
         let old = |page: &u64| self.pages.get(page).is_none_or(|p| p.change < self.change);
-        let page = pages
-            .clone()
-            .find(|page| !self.pages.contains_key(page))
-            .or_else(|| pages.clone().find(old))?;
-        self.asked += 1;
-        let wanted = Wanted {
-            number: self.asked,
+        let missing = pages.clone().find(|page| !self.pages.contains_key(page));
+        missing.or_else(|| pages.clone().find(old))
+    }
+
+    /// The question for a page.
+    pub fn wanted(&self, number: u64, page: u64) -> Wanted {
+        Wanted {
+            number,
             from: page * PAGE,
             most: PAGE,
             search: self.search.clone(),
             order: self.order,
-        };
-        self.at_work = Some((wanted.clone(), self.change));
-        Some(wanted)
+        }
     }
 
-    /// Takes in the answer to the question with this number. None: it ended without one.
-    pub fn answered(&mut self, number: u64, answer: Option<Result<List, Refused>>) -> Took {
-        let Some((wanted, change)) = self.at_work.take_if(|(at, _)| at.number == number) else {
-            return Took::Nothing;
-        };
-        let list = match answer {
-            Some(Ok(list)) => list,
-            // The next answer brings the new rule.
-            Some(Err(Refused::RuleChanged)) => {
-                self.changed();
-                return Took::News;
-            }
-            Some(Err(Refused::NotKnown(why))) => {
-                self.failed = Some(why);
-                return Took::News;
-            }
-            None => {
-                self.failed = Some("The store ended without a list of lanes.".into());
-                return Took::News;
-            }
-        };
+    /// Takes in the answer to this question, which was asked at this [`Lanes::now`]. Says whether all numbers of lanes are new: then counts from
+    /// before belong to nobody. A page that isn't whole is refused, because its last rows would say "loading" for ever.
+    pub fn take(&mut self, wanted: &Wanted, asked: u64, list: List) -> Result<bool, String> {
+        let (got, due) = (list.lanes.len() as u64, list.found.saturating_sub(wanted.from).min(wanted.most));
+        if got != due {
+            return Err(format!("The store listed {got} lanes instead of {due}."));
+        }
         let new = self.rule != Some(list.rule) || self.names.len() > NAMES;
         if new {
             self.numbers.clear();
@@ -226,23 +189,14 @@ impl Lanes {
             self.rule = Some(list.rule);
         }
         (self.found, self.all) = (Some(list.found), list.all);
-        let lanes = list
-            .lanes
-            .into_iter()
-            .take(PAGE as usize)
-            .map(|head| self.number(head.key))
-            .collect();
+        let lanes = list.lanes.into_iter().map(|head| self.number(head.key)).collect();
         let page = wanted.from / PAGE;
-        self.pages.insert(page, Page { lanes, change });
+        self.pages.insert(page, Page { lanes, change: asked });
         while self.pages.len() > PAGES {
             let far = self.pages.keys().copied().max_by_key(|other| other.abs_diff(page));
             far.and_then(|far| self.pages.remove(&far));
         }
-        if new {
-            Took::NewNumbers
-        } else {
-            Took::News
-        }
+        Ok(new)
     }
 
     /// The number of a name; a new name gets the next one.
@@ -261,7 +215,7 @@ impl Lanes {
 mod tests {
     use super::*;
 
-    fn list(rule: u64, names: &[&str], found: u64) -> Option<Result<List, Refused>> {
+    fn list(rule: u64, names: &[&str], found: u64) -> List {
         let head = |name: &&str| LaneHead {
             key: LaneKey((*name).into()),
             first: 0,
@@ -269,53 +223,78 @@ mod tests {
             total: 1,
             errors: 0,
         };
-        Some(Ok(List {
+        List {
             rule,
             lanes: names.iter().map(head).collect(),
             found,
             all: 5_000,
             whole: Span::new(0, 1),
-        }))
+        }
     }
 
-    fn names(lanes: &Lanes, places: Range<u64>) -> Vec<String> {
-        places
+    /// Takes in this page, as it is asked for now.
+    fn take(lanes: &mut Lanes, page: u64, list: List) -> Result<bool, String> {
+        let (wanted, now) = (lanes.wanted(1, page), lanes.now());
+        lanes.take(&wanted, now, list)
+    }
+
+    fn names(lanes: &Lanes) -> Vec<String> {
+        (0..9)
             .filter_map(|place| Some(lanes.name(lanes.at(place)?)?.0.to_string()))
             .collect()
     }
 
+    fn lacks(lanes: &Lanes, seen: Range<u64>) -> Option<u64> {
+        lanes.lacks(lanes.pages(&seen))
+    }
+
     #[test]
-    fn only_the_page_in_view_is_asked_for_and_only_once() {
+    fn only_the_page_in_view_is_missing() {
         let mut lanes = Lanes::default();
-        let first = lanes.next(0..50).unwrap();
-        assert_eq!((first.from, first.most), (0, PAGE));
-        assert_eq!(lanes.next(0..50), None, "it is at work");
-        assert_eq!(lanes.answered(first.number, list(1, &["a", "b"], 3_000)), Took::NewNumbers);
-        assert_eq!((lanes.next(0..50), lanes.found(), lanes.all()), (None, Some(3_000), 5_000));
-        // Both pages are in view, and the second isn't there.
-        assert_eq!(lanes.next(980..1_030).unwrap().from, PAGE);
-        // Another place: that page is no use any more.
-        let last = lanes.next(2_500..2_550).unwrap();
-        assert_eq!(last.from, 2 * PAGE);
-        assert_eq!(lanes.answered(last.number - 1, list(1, &["z"], 3_000)), Took::Nothing);
-        assert_eq!(lanes.at(PAGE), None);
+        assert_eq!(
+            lacks(&lanes, 0..50),
+            Some(0),
+            "nobody knows how many there are, so one page is enough"
+        );
+        let many: Vec<String> = (0..PAGE).map(|n| n.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(take(&mut lanes, 0, list(1, &many, 3_000)), Ok(true));
+        assert_eq!((lacks(&lanes, 0..50), lanes.found(), lanes.all()), (None, Some(3_000), 5_000));
+        assert_eq!(lacks(&lanes, 980..1_030), Some(1), "both are in view, and the second isn't there");
+        assert_eq!(lacks(&lanes, 2_500..2_550), Some(2));
+        lanes.outdate();
+        assert_eq!(lacks(&lanes, 980..1_030), Some(1), "what is missing comes before what is old");
+        assert_eq!(lacks(&lanes, 0..50), Some(0));
+    }
+
+    #[test]
+    fn a_page_that_is_not_whole_is_refused() {
+        let mut lanes = Lanes::default();
+        let why = take(&mut lanes, 0, list(1, &["a", "b"], 3)).unwrap_err();
+        assert_eq!(why, "The store listed 2 lanes instead of 3.");
+        assert!(
+            take(&mut lanes, 0, list(1, &["a", "b"], 1)).is_err(),
+            "nor is one with too many taken"
+        );
+        assert_eq!(lanes.found(), None);
+        assert!(take(&mut lanes, 2, list(1, &[], 3)).is_ok(), "the list got shorter");
     }
 
     #[test]
     fn another_order_or_search_keeps_the_number_of_a_lane() {
         let mut lanes = Lanes::default();
-        let first = lanes.next(0..9).unwrap();
-        lanes.answered(first.number, list(1, &["a", "b"], 2));
+        take(&mut lanes, 0, list(1, &["a", "b"], 2)).unwrap();
         let (a, b) = (lanes.at(0).unwrap(), lanes.at(1).unwrap());
-        lanes.choose(Some("x".into()), LaneOrder::Name);
+        assert!(!lanes.choose(None, LaneOrder::Events), "that is the same list");
+        assert!(lanes.choose(Some("x".into()), LaneOrder::Name));
         assert_eq!(
             (lanes.at(0), lanes.found()),
             (None, None),
             "the old order isn't shown as the new one"
         );
-        let asked = lanes.next(0..9).unwrap();
-        assert_eq!((asked.search.as_deref(), asked.order), (Some("x"), LaneOrder::Name));
-        assert_eq!(lanes.answered(asked.number, list(1, &["b", "c", "a"], 3)), Took::News);
+        let wanted = lanes.wanted(7, 0);
+        assert_eq!((wanted.search.as_deref(), wanted.order), (Some("x"), LaneOrder::Name));
+        assert_eq!(take(&mut lanes, 0, list(1, &["b", "c", "a"], 3)), Ok(false));
         assert_eq!((lanes.at(0), lanes.at(2)), (Some(b), Some(a)));
         assert!(![a, b].contains(&lanes.at(1).unwrap()));
     }
@@ -323,47 +302,30 @@ mod tests {
     #[test]
     fn another_rule_gives_new_numbers_and_says_so() {
         let mut lanes = Lanes::default();
-        let first = lanes.next(0..9).unwrap();
-        lanes.answered(first.number, list(1, &["a", "b"], 2));
-        lanes.changed();
-        assert_eq!(names(&lanes, 0..9), ["a", "b"], "they stay until the new ones come");
-        let again = lanes.next(0..9).unwrap();
-        assert_eq!(lanes.answered(again.number, list(2, &["host-1", "a"], 2)), Took::NewNumbers);
-        assert_eq!(names(&lanes, 0..9), ["host-1", "a"]);
+        take(&mut lanes, 0, list(1, &["a", "b"], 2)).unwrap();
+        lanes.outdate();
+        assert_eq!(names(&lanes), ["a", "b"], "they stay until the new ones come");
+        assert_eq!(take(&mut lanes, 0, list(2, &["host-1", "a"], 2)), Ok(true));
+        assert_eq!(names(&lanes), ["host-1", "a"]);
         assert_eq!(lanes.rule(), Some(2));
     }
 
     #[test]
-    fn a_change_while_a_page_is_on_its_way_asks_for_it_once_more() {
+    fn a_page_that_was_asked_for_before_a_change_is_old() {
         let mut lanes = Lanes::default();
-        let first = lanes.next(0..9).unwrap();
-        lanes.changed();
-        lanes.answered(first.number, list(1, &["a"], 1));
-        let again = lanes.next(0..9).unwrap();
-        lanes.answered(again.number, list(1, &["a"], 1));
-        assert_eq!(lanes.next(0..9), None);
-    }
-
-    #[test]
-    fn a_failure_is_told_and_asked_again_only_when_somebody_wants_it() {
-        let mut lanes = Lanes::default();
-        let first = lanes.next(0..9).unwrap();
-        lanes.answered(first.number, Some(Err(Refused::NotKnown("The disk is full.".into()))));
-        assert_eq!(lanes.failed(), Some("The disk is full."));
-        assert_eq!(lanes.next(0..9), None, "it doesn't ask in a circle");
-        lanes.retry();
-        let again = lanes.next(0..9).unwrap();
-        lanes.answered(again.number, None);
-        assert!(lanes.failed().is_some(), "an end without an answer is a failure");
+        let (wanted, asked) = (lanes.wanted(1, 0), lanes.now());
+        lanes.outdate();
+        lanes.take(&wanted, asked, list(1, &["a"], 1)).unwrap();
+        assert_eq!(lacks(&lanes, 0..9), Some(0));
+        take(&mut lanes, 0, list(1, &["a"], 1)).unwrap();
+        assert_eq!(lacks(&lanes, 0..9), None);
     }
 
     #[test]
     fn pages_far_away_go() {
         let mut lanes = Lanes::default();
-        let all = PAGE * 40;
         for page in 0..40 {
-            let asked = lanes.next(page * PAGE..page * PAGE + 50).unwrap();
-            lanes.answered(asked.number, list(1, &["a"], all));
+            take(&mut lanes, page, list(1, &["a"], page * PAGE + 1)).unwrap();
         }
         assert_eq!(lanes.pages.len(), PAGES);
         assert!(lanes.at(39 * PAGE).is_some() && lanes.at(0).is_none());

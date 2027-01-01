@@ -11,6 +11,8 @@ const FOLD: usize = 16;
 const MERGE: f32 = 12.0;
 /// Half the width of a mark's sign, and the room between it and its number.
 const SIGN: f32 = 8.0;
+/// Half the width of the sign itself. It stays so far inside its cell, so two signs never lie over each other.
+pub const HALF: f32 = 4.0;
 /// The least height of the part of a bar that says "warnings" or "errors", in points.
 const PART: f32 = 1.0;
 /// The width of a digit of the number, in points.
@@ -38,6 +40,8 @@ pub struct Sign {
     pub kind: u8,
     /// How many events it stands for.
     pub n: u32,
+    /// Whether there can be more: the store could not send all marks.
+    pub more: bool,
     /// Whether its number has room.
     pub says: bool,
     /// The time of the first event of that kind.
@@ -94,8 +98,46 @@ impl Pen {
         }
         let Drawing { marks, mut picture, .. } = drawing;
         let cell = Step::at_least(self.view.long() * f64::from(MERGE) / f64::from(self.width.max(1.0)));
-        picture.signs = signs(marks, cell, self.width);
+        picture.signs = self.signs(marks, cell);
         picture
+    }
+
+    /// Makes one sign of the marks within a cell of time. Cells begin at whole steps, so the signs hold still while the picture moves. A sign
+    /// shows the most important kind, at the place of the first of that kind. Marks come in the order of time.
+    fn signs(&self, marks: Vec<Sign>, cell: Step) -> Vec<Sign> {
+        let mut signs: Vec<Sign> = Vec::new();
+        let mut ends = i64::MIN;
+        for mark in marks {
+            match signs.last_mut() {
+                Some(last) if mark.at < ends => {
+                    last.n = last.n.saturating_add(mark.n);
+                    last.more |= mark.more;
+                    if mark.kind < last.kind {
+                        (last.kind, last.x, last.at) = (mark.kind, mark.x, mark.at);
+                    }
+                }
+                _ => {
+                    ends = cell.bar(mark.at).to();
+                    signs.push(mark);
+                }
+            }
+        }
+        for sign in &mut signs {
+            let cell = cell.bar(sign.at);
+            let (from, to) = (
+                self.view.x(cell.from(), self.width) + HALF,
+                self.view.x(cell.to(), self.width) - HALF,
+            );
+            // A cell is at least `MERGE` wide, so there is room between the two.
+            sign.x = sign.x.max(from).min(to);
+        }
+        for i in 0..signs.len() {
+            let Sign { x, n, more, .. } = signs[i];
+            let letters = n.max(1).ilog10() + 1 + u32::from(more);
+            let next = signs.get(i + 1).map_or(self.width, |next| next.x - SIGN);
+            signs[i].says = (n > 1 || more) && x + SIGN + letters as f32 * DIGIT <= next;
+        }
+        signs
     }
 
     /// A place on a whole pixel. Otherwise the edges of the bars shimmer while the picture moves.
@@ -126,8 +168,7 @@ struct Drawing<'a> {
     tiles: &'a Tiles,
     lane: Lane,
     seen: Span,
-    /// Place, kind, number and time.
-    marks: Vec<(f32, u8, u32, i64)>,
+    marks: Vec<Sign>,
     picture: LanePicture,
 }
 
@@ -160,7 +201,7 @@ impl Drawing<'_> {
             }
             if !numbers.clone().all(|n| {
                 self.get(finer, n)
-                    .is_some_and(|tile| tile.has <= step && !tile.counting && !tile.unknown)
+                    .is_some_and(|tile| tile.has <= step && !tile.counting && tile.unknown.is_none())
             }) {
                 continue;
             }
@@ -212,7 +253,7 @@ impl Drawing<'_> {
     }
 
     fn put(&mut self, tile: &Tile, span: Span, rough: bool) {
-        if tile.unknown {
+        if tile.unknown.is_some() {
             join(&mut self.picture.unknown, self.pen.piece(span));
             return;
         }
@@ -253,8 +294,14 @@ impl Drawing<'_> {
     fn mark(&mut self, tile: &Tile, span: Span) {
         let first = tile.marks.partition_point(|mark| mark.at < span.from());
         for mark in tile.marks[first..].iter().take_while(|mark| mark.at < span.to()) {
-            self.marks
-                .push((self.pen.view.x(mark.at, self.pen.width), mark.kind, mark.n, mark.at));
+            self.marks.push(Sign {
+                x: self.pen.view.x(mark.at, self.pen.width),
+                kind: mark.kind,
+                n: mark.n,
+                more: tile.more_marks,
+                says: false,
+                at: mark.at,
+            });
         }
     }
 }
@@ -273,40 +320,6 @@ fn join(pieces: &mut Vec<(f32, f32)>, piece: (f32, f32)) {
         Some(last) if last.1 >= piece.0 => last.1 = piece.1,
         _ => pieces.push(piece),
     }
-}
-
-/// Makes one sign of the marks within a cell of time. Cells begin at whole steps, so the signs hold still while the picture moves. A sign shows
-/// the most important kind, at the place of the first of that kind. Marks come in the order of time.
-fn signs(marks: Vec<(f32, u8, u32, i64)>, cell: Step, width: f32) -> Vec<Sign> {
-    let mut signs: Vec<Sign> = Vec::new();
-    let mut ends = i64::MIN;
-    for (x, kind, n, at) in marks {
-        match signs.last_mut() {
-            Some(last) if at < ends => {
-                last.n = last.n.saturating_add(n);
-                if kind < last.kind {
-                    (last.kind, last.x, last.at) = (kind, x, at);
-                }
-            }
-            _ => {
-                ends = cell.bar(at).to();
-                signs.push(Sign {
-                    x,
-                    kind,
-                    n,
-                    says: false,
-                    at,
-                });
-            }
-        }
-    }
-    for i in 0..signs.len() {
-        let Sign { x, n, .. } = signs[i];
-        let ends = x + SIGN + (n.max(1).ilog10() + 1) as f32 * DIGIT;
-        let next = signs.get(i + 1).map_or(width, |next| next.x - SIGN);
-        signs[i].says = n > 1 && ends <= next;
-    }
-    signs
 }
 
 /// The words of an axis that have room, in the order given: each with the left side and the width that it takes.
@@ -507,6 +520,63 @@ mod tests {
         assert!(picture.signs.windows(2).all(|two| two[0].x < two[1].x));
     }
 
+    /// 200 seconds on 200 points.
+    fn pen_of_200() -> Pen {
+        Pen {
+            view: View::new(Span::new(0, 200 * SECOND)),
+            width: 200.0,
+            ..pen()
+        }
+    }
+
+    fn sign(second: i64, kind: u8, n: u32, more: bool) -> Sign {
+        Sign {
+            x: second as f32,
+            kind,
+            n,
+            more,
+            says: false,
+            at: second * SECOND,
+        }
+    }
+
+    #[test]
+    fn two_signs_never_lie_over_each_other() {
+        // One second apart, on both sides of a cell's edge; and the worst at every edge.
+        let marks: Vec<Sign> = (1..10)
+            .flat_map(|n| [sign(n * 20 - 1, 1, 1, false), sign(n * 20, 1, 1, false)])
+            .collect();
+        let signs = pen_of_200().signs(marks, step(20));
+        assert_eq!(signs.len(), 10);
+        assert!(signs.windows(2).all(|two| two[1].x - two[0].x >= 2.0 * HALF), "{signs:?}");
+        let pair = pen_of_200().signs(vec![sign(19, 1, 1, false), sign(20, 1, 1, false)], step(20));
+        assert_eq!((pair[0].x, pair[1].x), (16.0, 24.0));
+    }
+
+    #[test]
+    fn a_number_says_when_there_are_more_marks_than_the_store_sent() {
+        let mut tiles = tiles();
+        for (number, more_marks) in [(0, true), (1, false)] {
+            let question = Question {
+                number: 1,
+                step: step(1),
+                tiles: number..number + 1,
+                lanes: vec![LANE],
+            };
+            let at = (number * 256 + 100) * SECOND;
+            let row = Row {
+                state: State::Exact,
+                bars: vec![],
+                marks: vec![Mark { at, kind: 1, n: 1 }],
+                more_marks,
+            };
+            tiles.take(&question, vec![row], 0);
+        }
+        let signs = pen().lane(&tiles, LANE).signs;
+        let got: Vec<_> = signs.iter().map(|sign| (sign.n, sign.more, sign.says)).collect();
+        assert_eq!(got, [(1, true, true), (1, false, false)], "one and more is said, one alone isn't");
+    }
+
     #[test]
     fn a_sign_shows_its_most_important_kind_and_its_number_when_there_is_room() {
         // A point is a second, and a cell has 20.
@@ -519,16 +589,15 @@ mod tests {
             (100, 1, 1),
             (150, 1, 0),
         ];
-        let marks = marks.map(|(s, kind, n)| (s as f32, kind, n, s * SECOND));
-        let signs = signs(marks.to_vec(), step(20), 200.0);
+        let signs = pen_of_200().signs(marks.map(|(s, kind, n)| sign(s, kind, n, false)).to_vec(), step(20));
         let got: Vec<_> = signs.iter().map(|s| (s.x, s.kind, s.n, s.says)).collect();
         assert_eq!(
             got,
             [
                 (15.0, 0, 3, true),
-                (60.0, 1, 1, false),
-                (80.0, 1, 1234, false),
-                (100.0, 1, 1, false),
+                (64.0, 1, 1, false),
+                (84.0, 1, 1234, false),
+                (104.0, 1, 1, false),
                 // A mark without a number comes from a fault in the store; it must not end the window.
                 (150.0, 1, 0, false)
             ]

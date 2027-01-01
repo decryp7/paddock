@@ -64,6 +64,10 @@ pub struct Prepared {
     pub delay: Rc<Cell<Delay>>,
     /// The next answer about bars is this failure.
     pub fails: Rc<Cell<Option<&'static str>>>,
+    /// Every list is this failure, as long as it stands here.
+    pub list_fails: Rc<Cell<Option<&'static str>>>,
+    /// How many questions for the list were asked.
+    pub lists: Rc<Cell<u32>>,
     /// The end of the events.
     pub until: Rc<Cell<i64>>,
     /// The rule by which lanes are made: 1, or another one with other names.
@@ -91,6 +95,8 @@ impl Prepared {
         Self {
             delay: Rc::new(Cell::new(delay)),
             fails: Rc::default(),
+            list_fails: Rc::default(),
+            lists: Rc::default(),
             until: Rc::new(Cell::new(FROM + LONG)),
             rule: Rc::new(Cell::new(1)),
             parts: Rc::default(),
@@ -311,8 +317,13 @@ impl Prepared {
 impl Source for Prepared {
     fn lanes(&self, wanted: Wanted, reply: Reply<List>, cx: &App) -> Task<()> {
         let (wait, now, executor) = (self.wait(cx), self.now(), cx.background_executor().clone());
+        let fails = self.list_fails.get();
+        self.lists.set(self.lists.get() + 1);
         cx.spawn(async move |_| {
             wait.once().await;
+            if let Some(why) = fails {
+                return reply.say(Err(Refused::NotKnown(why.into())));
+            }
             let list = executor.spawn(async move { now.list(&wanted) }).await;
             reply.say(Ok(list));
         })

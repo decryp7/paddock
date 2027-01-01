@@ -188,8 +188,8 @@ fn a_failure_is_said_and_asked_again(cx: &mut TestAppContext) {
     s.wait(100);
     assert!(s.page.shows("Not up to date. The disk is full."));
     assert!(s.frame().blocks > 0, "the old picture stays");
-    // Lanes that come into view now: nothing is on its way, so nothing says "loading".
-    s.scroll(20_000.0);
+    // Lanes that come into view now: their counts are not on the way, so nothing says "loading".
+    s.scroll(3_000.0);
     let frame = s.frame();
     assert_eq!((frame.gaps, frame.unknown), (0, frame.lanes), "{frame:?}");
     s.page.click("timeline-retry");
@@ -301,6 +301,68 @@ fn a_lane_that_the_store_can_not_read_says_so_and_the_others_go_on(cx: &mut Test
     s.page.click("timeline-retry");
     s.wait(300);
     assert_eq!((s.frame().gaps, s.frame().unknown), (0, 0));
+}
+
+#[gpui::test]
+fn a_lane_that_is_known_again_takes_its_words_away(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    s.store.damaged.set(Some(5));
+    s.wait(400);
+    let words = "Some lanes are not known. A file of this lane is damaged.";
+    assert!(s.page.shows(words));
+    s.scroll(40_000.0);
+    s.wait(300);
+    assert!(!s.page.shows(words), "that lane is out of view");
+    s.scroll(-40_000.0);
+    s.wait(300);
+    assert!(s.page.shows(words));
+    s.store.damaged.set(None);
+    s.changed(Span::new(FROM, FROM + LONG));
+    s.wait(300);
+    assert!(!s.page.shows(words), "nobody pressed a button");
+    assert_eq!(s.frame().unknown, 0);
+}
+
+#[gpui::test]
+fn a_list_that_fails_after_another_rule_is_not_asked_for_in_a_circle(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    s.store.rule.set(2);
+    s.store.list_fails.set(Some("The disk is full."));
+    let before = (s.store.lists.get(), s.store.asked.get().0);
+    s.show(FROM + HOUR, FROM + 2 * HOUR);
+    for n in 0..40 {
+        s.wait(10);
+        assert!(
+            n < 15 || s.page.shows("Not up to date. The disk is full."),
+            "the words stand still: {n}"
+        );
+    }
+    assert_eq!((s.store.lists.get(), s.store.asked.get().0), (before.0 + 1, before.1 + 1));
+    assert!(s.frame().blocks > 0 && s.names()[0].starts_with("Shop"), "the old picture stays");
+    s.store.list_fails.set(None);
+    s.page.click("timeline-retry");
+    s.wait(400);
+    assert!(s.names()[0].starts_with("host") && s.page.shows("5,000 lanes"));
+    assert_eq!((s.frame().gaps, s.frame().rough), (0, 0));
+}
+
+#[gpui::test]
+fn counts_go_on_when_only_the_list_failed(cx: &mut TestAppContext) {
+    let s = ready(cx);
+    s.store.list_fails.set(Some("The disk is full."));
+    s.changed(Span::new(FROM, FROM + 1));
+    s.wait(200);
+    assert!(s.page.shows("Not up to date. The disk is full."));
+    // These lanes have names, and their counts are on the way.
+    s.scroll(3_000.0);
+    let frame = s.frame();
+    assert_eq!((frame.gaps, frame.unknown), (frame.lanes, 0), "{frame:?}");
+    s.wait(300);
+    assert_eq!((s.frame().gaps, s.frame().unknown), (0, 0));
+    // Nobody knows the names of these, and nobody asks.
+    s.scroll(60_000.0);
+    let frame = s.frame();
+    assert_eq!((frame.gaps, frame.unknown), (0, frame.lanes), "{frame:?}");
 }
 
 #[gpui::test]

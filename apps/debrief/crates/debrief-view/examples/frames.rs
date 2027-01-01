@@ -137,6 +137,24 @@ impl Stage {
         panic!("the cache never got full: {:?}", self.kept());
     }
 
+    /// Lanes by another rule: all counts go at once, from a full cache.
+    fn other_rule(&mut self) {
+        let before = self.kept();
+        self.store.rule.set(2);
+        self.with(|line, cx| {
+            line.frames().clear();
+            line.changed(Span::new(FROM, FROM + LONG), cx);
+        });
+        self.settle();
+        let slowest = self.with(|line, _| line.frames().slowest().copied()).expect("frames were drawn");
+        println!(
+            "another rule, {} tiles go at once: the slowest frame {:.2} ms, {:.2} ms of it for the answers",
+            before.tiles,
+            slowest.cost().as_secs_f64() * 1e3,
+            slowest.took_in.as_secs_f64() * 1e3
+        );
+    }
+
     /// An hour of new rows at the end.
     fn grow(&mut self) {
         let until = self.store.until.get();
@@ -212,6 +230,9 @@ fn main() {
                 ms(Some(clock)),
                 began.elapsed().as_secs_f64()
             );
+        }
+        if full {
+            stage.other_rule();
         }
         let (asked, stopped) = stage.store.asked.get();
         println!("{:<36}{asked} questions, {stopped} of them stopped", "");

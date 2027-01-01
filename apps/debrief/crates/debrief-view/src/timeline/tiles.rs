@@ -7,6 +7,7 @@ use super::step::{Step, TILE};
 use super::view::Span;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// At most so many tiles are looked at in one clean-up. It is more than one answer can bring, so the limits hold.
 const PORTION: usize = 4_096;
@@ -26,10 +27,31 @@ pub struct Tile {
     pub marks: Box<[Mark]>,
     /// Whether its events are still being counted.
     pub counting: bool,
-    /// Whether the store could not say what it holds.
-    pub unknown: bool,
+    /// Why nobody knows what it holds, when the store said so.
+    pub unknown: Option<Unknown>,
+    /// Whether the store had more marks than it could send, so that their numbers are the least there are.
+    pub more_marks: bool,
     /// When its question was asked ([`Tiles::now`]).
     asked: u64,
+}
+
+/// Why a tile has no counts. It goes with the tile, so the next answer ends it and nobody has to remember that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unknown {
+    /// The store has no such lane any more. The next list is without it.
+    Gone,
+    /// The store could not read it.
+    Why(Arc<str>),
+}
+
+impl Unknown {
+    /// The words for a person. A lane that is gone needs none.
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            Self::Gone => None,
+            Self::Why(why) => Some(why),
+        }
+    }
 }
 
 impl Tile {
@@ -167,6 +189,11 @@ impl Tiles {
                 State::Coarser(step) => step,
                 _ => question.step,
             };
+            let unknown = match &row.state {
+                State::NoSuchLane => Some(Unknown::Gone),
+                State::NotKnown(why) => Some(Unknown::Why(why.as_str().into())),
+                State::Exact | State::Coarser(_) | State::Counting { .. } => None,
+            };
             // The drawing goes through them from left to right.
             row.bars.sort_unstable_by_key(|bar| bar.from);
             row.marks.sort_unstable_by_key(|mark| mark.at);
@@ -182,7 +209,8 @@ impl Tiles {
                     bars: bars.into(),
                     marks: marks.into(),
                     counting: matches!(row.state, State::Counting { .. }),
-                    unknown: matches!(row.state, State::NoSuchLane | State::NotKnown(_)),
+                    unknown: unknown.clone(),
+                    more_marks: row.more_marks,
                     asked,
                 };
                 self.put((*lane, question.step, number), tile);
@@ -231,7 +259,7 @@ impl Tiles {
     pub fn missing(&self, step: Step, tiles: Range<i64>, lanes: &[Lane], old: bool) -> Option<Question> {
         let lacks = |lane: Lane, number: i64| match self.get(lane, step, number) {
             None => true,
-            Some(tile) if tile.unknown && tile.asked < self.retried => true,
+            Some(tile) if tile.unknown.is_some() && tile.asked < self.retried => true,
             Some(tile) => tile.counting || (old && self.is_old(&(lane, step, number), tile)),
         };
         let mut found: Option<Range<i64>> = None;
@@ -376,7 +404,7 @@ mod tests {
         tiles.take(&question(step(1), 0..1, &[0, 1, 2, 3, 4]), rows, 0);
         let got = [0, 1, 2, 3, 4].map(|lane| {
             let tile = tiles.get(Lane(lane), step(1), 0).unwrap();
-            (tile.has == step(1), tile.counting, tile.unknown)
+            (tile.has == step(1), tile.counting, tile.unknown.is_some())
         });
         let want = [
             (true, false, false),

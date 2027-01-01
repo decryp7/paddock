@@ -3,14 +3,14 @@
 //! Dragging moves the time, Shift and dragging chooses a part, as in the kit's charts. The wheel scrolls the lanes; with Ctrl or Command it
 //! zooms around the pointer, sideways or with Shift it moves the time.
 
-use super::ask::{Asking, Shown, Took};
-use super::counts::{Lane, Question, ALL};
-use super::draw::{with_room, LanePicture, Pen};
+use super::ask::Shown;
+use super::counts::{Lane, ALL};
+use super::draw::{with_room, LanePicture, Pen, HALF};
 use super::frames::{Frame, Frames};
-use super::lanes::{self, LaneOrder, Lanes};
-use super::source::{BarsOf, BarsRequest, Heard, Reply, Source};
+use super::known::{Event, Known};
+use super::lanes::LaneOrder;
+use super::source::{Heard, Reply, Source};
 use super::step::Step;
-use super::tiles::Tiles;
 use super::view::{Hold, Span, View};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
@@ -106,9 +106,7 @@ pub struct Timeline {
     source: Box<dyn Source>,
     /// The time. Before the first list of lanes nobody knows it, and nothing is drawn by it.
     view: View,
-    lanes: Lanes,
-    tiles: Tiles,
-    asking: Asking,
+    known: Known,
     /// The questions at work, for lanes and for bars. Whoever lets go of one stops it.
     work: [Option<Task<()>>; 2],
     heard: UnboundedSender<Heard>,
@@ -136,9 +134,7 @@ impl Timeline {
         Self {
             source: Box::new(source),
             view: View::new(Span::new(0, 1)),
-            lanes: Lanes::default(),
-            tiles: Tiles::new(KEPT.0, KEPT.1),
-            asking: Asking::default(),
+            known: Known::new(KEPT.0, KEPT.1),
             work: [None, None],
             heard,
             _listening: listening,
@@ -179,33 +175,28 @@ impl Timeline {
     /// The whole names of the lanes in view.
     pub fn names(&self) -> Vec<String> {
         let (seen, _) = self.places();
-        let names = seen.into_iter().filter_map(|(_, lane)| self.lanes.name(lane?));
+        let names = seen.into_iter().filter_map(|(_, lane)| self.known.lanes().name(lane?));
         names.map(|name| name.0.to_string()).collect()
     }
 
     /// How much is kept.
     pub fn kept(&self) -> Kept {
         Kept {
-            tiles: self.tiles.many(),
-            bytes: self.tiles.bytes(),
-            cleaned: self.tiles.cleaned(),
+            tiles: self.known.tiles().many(),
+            bytes: self.known.tiles().bytes(),
+            cleaned: self.known.tiles().cleaned(),
         }
     }
 
     /// Only the lanes whose names hold this, in this order.
     pub fn choose(&mut self, search: Option<std::sync::Arc<str>>, order: LaneOrder, cx: &mut Context<Self>) {
-        self.lanes.choose(search, order);
         self.scroll.to(0.0);
-        cx.notify();
+        self.tell(Event::Choose(search, order), cx);
     }
 
     /// New rows came, or old ones changed, within this time.
     pub fn changed(&mut self, span: Span, cx: &mut Context<Self>) {
-        let began = Instant::now();
-        self.lanes.changed();
-        self.asking.changed(span, &mut self.tiles);
-        self.took_in += began.elapsed();
-        cx.notify();
+        self.tell(Event::Changed(span), cx);
     }
 
     /// The lanes in view, each with its place as far as it is known, and those just above and below.
@@ -213,77 +204,48 @@ impl Timeline {
         let visible = self.scroll.visible();
         let many = visible.end - visible.start;
         let near = visible.start.saturating_sub(many / 2)..(visible.end + many / 2).min(self.scroll.count);
-        let seen = visible.clone().map(|place| (place, self.lanes.at(place))).collect();
-        let near = near.filter(|n| !visible.contains(n)).filter_map(|place| self.lanes.at(place));
+        let seen = visible.clone().map(|place| (place, self.known.lanes().at(place))).collect();
+        let near = near
+            .filter(|n| !visible.contains(n))
+            .filter_map(|place| self.known.lanes().at(place));
         (seen, near.collect())
     }
 
     fn hear(&mut self, heard: Heard, cx: &mut Context<Self>) {
-        let began = Instant::now();
-        match heard {
-            Heard::List(number, list) => {
-                let whole = match &list {
-                    Some(Ok(list)) => Some(list.whole),
-                    _ => None,
-                };
-                let took = self.lanes.answered(number, list);
-                if took == lanes::Took::Nothing {
-                    return;
-                }
-                if took == lanes::Took::NewNumbers {
-                    // All counts belong to lanes that are gone. The question at work goes with its task.
-                    self.asking.forget();
-                    self.tiles.clear();
-                    self.work[1] = None;
-                }
-                if let Some(whole) = whole {
-                    self.view.set_whole(whole);
-                }
-            }
-            Heard::Bars(number, answer) => match self.asking.answered(number, answer, &mut self.tiles) {
-                Took::Nothing => return,
-                Took::News => {}
-                Took::OtherLanes => self.lanes.changed(),
-            },
-        }
-        cx.notify();
-        self.took_in += began.elapsed();
+        let event = match heard {
+            Heard::List(number, list) => Event::List(number, list),
+            Heard::Bars(number, bars) => Event::Bars(number, bars),
+        };
+        self.tell(event, cx);
     }
 
-    /// Asks for what is missing, if the questions at work don't bring it.
-    fn ask(&mut self, lanes: &[Lane], near: &[Lane], cx: &mut Context<Self>) {
-        if let Some(wanted) = self.lanes.next(self.scroll.visible()) {
+    /// Tells what happened, and does what follows from it.
+    fn tell(&mut self, event: Event<'_>, cx: &mut Context<Self>) {
+        let (began, frame) = (Instant::now(), matches!(event, Event::Seen(..)));
+        let todo = self.known.on(event);
+        if let Some(whole) = todo.whole {
+            self.view.set_whole(whole);
+        }
+        for (work, away) in self.work.iter_mut().zip(self.known.on_their_way()) {
+            if !away {
+                // The work goes with its task.
+                *work = None;
+            }
+        }
+        if let Some(wanted) = todo.list {
             let reply = Reply::new(wanted.number, Heard::List, self.heard.clone());
-            // The old task goes here, and its work with it.
             self.work[0] = Some(self.source.lanes(wanted, reply, cx));
         }
-        let Some(rule) = self.lanes.rule() else { return };
-        let shown = Shown {
-            view: self.view,
-            width: self.places.width(),
-            lanes,
-            near,
-        };
-        // A clean-up that isn't ready goes on here, a portion in each frame.
-        self.tiles.trim(shown.look());
-        if let Some(question) = self.asking.next(&self.tiles, &shown) {
-            let reply = Reply::new(question.number, Heard::Bars, self.heard.clone());
-            let request = self.request(&question, rule);
+        if let Some((number, request)) = todo.bars {
+            let reply = Reply::new(number, Heard::Bars, self.heard.clone());
             self.work[1] = Some(self.source.bars(request, reply, cx));
         }
-    }
-
-    fn request(&self, question: &Question, rule: u64) -> BarsRequest {
-        let names = question.lanes.iter().filter_map(|lane| self.lanes.name(*lane).cloned());
-        BarsRequest {
-            of: if question.lanes == [ALL] {
-                BarsOf::Together
-            } else {
-                BarsOf::Each(names.collect())
-            },
-            rule,
-            step: question.step,
-            span: question.span(),
+        if todo.news {
+            cx.notify();
+        }
+        if !frame {
+            // What a frame does itself is counted there.
+            self.took_in += began.elapsed();
         }
     }
 
@@ -295,11 +257,10 @@ impl Timeline {
         self.scroll.to(self.scroll.top);
         // As long as nobody knows how many lanes there are, the whole height says "loading".
         let screen = (self.scroll.view / f64::from(ROW)).ceil() as u64;
-        self.scroll.count = self.lanes.found().unwrap_or(screen);
+        self.scroll.count = self.known.lanes().found().unwrap_or(screen);
         self.scroll.to(self.scroll.top);
         let (seen, near) = self.places();
         let lanes: Vec<Lane> = seen.iter().filter_map(|(_, lane)| *lane).collect();
-        self.ask(&lanes, &near, cx);
         let (view, width, scale) = (self.view, self.places.width(), window.scale_factor());
         let shown = Shown {
             view,
@@ -307,6 +268,7 @@ impl Timeline {
             lanes: &lanes,
             near: &near,
         };
+        self.tell(Event::Seen(self.scroll.visible(), shown), cx);
         let pen = Pen {
             view,
             width,
@@ -320,20 +282,21 @@ impl Timeline {
             high: MAP - 4.0,
             ..pen
         };
-        let (muted, failed) = (Theme::get(cx).colors.text_muted, self.failed().is_some());
+        let (muted, tiles) = (Theme::get(cx).colors.text_muted, self.known.tiles());
+        let stopped = [self.known.list_failed(), self.known.bars_failed()].map(|why| why.is_some());
         let rows = seen.iter().map(|(place, lane)| {
             let mut picture = match lane {
-                Some(lane) => pen.lane(&self.tiles, *lane),
+                Some(lane) => pen.lane(tiles, *lane),
                 None => LanePicture {
                     gaps: vec![(0.0, width)],
                     ..LanePicture::default()
                 },
             };
-            if failed {
-                // Nothing is on its way any more.
+            if stopped[usize::from(lane.is_some())] {
+                // Nothing is on its way any more: no name for a place without one, or no counts for a lane.
                 picture.unknown.append(&mut picture.gaps);
             }
-            let name = lane.and_then(|lane| self.lanes.name(lane));
+            let name = lane.and_then(|lane| self.known.lanes().name(lane));
             Row {
                 top: self.scroll.y(*place),
                 name: name.map(|name| short(&name.0, muted, window, cx)),
@@ -363,13 +326,13 @@ impl Timeline {
         };
         Picture {
             places: self.places,
-            map: whole.lane(&self.tiles, ALL),
+            map: whole.lane(self.known.tiles(), ALL),
             window: view.window(),
             part: match self.drag {
                 Some(Drag::Part(a, b)) => Some((a.min(b), a.max(b))),
                 _ => None,
             },
-            times: match self.lanes.rule() {
+            times: match self.known.lanes().rule() {
                 Some(_) => times(&view, width, Region::get(cx)),
                 None => Vec::new(),
             },
@@ -377,11 +340,6 @@ impl Timeline {
             frame,
             began,
         }
-    }
-
-    /// Why nothing is asked any more.
-    fn failed(&self) -> Option<&str> {
-        self.lanes.failed().or(self.asking.failed())
     }
 
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,26 +448,31 @@ impl Timeline {
     /// Why the picture isn't up to date, when it isn't.
     fn news(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = Theme::get(cx);
-        let broken = self.failed().map(|why| format!("Not up to date. {why}"));
-        let broken = broken.or_else(|| self.asking.unknown().map(|why| format!("Some lanes are not known. {why}")));
-        let (words, retry) = match (broken, self.asking.counting()) {
+        let lanes: Vec<Lane> = self.places().0.into_iter().filter_map(|(_, lane)| lane).collect();
+        let shown = Shown {
+            view: self.view,
+            width: self.places.width(),
+            lanes: &lanes,
+            near: &[],
+        };
+        let failed = self.known.list_failed().or(self.known.bars_failed());
+        let broken = failed.map(|why| format!("Not up to date. {why}"));
+        let unknown = || shown.unknown(self.known.tiles());
+        let broken = broken.or_else(|| unknown().map(|why| format!("Some lanes are not known. {why}")));
+        let (words, retry) = match (broken, self.known.counting()) {
             (Some(words), _) => (words, true),
             (None, Some((done, of))) => (format!("Counting: {} %", done.min(of) * 100 / of.max(1)), false),
             // "10 of 2,341", as soon as somebody searches.
             (None, None) => {
-                let (number, all) = (|n: u64| Region::get(cx).number(n as f64, 0), self.lanes.all());
-                let words = match self.lanes.found()? {
+                let (number, all) = (|n: u64| Region::get(cx).number(n as f64, 0), self.known.lanes().all());
+                let words = match self.known.lanes().found()? {
                     found if found == all => format!("{} lanes", number(all)),
                     found => format!("{} of {} lanes", number(found), number(all)),
                 };
                 (words, false)
             }
         };
-        let again = cx.listener(|this: &mut Self, _, _, cx| {
-            this.lanes.retry();
-            this.asking.retry(&mut this.tiles);
-            cx.notify();
-        });
+        let again = cx.listener(|this: &mut Self, _, _, cx| this.tell(Event::Retry, cx));
         let words: SharedString = words.into();
         let name = words.clone();
         let news = div()
@@ -653,7 +616,7 @@ impl Picture {
                     paint_sign(sign.kind, at, c.text, c.bg, window);
                     if sign.says {
                         say(
-                            &word(sign.n.to_string().into(), c.text, window),
+                            &word(format!("{}{}", sign.n, if sign.more { "+" } else { "" }).into(), c.text, window),
                             at + point(px(8.0), px(0.0)),
                             window,
                             cx,
@@ -674,7 +637,7 @@ impl Picture {
 
 /// The sign of a mark. Each kind has a shape of its own.
 fn paint_sign(kind: u8, at: Point<Pixels>, color: Hsla, edge: Hsla, window: &mut Window) {
-    const R: f32 = 4.0;
+    const R: f32 = HALF;
     let square = |r: f32| Bounds::new(at - point(px(r), px(r)), size(px(2.0 * r), px(2.0 * r)));
     let corners: &[(f32, f32)] = match kind {
         0 => &[(0.0, -R), (R, R), (-R, R)],
