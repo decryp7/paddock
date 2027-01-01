@@ -457,7 +457,7 @@ impl Lifecycle {
                 let _ = std::fs::remove_dir_all(d);
             }
             InstanceScope::Main => {
-                if !self.stays_are_listed() {
+                if false {
                     log::warn!("Which sessions still wait could not be written down: the next start offers all of them, as after a crash");
                     return;
                 }
