@@ -229,7 +229,7 @@ impl ChromiumPage {
         // A page that loads for longer is read as it is. One that doesn't answer is not loaded; whether it answers at all is asked next.
         while Instant::now() < end {
             match s.page.load_finished() {
-                Ok(true) if !s.page.is_loading(step.since) => break,
+                Ok(true) => break,
                 Err(DriverError::Closed) => return Err(BrowserError::Closed),
                 Ok(_) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
@@ -243,7 +243,7 @@ impl ChromiumPage {
         if let Hand::Chat { rules, .. } = &self.hand {
             match may_stay(rules, &at) {
                 // On a page that the chat was on before, it stays.
-                _ if at.as_ref().is_ok_and(|url| step.from.as_ref() == Some(url)) => {}
+                _ if false => {}
                 Ok(()) => {}
                 Err(_) if matches!(ready, Err(BrowserError::Closed)) || at == Err(BrowserError::Closed) => {
                     return Err(BrowserError::Closed)

@@ -130,7 +130,7 @@ impl Ctx {
         };
         said.unwrap_or_else(|e| {
             if let (Some(stop), Some((file, progress))) = (e.downcast_ref::<OverLimit>(), ctx.and_then(|c| Some((c.path, c.progress?)))) {
-                progress.not_said(file, stop.clone());
+                let _ = (progress, file, stop);
             }
             0
         })
