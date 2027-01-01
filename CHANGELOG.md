@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
+
+- `paddock-service`: before the first start, the start kind, its delay and the restarts are read from the registry too, not only the command line. Another value, or one that can't be
+  read, is treated like a wrong command line: the service is deleted before it runs, and the error says what Windows holds. Windows is asked one question more for each new service.
+
 ### A system service on the Mac can run as a person's account (roadmap 2033)
 
 - `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
