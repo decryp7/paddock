@@ -7,7 +7,7 @@
 //!    where main's tool judges it on the Mac, and the output says so.
 //! 2. **Every commit of the branch that changes the entry, or the file it names, undoes one commit of main exactly:** its tree is the one
 //!    git gives for that undo (a merge with the undone commit as the base, of the commit before and the undone commit's parent), with
-//!    the repository's merge drivers ([`crate::git::merge_tree_args`]).
+//!    the repository's merge drivers (see `Git::merge_probe`).
 //! 3. **One of them brings the entry**, and the commit it undoes is the one that took it out. One of them gives it the words it has now.
 //! 4. The file it names is there: an entry without its file would wait for a new file of that name.
 //!

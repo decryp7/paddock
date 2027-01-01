@@ -243,7 +243,8 @@ mod tests {
             "wait --run ",
             "roadmap show --adr ",
             "run -- cargo ",
-            "run -- ro",
+            "ci trial-verdict -- --bra",
+            "-- roadm",
             "roadmap show 5 ",
             "no-such-command ",
         ] {

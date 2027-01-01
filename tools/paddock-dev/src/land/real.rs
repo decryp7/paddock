@@ -863,23 +863,8 @@ impl Ports for Real {
         if !is_lands_merge_message(&message, branch, other, &answers) {
             return Ok(false);
         }
-        let ran = self.git(
-            "merge-tree",
-            &root,
-            &["merge-tree", "--write-tree", cleared_parent, other],
-            build_limits(),
-        )?;
-        if ran.code != Some(0) {
-            // A conflict (exit 1): the two do not merge cleanly, so `head` is not their merge.
-            return if ran.code == Some(1) {
-                Ok(false)
-            } else {
-                Err(ran.why("git merge-tree --write-tree"))
-            };
-        }
-        let merged = ran.whole()?.lines().next().unwrap_or("").trim().to_string();
-        let tree = self.tree(head)?;
-        Ok(merged.len() == 40 && merged == tree)
+        let merged = crate::git::Git::new(&root).merge_probe(cleared_parent, other)?;
+        Ok(merged.clean && merged.tree == self.tree(head)?)
     }
 
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
@@ -2218,6 +2203,27 @@ mod tests {
             !p.merges_cleared(&other, cleared, &main, "fix/x").unwrap(),
             "the other parent is not main's"
         );
+    }
+
+    /// Roadmap 1319: `land` merges main in the branch's checkout, with the branch's own attributes. The same merge is made again here from
+    /// another checkout, which doesn't have them, so it has to read them from the branch.
+    #[test]
+    fn a_merge_that_needs_the_attributes_of_the_branch_is_known_again_from_another_checkout() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let main = git_in(dir, &["rev-parse", "main"]);
+        git_in(dir, &["checkout", "-q", "fix/y"]);
+        std::fs::write(dir.join(".gitattributes"), "a.txt merge=union\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "fix: both sides of a.txt stay"]);
+        let cleared = git_in(dir, &["rev-parse", "HEAD"]);
+        let subject = format!("Merge origin/main ({}) into fix/y", &main[..9]);
+        let message = format!("{subject}\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}");
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", &message, "main"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        assert_eq!(ports_at(dir, logs.path()).merges_cleared(&head, &cleared, &main, "fix/y"), Ok(true));
     }
 
     /// The parents of a commit are read from the one line `rev-list --parents` prints; any other count is no merge of two.

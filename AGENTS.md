@@ -200,7 +200,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   A push's base is the nearest commit the remote already has, so a merge that is already pushed is not read again at the next push; `./dev land`
   reads every merge the branch adds that main lacks, on both its paths (it holds main, or main was merged in).
 - **One reading of git's own merge, and one check of lines the target removed (user decisions 337 and 408).** The merge check judges against git's
-  merge of the two parents, and every tool asks git for it through `git::merge_tree_args` (the trial's tree, `merge check --branch/--target`, `Git::auto_merge`):
+  merge of the two parents, and every tool asks git for it through `Git::merge_probe` (C204 finds another start of it; the trial's tree, `merge check --branch/--target`, `Git::auto_merge`):
   the target's `.gitattributes` (`--attr-source`) and the tool's own drivers (`merge=lessons`, `merge=append`), so the trial's check in a clone with no
   checkout gives the answer the integrator's worktree gives. A driver keeps both sides of a conflict, so git calls a merge clean that brings back a section
   the target had removed (`docs/benchmarks.md`, train bm's `feat/tool-publish`): the detector `merge_check/readded.rs` reads only the lines and flags a
