@@ -300,7 +300,7 @@ impl<S: Diagnostics> Diagnostics for Delegating<'_, S> {
 }
 
 impl<S: Search> Search for Delegating<'_, S> {
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         self.inner.search(req)
     }
     fn index_status(&self) -> StoreResult<IndexStatus> {

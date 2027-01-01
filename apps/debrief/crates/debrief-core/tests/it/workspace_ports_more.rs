@@ -5,7 +5,7 @@ use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LAN
 use debrief_core::ports::in_logs::{in_logs, InLogs};
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
-    StoreError, Tail, TailRead,
+    StoreError, Tail, TailRead, Total,
 };
 use debrief_core::ql::QueryControl;
 use debrief_core::query::{Query, TextIn, TextMode};
@@ -183,15 +183,15 @@ fn partial_matches_count_substring_hits_that_a_word_search_misses() {
     };
     let m: PartialMatches = store.partial_matches(&filter).unwrap();
     assert_eq!(
-        (m.added, m.complete),
-        (1, true),
+        m.added,
+        Total::Exact { n: 1 },
         "'xabcx' holds 'abc' only inside a word; 'abcdef' starts with it"
     );
     let none = Query {
         text: "zzz".into(),
         ..Query::default()
     };
-    assert_eq!(store.partial_matches(&none).unwrap().added, 0);
+    assert_eq!(store.partial_matches(&none).unwrap().added, Total::Exact { n: 0 });
     // A bad regex is reported, not panicked on.
     let bad = Query {
         text: "(".into(),

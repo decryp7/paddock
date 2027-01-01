@@ -138,14 +138,14 @@ fn a_1_6_million_row_catalogue_is_read_within_the_query_budget() {
     let reply = reply.unwrap_or_else(|e| panic!("catalogue(all) over {CATALOGUE_ROWS} rows failed within the 192 MB query budget: {e}"));
     eprintln!(
         "catalogue(all) over {CATALOGUE_ROWS} rows: {} names in {:.2} s",
-        reply.candidates.len(),
+        reply.candidates.result().len(),
         started.elapsed().as_secs_f64()
     );
     assert!(reply.built, "the catalogue is built");
     assert!(
-        reply.candidates.len() <= debrief_core::catalogue::MAX_NAMES,
+        reply.candidates.result().len() <= debrief_core::catalogue::MAX_NAMES,
         "{} candidates; a read returns at most {}",
-        reply.candidates.len(),
+        reply.candidates.result().len(),
         debrief_core::catalogue::MAX_NAMES
     );
 }

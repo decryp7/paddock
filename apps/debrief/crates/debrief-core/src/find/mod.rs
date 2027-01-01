@@ -678,7 +678,7 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str, limit: usize)
     })?;
     if catalogue.built {
         // The catalogue holds field values and the names found in event text; no facet is read.
-        for c in &catalogue.candidates {
+        for c in catalogue.candidates.result() {
             let (field, kind) = match &c.scope {
                 Scope::Entity(k) => (ENTITY_FIELD.to_string(), Some(*k)),
                 Scope::Field(f) => (f.clone(), None),

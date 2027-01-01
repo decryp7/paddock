@@ -93,10 +93,7 @@ pub struct SqlResult {
 impl SqlResult {
     /// The rows that the query found. [`Total::AtLeast`]: more than were kept.
     pub fn found(&self) -> Total {
-        let shown = self.rows.result().len() as u64;
-        let totals = || self.rows.cuts().iter().map(|cut| cut.total());
-        let more = totals().find(|t| !matches!(t, Total::Exact { .. }));
-        more.or_else(|| totals().next()).unwrap_or(Total::Exact { n: shown })
+        crate::limits::found(&self.rows)
     }
 }
 

@@ -16,17 +16,17 @@ use crate::api::{
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
-use crate::limits::EVENTS;
+use crate::limits::{EVENTS, SEARCH_HITS};
 use crate::patterns::Pattern;
 use crate::ports::{
     Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportReport,
     ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search,
-    SearchReply, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
+    SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
 };
 use crate::ql::{Completion, QlError, QlResult, QueryControl};
 use crate::store::LogStore;
 use crate::Profile;
-use paddock_limits::FieldPath;
+use paddock_limits::{FieldPath, Total};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -460,10 +460,14 @@ impl Diagnostics for WorkspaceStore {
 }
 
 impl Search for WorkspaceStore {
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         let ws = self.read();
         let words = crate::words::WordQuery::parse(&req.text);
-        let limit = if req.limit == 0 { 1000 } else { req.limit.min(10_000) };
+        let limit = if req.limit == 0 {
+            1000
+        } else {
+            req.limit.min(SEARCH_HITS.limit() as usize)
+        };
         let mut total = 0u64;
         let mut ids = Vec::new();
         for r in ws.records() {
@@ -478,7 +482,7 @@ impl Search for WorkspaceStore {
                 }
             }
         }
-        Ok(SearchReply { total, ids, exact: true })
+        Ok(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root()))
     }
     fn partial_matches(&self, filter: &Filter) -> StoreResult<PartialMatches> {
         let ws = self.read();
@@ -498,7 +502,9 @@ impl Search for WorkspaceStore {
                 added += 1;
             }
         }
-        Ok(PartialMatches { added, complete: true })
+        Ok(PartialMatches {
+            added: Total::Exact { n: added },
+        })
     }
     fn index_status(&self) -> StoreResult<IndexStatus> {
         let total = self.read().records().len() as u64;
@@ -644,13 +650,14 @@ mod tests {
                 limit: 1,
             })
             .unwrap();
-        assert!(hits.total >= 1 && hits.ids.len() == 1 && hits.exact, "{first}: {hits:?}");
+        assert_eq!(hits.result().len(), 1, "{first}: {hits:?}");
+        assert!(matches!(crate::limits::found(&hits), Total::Exact { .. }), "{first}: {hits:?}");
         let words = Filter {
             text: first,
             text_mode: crate::query::TextMode::Words,
             ..Filter::default()
         };
-        assert!(store.partial_matches(&words).unwrap().complete);
+        assert!(matches!(store.partial_matches(&words).unwrap().added, Total::Exact { .. }));
         let control = QueryControl::new();
         control.cancel();
         assert!(matches!(

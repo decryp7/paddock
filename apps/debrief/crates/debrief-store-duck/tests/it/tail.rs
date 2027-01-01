@@ -69,7 +69,7 @@ fn appended_lines_new_files_and_truncation_are_followed() {
             limit: 5,
         })
         .unwrap();
-    assert_eq!(hits.total, 1, "appended events are searchable");
+    assert_eq!(hits.result().len(), 1, "appended events are searchable");
 
     // The file's tail state.
     let files = store.tail_files().unwrap().into_result();

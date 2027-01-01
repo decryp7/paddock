@@ -612,6 +612,6 @@ impl SearchSource for Bare {
 #[test]
 fn a_store_without_a_catalogue_says_nothing_is_built() {
     let reply = Bare.catalogue(&crate::catalogue::CatalogueRequest::default()).unwrap();
-    assert!(!reply.built && reply.candidates.is_empty());
+    assert!(!reply.built && reply.candidates.result().is_empty());
     assert!(Bare.exception_groups().unwrap().is_empty());
 }

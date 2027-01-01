@@ -7,7 +7,7 @@ use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
-use paddock_limits::Bounded;
+use paddock_limits::{Bounded, Total};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -168,13 +168,12 @@ pub fn mark_search_matches(rows: &mut [EventView], filter: &crate::ports::Filter
 }
 
 /// What the background scan of a smart search found: events holding the text only as a substring.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartialMatches {
-    /// Matching events that are not word matches ("N more partial matches").
-    pub added: u64,
-    /// False when the scan looked at only part of the events (a limit stopped it).
-    pub complete: bool,
+    /// Matching events that are not word matches ("N more partial matches"). [`Total::AtLeast`]: a limit stopped the scan
+    /// before it had looked at all events.
+    pub added: Total,
 }
 
 impl EventView {
@@ -342,16 +341,6 @@ pub struct SearchRequest {
     pub text: String,
     #[serde(default)]
     pub limit: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchReply {
-    /// Matching events (with `exact` false: candidates of which not all were checked; an upper bound).
-    pub total: u64,
-    /// The first matches in time order.
-    pub ids: Vec<EventId>,
-    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -82,14 +82,15 @@ fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn found(store: &impl Search, text: &str) -> u64 {
-    store
+fn found(store: &impl Search, text: &str) -> usize {
+    let hits = store
         .search(&SearchRequest {
             text: text.into(),
             limit: 10,
         })
-        .unwrap()
-        .total
+        .unwrap();
+    assert!(hits.is_complete());
+    hits.result().len()
 }
 
 #[test]

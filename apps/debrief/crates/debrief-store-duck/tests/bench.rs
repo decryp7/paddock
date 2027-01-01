@@ -287,7 +287,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .total
+            .result()
+            .len() as u64
     });
     time("text total + 100 ids, Tantivy", &mut || {
         store
@@ -296,7 +297,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .total
+            .result()
+            .len() as u64
     });
     time("search hits fetched (100 rows)", &mut || {
         let ids = store
@@ -305,7 +307,7 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .ids;
+            .into_result();
         store.rows(&ids).unwrap().iter().map(|b| b.num_rows() as u64).sum()
     });
     eprintln!("RSS peak while querying {query_peak} MB, idle after {} MB", current() >> 20);

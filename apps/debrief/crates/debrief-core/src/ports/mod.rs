@@ -36,8 +36,8 @@ pub use inspect::{
 
 pub use dto::{
     content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsRequest, FixEvaluation, ImportReport, IndexStatus,
-    OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchReply,
-    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
+    OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchRequest,
+    SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use session::ImportSession;
@@ -302,7 +302,8 @@ pub trait Diagnostics: Send + Sync {
 /// Full-text search (Tantivy), returning event ids.
 pub trait Search: Send + Sync {
     /// Word search (smart search, see [`crate::words`]): the hits in time order.
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply>;
+    /// The events with the words, in the order of time.
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>>;
     fn index_status(&self) -> StoreResult<IndexStatus>;
     /// The background scan of a smart search: how many events matching `filter` with the search box text as
     /// a substring are not word matches. Cancelled through [`QueryControl::current`]; bounded.

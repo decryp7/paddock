@@ -25,9 +25,9 @@ use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
     Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession,
     IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, OpenedFiles, PageQuery, PageReply, Positions, Profiles,
-    Projects, Query, QuickFix, Search, SearchReply, SearchRequest, SegmentRow, SegmentsRequest, SqlExportRequest, SqlExportResult,
-    SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory,
-    StoreOverview, StoreResult, SummaryReply, TracesReply,
+    Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIdsRequest,
+    SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+    SummaryReply, TracesReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::spans::infer::{SpanEvaluation, SpanProposal, SpanRuleCheck, SpanRuleRequest};

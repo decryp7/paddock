@@ -97,7 +97,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     };
     wait(&store);
     let before = hits(&store);
-    assert_eq!((before.total, &before.ids), (4, &in_time_order(&store)));
+    assert_eq!((before.is_complete(), before.result()), (true, &in_time_order(&store)));
+    assert_eq!(before.result().len(), 4);
     store.set_source_offset(&manual(source_of(&store, "b.log"), 20_000)).unwrap();
     let order: Vec<String> = times(&store).into_iter().map(|(m, _)| m).collect();
     assert_eq!(
@@ -107,8 +108,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     );
     wait(&store);
     let after = hits(&store);
-    assert_eq!(after.total, 4, "each event once");
-    assert_eq!(after.ids, in_time_order(&store), "hits in the new time order");
+    assert_eq!(after.result().len(), 4, "each event once");
+    assert_eq!(after.result(), &in_time_order(&store), "hits in the new time order");
 }
 
 /// Segments from before `segment_blocks` whose ranges overlap get no blocks when the store opens (left for ADR 0062's
@@ -207,8 +208,8 @@ fn overlapping_legacy_segments_are_not_compacted_and_an_offset_keeps_one_hit_eac
             limit: 0,
         })
         .unwrap();
-    assert_eq!(hits.total, 8, "every event once");
-    let mut ids = hits.ids.clone();
+    assert_eq!((hits.is_complete(), hits.result().len()), (true, 8), "every event once");
+    let mut ids = hits.into_result();
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 8);

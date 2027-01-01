@@ -42,10 +42,10 @@ pub mod ty {
     pub use debrief_core::ports::{
         Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation,
         ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
-        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchReply,
-        SearchRequest, SegmentRow, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest,
-        SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail,
-        TailAppend, TailFile, TracesReply,
+        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Redaction, Search, SearchRequest, SegmentRow,
+        SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema,
+        StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail, TailAppend, TailFile,
+        TracesReply,
     };
     pub use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
     pub use debrief_core::redact::copy::{RedactedExport, RedactedExportRequest};
@@ -150,7 +150,7 @@ macro_rules! store_port_table {
             }
             Search {
                 plain {
-                    call Search: fn search(req: &SearchRequest) -> SearchReply;
+                    call Search: fn search(req: &SearchRequest) -> Bounded<Vec<EventId>>;
                     call IndexStatus: fn index_status() -> IndexStatus;
                     analysis PartialMatches: fn partial_matches(filter: &Filter) -> PartialMatches;
                 }

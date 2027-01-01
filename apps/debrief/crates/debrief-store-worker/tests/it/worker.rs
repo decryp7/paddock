@@ -352,7 +352,11 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
             limit: 10,
         })
         .unwrap();
-    assert!(hits.total > 0 && hits.exact);
+    assert!(!hits.result().is_empty());
+    assert!(matches!(
+        debrief_core::limits::found(&hits),
+        debrief_core::ports::Total::Exact { .. }
+    ));
     let query_peak = sampler.take_mb();
     let client_after = own_rss() >> 20;
     eprintln!(

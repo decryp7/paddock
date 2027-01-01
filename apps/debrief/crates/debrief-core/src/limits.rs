@@ -4,8 +4,8 @@
 pub use paddock_limits::{FieldPath, Selection};
 
 use paddock_limits::{
-    CutRow, First, Last, LimitId, LimitRow, Maybe, Order, Quantity, Remedy, RowKind, RowValue, SelectionKind, SelectionMarker, SortKey,
-    TopBy, Unit,
+    Bounded, CutRow, First, Last, LimitId, LimitRow, Maybe, Order, Quantity, Remedy, RowKind, RowValue, SelectionKind, SelectionMarker,
+    SortKey, TopBy, Total, Unit,
 };
 
 const fn row(id: &'static str, limit: u64, selections: &'static [SelectionKind]) -> LimitRow {
@@ -105,6 +105,16 @@ rows! {
     SQL_KEPT: First = "sql.kept", 10_000;
     /// Events of an SQL answer whose rows were not all kept.
     SQL_EVENTS: Maybe = "sql.events", 10_000;
+    /// Events that a search for words lists; a question can ask for fewer.
+    SEARCH_HITS: First = "search.hits", 10_000;
+    /// Events with all words that are read to see whether the words stand side by side in them.
+    SEARCH_PHRASES: Maybe = "search.phrases", 1_000;
+    /// Names that are compared with the words looked for.
+    NAMES_ALIKE: First = "names.alike", 2_000;
+    /// Names that the book of names is made from, those of the most events.
+    NAMES: First = "names.all", 50_000;
+    /// Names that are kept for each log.
+    KEPT_NAMES: Maybe = "names.kept", 50_000;
     /// Events that the preview of an extractor reads.
     EXTRACTED_EVENTS: First = "extract.events", 200_000;
     /// Matches that the preview of an extractor shows; a question can ask for fewer.
@@ -133,6 +143,14 @@ pub const fn highest(name: &'static str) -> SortKey {
         field: FieldPath::lit(name),
         order: Order::Desc,
     }
+}
+
+/// How many items there are, the ones left out included. [`Total::AtLeast`]: nobody counted them all.
+pub fn found<T>(list: &Bounded<Vec<T>>) -> Total {
+    let totals = || list.cuts().iter().map(|cut| cut.total());
+    let more = totals().find(|t| !matches!(t, Total::Exact { .. }));
+    let shown = list.result().len() as u64;
+    more.or_else(|| totals().next()).unwrap_or(Total::Exact { n: shown })
 }
 
 #[cfg(test)]

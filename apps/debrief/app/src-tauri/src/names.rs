@@ -939,7 +939,7 @@ mod tests {
             Ok(debrief_core::catalogue::CatalogueReply {
                 built,
                 pending: u64::from(!built),
-                candidates,
+                candidates: debrief_core::ports::Bounded::complete(candidates),
             })
         }
         fn catalogue_status(
