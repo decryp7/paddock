@@ -477,7 +477,7 @@ every open origin branch), which replaces every citation and sets the rule field
     step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
-    the one step of `dyno-release.yml` that signs).
+    the one step of `app-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
     (d) `./dev ci setup-rust`: a release has no compile cache, neither the shared one nor the one of its computer.

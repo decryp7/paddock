@@ -171,7 +171,7 @@ The app reads untrusted, possibly huge files and renders their content:
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 <!-- /paddock:block working-practices -->
 
-<!-- paddock:block rules rev=a6fa1a21 -->
+<!-- paddock:block rules rev=9c4030ee -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -640,7 +640,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
-    the one step of `dyno-release.yml` that signs).
+    the one step of `app-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
     (d) `./dev ci setup-rust`: a release has no compile cache, neither the shared one nor the one of its computer.
