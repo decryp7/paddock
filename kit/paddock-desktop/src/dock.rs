@@ -3,9 +3,11 @@
 //!
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
+mod carry;
 mod close;
 mod divider;
 mod drafts;
+mod guides;
 mod panel;
 mod rule;
 mod sizes;
@@ -20,6 +22,7 @@ pub use sizes::Sizes;
 pub use tree::Area;
 
 use crate::{layout, windows};
+use carry::{Carry, Places};
 use divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
@@ -29,8 +32,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ModifiersChangedEvent,
+    MouseDownEvent, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
@@ -166,6 +169,9 @@ pub struct Dock {
     /// The sizes of the parts of each split.
     inner: Vec<(NodeId, Inner)>,
     splits: Splits,
+    /// The panels that the person drags.
+    carry: Option<Carry>,
+    places: Places,
     /// How the dock was drawn last.
     drawn: Option<Drawn>,
     _changes: Subscription,
@@ -252,7 +258,8 @@ impl Dock {
 
     /// Also whether all that was saved is in use, or nothing was saved.
     fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
-        let (area, splits, changes) = Self::area(window, cx);
+        let places = Places::default();
+        let (area, splits, changes) = Self::area(&places, window, cx);
         // For all its panels, also those with a window of their own.
         let weak = cx.weak_entity();
         let asking = windows::ask_before_close(window, windows::Whose::Dock, cx, move |agreed, _, cx| {
@@ -282,6 +289,8 @@ impl Dock {
             host: window.window_handle(),
             uses: 0,
             grabbed: None,
+            carry: None,
+            places,
             outer: Default::default(),
             inner: Vec::new(),
             splits,
@@ -313,8 +322,8 @@ impl Dock {
     }
 
     /// An empty area of GPUI Kit's, and what hears that it changed.
-    fn area(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Splits, Subscription) {
-        let (area, splits) = skin::area(cx.weak_entity(), window, cx);
+    fn area(places: &Places, window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Splits, Subscription) {
+        let (area, splits) = skin::area(cx.weak_entity(), places, window, cx);
         let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
@@ -335,7 +344,7 @@ impl Dock {
         if out != LeftOut::default() {
             log::warn!("not taken from the saved arrangement: {out}");
         }
-        let (area, splits, changes) = Self::area(window, cx);
+        let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
         (self.area, self.splits, self._changes) = (area, splits, changes);
         (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
@@ -957,5 +966,13 @@ impl Render for Dock {
             )
             .children(self.side(cx))
             .children(self.dragging(cx))
+            .children(self.carrying(cx))
+            // The guides come and go with the key, also while the pointer stands still.
+            .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
+                if let Some(carry) = &mut dock.carry {
+                    carry.only_floats = event.modifiers.secondary(cx);
+                    cx.notify();
+                }
+            }))
     }
 }

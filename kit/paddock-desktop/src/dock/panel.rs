@@ -1,7 +1,7 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
 use super::drafts::{Fate, Typed, Way, fate};
-use super::{Changed, Dock, Place, Sizes};
+use super::{Changed, Dock, Place, Sizes, carry};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
@@ -338,6 +338,9 @@ impl Panel for DockPanel {
             .max_w(px(LONGEST))
             .truncate()
             .child(self.name(cx));
+        // Around the text, which hides what stands beside it.
+        let tab = div().relative().child(carry::notes_tab(&self.dock, &self.id)).child(tab);
+        let tab = tab.id("tab");
         let middle = cx.listener(|panel, event: &ClickEvent, window, cx| {
             if event.is_middle_click() {
                 super::go(&panel.dock, &panel.id, Place::Closed, window, cx);

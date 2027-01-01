@@ -251,6 +251,13 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
             page
         });
         is_as_stored(&mut studio, window, &format!("workbench{end}"), Meant::Part("reset-panels"))?;
+        // The tool of the left part over the documents, and then on a guide with the shade of its new place.
+        studio.holds(window, "title-sample.files");
+        studio.drags_to(window, "panel-sample.notes");
+        studio.drags_to(window, "guide-right");
+        is_as_stored(&mut studio, window, &format!("workbench-drag{end}"), Meant::Part("shade"))?;
+        studio.press(window, "escape");
+        studio.lets_go(window, "panel-sample.notes");
         let mut act = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
             let dock = dock.get().unwrap();
             studio.update(|cx| {

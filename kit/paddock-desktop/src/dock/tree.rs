@@ -50,6 +50,25 @@ pub(super) enum Side {
 }
 
 impl Side {
+    /// The part at this edge of the dock. Above the middle there is none of its own.
+    pub(super) fn area(self) -> Area {
+        match self {
+            Self::Left => Area::Left,
+            Self::Right => Area::Right,
+            Self::Top => Area::Center,
+            Self::Bottom => Area::Bottom,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
     pub(super) fn placement(self) -> Placement {
         match self {
             Self::Left => Placement::Left,
@@ -183,6 +202,19 @@ pub(super) fn split_around(dock: &DockArea, panel: PanelId, count: usize) -> Opt
                 && children.len() == count
                 && children.iter().any(has)
             {
+                found = Some(n.id());
+            }
+        });
+        found
+    })
+}
+
+/// The split of which this node is a part.
+pub(super) fn around(dock: &DockArea, node: NodeId) -> Option<NodeId> {
+    Area::ALL.iter().find_map(|area| {
+        let mut found = None;
+        dock.layout(area.placement())?.root().walk(&mut |n| {
+            if children(n).contains(&node) {
                 found = Some(n.id());
             }
         });

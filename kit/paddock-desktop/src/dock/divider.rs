@@ -189,10 +189,16 @@ struct Parts {
 
 impl Dock {
     /// The least width and height of a part of the dock.
-    fn least_of(&self, one: Area, cx: &App) -> (f32, f32) {
+    pub(super) fn least_of(&self, one: Area, cx: &App) -> (f32, f32) {
         let area = self.area.read(cx);
         let root = area.layout(one.placement()).map(|tree| part(tree.root(), area, cx));
         root.unwrap_or(Part::Tabs(Vec::new())).least()
+    }
+
+    /// The least width and height of a group.
+    pub(super) fn least_of_node(&self, node: NodeId, cx: &App) -> (f32, f32) {
+        let area = self.area.read(cx);
+        tree::find(area, node).map_or((0.0, 0.0), |node| part(node, area, cx).least())
     }
 
     /// The parts of this split. `None`: the dock has no such split any more.
@@ -409,6 +415,38 @@ impl Dock {
         self.inner.retain(|(n, _)| *n != node);
         let (parts, has) = (ids, fits);
         self.inner.push((node, Inner { parts, wanted, has }));
+    }
+
+    /// Gives the group that came into a split now its size. It took `room` from `of`, and `None` is all that stood in the split. GPUI Kit
+    /// shares the room in its own way when it doesn't know all sizes.
+    pub(super) fn gives_room(
+        &self,
+        new: NodeId,
+        of: Option<NodeId>,
+        (room, gives): (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = self.area.read(cx);
+        let Some(split) = tree::around(area, new) else { return };
+        let parts = tree::find(area, split).map(tree::children).unwrap_or_default();
+        let had = |part: &NodeId| {
+            let of_split = |inner: &Inner| inner.has.get(inner.parts.iter().position(|p| p == part)?).copied();
+            self.inner.iter().find_map(|(_, inner)| of_split(inner))
+        };
+        let had: Vec<_> = parts.iter().filter(|p| **p != new).map(|p| (*p, had(p).unwrap_or(room))).collect();
+        let all: f32 = had.iter().map(|(_, size)| size).sum();
+        let size = |part: &NodeId| {
+            let size = had.iter().find(|(p, _)| p == part).map_or(gives, |(_, size)| *size);
+            match of {
+                _ if *part == new => gives,
+                Some(of) if *part == of => room - gives,
+                Some(_) => size,
+                None => size * (room - gives) / all.max(1.0),
+            }
+        };
+        let sizes = parts.iter().map(|part| px(size(part))).collect();
+        self.area.update(cx, |area, cx| area.set_split_sizes(split, sizes, window, cx));
     }
 
     fn is_open(&self, one: Area, cx: &App) -> bool {
