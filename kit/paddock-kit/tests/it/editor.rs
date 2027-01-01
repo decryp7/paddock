@@ -542,6 +542,15 @@ fn what_is_wrong_in_one_line_stands_below_it(cx: &mut TestAppContext) {
         severity: Severity::Error,
         text: "A value is missing.".into(),
     };
+    let warning = Mark {
+        severity: Severity::Warning,
+        ..mark.clone()
+    };
+    let below = |stage: &Stage| stage.page.bounds("next").unwrap().top();
+    let before = below(&stage);
+    stage.code(|code, _, cx| code.mark("level =", vec![warning], cx));
+    assert!(!stage.page.shows("query-wrong"), "it can be used");
+    assert!(below(&stage) > before, "its words stand there");
     stage.code(|code, _, cx| code.mark("level =", vec![mark], cx));
     assert!(stage.page.shows("query-wrong"));
     assert_eq!(stage.code(|code, _, cx| code.says_wrong(cx)), Some("A value is missing.".into()));

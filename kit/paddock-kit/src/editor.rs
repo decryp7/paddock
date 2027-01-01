@@ -4,7 +4,7 @@
 //! the cursor ([`Suggestion`]). Each of them belongs to one text. For another text than the one that the person sees now it is not shown.
 //!
 //! ```text
-//! let query = cx.new(|cx| Code::line("query", "", window, cx).suggests(|asked, cx| ask_the_engine(asked, cx)));
+//! let query = cx.new(|cx| Code::line("query", "", window, cx).suggests(|asked, cx| ask_the_engine(asked, cx), cx));
 //! cx.subscribe(&query, |page, query, _: &Changed, cx| page.read_the_query(query.read(cx).text(cx), cx)).detach();
 //! field(&query, "Query", cx)
 //! ```
@@ -532,8 +532,14 @@ impl Render for Code {
 pub fn field(code: &Entity<Code>, label: impl Into<SharedString>, cx: &mut App) -> Field {
     let (id, wrong, note, take) = code.update(cx, |code, cx| (code.id.clone(), code.wrong(cx), code.note(), code.take_button(cx)));
     let focus = code.focus_handle(cx);
+    // A field is red only for what can't be used. A warning stands below it in words, when there is nothing else to say.
+    let (wrong, note) = match wrong {
+        Some((Severity::Warning, words)) => (None, note.or(Some(words))),
+        Some((Severity::Error, words)) => (Some(words), note),
+        None => (None, note),
+    };
     Field::around(id, label, focus, code.clone())
-        .wrong(wrong.map(|(_, words)| words))
+        .wrong(wrong)
         .when_some(note, Field::about)
         .when_some(take, Field::end)
 }
