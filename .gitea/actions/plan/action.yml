@@ -51,7 +51,6 @@ runs:
         producer: "true"
       env:
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
-        PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: the remote URL, and no credential, as the
     # repository is public and the checkout leaves no token).
     # Exact-key lookup only: nothing is downloaded. The marker is saved by nightly-mark after a fully green run.
@@ -85,7 +84,6 @@ runs:
         TAG_PATTERN: ${{ inputs.tag-pattern }}
         PLAN_TOKEN: ${{ inputs.token }}
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
-        PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       run: |
         TAGS=""
         if [ "$EVENT" = push ] && [ "$REF" = "$MAIN_REF" ]; then

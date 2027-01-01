@@ -6,12 +6,13 @@
 # uncommitted changes, because then HEAD's hash cannot describe it. `./dev --wrapper-hash` prints the hash and stops.
 # Environment: PADDOCK_DEV_TARGET_DIR (build folder, default tools/paddock-dev/target, which is ignored by git),
 # PADDOCK_DEV_HOME (cache, default ~/.paddock-dev),
-# PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
+# PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper).
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off, `local` off but the shared cache is read; any other value counts as 0; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
 # GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_SILENCE (seconds without one byte, default 300),
 # PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
-# train runs; asked after the main store misses, only when set, which ci.yml does on branches and trains and never on main or a tag).
+# landing runs; asked after the main store misses, only when set, which ci.yml does on branches and never on main or a tag).
+# A release (a tag, a rehearsal of one) asks main's store only, keeps the tool in new folders of its own, and builds it there when the store has none.
 set -eu
 
 # Set by a restart (restart_or_fail) for this run only: the tool and anything it starts, a nested ./dev included, must not inherit it.
@@ -107,6 +108,11 @@ release_run() {
   [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
   case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
 }
+# The same answer for conformance/ci/dev-tool-cache.sh.
+if [ "${1:-}" = --release-run ]; then
+  if release_run; then echo yes; else echo no; fi
+  exit 0
+fi
 
 # release_folders <the CI home's tools folder>: a release on a host runner takes no tool and no build folder that another job could write
 # (rule 78, ADR 0085 D4). `mktemp` makes both new: it takes no folder that is there. The build folder goes with the job's temp folder. The
@@ -117,7 +123,7 @@ release_folders() {
   _temp=${RUNNER_TEMP:-}
   if [ -n "$_temp" ] && command -v cygpath >/dev/null 2>&1; then _temp=$(cygpath -u "$_temp"); fi
   if [ -z "$_temp" ] || [ ! -d "$_temp" ]; then
-    echo "::error::./dev: a release builds its own tool in the job's temp folder, and RUNNER_TEMP ('${RUNNER_TEMP:-}') names none. Next step: run this in a job of a runner." >&2
+    echo "::error::./dev: a release keeps what it needs for its own tool in the job's temp folder, and RUNNER_TEMP ('${RUNNER_TEMP:-}') names none. Next step: run this in a job of a runner." >&2
     return 1
   fi
   _note=$_temp/paddock-dev-release
@@ -136,7 +142,7 @@ release_folders() {
       echo "::error::./dev: a release could not make the folders of its own tool in $1 and $_temp (the message is above). Next step: make both writable for the runner's user, then start the job again." >&2
       return 1
     fi
-    echo "dev: a release builds its own tool: made new and empty for this job, $_home and $_target." >&2
+    echo "dev: a release takes no tool of another job: made new and empty for this one, $_home and $_target." >&2
   fi
   { IFS= read -r PADDOCK_DEV_HOME && IFS= read -r PADDOCK_DEV_TARGET_DIR; } < "$_note" || {
     echo "::error::./dev: $_note, which names the folders of this release's own tool, is not whole. Next step: start the job again." >&2
@@ -175,7 +181,7 @@ fi
 # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether this
 # job has it is the JOB's answer, made once by conformance/ci/dev-tool-cache.sh no-download (the one lookup, which also hands a `yes` to the
 # later steps), so a step without the token does not decide again. It is a decision of this script only (`no_token`): the tool it starts
-# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and a release run is told by that and nothing else.
+# sees the PADDOCK_DEV_DOWNLOAD the workflow set, and whether it is a release is told by `release_run` alone.
 no_token=
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${1:-}" != --install-toolchain ] && [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" != yes ]; then
   case "${PADDOCK_DEV_DOWNLOAD:-}" in
@@ -995,17 +1001,27 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 # What is kept between jobs is the restored dev-tool cache (setup-rust's steps), keyed by this hash. An explicit
 # PADDOCK_DEV_HOME or PADDOCK_DEV_TARGET_DIR wins.
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
-# A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
-# download path never writes: what it runs was built from source by a run that also did not download.
+# A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: the jobs that make a tag or publish) keeps its tools in its own folder, bin-source,
+# which the download path never writes: what it runs was built from source by a run that also did not download. A release that may ask
+# main's store has bin-release: no other job's tool is ever put there, neither one from this computer nor one from a cache.
 # strict_run: a release (`release_run` above), and a job that may not read the store.
 strict_run() {
-  [ -z "${no_token:-}" ] || return 0 # a job with no read token builds from source, as a release run does
+  [ -z "${no_token:-}" ] || return 0
   release_run
+}
+download_enabled() {
+  [ -z "${no_token:-}" ] || return 1
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    1) return 0 ;;
+    '') [ "${GITHUB_ACTIONS:-}" = true ] ;;
+    *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
+  esac
 }
 binroot=bin
 # `PADDOCK_DEV_DOWNLOAD`: unset or 1 may download (unset: only in CI), `local` reads the shared cache and never downloads (a landing's
 # bundle job: no store, no token), and 0 and every other value are strict: bin-source, no download (ADR 0022, amendment "local").
 if strict_run; then binroot=bin-source; fi
+if release_run && download_enabled; then binroot=bin-release; fi
 exe=
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
 
@@ -1295,8 +1311,8 @@ dirty=$(git -C "$root" status --porcelain --untracked-files=all -- $inputs)
 # It is kept in a folder of its own, bin-main, that nothing but this download fills: in `bin` lie the tools that branches built too, and a
 # tool says of itself what hash it has. `dev` compares it with the checksum that came with it when it looks the tool up, not at each start of
 # a tool that a job has pinned. That finds a damaged or a swapped file; it doesn't stop a job of the same user, which can write both files.
-# Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release or a job
-# without a read token: they build their own (ADR 0022).
+# Nothing is built, and a tool that cannot be had ends the run. `ci run-test` names main's tool with it (run-test.yml), so a branch's change of the tool costs its run no build of a second one. Never in a release, which takes
+# the tool of its own commit, or in a job without a read token, which builds it (ADR 0022).
 exact=${PADDOCK_DEV_EXACT_HASH:-}
 if [ -n "$exact" ]; then
   case $exact in *[!0-9a-f]*) _bad=1 ;; *) _bad= ;; esac
@@ -1305,7 +1321,7 @@ if [ -n "$exact" ]; then
     exit 2
   fi
   if strict_run || [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
-    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH names a tool to fetch, but this run builds its own from source (a release, a rehearsal, PADDOCK_DEV_FRESH=1, or no read token). Next step: unset one of the two." >&2
+    echo "::error::./dev: PADDOCK_DEV_EXACT_HASH names a tool to fetch, but this run takes the tool of its own commit (a release, a rehearsal) or builds it (PADDOCK_DEV_FRESH=1, no read token). Next step: unset one of the two." >&2
     exit 2
   fi
   hash=$exact dirty='' binroot=bin-main
@@ -1526,14 +1542,6 @@ built_check() {
 # `paddock-dev` (version <hash>, file <name>, checksum <name>.sha256), checks the checksum and that the binary reports the hash it
 # was built for, then publishes it into the cache with an atomic rename. Returns 1 (after a ::notice:: or ::warning::) on any miss
 # or doubt, and the caller builds: a binary that was not checked is never run.
-download_enabled() {
-  ! strict_run || return 1 # a tag ref and a rehearsal never download, whatever the variable says
-  case "${PADDOCK_DEV_DOWNLOAD:-}" in
-    1) return 0 ;;
-    '') [ "${GITHUB_ACTIONS:-}" = true ] ;;
-    *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
-  esac
-}
 # download_prebuilt <package base> <tier name> [what comes next]: one tier. Without the third argument the caller builds.
 download_prebuilt() {
   _base=$1
@@ -1600,7 +1608,7 @@ download_prebuilt() {
   return 0
 }
 # The main store first (written only by main), then the CI tier when the run has one (PADDOCK_DEV_CI_PACKAGES: ci.yml sets it on every
-# ref but main and tags). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
+# ref but main and tags; a rehearsal runs on a branch, and a release never asks that tier). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
 # its wait (connect timeout 10 s, then as long as bytes come) and the build.
 download_any() {
   _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
@@ -1608,7 +1616,7 @@ download_any() {
     download_prebuilt "$_main" "main store" "this run ends, because it may use no other tool"
     return
   fi
-  if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ]; then
+  if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ] || release_run; then
     download_prebuilt "$_main" "main store"
     return
   fi

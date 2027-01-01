@@ -100,8 +100,8 @@ pub struct S3Off {
 }
 
 /// Why this run is a release or tag run, or `None` on a branch run: the one definition (670; it was the shell function `release_reason` of
-/// the kit script). A tag ref, a tag rehearsal (which takes the tag's path), or a workflow that sets `PADDOCK_DEV_DOWNLOAD=0` (the release
-/// workflows do, on a tag only, and the publish jobs, which run only for a tag or its rehearsal). `local` is no release (ADR 0022
+/// the kit script). A tag ref, a tag rehearsal (which takes the tag's path), or a workflow that sets `PADDOCK_DEV_DOWNLOAD=0` (the jobs
+/// that publish crates or make a tag). `local` is no release (ADR 0022
 /// amendment "local"); `0` and every value this function does not know are: the strict side. A rule 54 run is a branch run of the release
 /// workflows and sets no `0` on Linux. A job with no read token is no release: `./dev` decides that for itself and never exports it.
 pub fn release_run(vars: &dyn Vars) -> Option<String> {

@@ -1081,7 +1081,7 @@ Options:
           [alias: --repeat]
 
       --rehearsal
-          Take the path of a release tag without a tag: `./dev` is built from source, the build folder is new and empty, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
+          Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
 
       --own-tool
           Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch

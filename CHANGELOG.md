@@ -15,6 +15,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci setup-rust`: a run for a tag, and a rehearsal `as_tag`, reads and writes the same compile cache as every other run. Its build folder is still new and empty.
 - `ci.yml` gets the cache's key from every workflow that calls it: the tests of a release, the nightly and the weekly runs. Before, they had only the cache of their own computer.
   Conformance C141 checks it.
+- A release takes the `./dev` that main published for its commit, and builds it only when there is none (roadmap 2066). It never takes one of a branch, a landing run or another job
+  of the same computer. The jobs that publish crates or make a tag still build their own.
 - `./dev ci release-isolation` is gone. No workflow ever called it.
 
 ### A release takes no build folder or `./dev` of another job (roadmap 2055)

@@ -607,7 +607,7 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
 #[test]
 fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
     let text = "2026-12-24T13:39:39.62Z echo \"::notice::release path taken on $RUNNER_OS: ./dev is $tool\"\n";
-    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-source/ab/paddock-dev\n";
+    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-release/ab/paddock-dev\n";
     let printed_by_a_test = format!("    {}", &notice[25..]);
     let rehearsed = |log: &str| {
         let mut f = served(log, "success", false);
@@ -616,7 +616,7 @@ fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
     let proven = rehearsed(&format!("{text}{notice}{GREEN}"));
     assert_eq!(proven.verdict, Verdict::Green);
     assert!(
-        proven.text().contains("release path taken on macOS: ./dev is /t/bin-source"),
+        proven.text().contains("release path taken on macOS: ./dev is /t/bin-release"),
         "{}",
         proven.text()
     );

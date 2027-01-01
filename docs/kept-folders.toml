@@ -158,7 +158,7 @@ eviction = "past the cap the oldest whole bullets are dropped as a new one is ad
 
 [[entry]]
 id = "dev-tool-cache"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-main,bin-source,held,locks,tools}/"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-main,bin-release,bin-source,held,locks,tools}/"
 shared_by = "every worktree and job of the user on this host; a release on a host runner has one of its own, <ci home>/tools/release-<run>-<job>.<random> (rule 78)"
 key = "the hash of the tool's inputs (and, for the build folder, the compiler): content, never a time"
 lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<root>-<hash>.lock, on Windows one that Windows itself keeps, so it holds between copies of Git; <lock>.holder names the process that has it, for a person only), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"

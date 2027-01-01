@@ -473,41 +473,6 @@ test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy o
   assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache'));
 });
 
-// Review of ci-in-rust step 1 (P1): ci.yml's wiki, throttle and crates jobs ran setup-rust's ./dev without the tag rule, so a rule 54
-// dispatch could take a stored tool binary. Every job that uses the action from this repository carries the rule in its env.
-test('every job that uses setup-rust sets the tag rule for ./dev (it runs ./dev ci setup-rust)', () => {
-  const missing = [];
-  let seen = 0;
-  for (const file of workflowFiles()) {
-    for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
-      if (!/uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/setup-rust\b/.test(job.text)) continue;
-      seen++;
-      if (!TAG_RULE.test(job.text.split('\n    steps:')[0])) missing.push(`${file}:${job.id}`);
-    }
-  }
-  assert.ok(seen >= 15, `the jobs that use setup-rust are found (${seen})`);
-  assert.deepEqual(missing, [], 'these jobs run setup-rust without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
-});
-
-// The build-jobs and job-isolation actions (and the path and port calls of workflows) run ./dev on every run (670: the shell shim is
-// gone), and a tag run builds it from source when PADDOCK_DEV_DOWNLOAD=0. A workflow that runs on a tag has the
-// tag rule in the env of every job that uses one of the three actions, so a rule 54 dispatch never takes a stored tool binary.
-test('every job of a tag-triggered workflow that uses build-jobs, job-isolation or setup-rust sets the tag rule for ./dev', () => {
-  const missing = [];
-  let seen = 0;
-  for (const file of workflowFiles()) {
-    const text = read(join(WORKFLOWS, file));
-    if (!/^on:\n(?:(?:  .*)?\n)*?\s+tags:/m.test(text)) continue;
-    for (const job of parseJobs(text)) {
-      if (!/uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/(?:build-jobs|job-isolation|setup-rust)\b/.test(job.text)) continue;
-      seen++;
-      if (!TAG_RULE.test(job.text.split('\n    steps:')[0])) missing.push(`${file}:${job.id}`);
-    }
-  }
-  assert.ok(seen >= 10, `the jobs are found (${seen})`);
-  assert.deepEqual(missing, [], 'these jobs run ./dev without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
-});
-
 test('the sccache-stats action prints the statistics and tolerates a missing sccache; every Rust job of Paddock CI uses both on every OS', () => {
   const stats = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_host', 'sccache_stats.rs'));
   assert.match(stats, /sccache_answer::ask/);
@@ -1815,38 +1780,6 @@ test('no workflow passes every secret on (`secrets: inherit`): a called workflow
   }
 });
 
-// Decision 383: only a tag (or its rehearsal) is a release. A rule-54 run (the throwaway ref's dispatch of each app's release workflow) and
-// a manual run with gates build the same jobs on a branch: they take the prebuilt ./dev and the shared compile cache like any branch run.
-const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ (?:startsWith\(github\.ref, 'refs\/tags\/'\)|\(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\)) && '0' \|\| '' \}\}/;
-
-test('only a tag run builds ./dev from source: never `inputs.release` (decision 383)', () => {
-  const dir = join(PADDOCK, '.gitea', 'workflows');
-  const jobsOf = (file) => parseJobs(readFileSync(join(dir, file), 'utf8'));
-  let checked = 0;
-  for (const job of jobsOf('debrief.yml')) {
-    for (const line of job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l))) {
-      assert.match(line, TAG_ONLY, `debrief.yml:${job.id}: a manual run of this job is not a release: ${line.trim()}`);
-      checked += 1;
-    }
-  }
-  assert.ok(checked >= 4, `found Debrief's build jobs (${checked})`);
-  // ci.yml and the actions: a run with \`release: true\` (rule 54's gates) on a branch downloads the tool like any branch run.
-  let tagJobs = 0;
-  for (const job of jobsOf('ci.yml').filter((j) => j.text.includes('\n      PADDOCK_DEV_TOKEN:'))) {
-    assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
-    tagJobs += 1;
-  }
-  assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs and the kit on the steps that make ./dev');
-  const root = join(PADDOCK, '.gitea');
-  const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
-  for (const d of names) {
-    const f = join(root, 'actions', d, 'action.yml');
-    texts.push([join('actions', d), readFileSync(f, 'utf8')]);
-  }
-  const fromRelease = texts.flatMap(([f, t]) => t.split('\n').filter((l) => /PADDOCK_DEV_DOWNLOAD:.*inputs\.release\b/.test(l)).map((l) => `${f}: ${l.trim()}`));
-  assert.deepEqual(fromRelease, [], 'no workflow or action makes a `release` input (rule 54, a manual gates run) build ./dev from source');
-});
-
 test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store is written only by main)', () => {
   const jobs = parseJobs(readFileSync(join(PADDOCK, '.gitea', 'workflows', 'dev-tool.yml'), 'utf8'));
   assert.ok(jobs.length >= 2, 'the publish jobs');
@@ -1856,80 +1789,6 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
   assert.deepEqual(page[0].text.match(/secrets\.\w+|: write\b/g), ['secrets.BUILD_INPUTS_TOKEN']);
   assert.match(page[0].text, /\n    permissions:\n/);
   for (const job of jobs.filter((job) => job !== page[0])) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
-});
-
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
-
-/**
- * Where a tag run could still download the tool (rule 78). Two rules, both on parsed jobs and steps:
- * (token) the rule sits in the same env block as PADDOCK_DEV_TOKEN, or in the job env when the token is on a step; (usage) every job
- * that runs ./dev (a `./dev` command, or job-isolation, which runs it) has the rule in its job env, or in the step's own env for a
- * `./dev` command. The plan action is covered by its own file (token rule) since it sets the rule where it runs ./dev.
- */
-function tagRuleProblems(file, text, isAction = false) {
-  const problems = [];
-  if (isAction) {
-    if (/PADDOCK_DEV_TOKEN:/.test(text) && !TAG_RULE.test(text)) problems.push(`${file}: PADDOCK_DEV_TOKEN without the tag rule`);
-    return problems;
-  }
-  for (const job of parseJobs(text)) {
-    const head = job.text.split('\n    steps:')[0];
-    const jobRule = TAG_RULE.test(head);
-    // `local` (ADR 0022 amendment) is the cache-only mode of a job that holds no read credential: beside a token or a secret it would be a
-    // job that may download under a name that says it does not.
-    if (/'local'/.test(job.text) && /PADDOCK_DEV_TOKEN|secrets\./.test(job.text)) problems.push(`${file}:${job.id}: PADDOCK_DEV_DOWNLOAD local beside a token or a secret`);
-    if (/\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_TOKEN:/.test(`${head}\n`) && !jobRule) problems.push(`${file}:${job.id}: the job env has PADDOCK_DEV_TOKEN but not the tag rule`);
-    for (const step of parseSteps(job.text)) {
-      const own = TAG_RULE.test(step.text);
-      if (/^\s*PADDOCK_DEV_TOKEN:/m.test(step.text) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: a step env has PADDOCK_DEV_TOKEN but neither it nor the job has the tag rule`);
-      if (/actions\/job-isolation\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
-      if (/(?:^|[\s"(=;&|])\.\/dev\s/m.test(step.text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: runs ./dev without the tag rule in the step or job env`);
-    }
-  }
-  return problems;
-}
-
-function workflowTexts() {
-  const root = join(PADDOCK, '.gitea');
-  const out = new Map();
-  for (const f of workflowFiles().filter((n) => n !== 'dev-tool.yml')) out.set(join('workflows', f), readFileSync(join(root, 'workflows', f), 'utf8'));
-  return out;
-}
-
-test('every place a tag run could download ./dev says it must not (token rule and usage rule, parsed jobs and steps)', () => {
-  const root = join(PADDOCK, '.gitea');
-  const problems = [];
-  for (const [file, text] of workflowTexts()) problems.push(...tagRuleProblems(file, text));
-  for (const d of names) {
-    const f = join(root, 'actions', d, 'action.yml');
-    problems.push(...tagRuleProblems(join('actions', d), readFileSync(f, 'utf8'), true));
-  }
-  assert.deepEqual(problems, []);
-  // The plan action runs ./dev for every release workflow: it must carry the rule itself.
-  assert.match(readFileSync(join(root, 'actions', 'plan', 'action.yml'), 'utf8'), TAG_RULE, 'the plan action has the tag rule');
-  // The Debrief host jobs that run ./dev through job-isolation get the token and the rule too.
-  const debrief = parseJobs(workflowTexts().get(join('workflows', 'debrief.yml')));
-  for (const id of ['rust-test-macos']) {
-    const job = debrief.find((j) => j.id === id);
-    assert.ok(job, `debrief.yml:${id} exists`);
-    assert.match(job.text, /PADDOCK_DEV_TOKEN:/, `debrief.yml:${id}: reads the prebuilt tool`);
-  }
-});
-
-test('the tag-rule check sees a mutated workflow: a token without the rule, and a ./dev user without any', () => {
-  const texts = workflowTexts();
-  // Token rule: the rule removed from every env of ci.yml (its plan step and jobs keep the token).
-  const ci = texts.get(join('workflows', 'ci.yml'));
-  const noRule = ci.split('\n').filter((l) => !TAG_RULE.test(l)).join('\n');
-  const tokenProblems = tagRuleProblems('ci.yml', noRule);
-  assert.ok(tokenProblems.some((p) => p.includes('PADDOCK_DEV_TOKEN')), `token rule reports: ${tokenProblems.join(' | ')}`);
-  // Usage rule: a workflow whose jobs no longer set PADDOCK_DEV_DOWNLOAD.
-  const own = texts.get(join('workflows', 'debrief.yml'));
-  const usageProblems = tagRuleProblems('debrief.yml', own.replace(/^ {6}PADDOCK_DEV_DOWNLOAD: .*\n/gm, ''));
-  assert.ok(usageProblems.some((p) => p.includes('runs ./dev')), `usage rule reports: ${usageProblems.join(' | ')}`);
-  // And a direct `./dev` step without the rule (the plan job's: its job and its step set it).
-  const plan = ci.replace(/^ {6}(?: {4})?PADDOCK_DEV_DOWNLOAD:.*\n/gm, '');
-  assert.ok(tagRuleProblems('ci.yml', plan).some((p) => p.includes('runs ./dev')), 'a ./dev step without the rule is reported');
 });
 
 import { bashBeforeGitBash } from '../src/util/windows-bash.mjs';
@@ -2277,27 +2136,23 @@ test('every composite-action step that runs dev through PADDOCK_WORKSPACE names 
   assert.equal(devWithoutWorkspaceFolder({ run: `cd "\${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"\n${step.run}` }), false);
 });
 
-// The landing's bundle legs and the prebuilt `./dev` (ADR 0022 amendment "local"; run 11206: five of six legs compiled ./dev from source,
-// 86 to 313 s each). The mode is read from the YAML and the scripts as data.
-const BUNDLE_DOWNLOAD = "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}";
-/** The value of the bundle job's env for a ref and a runner: the one expression shape it uses, evaluated. */
-function bundleDownload(expression, ref, os) {
-  assert.equal(expression, BUNDLE_DOWNLOAD, `the expression has an unexpected shape: ${expression}`);
-  return ref.startsWith('refs/tags/') ? '0' : 'local';
+// Where a release may take ./dev from is decided in `dev` alone (roadmap 2066; tests/it/wrapper_download.rs): it knows a tag and a rehearsal of
+// one by itself. A workflow says only that a job never downloads, as the jobs that make a tag or publish do.
+/** The settings of PADDOCK_DEV_DOWNLOAD other than the plain "0", `<file>: <line>` each. */
+function downloadSettings(files) {
+  return files.flatMap(([file, text]) => text.split('\n').map((l) => l.trim()).filter((l) => /^PADDOCK_DEV_DOWNLOAD:/.test(l) && !/^PADDOCK_DEV_DOWNLOAD: "0"$/.test(l)).map((l) => `${file}: ${l}`));
 }
 
-/** The places that set `local`, in workflows and actions other than ci.yml. */
-function localUsers(files) {
-  return files.filter(([, text]) => /PADDOCK_DEV_DOWNLOAD:[^\n]*'?local\b/.test(text)).map(([name]) => name);
-}
-
-test('no release workflow and no action gets the value `local`: a tag or release build stays source-only', () => {
-  const files = workflowFiles().filter((f) => f !== 'ci.yml').map((f) => [f, read(join(WORKFLOWS, f))]);
+test('no workflow and no action decides where ./dev comes from, except with the plain "0"', () => {
+  const files = workflowFiles().map((f) => [f, read(join(WORKFLOWS, f))]);
   files.push(...names.map((n) => [`actions/${n}`, read(join(ACTIONS, n, 'action.yml'))]));
   assert.ok(files.length > 30, `the check read ${files.length} files`);
-  assert.deepEqual(localUsers(files), []);
-  // Positive control: the same finder sees a workflow that sets it.
-  assert.deepEqual(localUsers([['x.yml', "env:\n  PADDOCK_DEV_DOWNLOAD: ${{ github.ref && '0' || 'local' }}\n"], ['y.yml', 'env:\n  PADDOCK_DEV_DOWNLOAD: "0"\n']]), ['x.yml']);
+  assert.deepEqual(downloadSettings(files), []);
+  const never = files.filter(([, text]) => /^\s*PADDOCK_DEV_DOWNLOAD: "0"$/m.test(text)).map(([f]) => f).sort();
+  assert.deepEqual(never, ['publish.yml', 'tag.yml'], 'the jobs that publish or make a tag build their own');
+  // Positive control: every other value is found, also a real workflow's with one added.
+  const release = files.find(([f]) => f === 'app-release.yml')[1].replace('\n    env:\n', "\n    env:\n      PADDOCK_DEV_DOWNLOAD: ${{ github.ref && '1' || 'local' }}\n");
+  assert.equal(downloadSettings([['app-release.yml', release], ['y.yml', 'env:\n  PADDOCK_DEV_DOWNLOAD: "0"\n']]).length, 1);
 });
 
 /** Whether any step text starts ./dev, in every spelling the tool-order check knows (its one definition of a ./dev start). */
