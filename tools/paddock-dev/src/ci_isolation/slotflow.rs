@@ -784,7 +784,7 @@ mod tests {
                 out: &mut out,
                 err: &mut err,
             };
-            super::sweep(&c, &c.kept().unwrap(), &home, true, floor, &mut io).unwrap();
+            super::sweep(&c, &c.kept().unwrap(), &home, super::Sweep::All, floor, &mut io).unwrap();
             let swept = std::fs::read_to_string(&calls).unwrap().lines().count();
             std::fs::remove_file(&calls).unwrap();
             (swept, String::from_utf8(err).unwrap())
