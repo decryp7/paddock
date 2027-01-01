@@ -646,6 +646,59 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     assert!(memory.highest("Quick checks / G").unwrap().is_some_and(|bytes| bytes > 0));
 }
 
+/// Writes a script into the checkout of `job` and answers with the command that runs it there.
+fn script(job: &Job, name: &str, text: &str) -> String {
+    std::fs::write(job.repo().join(name), text).unwrap();
+    format!("bash {name}")
+}
+
+/// Each of the two waits for the other's file: one after the other, the first would never end (roadmap 1924).
+#[test]
+fn a_second_command_runs_at_the_same_time_and_prints_after_the_first() {
+    for recorded in [false, true] {
+        let job = Job::new();
+        let wait = |mine: &str, other: &str| {
+            format!("echo {mine} begins; echo {mine} > {mine}; until [ -e {other} ]; do sleep 0.05; done; echo {mine} ends")
+        };
+        script(&job, "first.sh", &wait("one", "two"));
+        let beside = format!("Second={}", script(&job, "second.sh", &wait("two", "one")));
+        let args = ["--name", "First", "--kind", "check", "--beside", &beside, "--", "bash", "first.sh"];
+        let out = job.step(recorded, &args).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(text(&out.stdout), "one begins\none ends\ntwo begins\ntwo ends\n");
+        assert!(said.contains("First ended well") && said.contains("Second ended well"), "{said}");
+        if recorded {
+            let steps = job.steps();
+            let mut names: Vec<&str> = steps.iter().map(|s| s[0].place.step.as_str()).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["First", "Second"]);
+        }
+    }
+}
+
+#[test]
+fn either_of_two_commands_makes_the_step_red_and_is_named() {
+    let job = Job::new();
+    for (first, second, code, named) in [
+        (0, 0, 0, &[][..]),
+        (0, 5, 5, &["Second failed (exit 5)"]),
+        (3, 0, 3, &["First failed (exit 3)"]),
+        (3, 5, 3, &["First failed (exit 3)", "Second failed (exit 5)"]),
+    ] {
+        script(&job, "first.sh", &format!("exit {first}"));
+        let beside = format!("Second={}", script(&job, "second.sh", &format!("exit {second}")));
+        let args = ["--name", "First", "--beside", &beside, "--", "bash", "first.sh"];
+        let out = job.step(true, &args).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{said}");
+        assert_eq!(said.matches("::error::").count(), named.len(), "{said}");
+        assert!(named.iter().all(|n| said.contains(n)), "{said}");
+    }
+    let gone = ["--beside", "Second=no-such-program-here", "--", "bash", "-c", "exit 0"];
+    assert_eq!(job.step(true, &gone).output().unwrap().status.code(), Some(127));
+}
+
 #[test]
 fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
     let job = Job::new();
@@ -820,6 +873,37 @@ mod processes {
         assert!(saw.try_exists().unwrap(), "the command was not told");
         assert!(!command.confirmed_running());
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
+    }
+
+    /// A stop ends both commands of a step, and nothing that they started stays.
+    #[test]
+    fn a_stop_ends_both_commands() {
+        for recorded in [false, true] {
+            let job = Job::new();
+            let lasting = |name: &str| {
+                let pid = job.dir.path().join(name);
+                let text = format!("sleep 600 & echo $! > '{0}.helper'; echo $$ > '{0}'; wait", pid.display());
+                (script(&job, &format!("{name}.sh"), &text), pid)
+            };
+            let ((_, first), (second, second_pid)) = (lasting("first"), lasting("second"));
+            let beside = format!("Second={second}");
+            let args = ["--name", "First", "--beside", &beside, "--", "bash", "first.sh"];
+            let mut child = job
+                .step(recorded, &args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let all: Vec<ProcessId> = [&first, &second_pid]
+                .into_iter()
+                .flat_map(|pid| [told(pid), told(&pid.with_extension("helper"))])
+                .collect();
+            assert!(paddock_proc::ask(ProcessId::of(child.id()).unwrap()));
+            assert_eq!(child.wait().unwrap().signal(), Some(15), "recorded {recorded}");
+            for process in all {
+                assert!(!process.confirmed_running(), "recorded {recorded}: {process:?}");
+            }
+        }
     }
 
     /// So does one of a step without a record that waits for its command because of what the tests have to say.

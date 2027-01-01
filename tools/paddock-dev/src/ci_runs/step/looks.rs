@@ -343,6 +343,7 @@ mod tests {
             must_look: true,
             may_not_look: Vec::new(),
             obey_file_rights: false,
+            beside: None,
             command: Vec::new(),
         };
         let get = |name: &str| (name == "RUNNER_TEMP").then(|| temp.path().display().to_string());

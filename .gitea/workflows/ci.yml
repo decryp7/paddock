@@ -640,14 +640,19 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: ../../dev ci step --name "Format" --kind check -- cargo fmt --check
 
+      # Clippy and the look for dropped errors by type run at the same time (roadmap 1924): each uses one processor for most of its time. Both
+      # results count. Not on the Mac, which is the user's own computer: there the look is the next step.
       - name: Clippy
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          beside=(--beside "Dropped errors, by type=bash ../../dev check dropped-errors --tool"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
+          ../../dev ci step --name "Clippy" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --all-targets --locked -- -D warnings
 
-      # The same look as in the job `crate`, over the code of this tool (C202, tools/paddock-dev/src/check/c202/types.rs).
+      # The same look as in the job `crate`, over the code of this tool (C202, tools/paddock-dev/src/check/c202/types.rs). On Linux and Windows it runs
+      # beside Clippy, above.
       - name: Dropped errors, by type
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: ../../dev check dropped-errors --tool
 
@@ -915,20 +920,23 @@ jobs:
           must=(--must-look); if [ "$RUNNER_OS" = Windows ]; then must=(); fi
           ../dev ci failed-first --workspace kit --first "$FIRST" --filter "$LEG_FILTER" ${must[@]+"${must[@]}"} -- --locked
 
-      # Twice: a program of ours is built without the feature `test-support`, the tests with it.
+      # Twice: a program of ours is built without the feature `test-support`, the tests with it. The first beside the look by type, as in paddock-dev.
       - name: Clippy, every feature
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
-        run: ../dev ci step --name "Clippy, every feature" --kind check -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        run: |
+          beside=(--beside "Dropped errors, by type=bash ../dev check dropped-errors --kit"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
+          ../dev ci step --name "Clippy, every feature" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Clippy, the default features
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: ../dev ci step --name "Clippy, the default features" --kind check -- cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # The same look as in the job `crate`, over the code of the kit (C202, tools/paddock-dev/src/check/c202/types.rs).
+      # The same look as in the job `crate`, over the code of the kit (C202, tools/paddock-dev/src/check/c202/types.rs). On Linux and Windows it runs
+      # beside Clippy, above.
       - name: Dropped errors, by type
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: ../dev check dropped-errors --kit
 
@@ -1522,14 +1530,18 @@ jobs:
       # the crate of every failure. `./dev packages publish` (the crate-coverage query) and conformance C37 fail when a workspace member is left out.
       # A leg with a filter (a rerun of failed tests) runs only the test steps below: its other steps passed in the earlier run.
       # Once per OS: the partitions of the Linux tests (`matrix.part_extra` is "false" on all but the first) do not repeat it.
+      # Beside the look by type, as in paddock-dev.
       - name: Clippy (workspace, every feature)
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-        run: ../dev ci step --name "Clippy (workspace, every feature)" --kind check -- cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: |
+          beside=(--beside "Dropped errors, by type=bash ../dev check dropped-errors"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
+          ../dev ci step --name "Clippy (workspace, every feature)" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # C202 for the forms that need the types (tools/paddock-dev/src/check/c202/types.rs): on each system, because Clippy reads what that system builds.
+      # C202 for the forms that need the types (tools/paddock-dev/src/check/c202/types.rs): on each system, because Clippy reads what that system
+      # builds. On Linux and Windows it runs beside Clippy, above.
       - name: Dropped errors, by type
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: ../dev check dropped-errors
 
