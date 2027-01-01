@@ -17,6 +17,7 @@ pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, 
 pub use paddock_health::{Clock, SystemClock};
 
 use crate::ending::{self, Stores};
+use crate::windows;
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
@@ -30,7 +31,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowId, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use paddock_health::notify::NotificationCentre;
-use paddock_health::notify::os::{ActionLabels, Click, DIGEST_CAUSE, OsLevel, OsNotifier, Outcome, Skip, Slot, Target};
+use paddock_health::notify::os::{
+    ActionLabels, Click, DIGEST_CAUSE, OsLevel, OsNotifier, Outcome, Skip, Slot, Target, WindowPresence, user_sees,
+};
 use showing::{Holds, Showing, Shown};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -191,12 +194,14 @@ fn store_now(cx: &mut App) {
     }
 }
 
-/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.
+/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept. Each window shows it. The system shows it too when
+/// nobody looks, and one for a window ([`NewNotice::for_window`]) also when the person works in another window of the program.
 pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
         return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
-    let (seen, quiet, stays, level) = (is_seen(cx), new.quiet, new.until_over, new.system);
+    let seen = is_seen_in(new.link.window.as_deref(), cx);
+    let (quiet, stays, level) = (new.quiet, new.until_over, new.system);
     let notices = cx.global_mut::<Notices>();
     let posted = notices.centre.post(None, new);
     if posted.unchanged {
@@ -271,6 +276,18 @@ fn is_seen(cx: &App) -> bool {
     // One that closed just now shows nothing.
     let known = cx.global::<Notices>().windows.get(&window.window_id());
     cx.windows().contains(&window) && known.is_some_and(|w| w.visible)
+}
+
+/// Whether the person has the window with this name before them, or, without a name, any of the program's. A dialog or a panel's window counts
+/// for the one that it belongs to.
+fn is_seen_in(window: Option<&str>, cx: &App) -> bool {
+    let front = cx.active_window().filter(|_| is_seen(cx));
+    let front = front.map(|front| WindowPresence {
+        host: windows::name_of(front, cx).unwrap_or_default().to_string(),
+        focused: true,
+        visible: true,
+    });
+    user_sees(window, front.as_slice())
 }
 
 /// Whether a window is open in which messages stand, wherever the system shows it. What it says of a window differs (GPUI 0.3): macOS calls
@@ -357,8 +374,11 @@ fn tell_held(cx: &mut App) -> bool {
     true
 }
 
-/// Shows the program after a click on a notification that says nothing more.
-fn show_program(cx: &mut App) {
+/// Shows the program after a click on a notification that says nothing more: the window that the message is for, or the main window.
+fn show_program(window: Option<&str>, cx: &mut App) {
+    if window.is_some_and(|name| windows::to_front(name, cx)) {
+        return;
+    }
     if let Some(program) = cx.try_global::<Notices>().map(|n| n.program.clone()) {
         (program.show)(cx);
     }
@@ -384,7 +404,7 @@ fn clicked(click: Click, cx: &mut App) {
         (_, None) => false,
     };
     if !acts {
-        show_program(cx);
+        show_program(there.as_ref().and_then(|notice| notice.link.window.as_deref()), cx);
     }
     settle(cx);
 }

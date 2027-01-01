@@ -44,7 +44,7 @@ impl Native {
         // GPUI knows one listener. This one takes the place of GPUI Kit's, whose own notifications nobody uses.
         cx.on_system_notification_response(move |response, cx| match (click_of(&response, cx), sink.get()) {
             (Some(click), Some(sink)) => sink(click),
-            _ => super::show_program(cx),
+            _ => super::show_program(None, cx),
         });
         Self { ask, clicks }
     }

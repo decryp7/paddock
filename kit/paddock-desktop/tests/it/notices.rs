@@ -348,6 +348,56 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
     assert!(app.page("main").is_some());
 }
 
+/// The person works in one of the program's windows, and the message is for another one.
+#[gpui::test(iterations = 20)]
+fn a_message_for_a_window_is_seen_only_there(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.cx.update(|cx| show("second", cx));
+    let second = app.page("second").unwrap().window();
+    let told = |cause: &str, window: Option<&str>| {
+        let before = app.system.shown().len();
+        let new = message(cause, NoticeSeverity::Error, cause);
+        app.post(match window {
+            Some(name) => new.for_window(name),
+            None => new,
+        });
+        app.cx.run_until_parked();
+        app.system.shown().len() > before
+    };
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
+    assert_eq!(
+        [told("a", Some("main")), told("b", Some("second")), told("c", None)],
+        [false, true, false]
+    );
+    // The window comes that the message is for.
+    assert!(app.system.click(Click {
+        notice: NoticeId(2),
+        target: Target::Toast
+    }));
+    app.cx.run_until_parked();
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(second));
+    assert_eq!([told("d", Some("second")), told("e", Some("main"))], [false, true]);
+    // A dialog stands for its window.
+    app.cx.update(|cx| dialogs::ask(second, question(), cx)).detach();
+    app.cx.run_until_parked();
+    let dialog = app.cx.read(|cx| dialogs::blocking(second.window_id(), cx)).unwrap();
+    app.cx.update(|cx| dialog.update(cx, |_, w, _| w.activate_window())).unwrap();
+    app.cx.run_until_parked();
+    assert_eq!([told("f", Some("second")), told("g", Some("main"))], [false, true]);
+    Page::new("dialog", dialog, &app.cx).press("escape");
+    // It has closed since: the main window comes.
+    app.page("second").unwrap().vanish();
+    app.go_away();
+    assert!(told("h", Some("second")));
+    app.main().vanish();
+    assert!(app.system.click(Click {
+        notice: NoticeId(8),
+        target: Target::Toast
+    }));
+    assert!(app.main().shows("h"));
+}
+
 /// Twelve quiet hours that neither begin nor end within an hour of now.
 pub(crate) fn around_now() -> QuietHours {
     // clock: data — only which hours are quiet now, twelve hours wide; no wait

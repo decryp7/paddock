@@ -302,6 +302,12 @@ impl NewNotice {
         self
     }
 
+    /// It is for whoever works in the window with this name. While that one isn't in front, the system shows it.
+    pub fn for_window(mut self, name: impl Into<String>) -> NewNotice {
+        self.link.window = Some(name.into());
+        self
+    }
+
     pub fn link(mut self, link: NoticeLink) -> NewNotice {
         self.link = link;
         self

@@ -76,6 +76,8 @@ pub(crate) struct Windows {
     named: HashMap<SharedString, Named>,
     /// What decides whether a window may close, in the order in which it is asked.
     asks: HashMap<WindowId, Vec<Ask>>,
+    /// The window that a dialog or the window of a panel belongs to.
+    belongs: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) ending: Ending,
 }
 
@@ -176,6 +178,26 @@ pub fn show<V: Render>(
 pub fn get(name: &str, cx: &App) -> Option<AnyWindowHandle> {
     let window = cx.try_global::<Windows>()?.named.get(name)?.window?;
     cx.windows().contains(&window).then_some(window)
+}
+
+/// Notes that this window belongs to `host`, as a dialog and the window of a panel do.
+pub(crate) fn belongs_to(host: AnyWindowHandle, window: &Window, cx: &mut App) {
+    let open = cx.windows();
+    let belongs = &mut cx.default_global::<Windows>().belongs;
+    belongs.retain(|id, _| open.iter().any(|w| w.window_id() == *id));
+    belongs.insert(window.window_handle().window_id(), host);
+}
+
+/// The name of this window, or of the one that it belongs to.
+pub(crate) fn name_of(window: AnyWindowHandle, cx: &App) -> Option<SharedString> {
+    let windows = cx.try_global::<Windows>()?;
+    let mut window = window;
+    loop {
+        if let Some((name, _)) = windows.named.iter().find(|(_, named)| named.window == Some(window)) {
+            return Some(name.clone());
+        }
+        window = *windows.belongs.get(&window.window_id())?;
+    }
 }
 
 /// Brings the open window with this name to the front. False when there is none.

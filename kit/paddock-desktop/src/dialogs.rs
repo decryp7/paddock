@@ -281,6 +281,7 @@ async fn show<V: Render>(
         windows::open(options, cx, move |window, cx| {
             window.set_window_title(&title);
             cx.default_global::<Waiting>().0.insert(id, Some(window.window_handle()));
+            windows::belongs_to(parent, window, cx);
             keep_above(parent, window, cx);
             let (body, below) = build(window, cx);
             let shown = body.clone().into();
