@@ -9,6 +9,8 @@
 # - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So at most one entry of
 #   that kind can come into the event log.
 # - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
+# - It also counts the entries about our library or our sample in the event log since the run began. An error among them, or more of them than
+#   starts, ends everything. It only reads, and nothing of the log's text is printed or kept. When it can't read the log, it says so and goes on.
 #
 # On the Windows machine it uses no administrator rights and writes no registry, and installs nothing: Rust for 32 bits comes into the job's own temp
 # folder, which the runner deletes at the end. Microsoft's linker and libraries are on that machine and not on the Linux one, so the library is
@@ -56,6 +58,7 @@ env:
     set -u
     run="$PADDOCK_JOB_TEMP/exact-run"
     mkdir "$run" || exit 1
+    date -u +%Y-%m-%dT%H:%M:%S.000Z > "$run/since" || exit 1
     # The user's yes is for well over 100 entries; about 140 are planned.
     export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES=150
     group() {
