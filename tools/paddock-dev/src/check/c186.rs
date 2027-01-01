@@ -396,6 +396,7 @@ mod tests {
             "      image: dev.decryptology.net/decryp7/paddock-ci-x:v3".to_string(),
             format!("      image: {image}"),
             format!("      image: {image}:latest"),
+            format!("      image: {image}:${{{{ inputs.tag }}}}"),
             format!("      image: {image}:v3-x"),
             format!("      image: {image}@sha256:{}", &digest[1..]),
             format!("      image: x.{image}:v3"),
