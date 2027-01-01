@@ -729,7 +729,7 @@ impl<R: Rows> Table<R> {
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
                 .into_any_element()
         });
-        let titles = self.row_of(titles.collect(), begins);
+        let titles = self.row_of(titles.collect(), begins * 0.0);
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
             let opens = cx.listener(|table: &mut Self, e: &ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx));
             more("table-columns", theme)
