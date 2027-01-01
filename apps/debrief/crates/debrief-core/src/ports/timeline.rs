@@ -165,8 +165,9 @@ pub struct NotAStep(pub u64);
 
 impl Step {
     /// Every step, the smallest first. From one second on each is a whole multiple of a step that the store keeps counts
-    /// for (1 s, 10 s, 1 min, 10 min, 1 h).
-    pub const ALL: [Step; 32] = [
+    /// for (1 s, 10 s, 1 min, 10 min, 1 h). The longest are for logs with an empty time in them: programs write the year 1
+    /// for it, and the years 1 to 9999 still have to fit into [`MAX_BARS`].
+    pub const ALL: [Step; 38] = [
         Step(1),
         Step(2),
         Step(5),
@@ -199,6 +200,12 @@ impl Step {
         Step(10 * DAY),
         Step(20 * DAY),
         Step(50 * DAY),
+        Step(100 * DAY),
+        Step(200 * DAY),
+        Step(500 * DAY),
+        Step(1_000 * DAY),
+        Step(2_000 * DAY),
+        Step(5_000 * DAY),
     ];
 
     /// The step of so many milliseconds.
@@ -258,6 +265,7 @@ pub struct BarsRequest {
     pub rule: u64,
     pub step: Step,
     pub from: i64,
+    /// The last millisecond of the range, itself included.
     pub to: i64,
     /// The version that the caller's picture has: only what changed after it is needed.
     pub since: Option<DataVersion>,
@@ -362,7 +370,8 @@ pub enum BarsState {
     NotKnown(Box<str>),
 }
 
-/// How many events of each level one step has.
+/// How many events of each level one step has. A bar is always whole: it counts every event of its step that fits the query, also
+/// those before [`BarsRequest::from`] and after [`BarsRequest::to`]. So two questions side by side give the same bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bar {
@@ -430,6 +439,8 @@ mod tests {
         assert_eq!(bars(1, 1_000, -1_000, 999), Ok(2));
         assert_eq!(bars(1, 1_000, 0, 3_999_999), Ok(4_000));
         assert_eq!(bars(1, 1_000, 999, 1_000), Ok(2), "two steps, though the range is shorter than one");
+        // The years 1 to 9999.
+        assert_eq!(bars(1, 5_000 * DAY, -62_135_596_800_000, 253_402_300_799_999), Ok(731));
         let refused = [
             (1, 1_000, 0, 4_000_000, "at most 4000 bars, and this range has 4001"),
             (1, 1, i64::MIN, i64::MAX - 1, "at most 4000 bars"),
