@@ -135,6 +135,28 @@ fn a_file_over_the_limit_is_damaged() {
 }
 
 #[test]
+fn a_value_that_the_next_load_would_refuse_for_its_size_is_not_saved() {
+    let t = tempfile::tempdir().unwrap();
+    let f = file(t.path()).max_bytes(1024);
+    f.save(&state("small", 1)).unwrap();
+    let before = text(f.path());
+    // The name alone fits, the whole file does not.
+    let why = refused(f.save(&state(&"x".repeat(1020), 2)));
+    assert!(
+        why.contains("larger than 1 KB") && why.contains("try again"),
+        "{why}"
+    );
+    assert_eq!((text(f.path()), names(t.path()).len()), (before, 1));
+    // As large as is allowed: saved, and read again.
+    let rest = 1024 - text(f.path()).len();
+    let full = state(&"x".repeat("small".len() + rest), 1);
+    f.save(&full).unwrap();
+    assert_eq!(text(f.path()).len(), 1024);
+    let back = file(t.path()).max_bytes(1024).load();
+    assert_eq!((back.value, back.problem), (full, None));
+}
+
+#[test]
 fn a_damaged_file_recovers_from_a_valid_backup() {
     let t = tempfile::tempdir().unwrap();
     let f = file(t.path());

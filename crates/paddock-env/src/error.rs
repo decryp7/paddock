@@ -27,7 +27,8 @@ pub enum EnvError {
         supported: u32,
     },
     /// Saving is refused because it would write over something this app can't use or keep: the file can't be read, no step converts its
-    /// format, it is damaged and can't be set aside, or the last load couldn't use it. The file is as it was.
+    /// format, it is damaged and can't be set aside, or the last load couldn't use it. Or the new content is larger than what the app reads.
+    /// The file is as it was.
     ReadOnly {
         /// The file.
         path: PathBuf,
