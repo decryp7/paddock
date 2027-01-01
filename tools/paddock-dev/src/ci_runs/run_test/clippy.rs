@@ -10,22 +10,22 @@ use crate::ci_runs::client::{Client, RunInfo};
 use crate::clippy_forms::Packages;
 use crate::job_outcome::JobOutcome;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The entry of [`ARTIFACT`] that names the looks, one on a line (`ci clippy-args`). The answer of each lies beside it as `<its name>.json`.
+/// The entry of [`ARTIFACT`] that names the looks, one on a line (`ci clippy-args`). The answer of each lies beside it as
+/// `<its name>.json`, or [`LOOKS_LEFT_OUT`] says why it was left out.
 pub const LOOKS: &str = "clippy-looks.txt";
+
+/// The entry of [`ARTIFACT`] that is there when the job left out every look for Windows: why.
+pub const LOOKS_LEFT_OUT: &str = "clippy-windows-left-out.txt";
 
 /// The entry of [`ARTIFACT`] with `cargo metadata` of the workspace: its packages, as the messages of Clippy name them.
 pub const MEMBERS: &str = "clippy-members.json";
 
-/// The systems whose code this run does not look at, and who does. Said in every report.
-const OTHER_SYSTEMS: [(&str, &str); 2] = [
-    (
-        "Windows",
-        "Microsoft's files are not in the image of this job yet. CI looks at it, and for the crates, the kit, the tool and some apps the push check too",
-    ),
-    ("macOS", "only a Mac can build it. The push check on the Mac and CI look at it"),
-];
+/// Why the code for macOS is never looked at here, and who does.
+const NOT_MACOS: &str = "only a Mac can build it. The push check on the Mac and CI look at it";
+/// Why there is no look for Windows at a workspace.
+const NOT_WINDOWS: &str = "the push check has no look for it at this workspace either";
 
 /// What Clippy or the compiler said, once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,9 +96,11 @@ fn place(ws: &str, said: &Value) -> Option<String> {
 pub enum Answer {
     /// Clippy read it.
     LookedAt,
-    /// Clippy did not get to it: why.
+    /// Clippy read it in a look that ended with an error. Then it may have left out a part: the tests of a package need more than its library.
+    LookedAtInPart,
+    /// It was to be looked at, and there is no answer: why.
     NotReached(String),
-    /// It was left out: why, and who looks at it.
+    /// It was left out on purpose: why, and who looks at it.
     NotLookedAt(String),
 }
 
@@ -119,59 +121,85 @@ pub struct Asked {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Said {
     /// The name of each package of the workspace, by its id.
-    members: std::collections::BTreeMap<String, String>,
-    /// Each look by its name, with its answer or why there is none.
-    looks: Vec<(String, Result<Look, String>)>,
+    members: BTreeMap<String, String>,
+    /// Each look that the job was to do.
+    looks: Vec<OneLook>,
 }
 
-/// The system that the job runs on.
-const HERE: &str = "Linux";
+/// A look that the job was to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OneLook {
+    name: String,
+    /// The system whose code it reads.
+    system: &'static str,
+    /// Why the job left it out, when it did.
+    left_out: Option<String>,
+    /// Its answer, or why there is none.
+    answer: Result<Look, String>,
+}
+
+/// The systems that a job on Linux can read code for.
+const LINUX: &str = "Linux";
+const WINDOWS: &str = "Windows";
 
 /// What was asked for in `req`, each part with its answer.
 fn asked_for(said: &Result<Said, String>, req: &Request) -> Vec<Asked> {
-    let here = |form: Option<&String>, packages: String, answer| Asked {
-        system: HERE,
-        form: form.cloned(),
-        packages,
+    let (every, wanted) = wanted(said.as_ref().ok(), req);
+    let part = |system, form: Option<&str>, packages: &str, answer| Asked {
+        system,
+        form: form.map(str::to_string),
+        packages: packages.to_string(),
         answer,
     };
-    let (every, wanted) = wanted(said.as_ref().ok(), req);
     let mut out = Vec::new();
     match said {
-        Err(why) => out.push(here(None, every.clone(), Answer::NotLookedAt(why.clone()))),
-        Ok(s) if s.looks.is_empty() => out.push(here(None, every.clone(), Answer::NotLookedAt("the run names no look".into()))),
+        Err(why) => out.push(part("Linux and Windows", None, &every, Answer::NotReached(why.clone()))),
         Ok(s) => {
-            for (name, look) in &s.looks {
-                let look = match answer(look) {
-                    Ok(look) => look,
-                    Err(why) => {
-                        out.push(here(Some(name), every.clone(), Answer::NotLookedAt(why)));
-                        continue;
-                    }
-                };
-                let read: BTreeSet<&String> = look.packages.iter().filter_map(|id| s.members.get(id)).collect();
-                let (there, not): (Vec<&String>, Vec<&String>) = wanted.iter().partition(|n| read.contains(n));
-                if !there.is_empty() || not.is_empty() {
-                    let names = if not.is_empty() { every.clone() } else { joined(&there) };
-                    out.push(here(Some(name), names, Answer::LookedAt));
-                }
-                if !not.is_empty() {
-                    let why = match look.ended_well {
-                        Some(true) => "cargo ended well and built nothing of it",
-                        Some(false) => "it needs something that has an error",
-                        None => "the answer stops before the end",
-                    };
-                    out.push(here(Some(name), joined(&not), Answer::NotReached(why.into())));
-                }
+            for l in &s.looks {
+                out.extend(
+                    answers_of(l, &s.members, &every, &wanted)
+                        .into_iter()
+                        .map(|(p, a)| part(l.system, Some(&l.name), &p, a)),
+                );
+            }
+            let has = |system| s.looks.iter().any(|l| l.system == system);
+            if !has(LINUX) {
+                out.push(part(LINUX, None, &every, Answer::NotReached("the run names no look".into())));
+            }
+            if !has(WINDOWS) {
+                out.push(part(WINDOWS, None, &every, Answer::NotLookedAt(NOT_WINDOWS.into())));
             }
         }
     }
-    out.extend(OTHER_SYSTEMS.map(|(system, why)| Asked {
-        system,
-        form: None,
-        packages: every.clone(),
-        answer: Answer::NotLookedAt(why.into()),
-    }));
+    out.push(part("macOS", None, &every, Answer::NotLookedAt(NOT_MACOS.into())));
+    out
+}
+
+/// What became of the `wanted` packages in one look: which, in words, and the answer.
+fn answers_of(l: &OneLook, members: &BTreeMap<String, String>, every: &str, wanted: &BTreeSet<String>) -> Vec<(String, Answer)> {
+    if let Some(why) = &l.left_out {
+        return vec![(every.into(), Answer::NotLookedAt(why.clone()))];
+    }
+    let look = match answer(&l.answer) {
+        Ok(look) => look,
+        Err(why) => return vec![(every.into(), Answer::NotReached(why))],
+    };
+    let read: BTreeSet<&String> = look.packages.iter().filter_map(|id| members.get(id)).collect();
+    let (there, not): (Vec<&String>, Vec<&String>) = wanted.iter().partition(|n| read.contains(n));
+    let whole = look.ended_well == Some(true);
+    let looked = if whole { Answer::LookedAt } else { Answer::LookedAtInPart };
+    if not.is_empty() {
+        return vec![(every.into(), looked)];
+    }
+    let why = match look.ended_well {
+        Some(true) => "cargo ended well and built nothing of it",
+        Some(false) => "it needs something that has an error",
+        None => "the answer stops before the end",
+    };
+    let mut out = vec![(joined(&not), Answer::NotReached(why.into()))];
+    if !there.is_empty() {
+        out.insert(0, (joined(&there), looked));
+    }
     out
 }
 
@@ -230,10 +258,17 @@ fn said_in(zip: &[u8], ws: &str) -> Result<Said, String> {
         .filter(|p| own.contains(&p["id"]))
         .filter_map(name_of)
         .collect();
+    // Without it a look that is missing has no answer, which is never green.
+    let left_out = text(LOOKS_LEFT_OUT).ok().map(|t| t.trim().to_string());
     let look = |line: &str| {
         let name = line.split_whitespace().next()?.to_string();
-        let answer = text(&format!("{name}.json")).and_then(|t| Look::read(ws, &t));
-        Some((name, answer))
+        let for_windows = line.split_whitespace().any(|a| a == crate::clippy_forms::WINDOWS);
+        Some(OneLook {
+            system: if for_windows { WINDOWS } else { LINUX },
+            left_out: left_out.clone().filter(|_| for_windows),
+            answer: text(&format!("{name}.json")).and_then(|t| Look::read(ws, &t)),
+            name,
+        })
     };
     let looks = text(LOOKS).map_err(unknown)?.lines().filter_map(look).collect();
     Ok(Said { members, looks })
@@ -250,14 +285,14 @@ fn answer(look: &Result<Look, String>) -> Result<&Look, String> {
     }
 }
 
-/// The verdict of a job. A finding is red, whatever became of the rest; without one every part that was asked of this system must have been looked at.
+/// The verdict of a job. A finding is red, whatever became of the rest; without one every part that was to be looked at must have its answer.
 fn judge(asked: &[Asked], errors: &BTreeSet<Finding>, job: &JobOutcome) -> Verdict {
     if !errors.is_empty() {
         return Verdict::Red;
     }
-    let open = asked.iter().filter(|a| a.system == HERE).find_map(|a| match &a.answer {
-        Answer::LookedAt => None,
-        Answer::NotReached(why) | Answer::NotLookedAt(why) => Some(format!("{}: {why}", a.what())),
+    let open = asked.iter().find_map(|a| match &a.answer {
+        Answer::LookedAt | Answer::LookedAtInPart | Answer::NotLookedAt(_) => None,
+        Answer::NotReached(why) => Some(format!("{}: {why}", a.what())),
     });
     match (open, job) {
         (Some(why), _) => Verdict::NotMeasured(why),
@@ -308,7 +343,7 @@ pub(super) fn reading(client: &mut Client, info: &RunInfo, req: &Request) -> Res
     }
     let said = results.and_then(|zip| said_in(&zip, &req.workspace));
     report.asked = asked_for(&said, req);
-    for look in said.iter().flat_map(|s| &s.looks).flat_map(|(_, l)| l) {
+    for look in said.iter().flat_map(|s| &s.looks).flat_map(|l| &l.answer) {
         report.errors.extend(look.errors.iter().cloned());
         report.warnings.extend(look.warnings.iter().cloned());
     }
@@ -331,6 +366,7 @@ impl Asked {
     fn line(&self) -> String {
         match &self.answer {
             Answer::LookedAt => format!("looked at      {}", self.what()),
+            Answer::LookedAtInPart => format!("looked at      {} (perhaps without its tests)", self.what()),
             Answer::NotReached(why) => format!("not reached    {} ({why})", self.what()),
             Answer::NotLookedAt(why) => format!("not looked at  {} ({why})", self.what()),
         }
@@ -349,7 +385,7 @@ impl ClippyReport {
         out.push(String::new());
         out.extend(self.job_error.as_ref().map(|e| format!("job failed: {e}")));
         out.push(match &self.verdict {
-            // Never "clean": the code of the other systems is not looked at here.
+            // Never "clean": the code for macOS is not looked at here.
             Verdict::Green => format!(
                 "verdict: nothing found in what was looked at, {} warnings. It counts for no push and no landing",
                 self.warnings.len()
@@ -371,6 +407,7 @@ impl ClippyReport {
         let asked = self.asked.iter().map(|a| {
             let (answer, why) = match &a.answer {
                 Answer::LookedAt => ("looked at", None),
+                Answer::LookedAtInPart => ("looked at, perhaps without its tests", None),
                 Answer::NotReached(why) => ("not reached", Some(why)),
                 Answer::NotLookedAt(why) => ("not looked at", Some(why)),
             };

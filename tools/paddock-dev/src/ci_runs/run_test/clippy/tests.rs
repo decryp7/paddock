@@ -87,13 +87,13 @@ fn the_report_names_what_it_looked_at_and_what_it_left_out() {
     assert_eq!(
         lines[..3],
         [
-            "looked at      Linux, clippy: a, b, d",
+            "looked at      Linux, clippy: a, b, d (perhaps without its tests)",
             "not reached    Linux, clippy: c (it needs something that has an error)",
             "looked at      Linux, clippy-default: every package of kit",
         ]
     );
     assert!(
-        lines[3].starts_with("not looked at  Windows: every package of kit (Microsoft's files"),
+        lines[3].starts_with("not looked at  Windows: every package of kit (the push check has no look"),
         "{lines:?}"
     );
     assert!(
@@ -117,6 +117,43 @@ fn the_report_names_what_it_looked_at_and_what_it_left_out() {
         (head(&r)[0].as_str(), r.verdict),
         ("looked at      Linux, clippy: d", Verdict::Green)
     );
+}
+
+/// The code for Windows: looked at, left out because the image can't, or without an answer, which is never green.
+#[test]
+fn the_look_for_windows_has_an_answer_of_its_own() {
+    let both = (
+        LOOKS,
+        "clippy clippy --workspace\nclippy-windows xwin clippy --target x86_64-pc-windows-msvc --workspace\n",
+    );
+    let why = (LOOKS_LEFT_OUT, "cargo-xwin isn't there yet\n");
+    let windows = |r: &ClippyReport| r.asked.iter().find(|a| a.system == WINDOWS).map(Asked::line).unwrap();
+    let r = report(&mut ran(
+        &[OF_FOUR, both, ("clippy.json", GREEN), ("clippy-windows.json", GREEN)],
+        "success",
+    ));
+    assert_eq!(
+        (windows(&r).as_str(), &r.verdict),
+        ("looked at      Windows, clippy-windows: every package of kit", &Verdict::Green)
+    );
+    let r = report(&mut ran(&[OF_FOUR, both, ("clippy.json", GREEN), why], "success"));
+    assert_eq!(
+        (windows(&r).as_str(), &r.verdict),
+        (
+            "not looked at  Windows, clippy-windows: every package of kit (cargo-xwin isn't there yet)",
+            &Verdict::Green
+        )
+    );
+    let r = report(&mut ran(&[OF_FOUR, both, ("clippy.json", GREEN)], "failure"));
+    assert!(
+        windows(&r).starts_with("not reached    Windows, clippy-windows: "),
+        "{}",
+        windows(&r)
+    );
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);
+    // The reason speaks for Windows only: a look at the Linux code without an answer stays without one.
+    let r = report(&mut ran(&[OF_FOUR, both, ("clippy-windows.json", GREEN), why], "success"));
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
 #[test]

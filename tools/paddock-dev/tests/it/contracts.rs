@@ -1306,14 +1306,14 @@ fn places_without(dir: &str) -> Vec<&'static str> {
         .iter()
         .any(|(workflow, job, ..)| *workflow == "ci.yml" && *job == w.job);
     let contract = tracked().contains(&format!("{dir}/paddock.ci.json"));
-    let windows = dir == "crates" || paddock_dev::pre_push::gates::WINDOWS_LINTED_TOOLS.contains(&dir);
+    let windows = dir == "crates" || paddock_dev::clippy_forms::WINDOWS_LINTED_TOOLS.contains(&dir);
     [
         (declared, "[[project]] of docs/repo-graph.toml"),
         (contract, "its contract, paddock.ci.json"),
         (home, "CI_HOMES (gate_rows.rs)"),
         (planned, "CI_JOBS (plan_gitea.rs)"),
         (rerun, "TEST_STEPS (plan_since.rs)"),
-        (windows, "WINDOWS_LINTED_TOOLS (pre_push/gates/clippy.rs)"),
+        (windows, "WINDOWS_LINTED_TOOLS (clippy_forms.rs)"),
     ]
     .into_iter()
     .filter(|(known, _)| !known)

@@ -462,7 +462,8 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   `./dev ci run-test --os linux --workspace <ws> --filter '<the new tests>' --stress 1 --ref <branch> --max 1h`.
 - To spare the Mac, have Clippy look on the Linux CI machine while you work: `git push origin HEAD:refs/heads/measure/<name>`, then
   `./dev ci run-test --clippy --workspace <ws> [--package <name>] --ref measure/<name> --max 1h`. Push the item's own branch once, at the end: that push looks with Clippy on the Mac again.
-  The report says first what was looked at and what was left out (the code for Windows and macOS). It counts for no push and no landing.
+  The report says first what was looked at and what was left out (the code for macOS, and for Windows until the image has cargo-xwin). It counts for no push and no landing.
+  Take one `<name>` for the whole item: the branch stays on the server, and no agent may delete it.
 - Nothing by hand before a push: the push's own hook runs `./dev check --pre-push`. By hand the command runs the same fast rows. `--set all` is the full gate with every host test: never start it on a machine that somebody works on.
 - The member audits, the repository-wide audits of tools/paddock-dev (a developer's `./dev check --pre-push` runs the source audits too (not the `graph_` and `tree_` classes) and skips them only when every changed file is under `AUDIT_BLIND` in `tools/paddock-dev/src/pre_push/gates/audits.rs`, the design record's prose; user, 2026-11-28, in chat): `cargo nextest run --profile member-audits --locked --no-tests=fail` in `tools/paddock-dev`.
 - A review reads a diff with `git show` and builds only in a scratch copy, never in the author's worktree.
