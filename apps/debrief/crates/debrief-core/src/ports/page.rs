@@ -39,7 +39,7 @@ pub struct PageKey {
 
 impl Ord for PageKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        let parts = |k: &PageKey| (k.ts.is_none(), k.ts, k.source, k.ordinal, k.id);
+        let parts = |k: &PageKey| (false, k.ts, k.source, k.ordinal, k.id);
         parts(self).cmp(&parts(other))
     }
 }
@@ -135,6 +135,7 @@ impl DataVersion {
 pub struct PageReply {
     pub rows: Vec<EventView>,
     /// The place of the first row, when places are known.
+    #[serde(deserialize_with = "required")]
     pub first: Option<u64>,
     #[serde(deserialize_with = "required")]
     pub anchor: Option<Anchored>,
