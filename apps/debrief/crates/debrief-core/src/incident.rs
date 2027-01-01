@@ -116,10 +116,27 @@ fn request(opts: &IncidentOptions, ql: &str) -> QueryRequest {
     }
 }
 
-/// A `stats` ranking as a table block (empty when the query fails or finds nothing: the report just omits it).
-fn ranking(store: &dyn Store, opts: &IncidentOptions, caption: &str, ql: &str) -> Option<Block> {
-    match store.run_query(&request(opts, ql)) {
-        Ok(QlResult::Table { columns, rows }) => {
+/// The parts of the report that could not be read, each with the reason: a part that isn't there would read as "there is none".
+#[derive(Default)]
+struct Unread(Vec<Block>);
+
+impl Unread {
+    fn or_empty<T: Default>(&mut self, what: &str, answer: StoreResult<T>) -> T {
+        answer.unwrap_or_else(|why| {
+            self.0.push(Block::Finding {
+                severity: "warning".into(),
+                title: format!("Could not be read: {what}"),
+                detail: why.to_string(),
+            });
+            T::default()
+        })
+    }
+}
+
+/// A `stats` ranking as a table block (none when the query finds nothing).
+fn ranking(store: &dyn Store, opts: &IncidentOptions, unread: &mut Unread, caption: &str, ql: &str) -> Option<Block> {
+    match unread.or_empty(caption, store.run_query(&request(opts, ql)).map(Some))? {
+        QlResult::Table { columns, rows } => {
             let cols: Vec<&str> = columns.iter().map(String::as_str).collect();
             table(caption, ql, &cols, rows)
         }
@@ -163,19 +180,17 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     }];
     b.section("Summary", intro);
 
-    // Analyses: each is optional; one failing analysis leaves its section out and never the whole report.
-    let anomalies: Vec<Anomaly> = store
-        .anomalies(&request(opts, ""))
-        .map(|a| a.result.into_result())
-        .unwrap_or_default();
-    let groups = store
-        .exception_groups(&request(opts, ""))
-        .map(|a| a.result.into_result())
-        .unwrap_or_default();
-    let patterns = store
-        .patterns(&request(opts, "level >= error"))
-        .map(|a| a.result.into_result())
-        .unwrap_or_default();
+    // One analysis that fails is named at the end, and never takes the whole report with it.
+    let mut unread = Unread::default();
+    let anomalies: Vec<Anomaly> = unread.or_empty("anomalies", store.anomalies(&request(opts, "")).map(|a| a.result.into_result()));
+    let groups = unread.or_empty(
+        "exceptions",
+        store.exception_groups(&request(opts, "")).map(|a| a.result.into_result()),
+    );
+    let patterns = unread.or_empty(
+        "error patterns",
+        store.patterns(&request(opts, "level >= error")).map(|a| a.result.into_result()),
+    );
 
     // Key moments: anomaly windows and the first time each exception type appeared, in time order.
     let mut moments: Vec<AnnotationItem> = anomalies
@@ -292,6 +307,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     blocks.extend(ranking(
         store,
         opts,
+        &mut unread,
         "Sources with most errors",
         &format!("level >= error | stats count() as errors by @source | sort errors desc | head {top}"),
     ));
@@ -303,6 +319,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
         blocks.extend(ranking(
             store,
             opts,
+            &mut unread,
             &format!("Hosts with most errors ({})", f.name),
             &format!(
                 "level >= error | stats count() as errors by {} | sort errors desc | head {top}",
@@ -313,10 +330,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     b.section("Affected sources and hosts", blocks);
 
     // Import problems: what could not be read, so the reader knows what the data lacks.
-    let blocks: Vec<Block> = store
-        .problems()
-        .map(Bounded::into_result)
-        .unwrap_or_default()
+    let problems = unread.or_empty("import problems", store.problems().map(Bounded::into_result));
+    let blocks: Vec<Block> = problems
         .into_iter()
         .filter(|p| p.count > 0)
         .take(top * 2)
@@ -347,6 +362,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     if !notes.trim().is_empty() {
         b.section("Notes", vec![Block::Text { markdown: notes }]);
     }
+
+    b.section("Not in this report", unread.0);
 
     let title = if opts.title.trim().is_empty() {
         "Incident summary"

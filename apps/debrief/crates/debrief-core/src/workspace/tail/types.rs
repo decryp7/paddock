@@ -135,6 +135,9 @@ pub struct TailReport {
     /// The alerts of this refresh, emitted one by one as `debrief://live-alert`. They count as given.
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
+    /// Whom the new records are from.
+    #[serde(skip)]
+    pub wrote: crate::ports::WhoWrote,
     pub elapsed_ms: f64,
 }
 
@@ -242,12 +245,15 @@ pub struct LiveAlert {
     /// duplicates. It is `kind:who:bucket`, where `who` is the rule name (for
     /// `rule`) or the instance (empty when none) and `bucket` is `from`
     /// divided by the profile's `[live] cooldown` (rounded down): within one
-    /// cooldown the same kind and instance (or rule) is raised at most once. A (possible) crash has no cooldown: its bucket is the
-    /// time of its event, of the first one when it stands for several.
+    /// cooldown the same kind and instance (or rule) is raised at most once. The bucket of
+    /// a silence is the time of its last line: each is one of its own, and one within the cooldown is `quiet`. A (possible) crash has
+    /// no cooldown: its bucket is the time of its event, of the first one when it stands for several.
     pub id: String,
     /// How many findings it stands for: several ends of one program in one look are one alert. `message` tells of the newest, and
     /// `span` begins with the first.
     pub count: u32,
+    /// Its pause isn't over: it counts in the message of the one before, and no desktop notification comes.
+    pub quiet: bool,
     /// An anomaly kind (`errorSpike`, `silence`, `crash`, `possibleCrash`, `slowOutlier`,
     /// `rateChange`, `memoryGrowth`), `rule` or [`UNWATCHED`].
     pub kind: String,

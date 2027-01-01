@@ -350,6 +350,30 @@ fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, deta
     }
 }
 
+/// 2385
+#[test]
+fn what_could_not_be_read_is_named_and_not_left_out() {
+    let wrapped = Delegating::with_problems(store(), Err(debrief_core::ports::StoreError::Busy("reading in".into())));
+    let opts = IncidentOptions {
+        id: "i".into(),
+        ..Default::default()
+    };
+    let r = build_incident_report(&wrapped, &opts).unwrap();
+    assert!(r.sections.iter().all(|s| s.title != "Import problems"));
+    let last = r.sections.last().unwrap();
+    assert_eq!(last.title, "Not in this report");
+    let [StoredBlock::Known(item)] = &last.blocks[..] else {
+        panic!("{:?}", last.blocks)
+    };
+    let Block::Finding { title, detail, .. } = &item.block else {
+        panic!("{item:?}")
+    };
+    assert_eq!(
+        (title.as_str(), detail.as_str()),
+        ("Could not be read: import problems", "busy: reading in")
+    );
+}
+
 #[test]
 fn import_problems_are_listed_with_their_severity_count_and_detail() {
     use debrief_core::ingest::ProblemKind;

@@ -33,6 +33,8 @@ pub(super) struct Finding<T> {
     pub late: bool,
     /// For so long after the last alert of this kind for this instance nothing more is told.
     pub pause: i64,
+    /// Each of them is an event of its own, so one that the pause holds back still counts in the message of the one before.
+    pub counts_on: bool,
     pub muted: bool,
     pub what: T,
 }
@@ -60,6 +62,8 @@ impl<T> Look<T> {
 pub(super) struct Verdict<T> {
     /// Each with the number of older ones that are not told by themselves.
     pub tell: Vec<(T, usize)>,
+    /// What a pause holds back and that counts on.
+    pub count_on: Vec<T>,
     pub not_judged: Vec<NotJudged>,
 }
 
@@ -141,6 +145,7 @@ impl Watch {
     pub(super) fn judge<T>(&mut self, now: i64, keep: i64, look: Look<T>) -> Verdict<T> {
         let mut verdict = Verdict {
             tell: Vec::new(),
+            count_on: Vec::new(),
             not_judged: Vec::new(),
         };
         let (findings, unread) = match look {
@@ -191,6 +196,8 @@ impl Watch {
             self.marks.insert(key, Mark { seen: newest.at, told });
             if tell {
                 verdict.tell.push((newest.what, older));
+            } else if newest.counts_on && !newest.muted {
+                verdict.count_on.push(newest.what);
             }
         }
         self.looked = now;
@@ -244,6 +251,7 @@ mod tests {
             span: TimeSpan::holding(at, at),
             late,
             pause: COOLDOWN,
+            counts_on: false,
             muted,
             what: at,
         }
@@ -378,6 +386,28 @@ mod tests {
         assert_eq!(w.judge(1_010, COOLDOWN, Look::saw(vec![crash(1_001)])).tell.len(), 1);
         assert!(w.judge(1_020, COOLDOWN, Look::saw(vec![crash(1_005)])).tell.is_empty());
         assert_eq!(w.judge(1_030, COOLDOWN, Look::saw(vec![crash(1_006)])).tell, [(1_006, 0)]);
+    }
+
+    /// 2382: F fell silent, came again and died within the pause.
+    #[test]
+    fn what_counts_on_is_not_lost_in_a_pause() {
+        let mut w = Watch::new("silence", 1_000);
+        let silence = |at, muted| Finding {
+            counts_on: true,
+            ..finding(at, true, muted)
+        };
+        let round = |w: &mut Watch, at, muted| {
+            let v = w.judge(at, 1_000, Look::saw(vec![silence(at, muted)]));
+            (v.tell.len(), v.count_on)
+        };
+        assert_eq!(round(&mut w, 1_010, false), (1, vec![]));
+        assert_eq!(round(&mut w, 1_050, false), (0, vec![1_050]));
+        assert_eq!(round(&mut w, 1_060, true), (0, vec![]), "muted");
+        assert_eq!(
+            round(&mut w, 1_110, false),
+            (1, vec![]),
+            "the pause counts from the one that was told"
+        );
     }
 
     #[test]

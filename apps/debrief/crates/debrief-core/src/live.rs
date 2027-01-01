@@ -6,9 +6,9 @@
 //!   store, among the events newer than the rule: than the newest one when the session started (so history opened with the
 //!   files does not alert), or when the rule was written;
 //! - **silence**: instances (the profile's group-by key) with a few recent events of which no line arrived for `silence_after`
-//!   ([`arrivals`]). An instance is watched from the first line that arrives after live tail began; one that wrote just before, and
-//!   then never again, isn't told. Of more than [`MAX_LANES`] instances in a log the rest isn't watched, and an alert says how many
-//!   that are. A round asks one question for each log with new lines, so as many as logs were written to since the last one;
+//!   ([`arrivals`]). Whom the new lines are from stands in what the store says of the refresh, so a round asks nothing for it. An
+//!   instance is watched from the first line that arrives after live tail began; one that wrote just before, and then never again,
+//!   isn't told. When there are too many instances, an alert says how many aren't watched;
 //! - **detectors** (error spike, slow outlier, rate change, memory growth): the store's anomaly analysis
 //!   over the recent window, and over those since the last look, throttled to `detect_every_ms`;
 //! - **ends of programs**, as often as the detectors: a fatal event or an exception. It is a crash when that event itself says that
@@ -27,9 +27,8 @@ use crate::analysis::util::{fmt_clock, fmt_duration};
 use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
 use crate::api::{QueryRequest, Severity, SourceInfo};
 use crate::batch::SourceId;
-use crate::ports::timeline::{Counted, LaneOrder, LanesRequest};
 use crate::ports::{
-    Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead,
+    Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreResult, Tail, TailAppend, TailFile, TailRead, WhoWrote,
     MAX_PAGE_ROWS,
 };
 use crate::query::{Query, Times};
@@ -39,7 +38,7 @@ use crate::workspace::{
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::{anyhow, Result};
-use arrivals::{log_of, Answer, Arrivals, Lines, Logs, Question, Silent};
+use arrivals::{log_of, Arrivals, Logs, Question, Silent};
 use endings::{End, Endings, Told};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -48,8 +47,6 @@ use watch::{reached, Finding, Look, Verdict, Watch};
 
 /// Events read to find when a rule's threshold was reached between two rounds: twice the highest threshold.
 const MAX_RULE_EVENTS: usize = 20_000;
-/// Instances of one log that are watched at most.
-const MAX_LANES: u32 = 2_000;
 /// How the alarms are called in [`crate::workspace::NotJudged`]; a rule goes by its own name.
 const ALERTS: &str = "live alerts";
 const SILENCE: &str = "instances that fall silent";
@@ -286,7 +283,7 @@ impl LiveSession {
             r.watch.begin(self.baseline.unwrap_or(i64::MAX));
         }
         self.silence.begin(now.steady);
-        self.arrivals = Arrivals::begin(&summary.sources, now);
+        self.arrivals = Arrivals::begin(now);
         self.crowded = false;
         self.detectors.begin(0);
         self.detectors_begun = false;
@@ -312,6 +309,12 @@ impl LiveSession {
     /// What a refresh changed: `appended` is what the store read. An alert in it counts as given, and its pause has begun.
     pub fn after_refresh(&mut self, store: &(impl LivePorts + ?Sized), appended: &TailAppend, options: &TailOptions) -> TailReport {
         self.after_refresh_at(store, appended, options, Moment::now())
+    }
+
+    /// The store could not read what was appended, or did and could not say so: nobody knows who wrote, and nobody is called silent
+    /// because of it.
+    pub fn could_not_read(&mut self, why: &str) {
+        self.arrivals.take(Moment::now(), &WhoWrote::NotKnown { why: why.into() });
     }
 
     /// Whether somebody has to look again soon though no line arrives: an instance is watched, or an end waits for its silence.
@@ -362,6 +365,8 @@ impl LiveSession {
                 self.observe(files.result(), Instant::now());
             }
         }
+        // Before anything that can fail: who wrote is said only once.
+        self.arrivals.take(moment, &appended.wrote);
         let look = match self.look(store, appended, options, moment, &mut report) {
             Ok(()) => Look::saw(Vec::new()),
             Err(why) => {
@@ -450,6 +455,9 @@ impl LiveSession {
             add_older(&mut alert, older);
             report.alerts.push(alert);
         }
+        report
+            .alerts
+            .extend(verdict.count_on.into_iter().map(|a| LiveAlert { quiet: true, ..a }));
         report.not_judged.extend(verdict.not_judged);
     }
 
@@ -517,16 +525,11 @@ impl LiveSession {
         }
         self.last_round = Some(now);
         let silence_told = rules.kinds.contains(&AnomalyKind::Silence);
-        let ends_told = rules.kinds.contains(&AnomalyKind::Crash) || rules.kinds.contains(&AnomalyKind::PossibleCrash);
-        let heard = match silence_told || ends_told {
-            true => self.hear(store, &summary.sources, &summary.default_group_by, rules.window, moment),
-            false => Ok(()),
-        };
-        let heard_all = heard.is_ok();
-        let silent = match heard {
-            Err(why) => Look::CouldNot(why.to_string()),
-            Ok(()) if silence_told => Look::saw(self.silences(&rules, moment)),
-            Ok(()) => {
+        let heard_all = !matches!(appended.wrote, WhoWrote::NotKnown { .. });
+        let silent = match &appended.wrote {
+            WhoWrote::NotKnown { why } => Look::CouldNot(why.clone()),
+            _ if silence_told => Look::saw(self.silences(&rules, &summary.sources, moment)),
+            _ => {
                 self.arrivals.watch_nobody();
                 Look::saw(vec![])
             }
@@ -653,10 +656,12 @@ impl LiveSession {
                 span,
                 late: true,
                 pause: cooldown,
+                counts_on: false,
                 muted: self.muted("rule", Some(&rule.name)),
                 what: LiveAlert {
                     id: alert_id("rule", Some(&rule.name), span, cooldown),
                     count: 1,
+                    quiet: false,
                     kind: "rule".into(),
                     rule: Some(rule.name.clone()),
                     instance: None,
@@ -677,55 +682,11 @@ impl LiveSession {
         })
     }
 
-    /// Asks for the recent lines of each log that has new ones, and takes in which programs they are from.
-    fn hear(
-        &mut self,
-        store: &(impl LivePorts + ?Sized),
-        sources: &[SourceInfo],
-        group_by: &[String],
-        window: i64,
-        moment: Moment,
-    ) -> Result<()> {
-        let (logs, asked) = self.arrivals.logs.go_on(sources, window);
-        let mut answers = Vec::new();
-        for (log, from) in asked {
-            let Question { span, sources } = logs.question(&log, Some(from), sources);
-            // per-item: one question for each log that was written to; the times of two logs say nothing of each other.
-            let query = Query {
-                time: Times::During(span),
-                sources,
-                group_by: group_by.to_vec(),
-                ..Query::default()
-            };
-            let reply = store.timeline_lanes(&LanesRequest::first(query, LaneOrder::FirstSeen, MAX_LANES)?)?;
-            // A part of the lines would make the others silent.
-            match reply.counted {
-                Counted::Exact => {}
-                Counted::Counting { looked, of } => {
-                    return Err(StoreError::Busy(format!("{looked} of {of} events are counted")).into());
-                }
-                Counted::NotKnown(why) => return Err(StoreError::Busy(why.into()).into()),
-            }
-            let lines = reply.lanes.result().iter().map(|l| Lines {
-                who: l.key.as_str().to_string(),
-                last: l.last,
-                total: l.total as usize,
-            });
-            answers.push(Answer {
-                programs: lines.collect(),
-                left_out: reply.all.saturating_sub(reply.lanes.result().len() as u64) as usize,
-                log,
-            });
-        }
-        self.arrivals.take(moment, group_by, logs, answers);
-        Ok(())
-    }
-
     /// The instances that no line came from for too long now, each once until one comes again.
-    fn silences(&mut self, rules: &LiveRules, moment: Moment) -> Vec<Finding<LiveAlert>> {
+    fn silences(&mut self, rules: &LiveRules, sources: &[SourceInfo], moment: Moment) -> Vec<Finding<LiveAlert>> {
         let time = moment.steady;
         let mut findings = Vec::new();
-        let (watched, unwatched) = self.arrivals.numbers();
+        let (watched, unwatched) = self.arrivals.numbers(time, rules.silence_after);
         // Said once, and again only after the instances were few enough in between.
         if unwatched > 0 && !self.crowded {
             let span = TimeSpan::holding(moment.wall, moment.wall);
@@ -736,10 +697,12 @@ impl LiveSession {
                 span: TimeSpan::holding(time, time),
                 late: true,
                 pause: rules.cooldown,
+                counts_on: false,
                 muted: self.muted(UNWATCHED, None),
                 what: LiveAlert {
                     id: alert_id(UNWATCHED, None, span, rules.cooldown),
                     count: 1,
+                    quiet: false,
                     kind: UNWATCHED.into(),
                     rule: None,
                     instance: None,
@@ -752,7 +715,17 @@ impl LiveSession {
         }
         self.crowded = unwatched > 0;
         let kind = crate::workspace::kind_name(AnomalyKind::Silence);
-        for Silent { who, at, quiet, last } in self.arrivals.silent(time, rules.silence_after) {
+        for silent in self.arrivals.silent(time, rules.silence_after, rules.window) {
+            let Silent {
+                who,
+                at,
+                quiet,
+                path,
+                written,
+            } = silent;
+            let moved = sources.iter().find(|s| s.path == path).map_or(0, |s| s.offset_ms);
+            // A line without a time has the one of its arrival.
+            let last = written.map_or(moment.wall.saturating_sub(time - at), |ts| ts.saturating_add(moved));
             findings.push(Finding {
                 kind,
                 who: Some(who.clone()),
@@ -760,10 +733,12 @@ impl LiveSession {
                 span: TimeSpan::holding(at, at),
                 late: true,
                 pause: rules.cooldown,
+                counts_on: true,
                 muted: self.muted(kind, Some(&who)),
                 what: LiveAlert {
-                    id: alert_id(kind, Some(&who), TimeSpan::holding(last, last), rules.cooldown),
+                    id: alert_id(kind, Some(&who), TimeSpan::holding(last, last), NO_PAUSE),
                     count: 1,
+                    quiet: false,
                     kind: kind.into(),
                     rule: None,
                     instance: Some(who.clone()),
@@ -883,10 +858,12 @@ impl LiveSession {
             span: a.span,
             late: false,
             pause,
+            counts_on: false,
             muted: self.muted(kind, a.instance.as_deref()),
             what: LiveAlert {
                 id: alert_id(kind, a.instance.as_deref(), a.span, pause),
                 count: 1,
+                quiet: false,
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),

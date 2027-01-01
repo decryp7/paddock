@@ -238,7 +238,7 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         log::info!(Kind = alert.kind.as_str(), Count = alert.count; "Live alert");
         emit_to_window(app, label, ALERT_EVENT, alert);
         let posted = crate::notification_centre::post(app, Some(label), alert_notice(alert), None);
-        news += usize::from(!posted.silent);
+        news += usize::from(!posted.silent && !alert.quiet);
     }
     let body = match news {
         // Each of them only counts in a message that nobody has read yet.
@@ -469,7 +469,11 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
         return TailReport::default();
     }
     let done = store.map_err(|e| e.message).and_then(|store| {
-        let appended = store.append_tail(paths).map_err(|e| e.to_string())?;
+        let appended = store.append_tail(paths).map_err(|e| {
+            let why = e.to_string();
+            state.live.session().could_not_read(&why);
+            why
+        })?;
         // E.g. the new events could not be put in time order: the store marked it and the ordering job repairs it.
         crate::sync::lock(&state.live.notices).extend(appended.notices.iter().cloned());
         if appended.order_incomplete {
@@ -1141,6 +1145,7 @@ mod tests {
         let alert = |kind: &str, instance: Option<&str>, rule: Option<&str>| debrief_core::workspace::LiveAlert {
             id: format!("{kind}:x:1"),
             count: 1,
+            quiet: false,
             kind: kind.into(),
             rule: rule.map(String::from),
             instance: instance.map(String::from),
@@ -1180,6 +1185,7 @@ mod tests {
         let crash = |instance: &str, count: u32, first: i64, last: i64| debrief_core::workspace::LiveAlert {
             id: format!("crash:{instance}:{first}"),
             count,
+            quiet: false,
             kind: "crash".into(),
             rule: None,
             instance: Some(instance.into()),

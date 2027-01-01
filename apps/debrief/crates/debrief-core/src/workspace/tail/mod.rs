@@ -488,6 +488,9 @@ impl Workspace {
             .sources_changed
             .extend(sources.iter().filter(|s| self.sources.iter().any(|x| x.id == **s)));
         report.newest_ts = self.newest_ts();
+        if let Some(change) = &change {
+            report.wrote = self.who_wrote(change, &report.added);
+        }
         let inserted = change.map(|c| c.inserted).unwrap_or_default();
         self.track_instances(&inserted, report);
         self.live_alerts(&inserted, report);

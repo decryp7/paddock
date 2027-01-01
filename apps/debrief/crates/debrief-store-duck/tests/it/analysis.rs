@@ -56,6 +56,8 @@ fn normalize(v: &Value, map: &HashMap<u64, String>) -> Value {
                         let x = match k.as_str() {
                             "sampleIds" => Value::Array(x.as_array().into_iter().flatten().map(id).collect()),
                             "firstError" | "recordId" | "event" => id(x),
+                            // The stores number the logs each in their own way; the event names the log.
+                            "source" if o.contains_key("event") => Value::Null,
                             "id" if has_ts => id(x),
                             _ => normalize(x, map),
                         };

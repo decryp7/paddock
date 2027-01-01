@@ -40,7 +40,7 @@ pub use dto::{
     IndexStatus, OpenedFiles, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch, SearchRequest,
     SummaryReply, MAX_PAGE_ROWS,
 };
-pub use live::{NewEvents, TailAppend, TailFile, TailRead};
+pub use live::{NewEvents, TailAppend, TailFile, TailRead, WhoWrote, Wrote};
 pub use page::{PageAnchor, PageKey, PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
 pub use session::ImportSession;
 pub use timeline::{BarsReply, BarsRequest, LanesReply, LanesRequest};

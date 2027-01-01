@@ -198,6 +198,7 @@ impl Ingest for WorkspaceStore {
             deleted: r.deleted,
             held: Vec::new(),
             first_new: None,
+            wrote: r.wrote,
             notices: Vec::new(),
             order_incomplete: false,
         })

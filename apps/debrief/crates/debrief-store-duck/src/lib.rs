@@ -43,6 +43,7 @@ mod tail;
 pub mod test_scratch;
 mod turns;
 mod writer;
+mod wrote;
 
 pub use catalogue::RowStats;
 pub use compact::Compaction;

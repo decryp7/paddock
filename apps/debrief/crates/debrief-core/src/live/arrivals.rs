@@ -1,30 +1,35 @@
-//! When the newest line of each program arrived, and which lines of a log are new.
+//! When the newest line of each program arrived, and which part of a log a look at the ends of programs reads.
 //!
 //! How long a program is silent is measured on this computer alone: from the moment at which its newest line arrived. No time in a log
 //! says it, because the clocks of two machines can be hours apart, and a log in UTC beside one in local time is an ordinary case.
 //!
+//! - Which lines are new, and whom they are from, says the store that read them ([`WhoWrote`]). Nothing is inferred from a time in a
+//!   log or from a number of lines.
 //! - A program is watched from the first line that arrives after live tail began. One that wrote just before, and then never again,
 //!   isn't told: in an opened file nobody can tell it from one that ended long ago.
+//! - The lines of a file that is read for the first time can be old ones. They show that a program they are from may still write, but
+//!   nobody is watched because of them alone.
 //! - Lines that are read in one go arrive at one moment. So a writer that writes its lines in blocks is silent between two blocks.
 //! - After a pause in which nobody looked (the computer slept) the count begins anew.
-//! - A line arrives when the program's newest time in a log moves on, or when the log holds more of its lines in the recent window.
-//!   So a clock that is set back by more than the window hides the lines until its old time is reached.
+//!
+//! The ends of programs are still looked for by the times in each log ([`Logs`]): when a clock is set back by more than the recent
+//! window, an end that is written then is found only once the old time is reached.
 
 use super::Moment;
 use crate::api::SourceInfo;
+use crate::ports::{WhoWrote, Wrote};
 use crate::query::MAX_QUERY_SOURCES;
 use crate::time_span::TimeSpan;
 use crate::workspace::group_of;
-use std::collections::{BTreeMap, BTreeSet};
+use paddock_limits::Total;
+use std::collections::BTreeMap;
 
 /// Programs that are remembered at most. When there are more, the half that was heard of least recently goes.
 const MAX_PROGRAMS: usize = 10_000;
-/// What is known of programs in logs, at most.
-const MAX_SEEN: usize = 4 * MAX_PROGRAMS;
 /// When nobody looked for longer than this, nobody knows what the programs did meanwhile (ms). Rounds come more often while
 /// somebody is watched.
 const REST: i64 = 30_000;
-/// A program needs this many lines in the recent window before its silence says something.
+/// A program needs this many lines within the recent window before its silence says something.
 const MIN_LINES: usize = 3;
 
 /// A logical log. The times are those in the log.
@@ -160,42 +165,17 @@ impl Logs {
     }
 }
 
-/// A program in the recent lines of a log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Lines {
-    pub who: String,
-    /// The time of its newest line.
-    pub last: i64,
-    pub total: usize,
-}
-
-/// What the store says of the recent lines of a log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Answer {
-    pub log: String,
-    pub programs: Vec<Lines>,
-    /// How many programs more there are.
-    pub left_out: usize,
-}
-
-/// What was known of a program in one log.
-#[derive(Debug, Clone, Copy)]
-struct Seen {
-    /// The time of its newest line as it stands in the log, before the person moved the times.
-    written: i64,
-    total: usize,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Program {
     /// When its newest line arrived, in any log.
     at: i64,
     /// The longest time between two arrivals.
     pause: i64,
-    /// Its lines in the recent window of the log it wrote to last, and the newest of them as it stands there.
-    total: usize,
-    log: String,
-    written: i64,
+    /// When its last lines arrived, the newest at the end. Those of a file that is read for the first time don't count.
+    lines: [Option<i64>; MIN_LINES],
+    /// The log and the time of its newest line as it stands there.
+    path: String,
+    written: Option<i64>,
     /// Its silence is still to be told.
     watched: bool,
 }
@@ -207,21 +187,19 @@ pub(super) struct Silent {
     /// When its last line arrived, and for how long none has.
     pub at: i64,
     pub quiet: i64,
-    /// The time of its last line.
-    pub last: i64,
+    /// The log and the time of its last line as it stands there.
+    pub path: String,
+    pub written: Option<i64>,
 }
 
 /// What arrived since live tail began. All moments are those of [`Moment::steady`].
 #[derive(Debug, Clone, Default)]
 pub(super) struct Arrivals {
-    pub(super) logs: Logs,
     /// What makes a program: the fields of its key.
     key: Vec<String>,
-    /// By log and program.
-    seen: BTreeMap<(String, String), Seen>,
     programs: BTreeMap<String, Program>,
-    /// How many programs the store left out of its last answer for each log.
-    left_out: BTreeMap<String, usize>,
+    /// When programs were last left out, by the store or to bound the memory, and how many.
+    left_out: Option<(i64, usize)>,
     round: Option<Moment>,
     /// Since when somebody has looked without a rest.
     awake: i64,
@@ -229,104 +207,102 @@ pub(super) struct Arrivals {
 
 impl Arrivals {
     /// Live tail begins (again).
-    pub(super) fn begin(sources: &[SourceInfo], now: Moment) -> Arrivals {
+    pub(super) fn begin(now: Moment) -> Arrivals {
         Arrivals {
-            logs: Logs::begin(sources),
             round: Some(now),
             awake: now.steady,
             ..Arrivals::default()
         }
     }
 
-    /// Takes in what the store says of the logs with new lines. `key`: what makes a program.
-    pub(super) fn take(&mut self, now: Moment, key: &[String], logs: Logs, answers: Vec<Answer>) {
-        let slept = |before: Moment| (now.steady - before.steady).max(now.wall - before.wall) > REST;
-        if self.round.replace(now).is_some_and(slept) {
+    /// Takes in whom the lines are from that the store read in this round.
+    pub(super) fn take(&mut self, now: Moment, wrote: &WhoWrote) {
+        let slept = |before: Moment| (now.steady - before.steady).max(now.wall - before.wall);
+        let rest = self.round.replace(now).map_or(0, slept);
+        if rest > REST {
+            log::info!(RestMs = rest; "live alerts: nobody looked for a while, so the silence of each instance is counted anew");
             self.awake = now.steady;
         }
-        if self.key != key {
+        let now = now.steady;
+        let (key, programs) = match wrote {
+            WhoWrote::Nobody => return,
+            // Each of them may have written.
+            WhoWrote::NotKnown { .. } => return self.awake = now,
+            WhoWrote::Programs { key, programs } => (key, programs),
+        };
+        if self.key != *key {
             // The same programs have other names now.
-            self.key = key.to_vec();
-            self.seen.clear();
+            self.key.clone_from(key);
             self.programs.clear();
         }
-        self.logs = logs;
-        for answer in answers {
-            self.hear(now.steady, answer);
-        }
-        let logs = &self.logs;
-        self.seen.retain(|(log, _), _| logs.holds(log));
-        self.left_out.retain(|log, _| logs.holds(log));
-        self.forget();
-    }
-
-    fn hear(&mut self, now: i64, answer: Answer) {
-        let Answer { log, programs, left_out } = answer;
-        let Some(of) = self.logs.logs.get(&log).copied() else { return };
-        if left_out > 0 {
-            // The answer isn't whole: nobody knows whether a line of the others arrived.
-            let named: BTreeSet<&str> = programs.iter().map(|p| p.who.as_str()).collect();
-            let of_log = |(who, p): &(&String, &mut Program)| p.log == log && !named.contains(who.as_str());
-            self.programs.iter_mut().filter(of_log).for_each(|(_, p)| p.at = now);
-            self.left_out.insert(log.clone(), left_out);
-        } else {
-            self.left_out.remove(&log);
-        }
-        for Lines { who, last, total } in programs {
-            let written = last.saturating_sub(of.offset);
-            let before = self.seen.insert((log.clone(), who.clone()), Seen { written, total });
-            let arrived = match before {
-                Some(before) => written > before.written || total > before.total,
-                None => last > of.begun,
+        let named = programs.result();
+        if let Some(cut) = programs.cuts().first() {
+            // Nobody knows whether a line of the others arrived.
+            let all = match cut.total() {
+                Total::Exact { n } => usize::try_from(n).unwrap_or(usize::MAX),
+                _ => named.len() + 1,
             };
-            if !arrived {
-                continue;
+            self.left_out = Some((now, all.saturating_sub(named.len())));
+            self.programs.values_mut().for_each(|p| p.at = now);
+        }
+        for w in named {
+            self.hear(now, w);
+        }
+        self.forget(now);
+    }
+
+    fn hear(&mut self, now: i64, wrote: &Wrote) {
+        let awake = self.awake;
+        let p = match self.programs.get_mut(&wrote.who) {
+            Some(p) => {
+                p.pause = p.pause.max(now - p.at.max(awake));
+                p
             }
-            let pause = self.programs.get(&who).map_or(0, |p| p.pause.max(now - p.at.max(self.awake)));
-            let program = Program {
-                at: now,
-                pause,
-                total,
-                log: log.clone(),
-                written,
-                watched: true,
-            };
-            self.programs.insert(who, program);
+            None => self.programs.entry(wrote.who.clone()).or_default(),
+        };
+        p.at = now;
+        for _ in 0..wrote.new.min(MIN_LINES as u64) {
+            p.lines.rotate_left(1);
+            p.lines[MIN_LINES - 1] = Some(now);
+        }
+        if wrote.new > 0 {
+            p.path.clone_from(&wrote.path);
+            p.written = wrote.written;
+            p.watched = true;
         }
     }
 
-    /// Bounds the memory. Those that go count as left out as long as their log doesn't say otherwise.
-    fn forget(&mut self) {
-        if self.programs.len() > MAX_PROGRAMS {
-            let mut times: Vec<(i64, String)> = self.programs.iter().map(|(who, p)| (p.at, who.clone())).collect();
-            times.sort_unstable();
-            times.truncate(self.programs.len() / 2);
-            for (_, who) in times {
-                let Some(gone) = self.programs.remove(&who) else { continue };
-                *self.left_out.entry(gone.log).or_default() += usize::from(gone.watched);
-            }
+    /// Bounds the memory.
+    fn forget(&mut self, now: i64) {
+        if self.programs.len() <= MAX_PROGRAMS {
+            return;
         }
-        if self.seen.len() > MAX_SEEN {
-            let programs = &self.programs;
-            self.seen.retain(|(log, who), _| programs.get(who).is_some_and(|p| p.log == *log));
-        }
+        let mut times: Vec<(i64, String)> = self.programs.iter().map(|(who, p)| (p.at, who.clone())).collect();
+        times.sort_unstable();
+        times.truncate(self.programs.len() / 2);
+        let gone = times.iter().filter_map(|(_, who)| self.programs.remove(who)).filter(|p| p.watched);
+        self.left_out = Some((now, gone.count()));
     }
 
-    /// The programs that no line came from for `after` by now, each once until one comes again.
-    pub(super) fn silent(&mut self, now: i64, after: i64) -> Vec<Silent> {
+    /// The programs that no line came from for `after` by now, each once until one comes again. `window`: the time within which a
+    /// program wrote its last lines, or it writes too seldom to be called silent.
+    pub(super) fn silent(&mut self, now: i64, after: i64, window: i64) -> Vec<Silent> {
         let mut silent = Vec::new();
-        for (who, p) in self.programs.iter_mut().filter(|(_, p)| p.watched && p.total >= MIN_LINES) {
+        for (who, p) in self.programs.iter_mut().filter(|(_, p)| p.watched) {
             let quiet = now - p.at.max(self.awake);
             if quiet < after {
                 continue;
             }
             p.watched = false;
-            silent.push(Silent {
-                who: who.clone(),
-                at: p.at,
-                quiet,
-                last: p.written.saturating_add(self.logs.logs.get(&p.log).map_or(0, |l| l.offset)),
-            });
+            if matches!(p.lines, [Some(first), .., Some(last)] if last - first <= window) {
+                silent.push(Silent {
+                    who: who.clone(),
+                    at: p.at,
+                    quiet,
+                    path: p.path.clone(),
+                    written: p.written,
+                });
+            }
         }
         silent
     }
@@ -338,12 +314,13 @@ impl Arrivals {
 
     /// Whether a silence is still to be told.
     pub(super) fn watches(&self) -> bool {
-        self.programs.values().any(|p| p.watched && p.total >= MIN_LINES)
+        self.programs.values().any(|p| p.watched)
     }
 
-    /// How many programs are watched, and how many are not.
-    pub(super) fn numbers(&self) -> (usize, usize) {
-        (self.programs.values().filter(|p| p.watched).count(), self.left_out.values().sum())
+    /// How many programs are watched, and how many are not. Who was left out counts for `after`: then it would be silent.
+    pub(super) fn numbers(&self, now: i64, after: i64) -> (usize, usize) {
+        let left_out = self.left_out.filter(|(at, _)| now - at < after).map_or(0, |(_, n)| n);
+        (self.programs.values().filter(|p| p.watched).count(), left_out)
     }
 
     /// When the newest line of a program arrived after live tail began, if one did.
@@ -365,6 +342,9 @@ impl Arrivals {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::limits::WRITERS;
+    use crate::ports::Bounded;
+    use paddock_limits::{Cut, FieldPath};
 
     /// Sources as the store lists them: name, first and newest time.
     pub(in crate::live) fn sources(of: &[(&str, i64, i64)]) -> Vec<SourceInfo> {
@@ -394,220 +374,164 @@ pub(super) mod tests {
         of.iter().enumerate().map(source).collect()
     }
 
-    const REACH: i64 = 360_000;
     const HOUR: i64 = 3_600_000;
     const MINUTE: i64 = 60_000;
+    const WINDOW: i64 = 5 * MINUTE;
 
     fn moment(steady: i64) -> Moment {
         Moment { steady, wall: steady }
     }
 
-    /// A line that a program writes into a log: the second in which it arrives, and how far the time on it is from that.
-    struct Line {
-        second: i64,
-        log: &'static str,
-        who: &'static str,
-        clock: i64,
+    /// Whom the lines of a refresh are from: new ones, and ones of a file that is read for the first time.
+    pub(in crate::live) fn wrote(of: &[(&str, u64, u64)]) -> WhoWrote {
+        let of = of.iter().map(|(who, new, read)| Wrote {
+            who: (*who).into(),
+            new: *new,
+            read: *read,
+            path: "a.log".into(),
+            written: Some(7),
+        });
+        WhoWrote::Programs {
+            key: vec![],
+            programs: Bounded::complete(of.collect()),
+        }
     }
 
-    fn lines(seconds: impl Iterator<Item = i64>, log: &'static str, who: &'static str, clock: i64) -> Vec<Line> {
-        let line = |second| Line { second, log, who, clock };
-        seconds.map(line).collect()
-    }
+    /// The seconds in which a line of a program arrives.
+    type Lines = (&'static str, Vec<i64>);
 
-    /// Live tail begins at second 0 and looks each second in which `looks` says so; `after` is the limit of the alarm. What is told, as
-    /// "second program".
-    fn told(all: &[Line], until: i64, looks: impl Fn(i64) -> bool) -> Vec<String> {
-        let read = |second: i64, log: &str, from: i64| -> Vec<(&'static str, i64)> {
-            let of = all.iter().filter(|l| l.second <= second && l.log == log);
-            of.map(|l| (l.who, l.second * 1_000 + l.clock))
-                .filter(|(_, at)| *at >= from)
-                .collect()
-        };
-        let mut logs: Vec<&'static str> = all.iter().map(|l| l.log).collect();
-        logs.sort_unstable();
-        logs.dedup();
-        let sources_at = |second: i64| {
-            let of = |log: &&'static str| {
-                let times: Vec<i64> = read(second, log, i64::MIN).into_iter().map(|(_, at)| at).collect();
-                Some((*log, *times.iter().min()?, *times.iter().max()?, times.len()))
-            };
-            let of: Vec<_> = logs.iter().filter_map(of).collect();
-            let mut list = sources(&of.iter().map(|(log, first, newest, _)| (*log, *first, *newest)).collect::<Vec<_>>());
-            list.iter_mut().zip(&of).for_each(|(s, (.., events))| s.records = *events);
-            list
-        };
-        let mut arrivals = Arrivals::begin(&sources_at(0), moment(0));
-        let mut told = Vec::new();
+    /// Live tail begins at second 0 and looks each second in which `looks` says so; the limit of the alarm is a minute. What is told,
+    /// as "second program". `old`: lines of files that are read for the first time.
+    fn told(all: &[Lines], old: &[Lines], until: i64, looks: impl Fn(i64) -> bool) -> Vec<String> {
+        let mut arrivals = Arrivals::begin(moment(0));
+        let (mut told, mut before) = (Vec::new(), 0);
         for second in (1..=until).filter(|s| looks(*s)) {
-            let (next, asked) = arrivals.logs.go_on(&sources_at(second), REACH);
-            let answer = |(log, from): (String, i64)| {
-                let mut of: BTreeMap<&str, (i64, usize)> = BTreeMap::new();
-                for (who, at) in read(second, &log, from) {
-                    let (last, total) = of.entry(who).or_insert((at, 0));
-                    (*last, *total) = ((*last).max(at), *total + 1);
-                }
-                let lines = |(who, (last, total)): (&str, (i64, usize))| Lines {
-                    who: who.into(),
-                    last,
-                    total,
-                };
-                Answer {
-                    programs: of.into_iter().map(lines).collect(),
-                    log,
-                    left_out: 0,
-                }
-            };
-            let answers = asked.into_iter().map(answer).collect();
-            arrivals.take(moment(second * 1_000), &[], next, answers);
-            let silent = arrivals.silent(second * 1_000, MINUTE).into_iter();
+            let came = |lines: &[i64]| lines.iter().filter(|s| (before + 1..=second).contains(*s)).count() as u64;
+            let new = all.iter().map(|(who, lines)| (*who, came(lines), 0));
+            let of: Vec<_> = new.chain(old.iter().map(|(who, lines)| (*who, 0, came(lines)))).collect();
+            let of: Vec<_> = of.into_iter().filter(|(_, new, read)| new + read > 0).collect();
+            before = second;
+            arrivals.take(moment(second * 1_000), &if of.is_empty() { WhoWrote::Nobody } else { wrote(&of) });
+            let silent = arrivals.silent(second * 1_000, MINUTE, WINDOW).into_iter();
             told.extend(silent.map(|s| format!("{second} {}", s.who)));
         }
         told
     }
 
-    /// Every case that somebody asked about (2355, 2365, 2371, 2374 to 2376): the limit is a minute, and the time is ten minutes.
+    /// Every case that somebody asked about and that the store doesn't decide (2355, 2365, 2371, 2374 to 2376, 2380, 2381).
     #[test]
     fn who_is_told_as_silent() {
-        let every = |step: usize| (0..=600).step_by(step);
-        // Its lines come late by turns, as when each look finds another part of them.
-        let uneven = |n: i64| (0..=600).filter(move |s| (s * 7 + n * 3) % 5 < 2 + n % 2);
-        let busy = || -> Vec<Line> {
-            let logs = [("a.log", "A"), ("b.log", "B"), ("c.log", "C"), ("d.log", "D"), ("e.log", "E")];
-            logs.iter()
-                .zip(0..)
-                .flat_map(|((log, who), n)| lines(uneven(n), log, who, 0))
-                .collect()
-        };
-        let with = |more: Vec<Line>| busy().into_iter().chain(more).collect::<Vec<_>>();
-        let always = |_| true;
-        let cases: Vec<(&str, Vec<Line>, Vec<&str>)> = vec![
-            ("five busy logs", busy(), vec![]),
-            ("and one that stops", with(lines(0..=100, "f.log", "F", 0)), vec!["160 F"]),
+        let busy = || (0..=600).filter(|s| s * 7 % 5 < 2).collect::<Vec<i64>>();
+        let stops = || (0..=100).collect::<Vec<i64>>();
+        type Case = (&'static str, Vec<Lines>, Vec<Lines>, Vec<&'static str>);
+        let cases: Vec<Case> = vec![
+            ("all go on", vec![("A", busy()), ("B", busy())], vec![], vec![]),
+            ("one stops", vec![("A", busy()), ("F", stops())], vec![], vec!["160 F"]),
+            ("only one program, and it stops", vec![("F", stops())], vec![], vec!["160 F"]),
             (
                 "and comes again",
-                with(lines((0..=100).chain(200..=210), "f.log", "F", 0)),
+                vec![("F", (0..=100).chain(200..=210).collect())],
+                vec![],
                 vec!["160 F", "270 F"],
             ),
             (
-                "hours ahead and quiet before",
-                // Its last line before live tail is half an hour old.
-                with(
-                    [
-                        lines([0].into_iter(), "f.log", "F", 3 * HOUR - 30 * MINUTE),
-                        lines(50..=600, "f.log", "F", 3 * HOUR),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-                ),
+                "one line when it comes again",
+                vec![("F", (0..=100).chain([200]).collect())],
                 vec![],
-            ),
-            ("six minutes behind", with(lines(every(1), "f.log", "F", -6 * MINUTE)), vec![]),
-            ("behind in the same log", with(lines(every(1), "a.log", "F", -90_000)), vec![]),
-            (
-                "its clock is set back",
-                with(
-                    [lines(0..=100, "f.log", "F", 0), lines(101..=600, "f.log", "F", -5 * MINUTE)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                ),
-                vec![],
+                vec!["160 F", "260 F"],
             ),
             (
-                "one program, two logs with other clocks",
-                with(
-                    [lines(0..=100, "f.log", "F", 0), lines(every(30), "g.log", "F", 5 * HOUR)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                ),
+                "nothing since live tail began",
+                vec![("A", busy()), ("F", vec![-5, 0])],
+                vec![],
                 vec![],
             ),
-            ("nothing since live tail began", with(lines(-200..=0, "f.log", "F", 0)), vec![]),
+            ("two lines are too few", vec![("F", vec![10, 11])], vec![], vec![]),
+            ("three are enough", vec![("F", vec![10, 11, 12])], vec![], vec!["72 F"]),
+            ("three in one go are enough", vec![("F", vec![10; 3])], vec![], vec!["70 F"]),
+            ("it writes too seldom", vec![("F", vec![10, 200, 400])], vec![], vec![]),
             (
-                "an old file is copied into the folder",
-                with(
-                    [lines([300; 5].into_iter(), "f.log", "F", -9 * HOUR)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                ),
+                "a file of old lines of it is opened",
+                vec![("F", stops())],
+                vec![("F", vec![130; 9])],
+                vec!["190 F"],
+            ),
+            (
+                "the same after it was told",
+                vec![("F", stops())],
+                vec![("F", vec![300; 9])],
+                vec!["160 F"],
+            ),
+            (
+                "a file of old lines of nobody",
+                vec![("A", busy())],
+                vec![("F", vec![100; 9])],
                 vec![],
             ),
-            ("only one program, and it stops", lines(0..=30, "a.log", "A", 0), vec!["90 A"]),
-            ("two lines are too few", lines([10, 11].into_iter(), "a.log", "A", 0), vec![]),
         ];
-        for (name, all, expected) in &cases {
-            assert_eq!(told(all, 600, always), *expected, "{name}");
+        for (name, all, old, expected) in &cases {
+            assert_eq!(told(all, old, 600, |_| true), *expected, "{name}");
         }
         assert!(cases.iter().any(|(.., told)| !told.is_empty()));
     }
 
     #[test]
     fn the_count_begins_anew_when_nobody_looked_for_a_while() {
-        let all = [lines(0..=600, "a.log", "A", 0), lines(0..=100, "b.log", "B", 0)];
-        let all: Vec<Line> = all.into_iter().flatten().collect();
+        let all = [("A", (0..=600).collect()), ("B", (0..=100).collect())];
         // The computer sleeps from 110 to 200.
-        assert_eq!(told(&all, 600, |second| !(110..200).contains(&second)), ["260 B"]);
+        assert_eq!(told(&all, &[], 600, |second| !(110..200).contains(&second)), ["260 B"]);
         // A look that comes late is no sleep.
-        assert_eq!(told(&all, 600, |second| second % 30 == 0), ["180 B"]);
+        assert_eq!(told(&all, &[], 600, |second| second % 30 == 0), ["180 B"]);
         // Where the steady clock stands still in sleep, the other one tells.
-        let mut a = Arrivals::begin(&[], moment(0));
+        let mut a = Arrivals::begin(moment(0));
         let later = Moment { steady: 1_000, wall: HOUR };
-        a.take(later, &[], Logs::default(), vec![]);
+        a.take(later, &WhoWrote::Nobody);
         assert_eq!(a.awake(), 1_000);
     }
 
     #[test]
-    fn who_was_left_out_of_an_answer_is_not_called_silent_and_is_counted() {
-        let of = sources(&[("a.log", 0, 1_000)]);
-        let answer = |who: &[&str], last: i64, left_out: usize| Answer {
-            log: "a.log".into(),
-            programs: who
-                .iter()
-                .map(|w| Lines {
-                    who: (*w).into(),
-                    last,
-                    total: 3,
-                })
-                .collect(),
-            left_out,
+    fn nobody_is_called_silent_while_it_is_not_known_who_wrote() {
+        let mut a = Arrivals::begin(moment(0));
+        a.take(moment(1_000), &wrote(&[("A", 3, 0), ("B", 3, 0)]));
+        assert_eq!(a.numbers(1_000, 20_000), (2, 0));
+        // The store names one of two.
+        let cut = Cut::counted_first(&WRITERS, FieldPath::lit("programs"), 1, 2, 0);
+        let WhoWrote::Programs { key, programs } = wrote(&[("A", 1, 0)]) else {
+            unreachable!()
         };
-        let mut a = Arrivals::begin(&of, moment(0));
-        a.take(moment(1_000), &[], a.logs.clone(), vec![answer(&["A", "B"], 2_000, 0)]);
-        assert_eq!(a.numbers(), (2, 0));
-        a.take(moment(20_000), &[], a.logs.clone(), vec![answer(&["A"], 3_000, 1)]);
-        assert_eq!(a.numbers(), (2, 1));
-        a.take(moment(30_000), &[], a.logs.clone(), vec![answer(&["A"], 3_000, 1)]);
-        let silent: Vec<String> = a.silent(40_000, 20_000).into_iter().map(|s| s.who).collect();
-        assert_eq!(silent, ["A"], "nobody knows whether a line of B came");
-        assert_eq!(a.silent(50_000, 20_000).len(), 1);
+        let programs = programs.and(cut);
+        a.take(moment(20_000), &WhoWrote::Programs { key, programs });
+        assert_eq!(a.numbers(20_000, 20_000), (2, 1));
+        assert!(a.silent(21_000, 20_000, WINDOW).is_empty());
+        // It can't say anything.
+        let why = "the disk is full".into();
+        a.take(moment(30_000), &WhoWrote::NotKnown { why });
+        assert!(a.silent(49_999, 20_000, WINDOW).is_empty());
+        assert_eq!(a.silent(50_000, 20_000, WINDOW).len(), 2);
         assert!(!a.watches(), "nobody is left to look for");
-        // Another key gives the programs other names.
-        a.take(moment(51_000), &["x".into()], a.logs.clone(), vec![]);
-        assert_eq!(a.at("A"), None);
+        assert_eq!(a.numbers(50_000, 20_000), (0, 0), "who was left out is long silent or was named");
+    }
+
+    #[test]
+    fn another_key_gives_the_programs_other_names() {
+        let mut a = Arrivals::begin(moment(0));
+        a.take(moment(1_000), &wrote(&[("A", 3, 0)]));
+        let WhoWrote::Programs { programs, .. } = wrote(&[("x · A", 1, 0)]) else {
+            unreachable!()
+        };
+        let key = vec!["x".to_string()];
+        a.take(moment(2_000), &WhoWrote::Programs { key, programs });
+        assert_eq!((a.at("A"), a.at("x · A")), (None, Some(2_000)));
     }
 
     #[test]
     fn the_memory_has_an_end_and_who_goes_is_counted() {
-        let of = sources(&[("a.log", 0, 1_000)]);
-        let mut a = Arrivals::begin(&of, moment(0));
-        let many = |from: usize, to: usize| Answer {
-            log: "a.log".into(),
-            programs: (from..to)
-                .map(|n| Lines {
-                    who: n.to_string(),
-                    last: 2_000,
-                    total: 3,
-                })
-                .collect(),
-            left_out: 0,
-        };
-        a.take(moment(1_000), &[], a.logs.clone(), vec![many(0, MAX_PROGRAMS)]);
-        a.take(moment(2_000), &[], a.logs.clone(), vec![many(MAX_PROGRAMS, MAX_PROGRAMS + 2)]);
-        assert_eq!(a.numbers(), (MAX_PROGRAMS / 2 + 1, MAX_PROGRAMS / 2 + 1));
+        let mut a = Arrivals::begin(moment(0));
+        let names: Vec<String> = (0..MAX_PROGRAMS + 2).map(|n| n.to_string()).collect();
+        let of = |names: &[String]| wrote(&names.iter().map(|n| (n.as_str(), 3, 0)).collect::<Vec<_>>());
+        a.take(moment(1_000), &of(&names[..MAX_PROGRAMS]));
+        a.take(moment(2_000), &of(&names[MAX_PROGRAMS..]));
+        assert_eq!(a.numbers(2_000, MINUTE), (MAX_PROGRAMS / 2 + 1, MAX_PROGRAMS / 2 + 1));
         assert_eq!(a.at(&MAX_PROGRAMS.to_string()), Some(2_000), "the newest stay");
     }
 
@@ -662,19 +586,5 @@ pub(super) mod tests {
         moved[0].to = Some(hours + 1_050);
         let (logs, asked) = logs.go_on(&moved, 100);
         assert_eq!(logs.after_begin(asked), Asked::from([("a.log".to_string(), hours + 1_001)]));
-        // And no line of a program arrives by it.
-        let mut a = Arrivals::begin(&start, moment(0));
-        let answer = |last| Answer {
-            log: "a.log".into(),
-            programs: vec![Lines {
-                who: "A".into(),
-                last,
-                total: 3,
-            }],
-            left_out: 0,
-        };
-        a.take(moment(1_000), &[], a.logs.clone(), vec![answer(1_010)]);
-        a.take(moment(2_000), &[], logs, vec![answer(hours + 1_010)]);
-        assert_eq!(a.at("A"), Some(1_000));
     }
 }
