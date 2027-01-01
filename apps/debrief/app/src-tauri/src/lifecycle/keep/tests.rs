@@ -284,10 +284,11 @@ fn a_saved_window_answers_only_for_the_session_that_it_restored() {
     assert_eq!(offered(&life, "half"), None);
     assert!(offered(&life, "work").is_some(), "it may hold what the other one does not");
 
-    // Its store was opened, and then something failed. The window saves what it has of it.
+    // Its store is open, the window saves what it has of it, and then something fails.
     let file = offered(&life, "work").unwrap();
-    drop(life.restoring("w-6", &file).unwrap());
+    let restoring = life.restoring("w-6", &file).unwrap();
     life.save_session("w-6", &session("a part", Some(&store)), Holds::Work).unwrap();
+    drop(restoring);
     assert!(offered(&life, "work").is_some(), "not restored in full");
 }
 
