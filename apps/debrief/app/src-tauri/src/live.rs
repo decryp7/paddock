@@ -230,9 +230,9 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         return;
     }
     emit_to_window(app, label, CHANGED_EVENT, report);
-    for again in &report.writes_again {
-        log::info!("An instance writes again after an alert that it had perhaps ended");
-        crate::notification_centre::update(app, label, writes_again_notice(again));
+    for alert in &report.alerts_updated {
+        log::info!("Lines of an instance came again after an alert that it had perhaps ended");
+        crate::notification_centre::update(app, label, alert_notice(alert).quiet());
     }
     if report.alerts.is_empty() {
         return;
@@ -252,21 +252,8 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
 }
 
-/// What stands instead of the message of a possible crash, now that the instance writes again.
-fn writes_again_notice(again: &debrief_core::workspace::WritesAgain) -> crate::notification_centre::centre::NewNotice {
-    use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
-    NewNotice::new(
-        format!("live:{}", again.alert),
-        NoticeSource::LiveAlert,
-        NoticeSeverity::Info,
-        format!("{} writes again", again.instance),
-        NoticeScope::Project,
-    )
-    .quiet()
-}
-
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
-/// merge into one with a count. A possible crash has a message of its own, because it can be taken back. (Muted alerts never get here; the OS notification is raised below.)
+/// merge into one with a count. An end of a program has a message of its own, because it can say more later. (Muted alerts never get here; the OS notification is raised below.)
 pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate::notification_centre::centre::NewNotice {
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
     let what = match alert.kind.as_str() {
@@ -292,7 +279,7 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
         debrief_core::api::Severity::Info => NoticeSeverity::Info,
     };
     let cause = match alert.kind.as_str() {
-        "possibleCrash" => format!("live:{}", alert.id),
+        "crash" | "possibleCrash" => format!("live:{}", alert.id),
         kind => format!("live:{kind}:{who}"),
     };
     NewNotice::new(cause, NoticeSource::LiveAlert, severity, title, NoticeScope::Project)
@@ -1181,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_message_of_the_possible_crash_that_no_longer_holds_is_taken_back() {
+    fn lines_that_come_again_change_the_message_of_that_alert_and_no_other() {
         let app = crate::test_support::test_app(None);
         let alert = |kind: &str, at: i64| debrief_core::workspace::LiveAlert {
             id: format!("{kind}:WEB02:{at}"),
@@ -1190,30 +1177,32 @@ mod tests {
             instance: Some("WEB02".into()),
             severity: debrief_core::api::Severity::Warning,
             span: TimeSpan::holding(at, at),
-            message: "WEB02".into(),
+            message: format!("WEB02 at {at}"),
             evidence_query: Default::default(),
         };
         let told = TailReport {
             alerts: vec![alert("crash", 1), alert("possibleCrash", 1), alert("possibleCrash", 2)],
             ..TailReport::default()
         };
-        let again = |instance: &str| debrief_core::workspace::WritesAgain {
-            alert: format!("possibleCrash:{instance}:2"),
-            instance: instance.into(),
+        let more = |mut alert: debrief_core::workspace::LiveAlert| {
+            alert.message.push_str("; lines again");
+            alert
         };
+        let mut not_there = alert("possibleCrash", 3);
+        not_there.instance = Some("WEB03".into());
         let back = TailReport {
-            writes_again: vec![again("WEB02"), again("WEB03")],
+            alerts_updated: vec![more(alert("possibleCrash", 2)), more(not_there)],
             ..TailReport::default()
         };
-        let titles = || -> Vec<String> {
+        let bodies = || -> Vec<String> {
             let centre = app.state::<crate::notification_centre::NotificationCentre>();
-            let mut titles: Vec<String> = centre.snapshot("main").notices.into_iter().map(|n| n.title).collect();
-            titles.sort();
-            titles
+            let mut bodies: Vec<String> = centre.snapshot("main").notices.into_iter().map(|n| n.body).collect();
+            bodies.sort();
+            bodies
         };
         emit_report(app.handle(), "main", &told);
-        assert_eq!(titles(), ["Crash on WEB02", "Possible crash on WEB02", "Possible crash on WEB02"]);
+        assert_eq!(bodies(), ["WEB02 at 1", "WEB02 at 1", "WEB02 at 2"]);
         emit_report(app.handle(), "main", &back);
-        assert_eq!(titles(), ["Crash on WEB02", "Possible crash on WEB02", "WEB02 writes again"]);
+        assert_eq!(bodies(), ["WEB02 at 1", "WEB02 at 1", "WEB02 at 2; lines again"]);
     }
 }

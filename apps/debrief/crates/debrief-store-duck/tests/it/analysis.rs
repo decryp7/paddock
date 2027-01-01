@@ -40,7 +40,7 @@ fn ids(p: &Pair) -> Ids {
 }
 
 /// `v` with event ids replaced by "path:line" (fields that hold event ids: `sampleIds`, `firstError`,
-/// `recordId`, and `id` of objects with a `ts`).
+/// `recordId`, `event`, and `id` of objects with a `ts`).
 fn normalize(v: &Value, map: &HashMap<u64, String>) -> Value {
     let id = |x: &Value| match x.as_u64() {
         Some(n) => Value::String(map.get(&n).cloned().unwrap_or_else(|| format!("unknown {n}"))),
@@ -55,7 +55,7 @@ fn normalize(v: &Value, map: &HashMap<u64, String>) -> Value {
                     .map(|(k, x)| {
                         let x = match k.as_str() {
                             "sampleIds" => Value::Array(x.as_array().into_iter().flatten().map(id).collect()),
-                            "firstError" | "recordId" => id(x),
+                            "firstError" | "recordId" | "event" => id(x),
                             "id" if has_ts => id(x),
                             _ => normalize(x, map),
                         };
@@ -146,6 +146,10 @@ fn check_analyses(p: &Pair) {
             to(p.duck.anomalies(&r).unwrap().result),
             &ids,
         );
+        let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result);
+        let again = duck.iter().filter(|w| w.again.is_some()).count();
+        assert!(again > 0 && again < duck.len(), "{name}: ends with lines after them, and without");
+        same(&format!("ends {name}"), to(ws), to(duck), &ids);
         same(
             &format!("overview {name}"),
             to(p.ws.overview(&r).unwrap()),

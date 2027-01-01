@@ -885,16 +885,14 @@ impl Inner {
     }
 
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
-        self.cached("anomalies.2", &req.query, || {
+        self.cached("anomalies.3", &req.query, || {
             self.instances_sql(&req.query, |inputs| analysis::detect_with(inputs, &AnomalyConfig::default()))
         })
     }
 
     /// Not kept: live tail asks for another span each time.
     fn last_words(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<LastWords>>> {
-        self.instances_sql(&req.query, |inputs| {
-            analysis::anomaly::last_words(inputs, &AnomalyConfig::default())
-        })
+        self.instances_sql(&req.query, |inputs| analysis::anomaly::last_words(inputs))
     }
 
     fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {

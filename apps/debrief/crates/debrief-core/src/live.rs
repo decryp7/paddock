@@ -10,10 +10,10 @@
 //!   [`MAX_LANES`] instances the rest isn't watched, and an alert says how many that are;
 //! - **detectors** (error spike, slow outlier, rate change, memory growth): the store's anomaly analysis
 //!   over the recent window, and over those since the last look, throttled to `detect_every_ms`;
-//! - **ends of programs**, as often as the detectors: an instance that logged a fatal event or an exception is followed. It has
-//!   crashed when its own log names the end, or shows that it started again: by a new process number or a start line. When
-//!   nothing came of it for longer than it was ever silent before, that is told as a possible crash, and taken back when it
-//!   writes again. What was there before live tail began is not told. What can't be seen stands in [`endings`].
+//! - **ends of programs**, as often as the detectors: a fatal event or an exception is followed by its own id. It is a crash when
+//!   that event itself says that its program ended by a fault, else a possible crash: a fatal event at once, an exception when no
+//!   line follows for longer than the instance was ever silent before. When lines of the instance come again, the same message says
+//!   so. What was there before live tail began is not told. What can't be seen stands in [`endings`].
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
 //! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
@@ -21,22 +21,22 @@
 //! (The in-memory workspace has alerts of its own, from its records and without this function.)
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
-use crate::analysis::{Anomaly, AnomalyConfig, AnomalyKind, LastWords, LifeState};
+use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
 use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
-use crate::batch::SourceId;
+use crate::batch::{EventId, SourceId};
 use crate::ports::{
-    Analysis, EventView, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead,
+    Analysis, EventsRequest, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead,
     MAX_PAGE_ROWS,
 };
-use crate::query::{FieldFilter, Query, Times};
+use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
 use crate::workspace::{
     group_of, AlertMutes, AlertRule, AlertTarget, DeletedFiles, LiveAlert, LiveRules, TailFileChange, TailFileState, TailFileStatus,
-    TailOptions, TailReport, TailStatus, TailTotals, WatchMode, WritesAgain, UNWATCHED,
+    TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::Result;
-use endings::{what_came, Change, Endings, Later};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use endings::{writer, Change, Endings, Writer};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use watch::{reached, Finding, Look, Verdict, Watch};
@@ -148,9 +148,6 @@ fn alert_id(kind: &str, who: Option<&str>, span: TimeSpan, pause: i64) -> String
     format!("{kind}:{}:{}", who.unwrap_or(""), span.from().div_euclid(pause.max(1)))
 }
 
-/// Events of one instance that are read at most to find out whether its program started again.
-const FIRST_EVENTS: usize = 1_000;
-
 /// What ended or fell silent, and the state from which the next round goes on.
 struct EndingsLook {
     next: Endings,
@@ -201,49 +198,30 @@ fn last_words(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<Str
     Ok(found.result)
 }
 
-/// What came of the instances that had these last words.
-fn came_after(store: &(impl LivePorts + ?Sized), asked: Vec<LastWords>, answered: i64) -> StoreResult<Vec<(LastWords, Later)>> {
-    let Some(first) = asked.iter().map(|w| w.at).min() else {
-        return Ok(vec![]);
-    };
-    let of = |from: i64, groups: Vec<String>, limit: usize| first_events(store, TimeSpan::holding(from, answered), groups, limit);
-    let all = of(first, asked.iter().map(|w| w.instance.clone()).collect(), MAX_PAGE_ROWS)?;
-    let whole = all.total <= all.rows.len();
-    let judge = |w: LastWords| {
-        let own;
-        let page = if whole {
-            &all
-        } else {
-            // per-item: together they wrote too much for one page
-            own = of(w.at, vec![w.instance.clone()], FIRST_EVENTS)?;
-            &own
-        };
-        let rows: Vec<&EventView> = page.rows.iter().filter(|r| r.group == w.instance).collect();
-        let is_new = |field: &str, number: &str| -> StoreResult<bool> {
-            // per-item: only when the number of the process changed
-            let before = store.page(&PageQuery {
-                query: Query {
-                    time: Times::During(TimeSpan::up_to(w.at)),
-                    groups: vec![w.instance.clone()],
-                    filters: vec![FieldFilter {
-                        field: field.into(),
-                        op: "eq".into(),
-                        value: Some(number.into()),
-                    }],
-                    ..Query::default()
-                },
-                offset: 0,
-                limit: 1,
-                descending: false,
-                anchor: None,
-            })?;
-            Ok(before.total == 0)
-        };
-        let more = page.total > page.rows.len();
-        let came = what_came(&w, &rows, more, answered, is_new)?;
-        Ok((w, came))
-    };
-    asked.into_iter().map(judge).collect()
+/// Says of each line that came again whether another process wrote it, when both numbers are known.
+fn name_processes(store: &(impl LivePorts + ?Sized), changes: &mut [Change]) -> StoreResult<()> {
+    let pairs = changes.iter().filter_map(|c| Some((c.words.event, c.words.again.as_ref()?.event)));
+    let ids: Vec<EventId> = pairs.flat_map(|(event, line)| [event, line]).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let events = store.events(&EventsRequest { ids, group_by: vec![] })?;
+    let of = |id: EventId| events.iter().find(|e| e.id == id);
+    for change in changes {
+        let Some(again) = &mut change.words.again else { continue };
+        if let (Some(event), Some(line)) = (of(change.words.event), of(again.event)) {
+            if let Writer::Another(number) = writer(event, line) {
+                again.process = Some(number);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn add_older(alert: &mut LiveAlert, older: usize) {
+    if older > 0 {
+        alert.message.push_str(&format!("; {older} more before it since the last look"));
+    }
 }
 
 impl Default for LiveSession {
@@ -442,9 +420,7 @@ impl LiveSession {
     /// Puts what a watch tells into the report. This is the only way an alert gets out.
     fn tell(&self, verdict: Verdict<LiveAlert>, report: &mut TailReport) {
         for (mut alert, older) in verdict.tell {
-            if older > 0 {
-                alert.message.push_str(&format!("; {older} more before it since the last look"));
-            }
+            add_older(&mut alert, older);
             report.alerts.push(alert);
         }
         report.not_judged.extend(verdict.not_judged);
@@ -533,13 +509,14 @@ impl LiveSession {
                 let recent = now.saturating_sub(rules.window);
                 self.detectors.begin(self.baseline.map_or(recent, |b| b.min(recent)));
             }
-            let (look, endings) = match self.detect_all(store, &rules, now, summary.to.map_or(now, |newest| newest.min(now))) {
+            let answered = summary.to.map_or(now, |newest| newest.min(now));
+            let (look, endings) = match self.detect_all(store, &rules, now, answered) {
                 Ok((look, endings)) => (look, Some(endings)),
                 Err(why) => (Look::CouldNot(why.to_string()), None),
             };
             if let Some(EndingsLook { next, changes }) = endings {
                 self.endings = next;
-                self.tell_endings(changes, &rules, report);
+                self.tell_endings(changes, &rules, answered, report);
             }
             let verdict = self.detectors.judge(now, rules.cooldown.max(rules.window), look);
             self.detectors_owed = self.detectors.owes();
@@ -746,14 +723,12 @@ impl LiveSession {
         now: i64,
         answered: i64,
     ) -> Result<(Look<LiveAlert>, EndingsLook)> {
-        let (look, older) = self.detect(store, rules, now)?;
-        let endings = self.look_at_endings(store, rules, &older, answered)?;
-        Ok((look, endings))
+        let look = self.detect(store, rules, now)?;
+        Ok((look, self.look_at_endings(store, rules, answered)?))
     }
 
-    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked; and
-    /// which ones those were.
-    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64) -> Result<(Look<LiveAlert>, Vec<TimeSpan>)> {
+    /// What the detectors find in the recent window, and in those before it in which something happened since they last looked.
+    fn detect(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, now: i64) -> Result<Look<LiveAlert>> {
         let reach = self.detectors.reach(now, rules.window);
         let after = self.detectors.looked().saturating_add(1);
         let mut windows = reach.windows;
@@ -764,13 +739,10 @@ impl LiveSession {
         if !missed {
             windows.truncate(1);
         }
-        let (mut findings, mut older) = (Vec::new(), Vec::new());
+        let mut findings = Vec::new();
         for (i, window) in windows.into_iter().enumerate() {
-            if i > 0 {
-                if events_in(store, TimeSpan::holding(window.from().max(after), window.last()), vec![])? == 0 {
-                    continue;
-                }
-                older.push(window);
+            if i > 0 && events_in(store, TimeSpan::holding(window.from().max(after), window.last()), vec![])? == 0 {
+                continue;
             }
             let found = store.anomalies(&QueryRequest {
                 query: Query {
@@ -790,98 +762,74 @@ impl LiveSession {
             Some(span) if events_in(store, span, vec![])? > 0 => Some(span),
             _ => None,
         };
-        Ok((Look::Saw { findings, unread }, older))
+        Ok(Look::Saw { findings, unread })
     }
 
-    /// Which programs ended, fell silent or write again since the last look (see [`endings`]). `older` are windows before the recent
-    /// one that nobody has looked at yet.
-    fn look_at_endings(
-        &self,
-        store: &(impl LivePorts + ?Sized),
-        rules: &LiveRules,
-        older: &[TimeSpan],
-        answered: i64,
-    ) -> Result<EndingsLook> {
+    /// Which programs ended or fell silent since the last look, and after which of them lines came again (see [`endings`]).
+    fn look_at_endings(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, answered: i64) -> Result<EndingsLook> {
         let mut next = self.endings.clone();
         if !rules.kinds.contains(&AnomalyKind::Crash) && !rules.kinds.contains(&AnomalyKind::PossibleCrash) {
             return Ok(EndingsLook { next, changes: vec![] });
         }
-        let reach = rules.window.saturating_add(AnomalyConfig::default().crash_window);
+        let reach = rules.window.saturating_add(SAME_END);
         let begun = self.baseline.unwrap_or(i64::MIN);
         let looked = next.looked().unwrap_or(begun).min(answered);
         let recent = TimeSpan::holding(looked.saturating_sub(reach), answered);
-        let mut by_event = BTreeMap::new();
-        for (window, is_recent) in older.iter().map(|w| (*w, false)).chain([(recent, true)]) {
-            let words = last_words(store, window, vec![])?.into_iter().filter(|w| w.at > begun);
-            by_event.extend(words.map(|w| ((w.at, w.instance.clone()), (w, is_recent))));
-        }
+        let mut found = last_words(store, recent, vec![])?;
+        found.retain(|w| w.at > begun || next.follows(w.event));
 
-        let open: Vec<LastWords> = next.unanswered(by_event.values().map(|(w, _)| w)).cloned().collect();
-        let mut later: BTreeMap<String, Later> = open.iter().map(|w| (w.instance.clone(), Later::Nothing)).collect();
-        let first = open.iter().map(|w| w.last).min();
-        let since = first.and_then(|first| TimeSpan::including(first.max(recent.from()).saturating_add(1), answered).ok());
+        let open = next.unanswered(&found);
+        let groups: Vec<String> = open
+            .iter()
+            .map(|w| w.instance.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let since = open.iter().map(|w| w.last).min();
+        let since = since.and_then(|last| TimeSpan::including(last.saturating_add(1), answered).ok());
         let wrote = match since {
-            Some(span) => events_in(store, span, open.iter().map(|w| w.instance.clone()).collect())? > 0,
+            Some(span) => events_in(store, span, groups.clone())? > 0,
             None => false,
         };
-        let asked = open.into_iter().filter(|w| wrote || w.at >= recent.from()).collect();
-        for (w, came) in came_after(store, asked, answered)? {
-            later.insert(w.instance, came);
-        }
-        let went_on = |w: &LastWords| w.last > w.at && !w.named && !next.has_judged(w);
-        let asked = by_event.values().map(|(w, _)| w).filter(|w| went_on(w)).cloned().collect();
-        for (w, came) in came_after(store, asked, answered)? {
-            if let (Later::Started(at), Some((found, _))) = (came, by_event.get_mut(&(w.at, w.instance))) {
-                found.restart = Some(at);
+        if wrote {
+            let first = open.iter().map(|w| w.at).min().unwrap_or(answered);
+            let whole = last_words(store, TimeSpan::holding(first, answered), groups)?;
+            for w in &open {
+                match whole.iter().find(|n| n.event == w.event) {
+                    Some(news) => found.push(news.clone()),
+                    // The program went on, or the event is no longer there.
+                    None => next.forget(w.event),
+                }
             }
         }
-        let mut found: Vec<LastWords> = by_event
-            .into_values()
-            .filter(|(w, is_recent)| *is_recent || w.state(0) == LifeState::Ended)
-            .map(|(w, _)| w)
-            .collect();
-        for w in next.falling_silent(&found, answered) {
-            if !matches!(later.get(&w.instance), None | Some(Later::Nothing)) {
-                continue;
-            }
+        next.take(found);
+        for w in next.falling_silent(answered) {
             // per-item: an instance falls silent once. How long it was ever silent before, only its whole log knows.
-            let whole = last_words(store, TimeSpan::up_to(answered), vec![w.instance.clone()])?;
-            match whole.into_iter().find(|n| n.at == w.at) {
-                Some(known) => {
-                    found.retain(|f| !(f.instance == known.instance && f.at == known.at));
-                    later.remove(&known.instance);
-                    found.push(known);
-                }
-                None => {
-                    later.insert(w.instance.clone(), Later::Gone);
-                }
+            let whole = last_words(store, TimeSpan::up_to(answered), vec![w.instance])?;
+            match whole.into_iter().find(|n| n.event == w.event) {
+                Some(known) => next.take(vec![known]),
+                None => next.forget(w.event),
             }
         }
-        found.sort_by_key(|w| w.at);
-        let changes = next.judge(found, &later, answered, reach);
+        let mut changes = next.judge(answered, reach);
+        name_processes(store, &mut changes)?;
         Ok(EndingsLook { next, changes })
     }
 
     /// Puts into the report what became of programs. Nothing holds it back but a mute.
-    fn tell_endings(&self, changes: Vec<Change>, rules: &LiveRules, report: &mut TailReport) {
+    fn tell_endings(&self, changes: Vec<Change>, rules: &LiveRules, answered: i64, report: &mut TailReport) {
         let today = wall_ms();
         for change in changes {
-            match change {
-                Change::Tell { words, silent, older } => {
-                    let found = words.finding(silent, |ts| clock_of(ts, today));
-                    let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, NO_PAUSE));
-                    let tell = told.filter(|f| !f.muted).map(|f| (f.what, older)).into_iter().collect();
-                    self.tell(Verdict { tell, not_judged: vec![] }, report);
-                }
-                Change::WritesAgain { words } => report.writes_again.push(WritesAgain {
-                    alert: alert_id(
-                        crate::workspace::kind_name(AnomalyKind::PossibleCrash),
-                        Some(&words.instance),
-                        TimeSpan::holding(words.at, words.at),
-                        NO_PAUSE,
-                    ),
-                    instance: words.instance,
-                }),
+            let found = change.words.finding(answered, |ts| clock_of(ts, today));
+            let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, NO_PAUSE));
+            let Some(mut told) = told.filter(|f| !f.muted) else { continue };
+            told.what.id = format!("{}:{}", told.kind, change.words.event);
+            if change.update {
+                add_older(&mut told.what, change.older);
+                report.alerts_updated.push(told.what);
+            } else {
+                let tell = vec![(told.what, change.older)];
+                self.tell(Verdict { tell, not_judged: vec![] }, report);
             }
         }
     }
