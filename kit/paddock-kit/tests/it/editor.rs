@@ -464,6 +464,16 @@ fn who_asks_with_the_keys_is_told_that_there_is_nothing(cx: &mut TestAppContext)
     assert_eq!(says(&stage), None);
 }
 
+/// The cursor is where it was, and the text is another one.
+#[gpui::test]
+fn a_question_ends_with_its_text(cx: &mut TestAppContext) {
+    let (stage, questions) = Stage::asks(cx, "xlevel");
+    stage.page.press("home ctrl-space delete");
+    assert_eq!((stage.text(), says(&stage)), ("level".into(), None));
+    assert!(!questions.answer(0, Ok(vec![suggestion("old", 0..1)]), &stage));
+    assert_eq!(stage.list(), None);
+}
+
 /// Whatever ends the question ends the sentence about it, and so it is with the answer "nothing".
 #[gpui::test]
 fn what_is_said_of_a_question_goes_with_it(cx: &mut TestAppContext) {

@@ -11,7 +11,7 @@ use crate::press::Clicks;
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels,
+    AnyElement, App, AvailableSpace, Bounds, Context, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, canvas, deferred, div, px, size,
 };
 use gpui_kit::component::input::{CompletionProvider, EditorState, Rope};
@@ -258,11 +258,6 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
         .text_color(c.text)
         .text_size(look.text.body.size)
         .line_height(look.text.body.line)
-        // The keyboard stays in the text.
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
         .on_mouse_down_out(cx.listener(|code, _, _, cx| code.unhelp(cx)))
         .child(
             div()
