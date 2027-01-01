@@ -2,9 +2,9 @@
 # it is there already, so that Tab never builds one. A line of its answer is a word, a tab and what the word means; a line without a tab
 # is for the person.
 _paddock_dev() {
-  local common tool answer line
+  local common tool answer line dev=${~${(Q)words[1]}}
   local -a values shown
-  if ! common=$(git -C "${${(Q)words[1]}:h}" rev-parse --path-format=absolute --git-common-dir 2>&1); then
+  if ! common=$(git -C "${dev:h}" rev-parse --path-format=absolute --git-common-dir 2>&1); then
     _message -r "${common%%$'\n'*}"
     return 1
   fi

@@ -72,6 +72,7 @@ eval "$(./dev completion zsh)"
 
 To keep it, write it into a file of your own and read that file in your `.zshrc`, behind the line with `compinit`. Tab asks the copy of the
 tool that `./dev hooks install` put into the repository, so it never starts a build; after new commands have landed, run that again.
+To take it back, close the terminal, or delete your file and its line in `.zshrc`.
 
 ## Where things live
 
