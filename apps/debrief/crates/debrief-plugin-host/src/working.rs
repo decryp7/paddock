@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn a_plugin_that_works_is_never_given_up_and_a_stuck_one_always() {
-        let minutes = |n| Duration::from_secs(60 * n);
+        let minutes = |n: u64| Duration::from_secs(60 * n);
         assert_eq!(given_up(|_| (0, Some((7, 7)))), Some(Stuck::Still(minutes(5))), "nothing moves");
         assert_eq!(
             given_up(|s| (0, Some((s * 1_000_000, 7)))),
