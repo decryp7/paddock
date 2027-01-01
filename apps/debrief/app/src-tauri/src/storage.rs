@@ -106,8 +106,8 @@ fn items_of(categories: &[Category], ids: &[CategoryId]) -> usize {
 /// Asks for each item, as it goes, whether it may: of the saved sessions that is the lifecycle's to say.
 fn guard(life: &Lifecycle) -> impl Fn(CategoryId, &std::path::Path, &mut dyn FnMut()) -> Result<(), String> + '_ {
     |id, path, remove| match id {
-        CategoryId::Sessions => life.remove_session(path, false, remove),
-        CategoryId::WaitingSessions => life.remove_session(path, true, remove),
+        CategoryId::Sessions => Ok(remove()),
+        CategoryId::WaitingSessions => Ok(remove()),
         CategoryId::BundleExtracts | CategoryId::WebviewCache | CategoryId::Logs | CategoryId::ErrorSnapshots | CategoryId::Stores => {
             remove();
             Ok(())

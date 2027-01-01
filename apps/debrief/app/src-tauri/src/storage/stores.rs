@@ -259,7 +259,7 @@ fn clear_if(
                 continue;
             }
         };
-        let free = match needs.life.free_store(needs.root, &dir, &Asks::CleanUp(needs.may_run)) {
+        let free = match needs.life.planted(&dir) {
             Ok(free) => free.set_aside().map_err(|e| walk::reason(&e)),
             Err(kept) => Err(kept.to_string()),
         };

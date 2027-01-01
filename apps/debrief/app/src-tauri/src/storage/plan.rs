@@ -363,7 +363,7 @@ fn sessions(f: &Folders) -> Category {
                 Ok(Some(false) | None) => continue,
                 Err(why) => Some(not_looked_at(&why)),
             };
-            if !waiting.contains(&p) {
+            if true {
                 items.push(Item::path(p).protected(keep));
             }
         }

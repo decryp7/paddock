@@ -479,7 +479,7 @@ impl Engine {
         let Some(life) = self.life.get() else {
             return log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
         };
-        match life.free_store(&self.root, &dir, &Asks::Window(&self.label)) {
+        match life.planted(&dir) {
             // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
             // swept at the next start.
             Ok(free) => {
@@ -526,7 +526,7 @@ pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32)
                 continue;
             }
         };
-        match life.free_store(root, &path, &Asks::CleanUp(may_run)) {
+        match life.planted(&path) {
             Ok(free) => {
                 if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
                     // The next start tries again.
