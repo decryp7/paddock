@@ -137,7 +137,7 @@ fn a_hold_that_ended_says_why_and_can_begin_again(cx: &mut TestAppContext) {
     stage.until("it holds", || main.shows("stop-awake"));
     let began = holds(&stage).unwrap();
     main.click("stop-awake");
-    stage.until("it holds no more", || holds(&stage).is_none() && main.shows("begin-length"));
+    stage.until("it holds no more", || holds(&stage).is_none() && !main.shows("stop-awake"));
     let awake = AwakeView::Ended {
         why: "The system ended it".into(),
         at: Timestamp(1),
@@ -170,11 +170,10 @@ fn a_refused_start_says_why_and_the_hold_goes_on(cx: &mut TestAppContext) {
     stage.until("it holds", || page.shows("stop-awake"));
     let before = holds(&stage);
     let nothing = super::awake_model::spec(AwakeUntil::For { minutes: 0 }, false);
-    stage.until("the reason", || {
-        // Nothing is asked as long as the start before has not come back.
-        stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing.clone(), cx)));
-        page.shows("problem")
-    });
+    // Nothing is asked as long as the start before has not come back.
+    stage.until("the next one can begin", || page.is_on("stop-awake"));
+    stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.starts(nothing, cx)));
+    stage.until("the reason", || page.shows("problem"));
     assert_eq!(holds(&stage), before);
     assert!(page.shows("stop-awake"));
 }
@@ -592,6 +591,7 @@ fn a_password_is_never_shown_and_stays_when_not_touched(cx: &mut TestAppContext)
     assert_eq!((saved.name.as_str(), saved.secure_on), ("Cellar", true));
     assert_eq!(saved.last_ip.as_deref(), Some("192.0.2.7"));
 
+    stage.until("the page has the new name", || main.shows("Cellar"));
     main.click("change-device-1");
     dialog(&stage, &main).click("remove-password").click("device-name").press("enter");
     closed(&stage, &main);

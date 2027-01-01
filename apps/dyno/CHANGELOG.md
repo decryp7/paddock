@@ -38,6 +38,7 @@ Version 1.2.0 was never published: just before, security holes became known in t
 - "Report a problem" keeps private network addresses, because they say nothing about who you are. Public addresses are still replaced.
 - Each icon in the menu bar or on the taskbar has a style that you can change. On Windows, Dyno says how to keep a new icon on the taskbar.
 - The order of the icons and of the popup is changed with "Move up" and "Move down", no longer by dragging.
+- On macOS, the popup at the icon draws its own border, and macOS adds no shadow or rim around it.
 
 ### Fixed
 

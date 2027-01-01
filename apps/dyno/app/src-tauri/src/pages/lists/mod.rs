@@ -142,7 +142,7 @@ impl Lists {
             log::warn!("the page of the IP lists got no news of a job: {}", why.message);
         }
         if ended {
-            self.read.update(cx, Asked::again);
+            self.read.update(cx, Asked::after_news);
         }
     }
 
@@ -155,7 +155,7 @@ impl Lists {
             gpui::if_there(page.update(cx, |page, cx| {
                 page.edits = None;
                 page.says = done.err().map(|e| trouble::said(&e).into());
-                page.read.update(cx, Asked::again);
+                page.read.update(cx, Asked::after_change);
                 cx.notify();
             }));
         }));
@@ -201,7 +201,7 @@ impl Lists {
                 if let Some(e) = &failed {
                     page.says = Some(trouble::said(e).into());
                 }
-                page.read.update(cx, Asked::again);
+                page.read.update(cx, Asked::after_news);
                 cx.notify();
             }));
         })
@@ -241,7 +241,7 @@ impl Lists {
     }
 
     fn is_off(&self, cx: &App) -> bool {
-        self.edits.is_some() || data::standing(cx).away().is_some()
+        self.edits.is_some() || self.read.read(cx).settles() || data::standing(cx).away().is_some()
     }
 
     fn list(&self, of: &ListStatus, by: &Reader, cx: &Context<Self>) -> impl IntoElement + use<> {

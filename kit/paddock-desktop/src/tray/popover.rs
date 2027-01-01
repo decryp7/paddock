@@ -91,7 +91,11 @@ fn open(item: Option<String>, cx: &mut App) {
     once(cx);
     cx.global_mut::<Tray>().popover.shown = Some(at);
     let of = program.clone();
+    #[cfg(target_os = "macos")]
+    let edge = system_edge(&options);
     let showing = windows::show(NAME, options, cx, move |window, cx| {
+        #[cfg(target_os = "macos")]
+        set_system_edge(edge, window);
         let content = of.popover.as_ref().map(|p| (p.build)(window, cx));
         cx.new(|cx| Body::new(content, below, window, cx))
     });
@@ -145,6 +149,21 @@ fn options(icon: Place, width: f64, cx: &App) -> Option<(WindowOptions, bool)> {
         ..Default::default()
     };
     Some((options, below))
+}
+
+/// Whether macOS may draw its own edge around the window: a shadow, and since macOS 26 a thin rim with it.
+///
+/// It goes around the whole window, also around what the content leaves free, and AppKit has one switch for both.
+#[cfg(any(target_os = "macos", test))]
+fn system_edge(options: &WindowOptions) -> bool {
+    options.window_background == WindowBackgroundAppearance::Opaque
+}
+
+#[cfg(target_os = "macos")]
+fn set_system_edge(edge: bool, window: &Window) {
+    if let Some(window) = windows::ns_window(window) {
+        window.setHasShadow(edge);
+    }
 }
 
 fn once(cx: &mut App) {
@@ -265,4 +284,28 @@ pub fn like(os: &str, foreground: fn() -> Option<String>, cx: &mut App) {
     let state = &mut cx.global_mut::<Tray>().popover;
     state.grace = blur_grace_for(os);
     state.foreground = foreground;
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_system_draws_no_edge_around_what_the_card_leaves_free(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let display = cx.primary_display().unwrap().id();
+            let rect = Rect {
+                x: 500.0,
+                y: 0.0,
+                w: 30.0,
+                h: 24.0,
+            };
+            let (popover, _) = options(Place { display, rect }, 300.0, cx).unwrap();
+            assert!(!system_edge(&popover));
+            // A window that is painted whole keeps it.
+            assert!(system_edge(&crate::frame::window_options()));
+        });
+    }
 }

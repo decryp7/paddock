@@ -108,6 +108,8 @@ pub struct Asked<Q: Question> {
     brings: Wants,
     /// Since when a newer one is waited for.
     since: Option<Instant>,
+    /// The person changed something, and how it stands since then is not known yet.
+    settles: bool,
 }
 
 impl<Q: Question> EventEmitter<Came> for Asked<Q> {}
@@ -135,6 +137,7 @@ impl<Q: Question> Asked<Q> {
             wants: Wants::WhatIsKept,
             brings: Wants::WhatIsKept,
             since: None,
+            settles: false,
         }
     }
 
@@ -199,6 +202,25 @@ impl<Q: Question> Asked<Q> {
         }
     }
 
+    /// Asks the same once more, because it is known to have changed. What is on its way may be from before that, so that one isn't waited for.
+    pub fn after_news(&mut self, cx: &mut Context<Self>) {
+        if let Some(chosen) = self.chosen.clone() {
+            self.asks_for(chosen, Wants::Anew, cx);
+        }
+    }
+
+    /// As [`Asked::after_news`], when it was the person who changed it.
+    pub fn after_change(&mut self, cx: &mut Context<Self>) {
+        self.after_news(cx);
+        self.settles = self.chosen.is_some();
+    }
+
+    /// Whether the value may still be the one from before the person's change. What they click next belongs to the new one, so the page leaves
+    /// its controls off until then. That ends with the question, also when it has no answer.
+    pub fn settles(&self) -> bool {
+        self.settles
+    }
+
     /// The question that is asked, or was last.
     pub fn chosen(&self) -> Option<&Q> {
         self.chosen.as_ref()
@@ -260,8 +282,15 @@ impl<Q: Question> Asked<Q> {
         self.waits = Some(match chosen.how() {
             How::Ask(request, read) => {
                 let answer = self.asker.ask_as(request, brings, read, cx);
+                #[cfg(test)]
+                let held = held::<Q>(cx);
                 cx.spawn(async move |this, cx| {
                     let answer = answer.await;
+                    #[cfg(test)]
+                    if let Some(held) = held {
+                        // Dropped is let go, too.
+                        let _ = held.await;
+                    }
                     // conformance: dropped-error — nobody waits for the answer any more
                     let _ = this.update(cx, |this, cx| this.ends(Ok(Some(answer)), cx));
                 })
@@ -329,6 +358,7 @@ impl<Q: Question> Asked<Q> {
             self.begins(cx);
             return cx.notify();
         }
+        self.settles = false;
         // The person's wish outlives a question only when there was no agent to ask.
         let unheard = |e: &CommandError| e.code == ErrorCode::AgentUnavailable;
         let unheard = match &answer {
@@ -473,6 +503,56 @@ fn heard<Q: Question>(begins: bool, cx: &mut App) {
             heard.waiting.push(name);
         }
     }
+}
+
+/// The answers that a test holds back.
+#[cfg(test)]
+struct Held {
+    question: &'static str,
+    until: futures::future::Shared<futures::channel::oneshot::Receiver<()>>,
+    asked: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+#[cfg(test)]
+impl Global for Held {}
+
+/// Dropped, it lets the answers go.
+#[cfg(test)]
+pub(crate) struct Hold {
+    _lets_go: futures::channel::oneshot::Sender<()>,
+    asked: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+#[cfg(test)]
+impl Hold {
+    /// How often the question was asked since.
+    pub fn asked(&self) -> usize {
+        self.asked.get()
+    }
+}
+
+/// The answers to this question come only when what this gives is dropped.
+#[cfg(test)]
+pub(crate) fn hold<Q: Question>(cx: &mut App) -> Hold {
+    use futures::FutureExt;
+    let (lets_go, until) = futures::channel::oneshot::channel();
+    let asked = std::rc::Rc::default();
+    cx.set_global(Held {
+        question: std::any::type_name::<Q>(),
+        until: until.shared(),
+        asked: std::rc::Rc::clone(&asked),
+    });
+    Hold { _lets_go: lets_go, asked }
+}
+
+#[cfg(test)]
+fn held<Q: Question>(cx: &App) -> Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>> {
+    let held = cx.try_global::<Held>()?;
+    if held.question != std::any::type_name::<Q>() {
+        return None;
+    }
+    held.asked.set(held.asked.get() + 1);
+    Some(held.until.clone())
 }
 
 /// So that a test can put an answer where the engine has none.
@@ -696,6 +776,44 @@ mod tests {
             matches!(state(&stage, &asked), Shows::Then(..)) && !page.shows("3 alerts")
         });
         page.vanish();
+    }
+
+    /// Only after the person's own change, and whatever becomes of the question: a control that waits for it is never off for good.
+    #[gpui::test]
+    fn a_value_settles_after_a_change_until_its_question_ends(cx: &mut TestAppContext) {
+        type End<'a> = &'a dyn Fn(&mut Asked<Alerts>, &mut Context<Asked<Alerts>>);
+        let ends: [(&str, End); 4] = [
+            ("answered", &|a, cx| a.answer(Ok(2), cx)),
+            ("refused", &|a, cx| a.answer(Err(CommandError::internal("No answer.")), cx)),
+            ("nobody answered in time", &|a, cx| {
+                a.answer(Err(CommandError::new(ErrorCode::Timeout, "late")), cx)
+            }),
+            ("the agent is away", &|a, cx| a.answer(Err(CommandError::unavailable()), cx)),
+        ];
+        let stage = Stage::new(cx);
+        stage.cx.update(|cx| cx.set_global(Heard::default()));
+        let asked = || stage.cx.read(|cx| cx.global::<Heard>().asked.len());
+        for (how, end) in ends {
+            let of = stage.cx.update(|cx| cx.new(Asked::<Alerts>::new));
+            let before = asked();
+            change(&stage, &of, |a, cx| {
+                a.after_change(cx);
+                assert!(!a.settles(), "nothing was asked yet");
+                a.ask(Alerts(5), cx);
+                a.answer(Ok(1), cx);
+                a.again_quietly(cx);
+                assert!(!a.settles(), "a reading that begins by itself turns nothing off");
+                a.again(cx);
+                assert!(!a.settles());
+                a.after_change(cx);
+                assert!(a.settles());
+                a.after_news(cx);
+                assert!(a.settles(), "the answer to the newer question is waited for");
+                end(a, cx);
+                assert!(!a.settles(), "{how}");
+            });
+            assert_eq!(asked() - before, 5, "what is on its way may be from before the change");
+        }
     }
 
     /// Only a person who reads again makes the agent read. Whoever comes to a page, and Dyno itself, get what is kept.
