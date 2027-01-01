@@ -3126,6 +3126,7 @@ dependencies = [
  "paddock-log",
  "paddock-testkit",
  "paddock-workspace-hack",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

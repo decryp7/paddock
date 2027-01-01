@@ -41,6 +41,7 @@ mod files;
 mod install;
 mod panic;
 mod redact;
+mod secrets;
 mod settings;
 mod webview;
 
@@ -61,5 +62,6 @@ pub use redact::{
     Hook, MAX_MESSAGE, MAX_TRUSTED_VALUE, MAX_VALUE, Redact, Redactor, SECRET, fingerprint,
     is_content_key, is_secret_key,
 };
+pub use secrets::{REDACTED, luhn_ok, redact_secrets};
 pub use settings::{KEEP_FILES_RANGE, LogLevel, LogSettings, MAX_FILE_MB_RANGE};
 pub use webview::{ipc_span, log_from_webview};
