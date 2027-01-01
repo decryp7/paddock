@@ -1228,6 +1228,36 @@ fn an_uninstall_removes_the_service_first() {
     pc.is_gone();
 }
 
+/// The service goes before its file, and while it can't be removed the app stays. Without its program, Windows' own tool removes it.
+#[test]
+fn red_without_the_repair() {
+    let Some(mut pc) = with_service() else { return };
+    assert_eq!(pc.install(""), 0);
+    registered(&pc, "4");
+    pc.ends("uninstall", 1);
+    pc.uninstall();
+    assert!(
+        pc.said("ABORT level 43: Try App is not uninstalled: its service could not be removed"),
+        "{:?}",
+        pc.log()
+    );
+    pc.folder().join("try-agent.exe").metadata().unwrap();
+
+    pc.ends("uninstall", 0);
+    pc.uninstall();
+    let calls = pc.calls();
+    let at = |call: &str| calls.iter().position(|there| there == call).expect(call);
+    assert!(at("stop-all") < at("uninstall") && at("uninstall") < at("clean-files"));
+    pc.is_gone();
+
+    assert_eq!(pc.install(""), 0);
+    std::fs::remove_file(pc.folder().join("try-agent.exe")).unwrap();
+    pc.uninstall();
+    assert!(pc.said("stop TryService") && pc.said("delete TryService"));
+    assert!(pc.said("NOTE the service could not be asked"));
+    pc.is_gone();
+}
+
 /// What the last uninstall did about the helper. Its app is either whole or gone.
 fn did(pc: &Pc) -> Does {
     let calls = pc.calls();

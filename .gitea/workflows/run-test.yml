@@ -288,6 +288,12 @@ jobs:
           declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; exit 1; }
           if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
 
+      - name: Fetch the packing tools
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests
         id: tests
