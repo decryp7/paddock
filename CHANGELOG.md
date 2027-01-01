@@ -12,7 +12,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### The tool's contract tests run once in a run, not twice (roadmap 2065)
 
 - The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
-  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
+  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole_legs` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
 - `./dev ci run <project> <phase> <more phases>` runs several phases in order. The push check's row `conformance-tests` uses it, so it runs the same tests as before.
 
 ### The job that compared the test cache with the plan is gone (roadmap 2042)

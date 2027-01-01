@@ -98,7 +98,8 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
 }
 
 /// The plan job's output that says [`runs_whole`].
-pub const WHOLE_OUTPUT: &str = "paddock_dev_whole";
+/// Its name ends in `_legs`, because the job model (`paddock_ci_config::jobs`) then knows that it names no project.
+pub const WHOLE_OUTPUT: &str = "paddock_dev_whole_legs";
 
 /// Whether the jobs `paddock-dev` run the tool's whole suite. The job `conformance` then leaves out the phase `toolTests` of its contract, which
 /// builds the same tests to run 28 of them (roadmap 2065). A suite that is narrowed in any way, the class of this module included, doesn't count.
