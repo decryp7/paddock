@@ -115,7 +115,7 @@ fn branches(refs: &str) -> Vec<Offer> {
             about: about.to_string(),
         })
     });
-    named.filter(|o| seen.insert(o.word.clone())).collect()
+    named.inspect(|o| drop(seen.insert(o.word.clone()))).collect()
 }
 
 #[cfg(test)]
