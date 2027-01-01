@@ -3,7 +3,7 @@
 //! under the `ci` profile with no retry, and the artifact has the name the report looks for. Read through the YAML parser, not text
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, WORKFLOW};
+use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, TEST_JOB, WORKFLOW};
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -86,6 +86,11 @@ fn problems(text: &str) -> Vec<String> {
     for (_, job) in jobs {
         let mut all = Vec::new();
         strings(&job, &mut all);
+        if !job["name"].as_str().is_some_and(|n| n.starts_with(TEST_JOB)) {
+            p.push(format!(
+                "the name of the test job does not begin with {TEST_JOB:?}, by which the report asks for it"
+            ));
+        }
         let env = &job["env"];
         for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
@@ -166,6 +171,10 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         (
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
+        ),
+        (
+            real.replacen("name: run-test (${{", "name: tests (${{", 1),
+            "the name of the test job does not begin",
         ),
         (real.replacen("\npermissions:\n  contents: read\n", "\n", 1), "permissions are"),
         (
@@ -313,7 +322,8 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
         tests.contains("--kind test --obey-file-rights ${must[@]+\"${must[@]}\"} -- "),
         "{tests}"
     );
-    for text in [&ci, &workflow()] {
+    let (_, job) = ci.split_once("\n  paddock-dev:\n").unwrap();
+    for text in [job, &workflow()] {
         let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
         assert!(
             components.contains("runner.os == 'Windows' && ") && components.contains("llvm-tools' || '"),

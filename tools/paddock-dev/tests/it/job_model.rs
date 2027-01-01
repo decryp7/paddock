@@ -28,10 +28,10 @@ fn real_model() -> JobModel {
 #[test]
 fn a_new_workspace_needs_a_declaration_and_no_new_tool() {
     // The page of the run needs every job.
-    let needs = "needs: [plan, paddock-dev,";
+    let needs = "needs: [plan, app,";
     let real = ci_text();
     assert_eq!(real.matches(needs).count(), 1, "the place that this test changes");
-    let ci = real.replace(needs, "needs: [plan, new-place, paddock-dev,")
+    let ci = real.replace(needs, "needs: [plan, new-place, app,")
         + "\n  new-place:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run new-place fmt\n";
     let inputs = std::fs::read_to_string(root().join("docs/repo-graph.toml")).unwrap();
     let with = format!("{inputs}\n[[project]]\nid = \"new-place\"\nfolder = \"new-place\"\n");

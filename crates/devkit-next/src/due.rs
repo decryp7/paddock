@@ -70,6 +70,8 @@ pub(crate) fn time(text: &str, least: i64) -> Option<i64> {
 fn patience(kind: &Kind) -> i64 {
     match kind {
         Kind::Nightly { .. } => 15 * MINUTE,
+        // The server says it itself, and each run that somebody starts meanwhile stands still.
+        Kind::Ill { .. } => 0,
         _ => 5 * MINUTE,
     }
 }

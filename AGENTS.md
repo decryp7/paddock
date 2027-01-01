@@ -56,6 +56,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   one HTML file and prints where it is, with a search, links and how long landed work took; the file is a picture of that moment, only for reading
   (`--tag <tag>` shows a part).
 - **What stands still: `./dev next` (roadmap 1880).** It names cleared work that nobody lands, a red nightly without a fix and a free building place, each with its next step.
+  It also says when the CI server starts no waiting job (roadmap 2039). Only the user repairs or restarts that server; a run that was left over is ended with `./dev ci cancel <run> --force`.
   Red runs, stopped landings, branches that changed after their review and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI run or a landing of it.
   Without one for 15 minutes the entry stands under MAY STAND STILL, for 30 minutes, 60 in review (`git config devkit.silence 45m`), among what stands still. It changes nothing in the roadmap, on the server or in a branch. What is under NOT KNOWN is not an answer; `./dev next --why` says more. The judgement is `crates/devkit-next`.
 - **When the devkit wakes you (roadmap 1880): run `./dev next`.** The message begins with "From the devkit: a program, not the user." Give each finding its next step inside

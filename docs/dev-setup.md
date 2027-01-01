@@ -448,6 +448,10 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   on it, so all builds share one compiled copy. After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
   published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
+- **One package raised in every lock file (`./dev locks raise <package> --to <version>`).** For a security fix, for example. `cargo update -p`
+  also lets other packages go back to older versions of what they use, and doesn't say so: four times errno, rustix and tempfile took an older
+  windows-sys. This command changes the package and what has to move with it, in each Cargo.lock that has it; a file in which more would change
+  stays as it was, and the change is named. Where a file has two versions, name the old one: `zbus@5.19.2`.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
   dependency of a shared crate changed the workspace hack and the features Cargo resolves for `serde_json` (oxc_resolver forces
   `preserve_order`), so every app's `Cargo.lock` changed and Clippy broke in paddock-mcp under `--all-features`. `./dev locks guard`

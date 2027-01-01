@@ -1448,7 +1448,7 @@ let preview = report.preview();                                          // the 
 report.save(&path_the_user_chose, &cancel, &progress)?;                   // zip built in memory, then replaces the file atomically
 ```
 
-- `Redactor`: `redact_secrets` (Pitcrew's patterns + Debrief's detectors: tokens, passwords, keys, JWTs, URL credentials, Luhn-checked
+- `Redactor`: `redact_secrets` (Pitcrew's patterns + Debrief's detectors: tokens, passwords, keys, whole sign-in headers, JWTs, URL credentials, Luhn-checked
   card numbers), `Personal` (Dyno: user names, home folders, profile paths, machine name, e-mail and IP addresses) and
   `paddock-log`'s field rules (secret keys masked, file contents replaced by a size). A CLEF log line is parsed and each string
   property redacted, so a replacement never breaks a line. Apps add `with_pattern` (limited like user regexes: 500 characters,

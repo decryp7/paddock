@@ -121,7 +121,7 @@ Commands:
   trace                Fetches the Playwright trace and error context of a test's failed tries from a run's results artifacts (`<app>-<leg>-results-<n>`, the ui job's `e2e-webkit-results`) into `--out`, with the `npx playwright show-trace` line for each (user decision 389). Read-only; the token is never printed. Exit 0 files written, 6 not measured (no trace artifact, none holds the test, the server unreadable)
   record-fixture       Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
-  cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured
+  cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured. `--force` is for a run that stands still because the server forgot its waiting jobs; 1 refused
   landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
   trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
@@ -553,6 +553,7 @@ Options:
       --must-look                Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
       --may-not-look <TEST=WHY>  As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine can't show what it checks. The step then passes whatever reason the test gives: the page of the run is what shows a new one. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once
       --obey-file-rights         The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
+      --beside <NAME=COMMAND>    A second command that runs at the same time as the first, as `<name>=<command>`: its words are parted at spaces, and no shell reads them. Both results count, each has a record of its own, a stop ends both, and what the second one prints comes after the first one's
   -h, --help                     Print help
 
 === ci stable-workspace
@@ -858,7 +859,7 @@ Options:
   -h, --help               Print help
 
 === ci cancel
-Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured
+Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured. `--force` is for a run that stands still because the server forgot its waiting jobs; 1 refused
 
 Usage: dev ci cancel [OPTIONS] <RUN>
 
@@ -866,6 +867,7 @@ Arguments:
   <RUN>  The run to cancel: the id `./dev ci dispatch` printed (`run <id>`). Never "the newest run"
 
 Options:
+      --force            Ends a run whose waiting jobs the server forgot. Refused while a job of it is queued or running, while the server is ill, and once the run has begun to publish
       --json             Write exactly one JSON object to standard output (errors included)
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
@@ -1701,6 +1703,7 @@ Options:
       --enforce                      Fail on a finding or a missing measurement. Without it the run is report-only: the same lines as warnings, exit 0 (ER-41)
       --npm-level <NPM_LEVEL>        The lowest npm severity that counts (the plain audit step of debrief.yml uses `high`) [default: high] [possible values: info, low, moderate, high, critical]
       --npm-omit-dev <NPM_OMIT_DEV>  Leave devDependencies out of the npm audit, as the apps' plain `npm audit --omit=dev` steps do: what ships (`--npm-omit-dev false` audits all) [default: true] [possible values: true, false]
+      --only <ONLY>                  Only the lockfiles in this folder of the repository, such as `apps/dyno`. They need not be tracked, so a tree that was unpacked from an archive can be asked too. A folder without a Cargo.lock that has a deny.toml beside it is an error
   -h, --help                         Print help
 
 === audit compare
@@ -1797,6 +1800,7 @@ Usage: dev locks [OPTIONS] <COMMAND>
 
 Commands:
   sync   Regenerate them (ER-40: never by hand): cargo hakari (manage-deps, generate), `cargo update --workspace`, `npm install --package-lock-only`
+  raise  Give one package a newer version in every Cargo.lock that has it, and change nothing else. `cargo update -p` also lets other packages go back to older versions of what they use, and doesn't say so; here such a file stays as it was, and the command names the change
   guard  The shared-crate dependency guard: the workspace hack, the resolved features of the watched crates (docs/shared-crate-features.toml) and every Cargo.lock agree with the manifests. Report-only for now (warnings, exit 0). `--write` regenerates the pins file
 
 Options:
@@ -1810,6 +1814,20 @@ Usage: dev locks sync [OPTIONS]
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
+      --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
+  -h, --help         Print help
+
+=== locks raise
+Give one package a newer version in every Cargo.lock that has it, and change nothing else. `cargo update -p` also lets other packages go back to older versions of what they use, and doesn't say so; here such a file stays as it was, and the command names the change
+
+Usage: dev locks raise [OPTIONS] --to <TO> <PACKAGE>
+
+Arguments:
+  <PACKAGE>  The package, such as `ring`; `zbus@5.19.2` where a file has two versions of it
+
+Options:
+      --json         Write exactly one JSON object to standard output (errors included)
+      --to <TO>      The new version, such as 5.19.3
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
   -h, --help         Print help
 

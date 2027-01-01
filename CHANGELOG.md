@@ -32,6 +32,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-service`: before the first start, the start kind, its delay and the restarts are read from the registry too, not only the command line. Another value, or one that can't be
   read, is treated like a wrong command line: the service is deleted before it runs, and the error says what Windows holds. Windows is asked one question more for each new service.
 
+### A sign-in header is masked whole
+
+- `paddock-env`: `secret_names::mask_sign_in` masks the whole value of `Authorization`, `Proxy-Authorization`, `WWW-Authenticate`, `Proxy-Authenticate`, `Cookie` and `Set-Cookie` in a
+  text, whatever the scheme: `Negotiate`, `NTLM`, `Digest` or one that nobody knows here. The report of a problem (`paddock-diag`) and the run logs' masking (`paddock-run`) use it;
+  before, only the scheme's word or the first cookie went. What stands behind such a value in the same line goes too. `paddock-log` masks fields of these names.
+
 ### A system service on the Mac can run as a person's account (roadmap 2033)
 
 - `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system

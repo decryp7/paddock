@@ -42,6 +42,8 @@ jobs:
       - fuzz-view
       - fuzz-archive
       - fuzz-testplan
+      - fuzz-dyno
+      - fuzz-dyno-core
       - generators
       - audit
       - temp-sweep
@@ -244,11 +246,11 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # IP1 item 6 (plan 1.2): every shared crate's fuzz targets run for a bounded time each, through the reusable app-fuzz workflow
-  # (rule 55: one implementation of the fuzz run). A crash fails its job, uploads the reproducer and keeps the night from being
-  # marked green. Each crate's fuzz folder is its own workspace (`crates/<crate>/fuzz`).
-  # Gitea counts runner slots per caller, so the five calls are chained in two chains (ipc, view, testplan and plugin-package,
-  # archive): at most two run at once, so other Linux work finds a slot. A later link runs even after a crash
+  # IP1 item 6 (plan 1.2): every fuzz target of the shared crates and of Dyno runs for a bounded time, through the reusable
+  # app-fuzz workflow (rule 55: one implementation of the fuzz run). A crash fails its job, uploads the reproducer and keeps the night from
+  # being marked green. Each fuzz folder is its own workspace. tests/it/fuzz_folders.rs of paddock-dev finds a target that no job names.
+  # Gitea counts runner slots per caller, so the seven calls are chained in two chains (ipc, view, testplan, dyno-core and
+  # plugin-package, archive, dyno): at most two run at once, so other Linux work finds a slot. A later link runs even after a crash
   # in the earlier one (`!cancelled()`), so one crash does not hide the others.
   fuzz-ipc:
     name: fuzz (paddock-ipc)
@@ -327,6 +329,38 @@ jobs:
       paddock-ref: ${{ github.sha }}
       fuzz-dir: crates/paddock-testplan/fuzz
       shards: '[{"shard":1,"targets":"formats"}]'
+      seconds: "120"
+      timeout-minutes: 45
+
+  fuzz-dyno:
+    name: fuzz (dyno)
+    needs: [gate, fuzz-archive]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/fuzz
+      shards: '[{"shard":1,"targets":"fuzz_geo_db fuzz_list_text"}]'
+      seconds: "120"
+      timeout-minutes: 45
+
+  fuzz-dyno-core:
+    name: fuzz (dyno-core)
+    needs: [gate, fuzz-testplan]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/crates/dyno-core/fuzz
+      shards: '[{"shard":1,"targets":"index_records"}]'
       seconds: "120"
       timeout-minutes: 45
 
@@ -464,7 +498,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a landing in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, spotter-browser, ipc-endpoints]
+    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, fuzz-dyno, fuzz-dyno-core, setup-windows-tests, spotter-browser, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

@@ -11,7 +11,7 @@
 //!
 //! With `--mac`, Linux and Windows start only what has no whole result on this very commit yet.
 use super::new::{Cell, Did, NewTest, Outcome, added_tests, bare, filter_for};
-use super::{CouldNotLook, Os, RunReport, RunTestArgs, Unlisted, WORKFLOW, read};
+use super::{CouldNotLook, Os, RunReport, RunTestArgs, Unlisted, WORKFLOW, has_ended, read, test_job};
 use crate::ci_runs::client::{Client, RunInfo, TimedJob};
 use crate::git::Git;
 use crate::job_outcome::JobOutcome;
@@ -359,10 +359,10 @@ pub fn unknown(os: Os, tests: &[NewTest], why: &str) -> Vec<Cell> {
 
 // ---- what the server knows ----
 
-/// The runs of `run-test.yml` on `branch`, newest first.
+/// The runs of `run-test.yml` on `branch` whose tests are over, newest first; the page of the newest may still be made.
 ///
 /// # Errors
-/// The list can't be read to its end, or one of the runs is still going on macOS.
+/// The list can't be read to its end, or the tests of one of the runs still go on macOS.
 pub fn runs_of(client: &mut Client, branch: &str) -> Result<Vec<RunInfo>, String> {
     let query = format!("event=workflow_dispatch&branch={}", crate::ci_runs::client::encode_path(branch));
     let mut runs: Vec<RunInfo> = Vec::new();
@@ -381,14 +381,20 @@ pub fn runs_of(client: &mut Client, branch: &str) -> Result<Vec<RunInfo>, String
         page += 1;
     }
     runs.sort_by_key(|r| std::cmp::Reverse(r.id));
-    // per-item: the job list of each run that isn't over, one or two at most
-    for going in runs.iter().filter(|r| !r.finished()) {
-        let jobs = client.all_jobs(going.id)?.unwrap_or_default();
-        if jobs.is_empty() || jobs.iter().any(|j| is_on(j, Os::Macos)) {
-            return Err(format!("run {} is still going, and may be on macOS", going.id));
+    let mut over = Vec::new();
+    for run in runs {
+        if !run.finished() {
+            // per-item: the job list of each run that isn't over, one or two at most
+            let jobs = client.all_jobs(run.id)?.unwrap_or_default();
+            match test_job(&jobs) {
+                Some(job) if has_ended(job) => {}
+                Some(job) if !is_on(job, Os::Macos) => continue,
+                _ => return Err(format!("run {} is still going, and may be on macOS", run.id)),
+            }
         }
+        over.push(run);
     }
-    Ok(runs)
+    Ok(over)
 }
 
 /// Whether `job` is run-test.yml's on `os`: its name holds the runner's label.
@@ -400,7 +406,7 @@ fn is_on(job: &TimedJob, os: Os) -> bool {
     })
 }
 
-/// What the finished run `run` did on `os`; `None`: it was a run of another system, or no test started in it.
+/// What the run `run`, whose tests are over, did on `os`; `None`: it was a run of another system, or no test started in it.
 ///
 /// # Errors
 /// It ran there, and what it ran is not known.
@@ -466,7 +472,7 @@ pub fn past_of(
 /// What the earlier runs of the branch did on each system. Linux and Windows are asked only with `--mac`, whose own work is the Mac's: what has
 /// a whole result on this commit isn't run again there. What can't be read of them is simply run.
 pub fn past(client: &mut Client, a: &RunTestArgs, git: &Git<'_>, branch: &str, head: &str, tests: &[NewTest], stress: u32) -> Past {
-    let mut runs = match runs_of(client, branch) {
+    let runs = match runs_of(client, branch) {
         Ok(runs) => runs,
         Err(why) => {
             return Past {
@@ -475,7 +481,6 @@ pub fn past(client: &mut Client, a: &RunTestArgs, git: &Git<'_>, branch: &str, h
             };
         }
     };
-    runs.retain(|r| r.finished());
     let mut ci = BTreeMap::new();
     for os in [Os::Linux, Os::Windows].into_iter().filter(|_| a.mac) {
         // per-item: the runs of this commit, two or three

@@ -3,12 +3,14 @@
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
+mod beside;
 pub(crate) mod looks;
 
 use crate::child_env::Tell;
 use crate::ci_run::Records;
 use crate::run_settings::Settings;
 use crate::stop_signals::Told;
+pub use beside::Beside;
 use clap::Args;
 use looks::Looks;
 use paddock_run::boot;
@@ -54,6 +56,10 @@ pub struct StepArgs {
     /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
     #[arg(long)]
     pub obey_file_rights: bool,
+    /// A second command that runs at the same time as the first, as `<name>=<command>`: its words are parted at spaces, and no shell reads them.
+    /// Both results count, each has a record of its own, a stop ends both, and what the second one prints comes after the first one's.
+    #[arg(long, value_name = "NAME=COMMAND", value_parser = Beside::read, conflicts_with_all = ["made", "must_look", "may_not_look", "obey_file_rights"])]
+    pub beside: Option<Beside>,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -175,7 +181,7 @@ impl Recorder {
         let title = step.title.as_str().to_string();
         room.hand_on(&mut step.command);
         step.facts = room.facts();
-        recorded(step, record, stop).map_err(|e| match e {
+        launched(step, Some(record), stop).map_err(|e| match e {
             // The step runs without a record: its reader is told so beside the records of the others. Where that fails too, the one
             // line in the step's log says both.
             NotRun::Unrecorded(step, why) => {
@@ -204,12 +210,13 @@ impl Records for Recorder {
     }
 }
 
-fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
+/// Runs a step of a CI job through the launcher, without a record when it has none.
+fn launched(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
     #[expect(
         clippy::disallowed_methods,
         reason = "a step of a CI job: its record is sent, and the job log is its log"
     )]
-    launch::run(step, Some(record), stop)
+    launch::run(step, record, stop)
 }
 
 /// The files below `root` that `patterns` name, each with its size and checksum, or without them when they were not measured by `until`; and
@@ -327,6 +334,7 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
         must_look: false,
         may_not_look: Vec::new(),
         obey_file_rights: false,
+        beside: None,
         command: Vec::new(),
     };
     let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
@@ -398,7 +406,25 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 
 /// `dev ci step`: the exit code of the command, whatever became of its record. Without a record this process becomes the command.
 pub fn run(args: &StepArgs) -> i32 {
-    step(args, args.must())
+    match &args.beside {
+        Some(beside) => beside::run(args, beside),
+        None => step(args, args.must()),
+    }
+}
+
+/// The recorder of the step `name`, which runs in `dir`.
+fn find_recorder(get: &dyn Fn(&str) -> Option<String>, dir: &Path, name: &str) -> Option<Recorder> {
+    Recorder::here(get, crate::ci_run::find_root(dir).as_deref(), name)
+}
+
+/// Waits until the step `title`, whose command is `words`, may start; the signal that came meanwhile is the error.
+fn room_or_stop(recorder: &Recorder, title: &Title, work: Work, words: &[String], told: &Told) -> Result<Admission, i32> {
+    let stopped = Cell::new(None);
+    let room = recorder.admit(title.as_str(), work, words, &|| {
+        stopped.set(stopped.get().or_else(|| told.next()));
+        stopped.get().is_some()
+    });
+    stopped.get().map_or(Ok(room), Err)
 }
 
 /// The same for a caller that goes on after the command: it gets the exit code in every case.
@@ -435,19 +461,17 @@ fn step(args: &StepArgs, wait: bool) -> i32 {
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
     let unrecorded = |command, told| unrecorded(command, &program, told, wait, &after);
-    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
+    let Some(recorder) = find_recorder(&get, &dir, title.as_str()) else {
         return unrecorded(command(&args.command), None);
     };
     let told = Told::listen();
-    let stopped = Cell::new(None);
-    let room = recorder.admit(title.as_str(), args.kind, &args.command, &|| {
-        stopped.set(stopped.get().or_else(|| told.next()));
-        stopped.get().is_some()
-    });
-    if let Some(signal) = stopped.get() {
-        Told::end_by(signal);
-        return paddock_run::exit::SIGNAL + signal;
-    }
+    let room = match room_or_stop(&recorder, &title, args.kind, &args.command, &told) {
+        Ok(room) => room,
+        Err(signal) => {
+            Told::end_by(signal);
+            return paddock_run::exit::SIGNAL + signal;
+        }
+    };
     let argv = room.words().unwrap_or(&args.command);
     let step = Step::new(command(argv), program.clone(), title, args.kind);
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);

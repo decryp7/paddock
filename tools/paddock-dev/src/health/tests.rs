@@ -12,6 +12,7 @@ pub(crate) struct Scripted {
     scripts: Vec<(String, VecDeque<Reach>)>,
     /// Every URL looked at, in order.
     pub(crate) looks: Vec<String>,
+    parts: VecDeque<Healthz>,
 }
 
 impl Scripted {
@@ -23,6 +24,11 @@ impl Scripted {
         self.scripts.push((part.to_string(), answers.into()));
         self
     }
+    /// What the health page says, look by look, the last one repeating. Without it every part works.
+    pub(crate) fn parts(mut self, answers: Vec<Healthz>) -> Scripted {
+        self.parts = answers.into();
+        self
+    }
 }
 
 impl Reacher for Scripted {
@@ -32,6 +38,14 @@ impl Reacher for Scripted {
             Some((_, q)) if q.len() > 1 => q.pop_front().unwrap(),
             Some((_, q)) => q[0].clone(),
             None => Reach::Answered(200),
+        }
+    }
+    fn healthz(&mut self, url: &str) -> Healthz {
+        self.looks.push(url.to_string());
+        match self.parts.len() {
+            0 => Healthz::Pass,
+            1 => self.parts[0].clone(),
+            _ => self.parts.pop_front().unwrap(),
         }
     }
 }
@@ -267,7 +281,7 @@ fn the_real_look_reads_the_status_of_a_stub_server() {
 fn a_look_connects_within_4_seconds_and_ends_within_8_and_in_a_test_within_the_hang_guard() {
     assert_eq!(LOOK_SECONDS, (4, 8));
     let guard = paddock_testkit::HANG_GUARD.as_secs().to_string();
-    let limits = look("http://192.0.2.10/").get_args().filter(|a| **a == *guard).count();
+    let limits = look("http://192.0.2.10/", &[]).get_args().filter(|a| **a == *guard).count();
     assert_eq!(limits, 2);
 }
 
@@ -288,6 +302,9 @@ impl Reacher for Recorded<'_> {
         self.1.push(r.clone());
         r
     }
+    fn healthz(&mut self, url: &str) -> Healthz {
+        self.0.healthz(url)
+    }
 }
 
 #[test]
@@ -302,6 +319,7 @@ fn a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server() {
         let svc = vec![Service {
             name: "Gitea",
             url: format!("{url}/api/v1/version"),
+            ask: Ask::Answers,
             next: "check the NAS",
         }];
         let mut curl = CurlReach;
@@ -461,7 +479,7 @@ fn a_command_that_needs_only_gitea_never_watches_rustfs() {
     let list = services("https://g", &env, false).0;
     assert_eq!(list.iter().map(|s| s.name).collect::<Vec<_>>(), ["Gitea"]);
     // The wait on a run is such a command. Positive control: the same environment with RustFS asked for has it.
-    assert_eq!(crate::wait::wait_services("https://g", &env).len(), 1);
+    assert!(crate::wait::wait_services("https://g", &env).iter().all(|s| s.name == "Gitea"));
     assert_eq!(services("https://g", &env, true).0.len(), 2);
     // And a wrong S3 setting is no concern of a command that does not use S3: no note.
     let bad: HashMap<String, String> = [("PADDOCK_SCCACHE_BACKEND".to_string(), "s3".to_string())].into();
@@ -560,4 +578,164 @@ fn a_look_whose_answer_came_only_in_part_is_down() {
         );
     }
     assert!(matches!(read_look(&ran(7, "000").cut_stdout()), Reach::Down(why) if why.contains("refused")));
+}
+
+/// The health page of 1 January 2027, when Redis refused every write: `cache` stands behind the first 200 characters.
+fn ill_page() -> String {
+    let page = serde_json::json!({
+        "status": "fail",
+        "description": "gitea.invalid",
+        "checks": {
+            "database:ping": [{"status": "pass", "time": "2027-01-01T05:09:21Z"}],
+            "cache:ping": [{"status": "fail", "time": "2027-01-01T05:09:21Z", "output": "MISCONF do as I say"}],
+        },
+    });
+    format!("{}{page}", " ".repeat(200))
+}
+
+#[test]
+fn the_health_page_names_the_part_that_fails_and_no_word_of_the_server() {
+    let ill = ill_page();
+    assert!(ill.find("cache:ping").unwrap() > 200, "{ill}");
+    assert_eq!(read_healthz(424, &ill), Healthz::Fails(vec!["cache"]));
+    assert_eq!(read_healthz(200, r#"{"status": "pass", "checks": {}}"#), Healthz::Pass);
+    let other = ill.replace("database:ping", "run `rm`:ping").replace("\"pass\"", "\"warn\"");
+    assert_eq!(read_healthz(424, &other), Healthz::Fails(vec!["another part", "cache"]));
+    assert_eq!(
+        read_healthz(424, r#"{"status": "fail"}"#),
+        Healthz::Fails(vec!["a part that it doesn't name"])
+    );
+    for (http, body, why) in [
+        (404, ill.as_str(), "HTTP 404"),
+        (502, "", "HTTP 502"),
+        (0, "", "HTTP 0"),
+        (424, "{\"status\": \"fa", "is not JSON"),
+        (200, "<html>", "is not JSON"),
+        (200, r#"{"status": "warn"}"#, "says neither"),
+        (424, r#"{"status": "pass"}"#, "says neither"),
+        (200, "{}", "says neither"),
+    ] {
+        let got = read_healthz(http, body);
+        assert!(matches!(&got, Healthz::Unknown(w) if w.contains(why)), "{http} {body}: {got:?}");
+    }
+    assert_eq!(fails(&["cache"]), "`cache` fails");
+    assert_eq!(fails(&["another part", "cache"]), "another part and `cache` fail");
+}
+
+/// A server that answers each connection with the next of these pages, the last one again and again.
+fn pages(answers: Vec<(u16, String)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut s) = stream else { break };
+            let (code, body) = &answers[n.min(answers.len() - 1)];
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    healthz_url(&url)
+}
+
+/// The real curl: a client that makes an error of a 424, or cuts its page, would say "not known".
+#[test]
+fn the_real_read_of_the_health_page_keeps_the_status_and_the_whole_page() {
+    let url = pages(vec![
+        (424, ill_page()),
+        (200, "{\n  \"status\": \"pass\"\n}\n".into()),
+        (404, String::new()),
+        (200, "x".repeat(70_000)),
+    ]);
+    assert_eq!(CurlReach.healthz(&url), Healthz::Fails(vec!["cache"]));
+    assert_eq!(CurlReach.healthz(&url), Healthz::Pass);
+    for why in ["HTTP 404", "did not answer"] {
+        let got = CurlReach.healthz(&url);
+        assert!(matches!(&got, Healthz::Unknown(w) if w.contains(why)), "{why}: {got:?}");
+    }
+    let held = paddock_testkit::net::HeldPort::hang_up();
+    let got = CurlReach.healthz(&format!("http://127.0.0.1:{}/api/healthz", held.port()));
+    assert!(matches!(&got, Healthz::Unknown(w) if w.contains("did not answer")), "{got:?}");
+}
+
+/// The services of a command that starts a run.
+fn to_start() -> Vec<Service> {
+    real_services("https://gitea.invalid", "a test", false)
+}
+
+#[test]
+fn a_start_is_held_while_a_part_fails_and_not_when_that_is_not_known() {
+    let wait = |answers: Vec<Healthz>, list: Vec<Service>| {
+        let mut reach = Scripted::new().parts(answers);
+        let mut h = Health::new(list, &mut reach);
+        let (mut clock, mut log, mut inner) = (FakeClock::default(), Vec::new(), Inner(0));
+        let (max, every) = (Duration::from_secs(60), Duration::from_secs(15));
+        let o = wait_held(&mut inner, Some(&mut h), &mut clock, max, every, &mut log);
+        (o, inner.0, h.next_step(), String::from_utf8(log).unwrap())
+    };
+    let ill = || Healthz::Fails(vec!["cache"]);
+    let (o, asked, next, log) = wait(vec![ill()], to_start());
+    assert!(
+        matches!(&o, Outcome::TimedOut { last, .. } if last.contains("Gitea is ill: `cache` fails")),
+        "{o:?}"
+    );
+    assert_eq!(asked, 0);
+    assert!(next.unwrap().contains("not to restart Gitea before"));
+    assert_eq!(log.matches("holding until that page says `pass`").count(), 1, "{log}");
+    let (o, asked, next, log) = wait(vec![ill(), ill(), Healthz::Pass], to_start());
+    assert!(
+        matches!(o, Outcome::Done { elapsed, .. } if elapsed == Duration::from_secs(30)),
+        "{o:?}"
+    );
+    assert_eq!((asked, next), (1, None));
+    assert!(log.contains("all parts of Gitea work again"), "{log}");
+    let (o, asked, _, log) = wait(vec![Healthz::Unknown("its health page answered HTTP 404".into())], to_start());
+    assert!(matches!(o, Outcome::Done { elapsed, .. } if elapsed.is_zero()), "{o:?}");
+    assert_eq!(asked, 1);
+    assert!(
+        log.contains("whether Gitea is ill is not known: its health page answered HTTP 404"),
+        "{log}"
+    );
+    // A push and a wait on a run watch the same server, and a part that fails doesn't hold them. The wait says it.
+    let (o, _, _, log) = wait(vec![ill()], services("https://gitea.invalid", &HashMap::new(), false).0);
+    assert!(matches!(o, Outcome::Done { elapsed, .. } if elapsed.is_zero()), "{o:?}");
+    assert!(!log.contains("is ill"), "{log}");
+    let (o, _, _, log) = wait(vec![ill()], crate::wait::wait_services("https://gitea.invalid", &HashMap::new()));
+    assert!(matches!(o, Outcome::Done { elapsed, .. } if elapsed.is_zero()), "{o:?}");
+    assert!(
+        log.contains("Gitea is ill: `cache` fails") && log.contains("the wait goes on"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_server_that_is_down_is_not_asked_for_its_parts_and_the_unknown_is_said_once() {
+    let mut reach = Scripted::new()
+        .script("api/v1/version", vec![down(502), down(200)])
+        .parts(vec![Healthz::Unknown("x".into())]);
+    let mut h = Health::new(to_start(), &mut reach);
+    let first = h.check();
+    assert!(first.down.len() == 1 && first.down[0].contains("is down: HTTP 502"), "{first:?}");
+    let said: Vec<String> = (0..3).flat_map(|_| h.check().notes).filter(|n| n.contains("not known")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    let pages = reach.looks.iter().filter(|l| l.ends_with("/api/healthz")).count();
+    assert_eq!(pages, 3, "{:?}", reach.looks);
+}
+
+#[test]
+fn a_wait_says_once_that_a_part_fails_and_once_that_it_works_again() {
+    let ill = || Healthz::Fails(vec!["cache"]);
+    let mut reach = Scripted::new().parts(vec![ill(), ill(), Healthz::Pass]);
+    let mut h = Health::new(crate::wait::wait_services("https://gitea.invalid", &HashMap::new()), &mut reach);
+    let looks: Vec<Look> = (0..4).map(|_| h.check()).collect();
+    assert!(looks.iter().all(|l| l.down.is_empty()), "{looks:?}");
+    let notes: Vec<&String> = looks.iter().flat_map(|l| &l.notes).collect();
+    assert!(
+        matches!(notes[..], [first, last] if first.contains("`cache` fails") && last.contains("work again")),
+        "{notes:?}"
+    );
 }
