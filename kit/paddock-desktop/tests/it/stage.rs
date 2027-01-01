@@ -3,7 +3,7 @@
 use gpui::button::{Button, Kind};
 use gpui::test_support::Page;
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, div};
+use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, div};
 use paddock_desktop::beside::{arrives, beside};
 use paddock_desktop::test_support::Stage;
 use std::cell::{Cell, RefCell};

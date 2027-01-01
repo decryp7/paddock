@@ -86,8 +86,8 @@ fn held(what: &'static str) -> (Says, Receiver<()>, Sender<()>) {
     let ((begun, is_begun), (go, goes)) = (channel(), channel());
     let says = move || {
         begun.send(()).unwrap();
-        // Dropped is let go, too.
-        drop(goes.recv());
+        // conformance: dropped-error — dropped is let go, too
+        let _ = goes.recv();
         what.into()
     };
     (Box::new(says), is_begun, go)

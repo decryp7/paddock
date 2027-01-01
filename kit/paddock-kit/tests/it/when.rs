@@ -81,3 +81,15 @@ fn a_moment_is_taken_when_the_person_goes_on(cx: &mut TestAppContext) {
     page.click("from").press("secondary-a backspace enter");
     assert_eq!((now(), told()), ((None, false), vec![second, None]));
 }
+
+/// What a person types or pastes may be anything.
+#[test]
+fn no_text_stops_the_program() {
+    let clock = Clock::of(TimeZone::get("Europe/Berlin").unwrap());
+    for text in ["2026-10-25 02:30 +01", "-9999-12-31 23:59:59"] {
+        let odd = paddock_testkit::never_panics(&paddock_testkit::corpus(text.as_bytes()), |typed| {
+            clock.read(&String::from_utf8_lossy(typed))
+        });
+        assert!(odd.is_empty(), "{odd:?}");
+    }
+}
