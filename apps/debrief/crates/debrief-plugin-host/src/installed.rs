@@ -164,6 +164,9 @@ fn remove_folder(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// One installed plugin: its record, or its id and why the record can't be used.
+pub type Listed = Result<InstallRecord, (String, PackageError)>;
+
 /// The folder of installed third-party plugins.
 #[derive(Debug, Clone)]
 pub struct PluginsDir {
@@ -224,7 +227,7 @@ impl PluginsDir {
 
     /// Every installed plugin, by id; a record that is damaged or can't be read is listed as an error. A folder that can't be listed
     /// is an error, never "no plugins".
-    pub fn list(&self) -> Result<Vec<Result<InstallRecord, (String, PackageError)>>, PackageError> {
+    pub fn list(&self) -> Result<Vec<Listed>, PackageError> {
         let found = entries(&self.root).map_err(|e| PackageError::Io(unreadable(&self.root, &e)))?;
         let mut ids: Vec<String> = found
             .into_iter()
