@@ -12,6 +12,7 @@
 # fixed checkout path (stable-workspace) into a kept build folder set as cargo configuration (the build-folder action),
 # never CARGO_TARGET_DIR, which sccache hashes; npm's cache is kept (node-caches).
 #
+# The image is version 4, which has GPUI's libraries, as for the kit and Dyno (roadmap 1115).
 # Runner labels: ubuntu-latest (jobs in the paddock-ci image) and macos-latest (a host runner).
 
 name: debrief
@@ -23,13 +24,13 @@ on:
     branches: [main]
   # Nightly on the default branch (main). Scheduled runs start at night local time (UTC+8). The
   # Windows legs start after the Proxmox backup window (00:00 to 04:00 local) and are staggered; see docs/ci-schedules.md.
-  # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33; again under decision 892 of 2026-12-22, which replaced the nightly run of decision
-  # 431): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml says (a scheduled run of an app's own workflow plans the app,
+  # Daily, 08:03 UTC+8, while Debrief is in work (docs/ci-schedules.md, "Active apps"; weekly on Sundays before, under decision 892 of 2026-12-22):
+  # the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml says (a scheduled run of an app's own workflow plans the app,
   # active_apps::own_full_run). It starts after the Proxmox window and its 05:00 Windows margin, and clear of the nightly's start; it still
-  # yields to a landing. There is no daily run that ends with only its plan job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since
-  # 2026-11-26). While Debrief is active a push to main that reaches it runs this workflow too; the weekly run is its safety net.
+  # yields to a landing. There is no scheduled run that ends with only its plan job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since
+  # 2026-11-26). While Debrief is active a push to main that reaches it runs this workflow too; the daily run is its safety net.
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    - cron: "3 0 * * *" # 08:03 UTC+8
   workflow_dispatch:
     inputs:
       bundles:
@@ -92,7 +93,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     defaults:
       run:
         working-directory: .
@@ -138,13 +139,13 @@ jobs:
           saved: n/a
 
       # A scheduled run ends early while a landing's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (looked at only when the cron fires, so two weeks at most; weekly again under decision 892 of 2026-12-22; it was nightly, 36 h, under decision 431). It does not end for an
-      # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
+      # next schedule: never skipped twice in a row, nor past 36 h since its last measured run (daily while Debrief is in work, 192 h while it is weekly). It does not end for an
+      # inactive Debrief (user decision 193): its own scheduled run is what measures an inactive app.
       - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the landing's
@@ -211,7 +212,7 @@ jobs:
     if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["rust-lint"]'), 'rust-lint')
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     env:
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -276,7 +277,7 @@ jobs:
     if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["rust-test"]'), 'rust-test')
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     env:
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -348,7 +349,8 @@ jobs:
             ../../dev ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
             "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
           fi
-          ../../dev ci step --name "Tests (workspace)" --kind test -- xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
+          # Without root's right to pass over file rights, as in ci.yml: four tests need a folder that refuses them.
+          ../../dev ci step --name "Tests (workspace)" --kind test --obey-file-rights -- xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
 
       - name: Test report (JUnit)
         if: always()
@@ -538,7 +540,7 @@ jobs:
     if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["plugin-sdk"]'), 'plugin-sdk')
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     env:
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -599,7 +601,7 @@ jobs:
     if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["licences"]'), 'licences')
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -688,7 +690,7 @@ jobs:
     if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v4
     defaults:
       run:
         working-directory: .

@@ -89,11 +89,11 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | --- | --- | --- | --- | --- | --- |
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
-| debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
-| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its seven fuzz calls are chained in two chains, so at most 2 at once |
+| debrief-fuzz | `13 15 * * 6` | Saturday 23:13 (weekly while Debrief's pages are built, in full before its release: decision of 2027-01-01) | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
+| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to landings) | the runner's capacity |
-| debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00 | uncapped (parallel jobs, 4 e2e shards) |
-| weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
+| debrief | `3 0 * * *` | 08:03 (daily while Debrief is in work, since 2027-01; weekly before, under decision 892 of 2026-12-22) | Linux, macOS | 37-147 min (measured with the web pages and Windows, which are gone), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00 | uncapped (parallel jobs, 4 e2e shards) |
+| weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope, and two fuzz calls for Dyno, one after the other; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 
 The Linux-only block (22:03-23:13) is serial so that fuzz, which takes as many places as the runner has, runs after the small jobs have ended.
@@ -101,6 +101,12 @@ nightly and debrief hold many unrelated jobs; only the stagger and the runner's 
 `app-fuzz.yml` callers with `needs:` instead.
 
 ## Active apps
+
+**A test of an app stands in the app's contract** (`apps/<app>/paddock.ci.json`), never as a step of `nightly.yml`: there it would run every night, also
+while the app waits, and its failure would hold every landing. Two stand there that were steps of the nightly: the deep check of Dyno's link (1.08
+million states, 7 s), and the start of the pinned browser out of its archive for Spotter. Such a line runs wherever the app's Linux leg runs: in a
+landing that reaches the app and every night while the app is active, and in the weekly run always. The planner decides it, as for all tests of an app.
+An app's fuzz targets can't stand in a contract, because they need another image. They are jobs of `weekly-apps.yml`, or of the app's own workflow.
 
 **Foundation first (user, 2026-11-24):** "Focus on foundation first then slowly turn the products on one by one." Branch
 CI (ci.yml, debrief.yml and the release workflows' plans) run the foundation, that is the shared crates, the ui packages,
@@ -140,11 +146,11 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
   whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run is weekly (Sunday 08:03 UTC+8, `3 0 * * 0`; nightly under decision 431 until decision 892 of 2026-12-22, weekly under decision 193 before), plans its app (`active_apps::own_full_run`) and is a full
-  run, with the yield to a landing and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
+  scheduled run (daily 08:03 UTC+8, `3 0 * * *`, while Debrief is in work, else weekly on Sundays, `3 0 * * 0`) plans its app (`active_apps::own_full_run`) and is a full
+  run, with the yield to a landing and the bound of schedule-skip (36 h daily, 192 h weekly); (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
-  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip
+  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25; debrief-fuzz is weekly even then, decision of 2027-01-01): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
 - **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that

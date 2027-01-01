@@ -22,6 +22,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# `HANG_GUARD`: the one value after which a test counts as hung (ADR 0041).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 proptest.workspace = true
 
 [features]

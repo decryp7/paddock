@@ -977,6 +977,40 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     );
 }
 
+/// The folders of apps that the lines of a workflow name, comments aside.
+fn app_folders(workflow: &str) -> BTreeSet<String> {
+    let folder = Regex::new(r"\bapps/([a-z]+)").unwrap();
+    workflow
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .flat_map(|l| folder.captures_iter(l).map(|c| c[1].to_string()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A step of the nightly that works in an app's folder runs every night, also while that app waits, and its failure would hold every landing.
+/// So a test of an app belongs into the app's contract, whose lines run when the app is active and once a week.
+#[test]
+fn the_nightly_tests_no_app_by_itself() {
+    // No test: the generators build Debrief's store crates, which need its library.
+    let allowed = BTreeSet::from(["debrief".to_string()]);
+    let nightly = read(".gitea/workflows/nightly.yml");
+    assert_eq!(
+        app_folders(&nightly),
+        allowed,
+        "a step for an app that is not listed here: put it into apps/<app>/paddock.ci.json, or a fuzz job into weekly-apps.yml; one that is gone: take it off the list"
+    );
+    let planted = format!("{nightly}\n        working-directory: apps/dyno\n# apps/pitwall\n");
+    assert!(app_folders(&planted).contains("dyno") && !app_folders(&planted).contains("pitwall"));
+    // What the nightly did for an app stands in its contract.
+    for (app, phase, test) in [
+        ("dyno", "checks", "in_every_interleaving_up_to_the_full_bound"),
+        ("spotter", "rustChecks", "the_real_pinned_archive_extracts_and_runs"),
+    ] {
+        let lines = json(&format!("apps/{app}/paddock.ci.json"))[phase].to_string();
+        assert!(lines.contains(test), "{app}: {lines}");
+    }
+}
+
 /// The crates of the web shell and its generator of TypeScript. None of them comes back unseen, as somebody's dependency (roadmap 1706).
 /// Here and not in the `bans` of each `deny.toml`: that is one list per workspace, and CI runs none of them for an app that is not active.
 /// CI doesn't start this test either when only an app's `Cargo.lock` changes: the row `member-audits` of the push check runs it, and that row

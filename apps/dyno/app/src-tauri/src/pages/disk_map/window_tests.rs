@@ -328,6 +328,36 @@ fn an_old_map_says_so_and_offers_nothing_that_needs_the_agent(cx: &mut TestAppCo
     }
 }
 
+/// Waits for the rings of the whole folder. The page says that the scan has ended while it still shows what it read before that, where a
+/// folder can have no part yet: a click on its place would do nothing.
+fn until_scanned(stage: &Stage, main: &Page) {
+    stage.until("the folder is scanned and its rings are drawn", || {
+        main.shows("scan-again") && main.shows("newest-rings")
+    });
+}
+
+/// The scan ends while the page reads the folder: the end is said at once, and the rings are the newest after one more read.
+#[gpui::test]
+fn the_rings_are_the_newest_once_the_folder_was_read_after_the_scan(cx: &mut TestAppContext) {
+    use dyno_core::disk::scan::ScanState;
+    let status = |seq, state| says(Ok(super::tests::scan(1, seq, Some(inside()), state)));
+    let mut map = alone(cx, page(vec![super::tests::scan(1, 1, Some(inside()), ScanState::Running)]));
+    assert!(map.page.shows("newest-rings") && !map.page.shows("scan-again"));
+    let mut asks = Vec::new();
+    map.map.update(&mut map.cx, |page, cx| {
+        page.changes(cx, |model| {
+            asks = model.hears(status(2, ScanState::Running));
+            assert_eq!(model.hears(status(3, ScanState::Done)), [], "one read at a time");
+        });
+    });
+    assert!(map.page.shows("scan-again") && map.page.shows("rings"));
+    assert!(!map.page.shows("newest-rings"));
+    map.map.update(&mut map.cx, |page, cx| {
+        page.changes(cx, |model| assert_eq!(super::tests::read(model, asks), []));
+    });
+    assert!(map.page.shows("newest-rings"));
+}
+
 /// From the button to the rings, into a folder, out again, away from the page and back.
 #[gpui::test]
 fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
@@ -345,7 +375,7 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
     main.click("scan");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.clone()]));
-    stage.until("the folder is scanned", || main.shows("scan-again") && main.shows("rings"));
+    until_scanned(&stage, &main);
 
     main.click_at(main.bounds("rings").unwrap().center() + gpui::point(gpui::px(70.0), gpui::px(0.0)));
     stage.until("the page is in the largest folder", || main.shows("crumb-0"));
@@ -705,7 +735,7 @@ fn scanned_folder(cx: &TestAppContext, disk: &std::path::Path) -> (Stage, Page) 
     main.click("scan");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
     stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.to_path_buf()]));
-    stage.until("the folder is scanned", || main.shows("scan-again") && main.shows("rings"));
+    until_scanned(&stage, &main);
     (stage, main)
 }
 

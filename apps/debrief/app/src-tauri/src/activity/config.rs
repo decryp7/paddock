@@ -70,12 +70,14 @@ pub fn session_id() -> &'static str {
     })
 }
 
-/// The commit this binary was built from (`build.rs` records it), or `"unknown"`.
+/// The commit this binary was built from, or `"development build"`. Only a release build gets one, in the variable `PADDOCK_BUILD_COMMIT` (as
+/// Dyno does): with a commit in every build, each commit would compile the app again and the shared cache could never answer for it.
 pub fn build_commit() -> &'static str {
-    match option_env!("DEBRIEF_BUILD_COMMIT") {
-        Some(c) if !c.is_empty() => c,
-        _ => "unknown",
-    }
+    commit_or_development(option_env!("PADDOCK_BUILD_COMMIT"))
+}
+
+fn commit_or_development(given: Option<&str>) -> &str {
+    given.filter(|commit| !commit.is_empty()).unwrap_or("development build")
 }
 
 #[cfg(test)]
@@ -89,6 +91,17 @@ mod tests {
         let s: ActivitySettings = serde_json::from_str(r#"{"detail":"detailed"}"#).unwrap();
         assert_eq!((s.detail, s.queries_at_debug), (Detail::Detailed, true));
         assert!(serde_json::from_str::<ActivitySettings>(r#"{"detail":"everything"}"#).is_err());
+    }
+
+    #[test]
+    fn a_build_without_a_commit_says_that_it_is_a_development_build() {
+        for (given, shown) in [
+            (None, "development build"),
+            (Some(""), "development build"),
+            (Some("0123abc"), "0123abc"),
+        ] {
+            assert_eq!(commit_or_development(given), shown, "{given:?}");
+        }
     }
 
     #[test]
