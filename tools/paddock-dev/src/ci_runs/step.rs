@@ -11,7 +11,6 @@ use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
 use looks::Looks;
-use paddock_env::{There, there};
 use paddock_run::boot;
 use paddock_run::clock::SystemClock;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
@@ -82,7 +81,7 @@ struct Recorder {
     parent: Option<Span>,
     job: Option<Title>,
     about: About,
-    /// `run` of this machine, for the wait before the job's first compile or test step; `None`: a job that does not wait.
+    /// `run` of this machine, for the wait before each step that compiles or tests; `None`: a job that does not wait.
     run: Option<Session>,
 }
 
@@ -132,24 +131,17 @@ impl Recorder {
         }))
     }
 
-    /// How the step `name` starts: the job's first compile or test step waits for room. Each step is a process of its own, so a file beside the
-    /// records says that one has waited. `words` is its command; empty for a line of a shell, whose number of threads nobody changes.
+    /// How the step `name` starts: one that compiles or tests waits for room. `words` is its command; empty for a line of a shell, whose number
+    /// of threads nobody changes.
     fn admit(&self, name: &str, work: Work, words: &[String], stopped: &dyn Fn() -> bool) -> Admission {
-        let done = self.folder.with_extension(format!("{}.room", self.trace.as_str()));
         let asks = Asks {
             name,
             work: Some(work),
             words,
             threads: None,
-            // One that cannot be looked at costs one more look for room, never a step.
-            settled: matches!(there(done.metadata()), There::Yes(_)),
+            settled: false,
         };
         let admission = Admission::of(self.run.as_ref(), &asks, stopped);
-        if admission.has_looked()
-            && let Err(e) = std::fs::write(&done, "")
-        {
-            launch::say(&format!("the next step of this job looks for room again: {}: {e}", done.display()));
-        }
         if let Some(said) = admission.text() {
             launch::say(&said);
         }

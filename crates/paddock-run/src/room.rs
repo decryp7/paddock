@@ -315,7 +315,7 @@ impl Room {
             (None, _) if secs == 0 => None,
             (None, Some(why)) => Some(format!("waited {secs} s for room; last in the way: {why}")),
             (None, None) => Some(format!(
-                "waited {secs} s for room: the pause between its two looks"
+                "paused {secs} s between its two looks at the machine"
             )),
         };
         let unread = (self.looks > 0 && self.idle.is_none()).then(|| idle_text(None));

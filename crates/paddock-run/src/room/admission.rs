@@ -48,11 +48,6 @@ impl Admission {
         }
     }
 
-    /// Whether it waited or looked, so that what comes after it does not.
-    pub fn has_looked(&self) -> bool {
-        self.room.is_some()
-    }
-
     /// How long it waited.
     pub fn waited(&self) -> Duration {
         self.room.as_ref().map_or(Duration::ZERO, |r| r.waited)
@@ -221,7 +216,7 @@ mod tests {
         };
         // Work that does not wait: a landing's step, and one inside a step.
         let landing = Admission::of(None, &asks, &|| false);
-        assert!(handed(&landing) && !landing.has_looked());
+        assert!(handed(&landing) && landing.room.is_none());
         assert_eq!((landing.text(), landing.facts().len()), (None, 0));
         let two = Asks {
             threads: Some(2),

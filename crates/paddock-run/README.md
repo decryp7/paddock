@@ -2,7 +2,7 @@
 
 Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
 signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
-log. Nothing queues; the first compile or test step of a run waits while the machine is full ([below](#the-short-wait)).
+log. Nothing queues; each step that compiles or runs tests waits while the machine is full ([below](#the-short-wait)).
 
 The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
 a project or a machine knows comes in through `program::Around`.
@@ -263,7 +263,8 @@ writes "The orphan guard is off" with the reason into its troubleshooting log; a
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
-`PLOCK_*`) is named as without effect.
+`PLOCK_*`) is named as without effect, and so are `DEVKIT_RUN_FIRST`, `DEVKIT_RUN_WAIT_APART` and `DEVKIT_RUN_WAIT_MEMORY_GB`, which belonged to
+an earlier wait for room.
 
 ## Tests
 

@@ -77,7 +77,7 @@ fn a_build_on_a_machine_with_room_starts_as_it_is() {
     assert_eq!(code, 0, "{said}");
     assert!(!said.contains("::warning::"), "{said}");
     assert!(
-        said.contains("s for room: the pause between its two looks"),
+        said.contains("s between its two looks at the machine"),
         "{said}"
     );
     assert!(log.ends_with("\n1\nvitest run\n"), "{log}");
