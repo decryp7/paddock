@@ -222,3 +222,28 @@ fn a_deleted_file_keeps_its_events_unless_the_option_drops_it() {
         assert_eq!(store.summary().unwrap().total, expected, "{deleted_files:?}");
     }
 }
+
+/// A file that is read again in full is a new source, and all its events get new numbers (finding 2356).
+#[test]
+fn an_end_is_told_once_when_its_file_is_read_again_in_full() {
+    let at = |second: u32, level: &str, text: &str| line(second, level, "WEB01", text);
+    let before: String = (0..9).map(|s| at(s, "Information", "tick")).collect();
+    let (_logs, _dir, store, path) = store_with_profile("[instance]\nkey = [\"MachineName\"]\n", "app.clef", &before);
+    let source = || store.summary().unwrap().sources[0].id;
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let fatal = at(20, "Fatal", "No space left");
+    append(&path, &fatal);
+    let told = |report: debrief_core::workspace::TailReport| report.alerts.iter().filter(|a| a.kind == "possibleCrash").count();
+    assert_eq!(told(refresh(&store, &mut session, &path)), 1);
+    // Each round the file is shorter than before, so it can't be read on from where the last reading stopped.
+    for round in 1..=3 {
+        let ticks = (0..8 - 2 * round).map(|s| at(s, "Information", "tick"));
+        let text: String = ticks.chain([fatal.clone(), at(20 + round, "Information", "tick")]).collect();
+        let was = source();
+        std::fs::write(&path, text).unwrap();
+        let report = refresh(&store, &mut session, &path);
+        assert_ne!(source(), was, "the file was read again in full");
+        assert_eq!(told(report), 0, "round {round}");
+    }
+}

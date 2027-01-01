@@ -171,13 +171,6 @@ impl NotificationCentre {
         t
     }
 
-    /// Changes the message with this cause in the window's list. False when it isn't there.
-    pub fn update(&self, window: &str, new: &NewNotice) -> bool {
-        let now = self.clock.now_ms();
-        self.with_list(window, |c| c.update_cause(&new.cause, new.clone(), now).then_some(()))
-            .is_some()
-    }
-
     pub fn snapshot(&self, window: &str) -> NoticesSnapshot {
         let mut notices: Vec<Notice> = lock(&self.app).notices().to_vec();
         if let Some(p) = lock(&self.projects).get(window) {
@@ -287,16 +280,16 @@ fn labels(app: &App) -> Vec<String> {
 /// Posts a message for producers and tells the windows that show it. `os` raises an OS notification of
 /// that kind when no Debrief window is focused (the user's notification setting and the rate limit apply).
 /// Never fails: without the centre nothing happens.
-pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
+pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Posted {
     let centre = app.state::<NotificationCentre>();
     let quiet = new.quiet;
     let posted = centre.post(window, new);
-    let notice = posted.notice;
     if posted.unchanged {
-        return Some(notice);
+        return posted;
     }
-    // A quiet message updates the list without a toast.
-    let toast = (!quiet).then_some(&notice);
+    let notice = &posted.notice;
+    // A quiet message, and one that only counts, updates the list without a toast.
+    let toast = (!quiet && !posted.silent).then_some(notice);
     match notice.scope {
         NoticeScope::App => {
             for label in labels(app) {
@@ -305,22 +298,14 @@ pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<Notifica
         }
         NoticeScope::Project => emit_snapshot(app, centre, window.unwrap_or_default(), toast),
     }
-    if let Some(kind) = os {
+    if let Some(kind) = os.filter(|_| !posted.silent) {
         // Focus is a window getter, which waits for the main thread: decided there, never here.
         let (shown, window) = (notice.clone(), window.map(str::to_string));
         if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
             app.state::<NotificationCentre>().note_shown(shown.id, window.as_deref());
         }
     }
-    Some(notice)
-}
-
-/// Changes the message with this cause, if the window still has it, without a toast. Never fails.
-pub fn update(app: &App, window: &str, new: NewNotice) {
-    let centre = app.state::<NotificationCentre>();
-    if centre.update(window, &new) {
-        emit_snapshot(app, centre, window, None);
-    }
+    posted
 }
 
 /// The cause cleared: removes the message with this cause (if any) and tells every window. Never fails.
@@ -522,8 +507,8 @@ mod tests {
         main.listen(NOTIFICATIONS_EVENT, move |ev| {
             lock(&e).push(serde_json::from_str(ev.payload()).unwrap())
         });
-        let first = post(app.handle(), Some("main"), alert(1), None).unwrap();
-        post(app.handle(), Some("main"), alert(1), None).unwrap();
+        let first = post(app.handle(), Some("main"), alert(1), None);
+        post(app.handle(), Some("main"), alert(1), None);
         assert_eq!(
             lock(&events).last().unwrap()["posted"]["count"],
             2,
@@ -531,7 +516,10 @@ mod tests {
         );
         let list = ipc(&main, "notifications_list", json!({})).unwrap();
         assert_eq!((list["unread"].as_u64(), list["notices"].as_array().unwrap().len()), (Some(1), 1));
-        assert_eq!(ipc(&main, "notifications_mark_read", json!({"id": first.id.0})).unwrap(), true);
+        assert_eq!(
+            ipc(&main, "notifications_mark_read", json!({"id": first.notice.id.0})).unwrap(),
+            true
+        );
         assert_eq!(ipc(&main, "notifications_mark_all_read", json!({})).unwrap(), 0);
         let record = ipc(&main, "notifications_record", json!({})).unwrap();
         assert_eq!(record["notices"][0]["read"], true);

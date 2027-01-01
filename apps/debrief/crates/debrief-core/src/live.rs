@@ -10,10 +10,10 @@
 //!   [`MAX_LANES`] instances the rest isn't watched, and an alert says how many that are;
 //! - **detectors** (error spike, slow outlier, rate change, memory growth): the store's anomaly analysis
 //!   over the recent window, and over those since the last look, throttled to `detect_every_ms`;
-//! - **ends of programs**, as often as the detectors: a fatal event or an exception is followed by its own id. It is a crash when
-//!   that event itself says that its program ended by a fault, else a possible crash: a fatal event at once, an exception when no
-//!   line follows for longer than the instance was ever silent before. When lines of the instance come again, the same message says
-//!   so. What was there before live tail began is not told. What can't be seen stands in [`endings`].
+//! - **ends of programs**, as often as the detectors: a fatal event or an exception. It is a crash when that event itself says that
+//!   its program ended by a fault, else a possible crash: a fatal event at once, an exception when no line follows for longer than
+//!   the instance was ever silent before. Each is told once, and several of one program in one look are one alert with a count.
+//!   What was there before live tail began is not told. What can't be seen stands in [`endings`].
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
 //! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
@@ -22,11 +22,10 @@
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
 use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
-use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
-use crate::batch::{EventId, SourceId};
+use crate::api::{QueryRequest, Severity, SourceInfo, TimelineRequest, MAX_LANES};
+use crate::batch::SourceId;
 use crate::ports::{
-    Analysis, EventsRequest, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead,
-    MAX_PAGE_ROWS,
+    Analysis, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
 };
 use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
@@ -34,9 +33,9 @@ use crate::workspace::{
     group_of, AlertMutes, AlertRule, AlertTarget, DeletedFiles, LiveAlert, LiveRules, TailFileChange, TailFileState, TailFileStatus,
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
-use anyhow::Result;
-use endings::{writer, Change, Endings, Writer};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use anyhow::{anyhow, Result};
+use endings::{End, Endings, Told};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use watch::{reached, Finding, Look, Verdict, Watch};
@@ -140,18 +139,15 @@ fn rule_name(rule: &AlertRule) -> String {
     format!("the rule \"{}\"", rule.name)
 }
 
-/// The ends of programs need no pause: each has an id of its own.
+/// Which programs ended, and the state from which the next round goes on.
+type Ended = (Endings, Vec<Told>);
+
+/// The ends of programs need no pause: each is told once.
 const NO_PAUSE: i64 = 1;
 
 /// An alert's id: the same for everything that one alert and its pause stand for.
 fn alert_id(kind: &str, who: Option<&str>, span: TimeSpan, pause: i64) -> String {
     format!("{kind}:{}:{}", who.unwrap_or(""), span.from().div_euclid(pause.max(1)))
-}
-
-/// What ended or fell silent, and the state from which the next round goes on.
-struct EndingsLook {
-    next: Endings,
-    changes: Vec<Change>,
 }
 
 /// A time of day, with its date when it isn't from today.
@@ -199,26 +195,6 @@ fn last_words(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<Str
         log::warn!("live alerts: not every end of a program is looked at; {}", cut.describe());
     }
     Ok(found.result.into_result())
-}
-
-/// Says of each line that came again whether another process wrote it, when both numbers are known.
-fn name_processes(store: &(impl LivePorts + ?Sized), changes: &mut [Change]) -> StoreResult<()> {
-    let pairs = changes.iter().filter_map(|c| Some((c.words.event, c.words.again.as_ref()?.event)));
-    let ids: Vec<EventId> = pairs.flat_map(|(event, line)| [event, line]).collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let events = store.events(&EventsRequest { ids, group_by: vec![] })?;
-    let of = |id: EventId| events.iter().find(|e| e.id == id);
-    for change in changes {
-        let Some(again) = &mut change.words.again else { continue };
-        if let (Some(event), Some(line)) = (of(change.words.event), of(again.event)) {
-            if let Writer::Another(number) = writer(event, line) {
-                again.process = Some(number);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn add_older(alert: &mut LiveAlert, older: usize) {
@@ -513,13 +489,13 @@ impl LiveSession {
                 self.detectors.begin(self.baseline.map_or(recent, |b| b.min(recent)));
             }
             let answered = summary.to.map_or(now, |newest| newest.min(now));
-            let (look, endings) = match self.detect_all(store, &rules, now, answered) {
+            let (look, endings) = match self.detect_all(store, &rules, &summary.sources, now, answered) {
                 Ok((look, endings)) => (look, Some(endings)),
                 Err(why) => (Look::CouldNot(why.to_string()), None),
             };
-            if let Some(EndingsLook { next, changes }) = endings {
+            if let Some((next, told)) = endings {
                 self.endings = next;
-                self.tell_endings(changes, &rules, answered, report);
+                self.tell_endings(told, &rules, answered, report);
             }
             let verdict = self.detectors.judge(now, rules.cooldown.max(rules.window), look);
             self.detectors_owed = self.detectors.owes();
@@ -611,6 +587,7 @@ impl LiveSession {
                 muted: self.muted("rule", Some(&rule.name)),
                 what: LiveAlert {
                     id: alert_id("rule", Some(&rule.name), span, cooldown),
+                    count: 1,
                     kind: "rule".into(),
                     rule: Some(rule.name.clone()),
                     instance: None,
@@ -666,6 +643,7 @@ impl LiveSession {
                 muted: self.muted(UNWATCHED, None),
                 what: LiveAlert {
                     id: alert_id(UNWATCHED, None, span, rules.cooldown),
+                    count: 1,
                     kind: UNWATCHED.into(),
                     rule: None,
                     instance: None,
@@ -700,6 +678,7 @@ impl LiveSession {
                 muted: self.muted(kind, Some(&l.key)),
                 what: LiveAlert {
                     id: alert_id(kind, Some(&l.key), TimeSpan::holding(l.last, now), rules.cooldown),
+                    count: 1,
                     kind: kind.into(),
                     rule: None,
                     instance: Some(l.key.clone()),
@@ -723,11 +702,12 @@ impl LiveSession {
         &self,
         store: &(impl LivePorts + ?Sized),
         rules: &LiveRules,
+        sources: &[SourceInfo],
         now: i64,
         answered: i64,
-    ) -> Result<(Look<LiveAlert>, EndingsLook)> {
+    ) -> Result<(Look<LiveAlert>, Ended)> {
         let look = self.detect(store, rules, now)?;
-        Ok((look, self.look_at_endings(store, rules, answered)?))
+        Ok((look, self.look_at_endings(store, rules, sources, answered)?))
     }
 
     /// What the detectors find in the recent window, and in those before it in which something happened since they last looked.
@@ -769,71 +749,50 @@ impl LiveSession {
         Ok(Look::Saw { findings, unread })
     }
 
-    /// Which programs ended or fell silent since the last look, and after which of them lines came again (see [`endings`]).
-    fn look_at_endings(&self, store: &(impl LivePorts + ?Sized), rules: &LiveRules, answered: i64) -> Result<EndingsLook> {
+    /// Which programs ended or fell silent since the last look (see [`endings`]). `sources` are those of the store.
+    fn look_at_endings(
+        &self,
+        store: &(impl LivePorts + ?Sized),
+        rules: &LiveRules,
+        sources: &[SourceInfo],
+        answered: i64,
+    ) -> Result<Ended> {
         let mut next = self.endings.clone();
         if !rules.kinds.contains(&AnomalyKind::Crash) && !rules.kinds.contains(&AnomalyKind::PossibleCrash) {
-            return Ok(EndingsLook { next, changes: vec![] });
+            return Ok((next, vec![]));
         }
-        let reach = rules.window.saturating_add(SAME_END);
+        let named = |w: LastWords| match sources.iter().find(|s| s.id == w.source.0) {
+            // Rolled files of one log are one log here: the same end may stand in another of them by the next look.
+            Some(s) => Ok((End::of(&w, &group_of(&s.path.replace('\\', "/"))), w)),
+            None => Err(anyhow!("the store read a log again in the meantime")),
+        };
         let begun = self.baseline.unwrap_or(i64::MIN);
         let looked = next.looked().unwrap_or(begun).min(answered);
-        let recent = TimeSpan::holding(looked.saturating_sub(reach), answered);
-        let mut found = last_words(store, recent, vec![])?;
-        found.retain(|w| w.at > begun || next.follows(w.event));
-
-        let open = next.unanswered(&found);
-        let groups: Vec<String> = open
-            .iter()
-            .map(|w| w.instance.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let since = open.iter().map(|w| w.last).min();
-        let since = since.and_then(|last| TimeSpan::including(last.saturating_add(1), answered).ok());
-        let wrote = match since {
-            Some(span) => events_in(store, span, groups.clone())? > 0,
-            None => false,
-        };
-        if wrote {
-            let first = open.iter().map(|w| w.at).min().unwrap_or(answered);
-            let whole = last_words(store, TimeSpan::holding(first, answered), groups)?;
-            for w in &open {
-                match whole.iter().find(|n| n.event == w.event) {
-                    Some(news) => found.push(news.clone()),
-                    // The program went on, or the event is no longer there.
-                    None => next.forget(w.event),
-                }
-            }
-        }
-        next.take(found);
-        for w in next.falling_silent(answered) {
+        let from = looked.saturating_sub(rules.window.saturating_add(SAME_END));
+        let found = last_words(store, TimeSpan::holding(from, answered), vec![])?;
+        let new = found.into_iter().filter(|w| w.at > begun);
+        next.take(from, new.map(named).collect::<Result<_>>()?);
+        for (end, w) in next.falling_silent(answered) {
             // per-item: an instance falls silent once. How long it was ever silent before, only its whole log knows.
             let whole = last_words(store, TimeSpan::up_to(answered), vec![w.instance])?;
-            match whole.into_iter().find(|n| n.event == w.event) {
-                Some(known) => next.take(vec![known]),
-                None => next.forget(w.event),
-            }
+            next.answer(end, whole.into_iter().find(|n| n.event == w.event));
         }
-        let mut changes = next.judge(answered, reach);
-        name_processes(store, &mut changes)?;
-        Ok(EndingsLook { next, changes })
+        let told = next.judge(from, answered);
+        Ok((next, told))
     }
 
-    /// Puts into the report what became of programs. Nothing holds it back but a mute.
-    fn tell_endings(&self, changes: Vec<Change>, rules: &LiveRules, answered: i64, report: &mut TailReport) {
+    /// Puts into the report which programs ended. Nothing holds it back but a mute.
+    fn tell_endings(&self, told: Vec<Told>, rules: &LiveRules, answered: i64, report: &mut TailReport) {
         let today = wall_ms();
-        for change in changes {
-            let found = change.words.finding(answered, |ts| clock_of(ts, today));
-            let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, NO_PAUSE));
-            let Some(mut told) = told.filter(|f| !f.muted) else { continue };
-            told.what.id = format!("{}:{}", told.kind, change.words.event);
-            if change.update {
-                add_older(&mut told.what, change.older);
-                report.alerts_updated.push(told.what);
-            } else {
-                let tell = vec![(told.what, change.older)];
-                self.tell(Verdict { tell, not_judged: vec![] }, report);
+        for Told { newest, first, count } in told {
+            let found = newest
+                .finding(answered, |ts| clock_of(ts, today))
+                .filter(|a| rules.kinds.contains(&a.kind));
+            let Some(mut found) = found else { continue };
+            found.span = TimeSpan::holding(first, newest.at);
+            let told = self.finding(found, NO_PAUSE);
+            if !told.muted {
+                report.alerts.push(LiveAlert { count, ..told.what });
             }
         }
     }
@@ -857,6 +816,7 @@ impl LiveSession {
             muted: self.muted(kind, a.instance.as_deref()),
             what: LiveAlert {
                 id: alert_id(kind, a.instance.as_deref(), a.span, pause),
+                count: 1,
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),

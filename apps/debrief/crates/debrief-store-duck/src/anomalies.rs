@@ -17,10 +17,12 @@ use debrief_core::analysis::anomaly::{
 };
 use debrief_core::analysis::trend::counter_place;
 use debrief_core::analysis::{AnomalyInputs, GrowthSeries, TrendConfig};
-use debrief_core::batch::EventId;
+use debrief_core::batch::{EventId, SourceId};
 use debrief_core::model::Level;
 use debrief_core::ports::{StoreError, StoreResult};
-use duckdb::arrow::array::{Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray, UInt64Array, UInt8Array};
+use duckdb::arrow::array::{
+    Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray, UInt32Array, UInt64Array, UInt8Array,
+};
 use duckdb::Connection;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -390,19 +392,20 @@ impl AnomalyInputs for SqlInputs<'_> {
         );
         // Sorted here, and judged line by line there: a sort spills to disk, and a window operator does not.
         let sql = format!(
-            "SELECT t.i, e.ts, e.id, e.level, CASE WHEN {trigger} THEN left(e.message, {TRIGGER_CHARS}) END FROM {from}
+            "SELECT t.i, e.ts, e.id, e.source, e.level, CASE WHEN {trigger} THEN left(e.message, {TRIGGER_CHARS}) END FROM {from}
                AND t.i IN (SELECT t.i FROM {from} AND {trigger})
              ORDER BY t.i, e.ts, e.source, e.line, e.id",
             from = self.from()
         );
         self.stream(&sql, &mut |rb| {
             let (i, ts) = (column::<Int32Array>(rb, 0)?, column::<Int64Array>(rb, 1)?);
-            let (id, level) = (column::<UInt64Array>(rb, 2)?, column::<UInt8Array>(rb, 3)?);
-            let message = column::<StringArray>(rb, 4)?;
+            let (id, source) = (column::<UInt64Array>(rb, 2)?, column::<UInt32Array>(rb, 3)?);
+            let (level, message) = (column::<UInt8Array>(rb, 4)?, column::<StringArray>(rb, 5)?);
             for row in 0..rb.num_rows() {
                 let line = Line {
                     ts: ts.value(row),
                     id: EventId(id.value(row)),
+                    source: SourceId(source.value(row)),
                     level: Level::ALL[usize::from(level.value(row)).min(5)],
                     trigger: (!message.is_null(row)).then(|| message.value(row)),
                 };

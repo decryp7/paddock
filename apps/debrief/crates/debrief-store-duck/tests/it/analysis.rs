@@ -147,8 +147,11 @@ fn check_analyses(p: &Pair) {
             &ids,
         );
         let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result.into_result());
-        let again = duck.iter().filter(|w| w.again.is_some()).count();
-        assert!(again > 0 && again < duck.len(), "{name}: ends with lines after them, and without");
+        let went_on = duck.iter().filter(|w| w.next.is_some()).count();
+        assert!(
+            went_on > 0 && went_on < duck.len(),
+            "{name}: ends with lines after them, and without"
+        );
         same(&format!("ends {name}"), to(ws.into_result()), to(duck), &ids);
         same(
             &format!("overview {name}"),

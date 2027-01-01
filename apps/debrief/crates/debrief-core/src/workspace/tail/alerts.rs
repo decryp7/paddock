@@ -364,6 +364,7 @@ impl AlertState {
                 if self.cooled(b.mutes, "rule", Some(&rule.name), b.now, rules.cooldown) {
                     out.push(LiveAlert {
                         id: String::new(),
+                        count: 1,
                         kind: "rule".into(),
                         rule: Some(rule.name.clone()),
                         instance: None,
@@ -399,6 +400,7 @@ impl AlertState {
             if self.cooled(b.mutes, "silence", Some(key), b.now, rules.cooldown) {
                 out.push(LiveAlert {
                     id: String::new(),
+                    count: 1,
                     kind: "silence".into(),
                     rule: None,
                     instance: Some(key.clone()),
@@ -442,6 +444,7 @@ impl AlertState {
             };
             out.push(LiveAlert {
                 id: String::new(),
+                count: 1,
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),

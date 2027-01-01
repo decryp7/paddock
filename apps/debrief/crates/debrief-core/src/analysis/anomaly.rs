@@ -8,7 +8,7 @@
 use super::anomaly_events::{EventInputs, SlimNames};
 use super::trend::{judge_series, GrowthSeries, TrendConfig};
 use super::util::{fmt_clock, fmt_duration, fmt_num, mad, median, truncate};
-use crate::batch::EventId;
+use crate::batch::{EventId, SourceId};
 use crate::chart::nice_bucket;
 use crate::limits::ENDS;
 use crate::model::Level;
@@ -92,6 +92,7 @@ pub struct LastWords {
     pub instance: String,
     /// The fatal event, or the error with an exception. It is the same event whatever the instance is called.
     pub event: EventId,
+    pub source: SourceId,
     pub at: i64,
     pub level: Level,
     /// Its message, cut to one short line.
@@ -101,21 +102,11 @@ pub struct LastWords {
     /// The event itself says that its program ended by a fault ([`names_a_crash`]). Nothing else is a proof: a log seldom says for
     /// certain who wrote another line, or who started again.
     pub crashed: bool,
-    /// Lines of the same instance came again. Whether that is the same program, a second one or a new start isn't known.
-    pub again: Option<Again>,
+    /// The time of the instance's next line after `last`. Whether the same program wrote it, a second one or a new start isn't known.
+    pub next: Option<i64>,
     /// The longest time between two lines of the instance before `last` (ms).
     pub longest_gap: i64,
     pub sample_ids: Vec<EventId>,
-}
-
-/// The first line of the same instance after an end.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Again {
-    pub since: i64,
-    pub event: EventId,
-    /// The number of its process, when the log shows that it is another one.
-    pub process: Option<String>,
 }
 
 /// The shortest silence after an exception that says something (ms).
@@ -128,36 +119,34 @@ impl LastWords {
     /// Whether it says something, as far as the log goes (`until`): a fatal event always does, an exception when no line follows
     /// for longer than this instance was ever silent before.
     pub fn tells(&self, until: i64) -> bool {
-        let silent = self.again.as_ref().map_or(until, |a| a.since).saturating_sub(self.last);
+        let silent = self.next.unwrap_or(until).saturating_sub(self.last);
         self.crashed || self.level == Level::Fatal || (silent >= MIN_SILENCE && silent > self.longest_gap)
     }
 
-    /// What to tell of it, if anything. `clock` writes a time.
+    /// What to tell of it, if anything: only what stays true whatever lines come later. `clock` writes a time.
     pub fn finding(&self, until: i64, clock: impl Fn(i64) -> String) -> Option<Anomaly> {
         if !self.tells(until) {
             return None;
         }
         let (who, at) = (&self.instance, clock(self.at));
         let cause = format!("({} \"{}\")", self.level.as_str(), self.message);
-        let (kind, mut message) = if self.crashed {
+        let (kind, message) = if self.crashed {
             (AnomalyKind::Crash, format!("{who} crashed at {at} {cause}"))
         } else {
-            let after = match self.level {
+            let what = match self.level {
                 Level::Fatal => "a fatal event",
                 _ => "an exception",
             };
             let last = clock(self.last);
+            let then = match self.next {
+                None => format!("no line had come after {last}"),
+                Some(next) => format!("the next line after {last} was at {}", clock(next)),
+            };
             (
                 AnomalyKind::PossibleCrash,
-                format!("{who}: possible crash after {after} at {at} {cause}; last line at {last}"),
+                format!("{who} wrote {what} at {at} {cause}; when Debrief looked, {then}. It may have ended."),
             )
         };
-        if let Some(again) = &self.again {
-            message.push_str(&format!("; lines again since {}", clock(again.since)));
-            if let Some(number) = &again.process {
-                message.push_str(&format!(" as another process (number {number})"));
-            }
-        }
         Some(Anomaly {
             kind,
             instance: Some(self.instance.clone()),
@@ -174,6 +163,7 @@ impl LastWords {
 pub struct Line<'a> {
     pub ts: i64,
     pub id: EventId,
+    pub source: SourceId,
     pub level: Level,
     /// The message of a fatal event or an error with an exception ([`is_crash_trigger`]).
     pub trigger: Option<&'a str>,
@@ -200,11 +190,7 @@ impl Ends {
             .partition(|(w, _)| line.ts.saturating_sub(w.at) < SAME_END);
         self.open = open;
         for (mut words, last) in over {
-            words.again = Some(Again {
-                since: line.ts,
-                event: line.id,
-                process: None,
-            });
+            words.next = Some(line.ts);
             self.close(words, last);
         }
         for (words, last) in &mut self.open {
@@ -219,17 +205,22 @@ impl Ends {
             }
         }
         let Some(message) = line.trigger else { return };
+        // An exception right after a fatal event belongs to the same end.
+        if line.level < Level::Fatal && self.open.iter().any(|(w, _)| w.tells(w.last)) {
+            return;
+        }
         // Of several exceptions in one end the last one counts. A fatal event is told by itself.
         self.open.retain(|(w, _)| w.tells(w.last));
         let words = LastWords {
             instance: instance.into(),
             event: line.id,
+            source: line.source,
             at: line.ts,
             level: line.level,
             message: truncate(message, 80),
             last: line.ts,
             crashed: names_a_crash(message),
-            again: None,
+            next: None,
             longest_gap: 0,
             sample_ids: vec![],
         };
@@ -245,7 +236,7 @@ impl Ends {
             }
         }
         // Lines came again, and nothing was to be told until then: the program went on.
-        if words.again.is_none() || words.tells(i64::MIN) {
+        if words.next.is_none() || words.tells(i64::MIN) {
             self.done.push_back(words);
             self.all += 1;
         }
@@ -563,9 +554,15 @@ pub fn detect_with<I: AnomalyInputs + ?Sized>(inputs: &mut I, cfg: &AnomalyConfi
     let counts = inputs.bucket_counts(&layout)?;
     let mut out = error_spikes(inputs, &layout, &instances, &counts, cfg)?;
     // Here only how each instance ends; the last one of several.
-    let ends = words_of(inputs, &instances)?.0.into_iter().filter(|w| w.again.is_none());
-    let ends: BTreeMap<String, LastWords> = ends.map(|w| (w.instance.clone(), w)).collect();
-    let crashes: Vec<Anomaly> = ends.values().filter_map(|w| w.finding(layout.end, fmt_clock)).collect();
+    let ends = words_of(inputs, &instances)?.0.into_iter().filter(|w| w.next.is_none());
+    let mut last: BTreeMap<String, LastWords> = BTreeMap::new();
+    for w in ends {
+        // One that names itself is not hidden by another fatal event right after it.
+        if w.crashed || !last.get(&w.instance).is_some_and(|known| known.crashed) {
+            last.insert(w.instance.clone(), w);
+        }
+    }
+    let crashes: Vec<Anomaly> = last.values().filter_map(|w| w.finding(layout.end, fmt_clock)).collect();
     out.extend(silences(inputs, &layout, &instances, &crashes, cfg)?);
     out.extend(crashes);
     out.extend(slow_outliers(inputs, &layout, &instances, cfg)?);
@@ -927,6 +924,7 @@ mod tests {
             let line = Line {
                 ts: second * 1_000,
                 id: EventId(n as u64),
+                source: SourceId(0),
                 level: *level,
                 trigger: (*level >= Level::Error).then_some(*message),
             };
@@ -942,66 +940,79 @@ mod tests {
     fn what_is_told_of_an_end() {
         use Level::{Error as E, Fatal as F, Information as I};
         const DEAD: &str = "Host terminated unexpectedly";
-        let error = "A: possible crash after an exception at 20 (Error \"x\"); last line at ";
-        let fatal = "A: possible crash after a fatal event at 20 (Fatal \"x\"); last line at ";
+        let error = "A wrote an exception at 20 (Error \"x\"); when Debrief looked, ";
+        let fatal = "A wrote a fatal event at 20 (Fatal \"x\"); when Debrief looked, ";
+        let none = |last: i64| format!("no line had come after {last}. It may have ended.");
+        let next = |last: i64, at: i64| format!("the next line after {last} was at {at}. It may have ended.");
         let crash = "A crashed at 20 (Fatal \"Host terminated unexpectedly\")";
         let start = (22, I, "Application started");
         for (name, lines, until, expected) in [
             ("no silence yet", vec![(20, E, "x")], 24, vec![]),
-            ("silence", vec![(20, E, "x")], 25, vec![format!("{error}20")]),
+            ("silence", vec![(20, E, "x")], 25, vec![format!("{error}{}", none(20))]),
             (
                 "one more line of it",
                 vec![(20, E, "x"), (23, I, "y")],
                 28,
-                vec![format!("{error}23")],
+                vec![format!("{error}{}", none(23))],
             ),
             ("silent for as long before", vec![(0, I, "y"), (20, E, "x")], 40, vec![]),
-            ("never for so long", vec![(0, I, "y"), (20, E, "x")], 41, vec![format!("{error}20")]),
+            (
+                "never for so long",
+                vec![(0, I, "y"), (20, E, "x")],
+                41,
+                vec![format!("{error}{}", none(20))],
+            ),
             ("it went on", vec![(20, E, "x"), (24, I, "y"), (26, I, "y")], 90, vec![]),
             (
                 "silence, then lines again",
                 vec![(20, E, "x"), (60, I, "y")],
                 90,
-                vec![format!("{error}20; lines again since 60")],
+                vec![format!("{error}{}", next(20, 60))],
             ),
             (
                 "an orderly end",
                 vec![(20, E, "x"), (21, I, "Application is shutting down...")],
                 90,
-                vec![format!("{error}21")],
+                vec![format!("{error}{}", none(21))],
             ),
             (
                 "another line that names an end",
                 vec![(20, E, "x"), (21, I, DEAD)],
                 90,
-                vec![format!("{error}21")],
+                vec![format!("{error}{}", none(21))],
             ),
             ("the event names its end", vec![(20, F, DEAD)], 20, vec![crash.into()]),
             (
                 "an end in the middle of a look",
                 vec![(20, F, DEAD), start, (26, I, "y"), (40, I, "y")],
                 40,
-                vec![format!("{crash}; lines again since 26")],
+                vec![crash.into()],
             ),
             (
                 "a fatal event in the middle",
                 vec![(20, F, "x"), (22, I, "y"), (26, I, "y"), (40, I, "y")],
                 40,
-                vec![format!("{fatal}22; lines again since 26")],
+                vec![format!("{fatal}{}", next(22, 26))],
             ),
             (
                 "the last exception of several counts",
                 vec![(18, E, "w"), (20, E, "x")],
                 90,
-                vec![format!("{error}20")],
+                vec![format!("{error}{}", none(20))],
+            ),
+            (
+                "an exception right after a named end",
+                vec![(20, F, DEAD), (21, E, "y")],
+                90,
+                vec![crash.into()],
             ),
             (
                 "each of two ends",
                 vec![(20, F, DEAD), (50, E, "z")],
                 90,
                 vec![
-                    format!("{crash}; lines again since 50"),
-                    "A: possible crash after an exception at 50 (Error \"z\"); last line at 50".into(),
+                    crash.into(),
+                    format!("A wrote an exception at 50 (Error \"z\"); when Debrief looked, {}", none(50)),
                 ],
             ),
         ] {

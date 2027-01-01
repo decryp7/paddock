@@ -6,7 +6,7 @@ use super::anomaly::{
 };
 use super::trend::{growth_series, GrowthSeries, TrendConfig};
 use super::util::{median_sorted, sorted};
-use crate::batch::EventId;
+use crate::batch::{EventId, SourceId};
 use crate::model::Level;
 use crate::row::RowRef;
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ use std::convert::Infallible;
 /// those the event has (texts shared between events: machine and process names repeat millions of times).
 pub(crate) struct Slim<'n> {
     id: EventId,
+    source: u32,
     ts: i64,
     level: Level,
     exception: bool,
@@ -72,6 +73,7 @@ impl SlimNames {
         let keep = r.level() >= Level::Error || says_stopped(m);
         Slim {
             id: r.id(),
+            source: r.source(),
             ts,
             level: r.level(),
             exception: r.exception().is_some(),
@@ -106,7 +108,7 @@ impl RowRef for Slim<'_> {
         self.level
     }
     fn source(&self) -> u32 {
-        0
+        self.source
     }
     fn source_name(&self) -> &str {
         ""
@@ -290,6 +292,7 @@ impl AnomalyInputs for EventInputs<'_> {
                 let line = Line {
                     ts: *ts,
                     id: r.id,
+                    source: SourceId(r.source),
                     level: r.level,
                     trigger: is_trigger(r).then_some(&*r.message),
                 };
@@ -423,7 +426,7 @@ mod tests {
         // What no detector reads is gone, not guessed.
         assert_eq!(
             (slim.source(), slim.source_name(), slim.line(), slim.markers(), slim.template()),
-            (0, "", 0, 0, None)
+            (3, "", 0, 0, None)
         );
         let sym = crate::row::Sym(0);
         assert_eq!(slim.named_number(sym, "Value"), Some(4.5));

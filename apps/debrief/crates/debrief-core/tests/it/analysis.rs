@@ -237,13 +237,9 @@ fn crash_from_exception_without_restart() {
     assert_eq!(crashes.len(), 1, "{crashes:#?}");
     let c = crashes[0];
     assert_eq!(c.instance.as_deref(), Some("M1 · 1"));
-    assert!(
-        c.message.starts_with("M1 · 1: possible crash after an exception at "),
-        "{}",
-        c.message
-    );
+    assert!(c.message.starts_with("M1 · 1 wrote an exception at "), "{}", c.message);
     assert_eq!(c.score, 5.0);
-    assert!(!c.message.contains("lines again"));
+    assert!(c.message.contains("no line had come after "), "{}", c.message);
     assert_eq!(c.span.last(), c.span.from());
     assert_eq!(c.sample_ids.len(), 2);
     let mut log = Log::new();
@@ -256,11 +252,7 @@ fn crash_from_exception_without_restart() {
     let found = log.detect(&AnomalyConfig::default());
     let c = of_kind(&found, AnomalyKind::PossibleCrash);
     assert_eq!(c.len(), 1);
-    assert!(
-        c[0].message.contains(": possible crash after a fatal event at "),
-        "{}",
-        c[0].message
-    );
+    assert!(c[0].message.contains(" wrote a fatal event at "), "{}", c[0].message);
     assert!(!c[0].message.contains("second line"));
 }
 

@@ -230,19 +230,19 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         return;
     }
     emit_to_window(app, label, CHANGED_EVENT, report);
-    for alert in &report.alerts_updated {
-        log::info!("Lines of an instance came again after an alert that it had perhaps ended");
-        crate::notification_centre::update(app, label, alert_notice(alert).quiet());
-    }
     if report.alerts.is_empty() {
         return;
     }
+    let mut news = 0;
     for alert in &report.alerts {
-        log::info!(Kind = alert.kind.as_str(); "Live alert");
+        log::info!(Kind = alert.kind.as_str(), Count = alert.count; "Live alert");
         emit_to_window(app, label, ALERT_EVENT, alert);
-        crate::notification_centre::post(app, Some(label), alert_notice(alert), None);
+        let posted = crate::notification_centre::post(app, Some(label), alert_notice(alert), None);
+        news += usize::from(!posted.silent);
     }
-    let body = match report.alerts.len() {
+    let body = match news {
+        // Each of them only counts in a message that nobody has read yet.
+        0 => return,
         1 => "A live tail alert was raised. Open Debrief to see it.".to_string(),
         n => format!("{n} live tail alerts were raised. Open Debrief to see them."),
     };
@@ -253,7 +253,7 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
 }
 
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
-/// merge into one with a count. An end of a program has a message of its own, because it can say more later. (Muted alerts never get here; the OS notification is raised below.)
+/// merge into one with a count. (Muted alerts never get here; the OS notification is raised below.)
 pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate::notification_centre::centre::NewNotice {
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
     let what = match alert.kind.as_str() {
@@ -278,15 +278,17 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
         debrief_core::api::Severity::Warning => NoticeSeverity::Warning,
         debrief_core::api::Severity::Info => NoticeSeverity::Info,
     };
-    let cause = match alert.kind.as_str() {
-        "crash" | "possibleCrash" => format!("live:{}", alert.id),
-        kind => format!("live:{kind}:{who}"),
-    };
-    NewNotice::new(cause, NoticeSource::LiveAlert, severity, title, NoticeScope::Project)
+    let cause = format!("live:{}:{who}", alert.kind);
+    let notice = NewNotice::new(cause, NoticeSource::LiveAlert, severity, title, NoticeScope::Project)
         .body(alert.message.clone())
         .primary(NoticeAction::ShowAlert {
             alert_id: alert.id.clone(),
-        })
+        });
+    match alert.kind.as_str() {
+        // No pause holds these back, and a program can be in a restart loop.
+        "crash" | "possibleCrash" => notice.counted(alert.count, alert.span.from()),
+        _ => notice,
+    }
 }
 
 /// Turns a window's live tail on (replacing a running session) or off;
@@ -1134,6 +1136,7 @@ mod tests {
     fn live_alerts_become_messages_that_merge_per_kind_and_instance() {
         let alert = |kind: &str, instance: Option<&str>, rule: Option<&str>| debrief_core::workspace::LiveAlert {
             id: format!("{kind}:x:1"),
+            count: 1,
             kind: kind.into(),
             rule: rule.map(String::from),
             instance: instance.map(String::from),
@@ -1168,41 +1171,39 @@ mod tests {
     }
 
     #[test]
-    fn lines_that_come_again_change_the_message_of_that_alert_and_no_other() {
+    fn a_program_in_a_restart_loop_is_one_message_that_counts() {
         let app = crate::test_support::test_app(None);
-        let alert = |kind: &str, at: i64| debrief_core::workspace::LiveAlert {
-            id: format!("{kind}:WEB02:{at}"),
-            kind: kind.into(),
+        let crash = |instance: &str, count: u32, first: i64, last: i64| debrief_core::workspace::LiveAlert {
+            id: format!("crash:{instance}:{first}"),
+            count,
+            kind: "crash".into(),
             rule: None,
-            instance: Some("WEB02".into()),
-            severity: debrief_core::api::Severity::Warning,
-            span: TimeSpan::holding(at, at),
-            message: format!("WEB02 at {at}"),
+            instance: Some(instance.into()),
+            severity: debrief_core::api::Severity::Critical,
+            span: TimeSpan::holding(first, last),
+            message: format!("{instance} crashed at {last}"),
             evidence_query: Default::default(),
         };
-        let told = TailReport {
-            alerts: vec![alert("crash", 1), alert("possibleCrash", 1), alert("possibleCrash", 2)],
-            ..TailReport::default()
-        };
-        let more = |mut alert: debrief_core::workspace::LiveAlert| {
-            alert.message.push_str("; lines again");
-            alert
-        };
-        let mut not_there = alert("possibleCrash", 3);
-        not_there.instance = Some("WEB03".into());
-        let back = TailReport {
-            alerts_updated: vec![more(alert("possibleCrash", 2)), more(not_there)],
-            ..TailReport::default()
-        };
-        let bodies = || -> Vec<String> {
-            let centre = app.state::<crate::notification_centre::NotificationCentre>();
-            let mut bodies: Vec<String> = centre.snapshot("main").notices.into_iter().map(|n| n.body).collect();
-            bodies.sort();
-            bodies
-        };
-        emit_report(app.handle(), "main", &told);
-        assert_eq!(bodies(), ["WEB02 at 1", "WEB02 at 1", "WEB02 at 2"]);
-        emit_report(app.handle(), "main", &back);
-        assert_eq!(bodies(), ["WEB02 at 1", "WEB02 at 1", "WEB02 at 2; lines again"]);
+        let centre = app.state::<crate::notification_centre::NotificationCentre>();
+        for alerts in [
+            vec![crash("WEB02", 1, 10, 10), crash("WEB01", 1, 12, 12)],
+            vec![crash("WEB02", 3, 20, 40)],
+        ] {
+            let report = TailReport {
+                alerts,
+                ..TailReport::default()
+            };
+            emit_report(app.handle(), "main", &report);
+        }
+        let notices = centre.snapshot("main").notices;
+        let mut said: Vec<_> = notices.iter().map(|n| (n.body.as_str(), n.count, n.first_at)).collect();
+        said.sort_unstable();
+        assert_eq!(said, [("WEB01 crashed at 12", 1, 12), ("WEB02 crashed at 40", 4, 10)]);
+        let web02 = notices.iter().find(|n| n.count == 4).unwrap();
+        let alert_id = "crash:WEB02:20".to_string();
+        assert_eq!(
+            web02.primary,
+            Some(crate::notification_centre::centre::NoticeAction::ShowAlert { alert_id })
+        );
     }
 }

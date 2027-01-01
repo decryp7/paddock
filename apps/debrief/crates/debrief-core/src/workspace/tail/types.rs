@@ -130,9 +130,6 @@ pub struct TailReport {
     pub file_states: Vec<TailFileChange>,
     /// What the live alerts can't look at since this refresh, can look at again, or never looked at.
     pub not_judged: Vec<NotJudged>,
-    /// Alerts that were told before and say more now, each with the id it had: lines came again after a possible crash. They don't
-    /// count as new.
-    pub alerts_updated: Vec<LiveAlert>,
     /// Number of `debrief://live-alert` alerts in this report.
     pub alerts_raised: usize,
     /// The alerts of this refresh, emitted one by one as `debrief://live-alert`. They count as given.
@@ -155,7 +152,6 @@ impl TailReport {
             && self.file_states.is_empty()
             && self.alerts.is_empty()
             && self.not_judged.is_empty()
-            && self.alerts_updated.is_empty()
     }
 
     /// Number of sources (re)imported, appended to or added.
@@ -247,8 +243,11 @@ pub struct LiveAlert {
     /// `rule`) or the instance (empty when none) and `bucket` is `from`
     /// divided by the profile's `[live] cooldown` (rounded down): within one
     /// cooldown the same kind and instance (or rule) is raised at most once. A (possible) crash has no cooldown: its bucket is the
-    /// time of its event.
+    /// time of its event, of the first one when it stands for several.
     pub id: String,
+    /// How many findings it stands for: several ends of one program in one look are one alert. `message` tells of the newest, and
+    /// `span` begins with the first.
+    pub count: u32,
     /// An anomaly kind (`errorSpike`, `silence`, `crash`, `possibleCrash`, `slowOutlier`,
     /// `rateChange`, `memoryGrowth`), `rule` or [`UNWATCHED`].
     pub kind: String,
