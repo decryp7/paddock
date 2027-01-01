@@ -65,6 +65,25 @@ pub(crate) fn is_checkout(uses: &str) -> bool {
     !ci_files::is_local(uses) && repository.trim_end_matches(".git") == "checkout"
 }
 
+/// The workflow of ours that `job` calls, by the name of its file.
+pub(crate) fn called(job: &Yaml) -> Option<&str> {
+    job["uses"].as_str()?.strip_prefix("./.gitea/workflows/")
+}
+
+/// `all` with the jobs of app-release.yml in a file of another name, `moved.yml`, where the one `from` is written as `to`. For a test that a
+/// check follows jobs that move.
+pub(crate) fn move_the_release(all: &mut BTreeMap<String, String>, from: &str, to: &str) {
+    let text = all.remove("app-release.yml").unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    all.insert("moved.yml".into(), text.replace(from, to));
+    let call = "uses: ./.gitea/workflows/app-release.yml";
+    let callers = all.values().filter(|text| text.contains(call)).count();
+    assert!(callers > 0, "nothing calls app-release.yml");
+    for text in all.values_mut() {
+        *text = text.replace(call, "uses: ./.gitea/workflows/moved.yml");
+    }
+}
+
 /// Whether a push of a tag starts the workflow: `push` names tags, in any form, or it names no branches either.
 pub(crate) fn starts_on_a_tag(name: &str, text: &str) -> bool {
     let push = &parse(text)["on"]["push"];

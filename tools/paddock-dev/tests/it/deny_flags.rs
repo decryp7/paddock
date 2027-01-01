@@ -3,6 +3,7 @@
 //! The nightly `audit` job is the one that turns red for it. The deny.toml files keep `yanked = "deny"`, and a step that skips the flags
 //! runs every check, which is only stricter (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
@@ -263,27 +264,47 @@ fn deny_without_the_release(ci: &str) -> Vec<String> {
         .collect()
 }
 
+/// The calls of ci.yml in all that a pushed tag starts, in whatever file they stand: `file job`, and whether it says that it is a release.
+fn calls_of_a_release(all: &BTreeMap<String, String>) -> Vec<(String, bool)> {
+    use crate::workflow_steps::{called, parse, starts_on_a_tag};
+    let started = all.iter().filter(|(name, text)| starts_on_a_tag(name, text));
+    let mut left: Vec<String> = started.map(|(name, _)| name.clone()).collect();
+    let (mut read, mut jobs, mut out) = (BTreeSet::new(), 0, Vec::new());
+    while let Some(name) = left.pop() {
+        if !read.insert(name.clone()) {
+            continue;
+        }
+        let text = all.get(&name).unwrap_or_else(|| panic!("{name} is called and is not there"));
+        for (id, job) in parse(text)["jobs"].as_hash().unwrap() {
+            jobs += 1;
+            let Some(callee) = called(job) else { continue };
+            if callee == "ci.yml" {
+                let strict = job["with"]["release"].as_bool() == Some(true);
+                out.push((format!("{name} {}", id.as_str().unwrap()), strict));
+            }
+            left.push(callee.to_string());
+        }
+    }
+    let looked = format!("{jobs} jobs in the {} of {} workflows that a tag reaches", read.len(), all.len());
+    println!("looked at {looked}");
+    assert!(!out.is_empty(), "no release calls ci.yml: {looked}");
+    out
+}
+
 /// The rehearsal of a release asks as strictly as the tag's run, so a hole is red while there is still time (roadmap 2027).
 #[test]
 fn a_release_asks_strictly_in_each_job_with_a_deny() {
-    let text = |name: &str| {
-        let found = crate::workflow_steps::workflows().into_iter().find(|(n, _)| n == name);
-        found.expect("the workflow is there").1
-    };
-    let ci = text("ci.yml");
+    let mut all: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
+    let ci = all["ci.yml"].clone();
     assert_eq!(deny_without_the_release(&ci), Vec::<String>::new());
-    let calls_it_strictly = |release: &str| {
-        let doc = crate::workflow_steps::parse(release);
-        let calls = doc["jobs"].as_hash().unwrap().values();
-        let calls: Vec<_> = calls.filter(|j| j["uses"].as_str() == Some("./.gitea/workflows/ci.yml")).collect();
-        assert!(!calls.is_empty(), "the release calls ci.yml");
-        calls.iter().all(|j| j["with"]["release"].as_bool() == Some(true))
+    let lax = |all: &BTreeMap<String, String>| -> Vec<String> {
+        let calls = calls_of_a_release(all).into_iter();
+        calls.filter(|(_, strict)| !strict).map(|(job, _)| job).collect()
     };
-    let release = text("app-release.yml");
-    assert!(calls_it_strictly(&release));
-    // The controls: the release without its line, and the job of the kit without its own.
-    assert_eq!(release.matches("release: true").count(), 1);
-    assert!(!calls_it_strictly(&release.replace("release: true", "")));
+    assert_eq!(lax(&all), Vec::<String>::new());
+    // The controls: the release stands in another file and has lost its line there; the job of the kit has lost its own.
+    crate::workflow_steps::move_the_release(&mut all, "release: true", "");
+    assert_eq!(lax(&all), ["moved.yml gates"]);
     let (before, kit) = ci.split_at(ci.find("\n  kit:\n").unwrap());
     let line = kit.lines().find(|l| l.trim_start().starts_with("PLAN_RELEASE:")).unwrap();
     let broken = format!("{before}{}", kit.replacen(line, "", 1));
@@ -369,9 +390,9 @@ fn reaches_strict_deny(text: &str, all: &[(String, String)]) -> bool {
 }
 
 /// The jobs a job needs, directly and through others.
-fn needs_closure(jobs: &yaml_rust2::yaml::Hash, job: &str) -> std::collections::BTreeSet<String> {
+fn needs_closure(jobs: &yaml_rust2::yaml::Hash, job: &str) -> BTreeSet<String> {
     use yaml_rust2::Yaml;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut todo = vec![job.to_string()];
     while let Some(j) = todo.pop() {
         let n = &jobs[&Yaml::String(j)]["needs"];
