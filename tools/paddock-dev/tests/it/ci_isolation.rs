@@ -552,6 +552,85 @@ fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
     }
 }
 
+/// The folder of the single test runs begins empty with the first job of a day: in the job's own slot and in an idle one, never in the slot of
+/// another job, and once a day. The new folder has a new tag, so it counts from today.
+#[test]
+fn the_daily_folder_goes_once_a_day_and_never_under_another_job() {
+    use paddock_env::cachedir::FILE_NAME;
+    const TABLE: &str = "target target-{name}-{slot} slot\n# daily: target-run-test-{slot} delete=on\n";
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), TABLE).set("PADDOCK_CI_KEEP_SLOTS", "3");
+    // Made by the tool itself, then its tag is set back: `days` ago.
+    let make = |name: &str, slot: &str, days: u64| {
+        let path = h.run(&["path", "target", name], &[("PADDOCK_CI_SLOT", slot)], false);
+        assert!(path.status.success(), "{}", text(&path.stderr));
+        let folder = h.ci.join(format!("target-{name}-{slot}"));
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        paddock_env::file_time::set_modified(&folder.join(FILE_NAME), time).unwrap();
+        folder
+    };
+    // Another job holds s1.
+    assert!(h.run(&["acquire"], &[], false).status.success());
+    let other = h.exported();
+    std::fs::write(&h.env_file, "").unwrap();
+    let (held, own, idle, app) = (
+        make("run-test", "s1", 1),
+        make("run-test", "s2", 1),
+        make("run-test", "s3", 1),
+        make("app", "s2", 1),
+    );
+    let there = || [&held, &own, &idle, &app].map(|f| f.try_exists().unwrap());
+
+    let acq = h.run(&["acquire"], &[], false);
+    let e = text(&acq.stderr);
+    assert!(acq.status.success(), "{e}");
+    assert_eq!(h.exported().get("PADDOCK_CI_SLOT").map(String::as_str), Some("s2"));
+    assert_eq!(there(), [true, false, false, true], "{e}");
+    for gone in ["target-run-test-s2", "target-run-test-s3"] {
+        assert!(e.contains(&format!("removed {gone} (it is made anew every day)")), "{e}");
+    }
+    // The job makes its folder; cargo finds the tag and leaves it. The second job of the day keeps it.
+    let path = h.run(&["path", "target", "run-test"], &[], true);
+    assert!(
+        path.status.success() && own.join(FILE_NAME).try_exists().unwrap(),
+        "{}",
+        text(&path.stderr)
+    );
+    assert!(h.run(&["release"], &[], true).status.success());
+    std::fs::write(&h.env_file, "").unwrap();
+    let again = h.run(&["acquire"], &[], false);
+    assert!(!text(&again.stderr).contains("removed"), "{}", text(&again.stderr));
+    assert_eq!(there(), [true, true, false, true]);
+
+    assert!(h.run(&["release"], &[], true).status.success());
+    let back: Vec<(&str, &str)> = other.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(h.run(&["release"], &back, false).status.success());
+    assert_eq!(there(), [false, true, false, true], "its job has ended, and the slot is idle");
+}
+
+/// Before the user has seen what goes, a job only says it.
+#[test]
+fn a_daily_folder_that_is_switched_off_is_only_named() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(
+        d.path(),
+        "target target-{name}-{slot} slot\n# daily: target-run-test-{slot} delete=off\n",
+    );
+    let folder = h.ci.join("target-run-test-s1");
+    std::fs::create_dir_all(&folder).unwrap();
+    paddock_env::cachedir::ensure(&folder).unwrap();
+    let time = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    paddock_env::file_time::set_modified(&folder.join(paddock_env::cachedir::FILE_NAME), time).unwrap();
+    let acq = h.run(&["acquire"], &[], false);
+    let e = text(&acq.stderr);
+    assert!(acq.status.success() && folder.try_exists().unwrap(), "{e}");
+    assert!(
+        e.contains("target-run-test-s1 would go now") && e.contains("Nothing was deleted"),
+        "{e}"
+    );
+    assert!(h.run(&["release"], &[], true).status.success());
+}
+
 /// A sweep deletes a folder in a place of its slot, never under its own name: half a build folder would fail every later build. What a removal
 /// that stopped has left there goes with the slot's next sweep.
 #[test]

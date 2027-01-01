@@ -3,8 +3,9 @@
 use super::home::{ci_home, slot};
 use super::table::{Kept, expand_dirs, glob_match, glob_of};
 use super::{Ctx, R, Stop};
+use devkit_build_sweep::unused::day;
 use paddock_ci_config::settings::{PADDOCK_CI_KEEP_SLOTS, PADDOCK_CI_ORPHAN_DAYS, PADDOCK_CI_SLOTS};
-use paddock_env::{There, there, winpath};
+use paddock_env::{There, cachedir, there, winpath};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -89,6 +90,31 @@ pub fn old(folder: &Path, days: u64, now: SystemTime) -> std::io::Result<bool> {
     Ok(age.as_secs() / 86_400 > days)
 }
 
+/// The day on which the build folder `folder` was made: that of its `CACHEDIR.TAG`, which `path target` writes right after it has made the
+/// folder, and nobody writes again. (Days on which it was used are no measure: a new folder has none until its files are 12 hours old,
+/// [`devkit_build_sweep::unused`].)
+fn made(folder: &Path) -> std::io::Result<SystemTime> {
+    std::fs::metadata(folder.join(cachedir::FILE_NAME))?.modified()
+}
+
+/// The daily folders of slot `n` with this `delete` that were made before today (UTC). One without a tag stays and is named.
+pub fn daily(kept: &Kept, home: &Path, n: u32, delete: bool, now: SystemTime) -> Due {
+    let mut due = Due::default();
+    for one in kept.daily.iter().filter(|one| one.delete == delete) {
+        for f in expand_dirs(home, &glob_of(&one.layout, &format!("s{n}"), true), &mut due.unread) {
+            match made(&f).map(day) {
+                Ok(made) if made < day(now) => due.folders.push((f, "it is made anew every day".to_string())),
+                Ok(_) => {}
+                Err(why) => due.unread.push(format!(
+                    "{} does not go today: on which day it was made is not known ({why})",
+                    f.display()
+                )),
+            }
+        }
+    }
+    due
+}
+
 /// What a sweep removes, and what it can't tell.
 #[derive(Debug, Default)]
 pub struct Due {
@@ -99,15 +125,23 @@ pub struct Due {
 }
 
 /// What a sweep removes now from slot `n`. With `all`, every folder (too little disk is free); for a slot above
-/// the kept slots, every folder; else the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
+/// the kept slots, every folder; else the daily ones of an earlier day and the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
 /// removal left, and folders of a retired layout, are due at once, whatever their age (amendment §1). The old unslotted layout's
 /// folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
-    due_with(ctx, kept, home, n, all, &|folder, days| old(folder, days, now))
+    due_with(ctx, kept, home, n, all, now, &|folder, days| old(folder, days, now))
 }
 
 /// [`due`] with the look at a folder's age given (a test gives its own).
-fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn(&Path, u64) -> std::io::Result<bool>) -> R<Due> {
+fn due_with(
+    ctx: &Ctx,
+    kept: &Kept,
+    home: &Path,
+    n: u32,
+    all: bool,
+    now: SystemTime,
+    old: &dyn Fn(&Path, u64) -> std::io::Result<bool>,
+) -> R<Due> {
     let keep = keep_slots(ctx)?;
     let days = ctx.digits(PADDOCK_CI_ORPHAN_DAYS.name).unwrap_or(14);
     let mut unread = Vec::new();
@@ -121,6 +155,8 @@ fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn
             folders.push(r.clone());
         }
     }
+    let daily = daily(kept, home, n, true, now);
+    unread.extend(daily.unread);
     let mut out = Vec::new();
     let going = going(home, n);
     match crate::safe_remove::whole::leftovers(&going) {
@@ -137,6 +173,8 @@ fn due_with(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, old: &dyn Fn
             "too little disk is free".to_string()
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
+        } else if let Some((_, why)) = daily.folders.iter().find(|(day, _)| *day == f) {
+            why.clone()
         } else {
             match there(old(&f, days)) {
                 There::Yes(true) => format!("no job used it for {days} days"),
@@ -264,6 +302,46 @@ mod tests {
 
     fn names(v: &[(PathBuf, String)], home: &Path) -> Vec<(String, String)> {
         v.iter().map(|(f, w)| (rel(f, home), w.clone())).collect()
+    }
+
+    /// Only the daily folder, only one of an earlier day, and only when that day is known.
+    #[test]
+    fn the_daily_folder_goes_on_the_day_after_it_was_made() {
+        let table = |delete: &str| {
+            parse_kept(&format!(
+                "target target-{{name}}-{{slot}} slot\n# daily: target-run-test-{{slot}} delete={delete}\n"
+            ))
+            .unwrap()
+        };
+        // 1 January 2027, one second after midnight (UTC).
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(20_819 * 86_400 + 1);
+        let before = |secs| Some(now - Duration::from_secs(secs));
+        for (tag, goes, known) in [
+            (before(0), false, true),
+            (before(1), false, true),
+            (before(2), true, true),
+            (before(3 * 86_400), true, true),
+            // A clock that was wrong.
+            (Some(now + Duration::from_secs(86_400)), false, true),
+            (None, false, false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            for name in ["target-run-test-s1", "target-run-tests-s1", "target-app-s1", "target-run-test-s2"] {
+                make(d.path(), &[name]);
+                if let Some(time) = tag {
+                    cachedir::ensure(&d.path().join(name)).unwrap();
+                    paddock_env::file_time::set_modified(&d.path().join(name).join(cachedir::FILE_NAME), time).unwrap();
+                }
+            }
+            let of_one = vec![("target-run-test-s1".to_string(), "it is made anew every day".to_string())];
+            let due = |delete: &str| due(&ctx(&[]), &table(delete), d.path(), 1, false, now).unwrap();
+            let on = due("on");
+            assert_eq!(names(&on.folders, d.path()), if goes { of_one.clone() } else { vec![] }, "{tag:?}");
+            assert_eq!(on.unread.len(), usize::from(!known), "{tag:?}: {on:?}");
+            assert!(due("off").folders.is_empty(), "{tag:?}: off deletes nothing");
+            let would = daily(&table("off"), d.path(), 1, false, now);
+            assert_eq!(names(&would.folders, d.path()), if goes { of_one } else { vec![] }, "{tag:?}");
+        }
     }
 
     /// It is due whatever its age and the slot, so the next sweep takes it.
@@ -415,7 +493,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         make(d.path(), &["target-a-0123456789-s1", "target-b-0123456789-s1"]);
         let shut = d.path().join("target-a-0123456789-s1");
-        let due = due_with(&ctx(&[]), &kept(), d.path(), 1, false, &|f, _| {
+        let due = due_with(&ctx(&[]), &kept(), d.path(), 1, false, SystemTime::now(), &|f, _| {
             if f == shut {
                 Err(std::io::Error::other("no time here"))
             } else {

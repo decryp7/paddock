@@ -2,7 +2,7 @@
 //! and the sweep of idle slots that runs under `dev ci slot idle-run`. Slots are held by `dev ci slot` (paddock-slots); this module
 //! runs it as the script did (`PADDOCK_DEV ci slot ...`), so the same fake can stand in for it in tests.
 
-use super::folders::{due, going, max_slots as folders_max_slots};
+use super::folders::{Due, daily, due, going, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
@@ -14,7 +14,7 @@ use paddock_ci_config::settings::{
 use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The most slots one host hands out.
 pub fn max_slots(ctx: &Ctx) -> R<u32> {
@@ -169,16 +169,52 @@ pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
 
 /// Removes what `due` lists for the slot `held`, each folder whole or not at all.
 fn empty(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, all: bool, io: &mut Sinks<'_>) -> R<()> {
-    let due = due(ctx, kept, Path::new(home), held.0, all, SystemTime::now())?;
+    delete(home, held, due(ctx, kept, Path::new(home), held.0, all, SystemTime::now())?, io);
+    Ok(())
+}
+
+/// The one place that deletes folders of a slot.
+fn delete(home: &str, held: &Held, due: Due, io: &mut Sinks<'_>) {
     say_unread(due.unread, io);
     for (f, why) in due.folders {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let began = Instant::now();
         match crate::safe_remove::whole::delete_whole(&f, &going(Path::new(home), held.0)) {
-            Ok(()) => io.say(format!("job-isolation: removed {name} ({why})")),
+            Ok(()) => io.say(format!(
+                "job-isolation: removed {name} ({why}) in {:.1} s",
+                began.elapsed().as_secs_f64()
+            )),
             Err(e) => io.say(format!("::warning::job-isolation: could not remove {} ({why}): {e}", f.display())),
         }
     }
-    Ok(())
+}
+
+/// How long the size of a daily folder is added up while it isn't deleted yet.
+const LOOK: Duration = Duration::from_secs(20);
+
+/// The daily folders of this job's own slot `(slot, token)`, before the job builds in them: the sweep of the idle slots passes this one over.
+/// With `delete=off` it only says what would go.
+fn begin_the_day(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), io: &mut Sinks<'_>) {
+    let of_slot = |delete| daily(kept, Path::new(home), slot_number(slot), delete, SystemTime::now());
+    for (f, why) in of_slot(false).folders {
+        let size = crate::disk::measure::folder_size_on(&f, LOOK, 4);
+        io.say(format!(
+            "job-isolation: {} would go now ({why}): {}{}. Nothing was deleted (`delete=off` in kept-folders.txt)",
+            f.display(),
+            if size.partial { "at least " } else { "" },
+            gib(size.bytes)
+        ));
+    }
+    // What can't be told of it has been said by the sweep before.
+    if of_slot(true).folders.is_empty() {
+        return;
+    }
+    match Held::by_this_job(ctx, home, slot, token) {
+        Ok(held) => delete(home, &held, of_slot(true), io),
+        Err(why) => io.say(format!(
+            "::warning::job-isolation: the daily folder of this job's own slot {slot} stays: that this job holds it is not known ({why})"
+        )),
+    }
 }
 
 /// Says what a sweep could not tell.
@@ -401,6 +437,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, false, None, io)?;
+    begin_the_day(ctx, &kept, &home, (&slot, &token), io);
     let env = |k: &str| ctx.get(k).map(str::to_string);
     let common = CommonArgs::default();
     let emptied = make_room(ctx, &kept, &home, (&slot, &token), refuse_bytes(&common, &env), io)?;
