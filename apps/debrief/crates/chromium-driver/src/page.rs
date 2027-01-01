@@ -16,6 +16,9 @@ const HEAVY: &[&str] = &[
     "*.mp3", "*.ogg",
 ];
 
+const LOAD_BEGAN: &str = "Page.frameStartedLoading";
+const LOAD_ENDED: &str = "Page.frameStoppedLoading";
+
 pub struct Page {
     pub(crate) answering: Arc<Answering>,
     pub(crate) conn: Arc<Connection>,
@@ -228,6 +231,27 @@ impl Page {
     /// [`Page::load_finished`], its answer waited for at most `wait` ([`Page::evaluate_within`]).
     pub fn load_finished_within(&self, wait: Duration) -> Result<bool> {
         Ok(self.evaluate_within("document.readyState", wait)?.as_str() == Some("complete"))
+    }
+
+    /// The moment from which [`Page::is_loading`] looks.
+    pub fn mark(&self) -> u64 {
+        self.conn.mark()
+    }
+
+    /// Whether the page began to load something after `since` and has not ended it. The browser says so before the server answers, while
+    /// the old page is still open and complete. The frame of a page has the id of its target.
+    pub fn is_loading(&self, since: u64) -> bool {
+        let ours = |e: &crate::cdp::Event| {
+            matches!(e.method.as_str(), LOAD_BEGAN | LOAD_ENDED)
+                && e.session.as_deref() == Some(&self.session)
+                && e.params.get("frameId").and_then(Value::as_str) == Some(&self.target)
+        };
+        self.conn.last_event(since, ours).is_some_and(|e| e.method == LOAD_BEGAN)
+    }
+
+    /// Ends what the page is loading; it stays where it is then.
+    pub fn stop_loading(&self) -> Result<()> {
+        self.call("Page.stopLoading", json!({})).map(|_| ())
     }
 
     /// The challenge this page shows, if any.

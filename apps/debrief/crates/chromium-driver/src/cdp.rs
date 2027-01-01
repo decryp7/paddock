@@ -146,6 +146,17 @@ impl Connection {
         lock(&self.inner.events).seq
     }
 
+    /// The newest event after `since` that `pred` accepts, among those that came already.
+    pub fn last_event(&self, since: u64, pred: impl Fn(&Event) -> bool) -> Option<Event> {
+        let g = lock(&self.inner.events);
+        g.log
+            .iter()
+            .rev()
+            .take_while(|(s, _)| *s > since)
+            .find(|(_, e)| pred(e))
+            .map(|(_, e)| e.clone())
+    }
+
     /// Waits for an event after `since` that `pred` accepts.
     pub fn wait_event(&self, since: u64, timeout: Duration, pred: impl Fn(&Event) -> bool) -> Option<Event> {
         let end = Instant::now() + timeout;
