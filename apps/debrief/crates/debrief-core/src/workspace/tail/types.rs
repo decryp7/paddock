@@ -69,6 +69,35 @@ pub struct RotatedSource {
     pub to: String,
 }
 
+/// That an alert rule, the silence alarm or the detectors could not look. What they missed is looked at as soon as they can again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum NotJudged {
+    /// From this refresh on they can't look. It is said once, not in every refresh that follows.
+    Began { what: String, why: String },
+    /// They look again, after this many refreshes without.
+    Ended { what: String, rounds: u32 },
+    /// More had passed than they can catch up with: whether there was an alert in this time isn't known.
+    Lost { what: String, span: TimeSpan },
+}
+
+impl std::fmt::Display for NotJudged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at = |ms: i64| debrief_plugin_api::time::utc_text(ms, false).unwrap_or_else(|| ms.to_string());
+        match self {
+            NotJudged::Began { what, why } => write!(f, "{what} can't look at the events: {why}"),
+            NotJudged::Ended { what, rounds } => write!(f, "{what} can look at the events again, after {rounds} refreshes without"),
+            NotJudged::Lost { what, span } => {
+                let (from, to) = (at(span.from()), at(span.last()));
+                write!(
+                    f,
+                    "{what} couldn't judge the time from {from} to {to}: too much had passed since the last look"
+                )
+            }
+        }
+    }
+}
+
 /// What one live refresh changed; the payload of `debrief://workspace-changed`.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,12 +128,11 @@ pub struct TailReport {
     /// Files whose live state changed in this refresh (new files included;
     /// files dropped with `deletedFiles: drop` are listed in `deleted` only).
     pub file_states: Vec<TailFileChange>,
-    /// What the live alerts could not look at in this refresh, and why, for a person to read. They look again in the next one.
-    pub not_judged: Vec<String>,
+    /// What the live alerts can't look at since this refresh, can look at again, or never looked at.
+    pub not_judged: Vec<NotJudged>,
     /// Number of `debrief://live-alert` alerts in this report.
     pub alerts_raised: usize,
-    /// All alerts that nobody has taken yet (emitted one by one as `debrief://live-alert`). Whoever shows them says so with
-    /// [`LiveSession::handed_over`](crate::live::LiveSession::handed_over); else they come again with the next refresh.
+    /// The alerts of this refresh, emitted one by one as `debrief://live-alert`. They count as given.
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
     pub elapsed_ms: f64,

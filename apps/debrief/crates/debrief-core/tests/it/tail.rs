@@ -899,10 +899,14 @@ fn live_windows_slide_with_new_records() {
     let m = ws
         .moment(&MomentRequest {
             query: q.clone(),
-            span: TimeSpan::holding(0, 0),
+            span: tl.span.unwrap(),
         })
         .unwrap();
-    assert_eq!(m.total, 11);
+    assert_eq!(
+        (m.total, m.span),
+        (11, tl.span.unwrap()),
+        "the moment that was asked for, not the live window"
+    );
     assert!(ws.anomalies(&QueryRequest { query: q.clone() }).is_ok());
     let wall = Profile::from_toml("[live]\nclock = \"wall\"").unwrap();
     ws.set_profile(wall).unwrap();

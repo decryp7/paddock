@@ -766,7 +766,7 @@ mod tests {
             time: debrief_core::query::Times::Live { last_ms: 5 },
             ..Filter::default()
         };
-        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Unsupported { .. })));
+        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Invalid(why)) if why.contains("live window")));
     }
 
     #[test]
