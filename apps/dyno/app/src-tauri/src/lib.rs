@@ -48,6 +48,8 @@ mod shell_tests;
 pub mod supervise;
 #[cfg(test)]
 mod testrig;
+#[cfg(test)]
+mod threads_tests;
 pub mod tray_away;
 pub mod tray_edge;
 pub mod tray_hint;

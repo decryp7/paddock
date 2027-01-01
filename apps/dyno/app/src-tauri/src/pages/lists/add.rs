@@ -1,7 +1,8 @@
 //! The dialog that adds a list: typed, from a file, or from an address on the internet.
 
-use super::edit::{entries, is_done, waits, Sending, Sends};
+use super::edit::{entries, waits, Sending, Sends};
 use super::{edited, Status};
+use crate::data::changing;
 use crate::data::{self, Asked};
 use crate::dialogs::{self, buttons, close, failed};
 use crate::pages::parts::{column, note, row, said, Tone};
@@ -155,7 +156,9 @@ impl Add {
         }
         if let Some(request) = self.wanted(cx) {
             let sent = data::act(request, edited, cx);
-            waits(self, sent, |view, _, window, cx| is_done(&view.read, window, cx), window, cx);
+            // No row waits for it: the list is new.
+            let sent = changing::sends(&self.read, Vec::new(), sent, cx);
+            waits(self, sent, |_, _, window, _| window.remove_window(), window, cx);
         }
     }
 

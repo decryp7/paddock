@@ -577,7 +577,7 @@ mod in_a_window {
             stage.cx.run_until_parked();
             !works && gate.runs().is_empty()
         });
-        assert!(!main.is_on("add-list"), "the change is still on its way to the page");
+        assert!(!main.is_on("online-databases"), "the change is still on its way to the page");
         stage.until("the page knows it", || main.is_on("add-list"));
     }
 
@@ -598,13 +598,15 @@ mod in_a_window {
 
     /// The agent has made the change, and the page doesn't know yet how the lists are now.
     #[gpui::test]
-    fn nothing_can_be_clicked_between_a_change_and_the_lists_as_they_are_after_it(cx: &mut TestAppContext) {
+    fn what_was_changed_cannot_be_clicked_until_the_page_shows_it(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
         let is_asking = || stage.cx.update(|cx| Asked::<super::super::Status>::kept(cx).read(cx).is_asking());
         stage.until("the page is at rest", || !is_asking());
-        let all = ["online-databases", "online-place", "add-list", "edit-allow"];
-        let are = |on: bool| all.iter().all(|one| main.is_on(one) == on);
         let id = status(&stage).lists[0].id.clone();
+        let online = ["online-databases".to_owned(), "online-place".to_owned()];
+        let list = ["on", "rename", "remove"].map(|what| format!("{what}-{id}"));
+        let (online, list) = (online.as_slice(), list.as_slice());
+        let all_are = |all: &[String], on: bool| all.iter().all(|one| main.is_on(one) == on);
         let renames: &dyn Fn() = &|| {
             let dialog = opened(&stage, &format!("rename-{id}"));
             dialog.type_text("More").press("enter");
@@ -613,13 +615,15 @@ mod in_a_window {
         let turns: &dyn Fn() = &|| {
             main.click("online-databases");
         };
-        let changes = [("a switch", turns), ("a dialog", renames)];
-        for (what, change) in changes {
-            assert!(are(true), "{what}");
+        for (what, change, its, others) in [("a switch", turns, online, list), ("a dialog", renames, list, online)] {
+            let are = |on: bool| all_are(its, on);
+            let others_are_on = || all_are(others, true) && main.is_on("add-list") && main.is_on("edit-allow");
+            assert!(are(true) && others_are_on(), "{what}");
             let held = stage.cx.update(crate::data::asked::hold::<super::super::Status>);
             change();
             stage.until("the change is made, and the lists are asked for", || held.asked() > 0);
             assert!(are(false), "{what}");
+            assert!(others_are_on(), "{what} turns off only what it changes");
             drop(held);
             stage.until("they can be used again", || are(true));
             // No answer is an answer, too.

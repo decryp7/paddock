@@ -390,6 +390,7 @@ fn end_with_the_agent(cx: &mut App) {
         };
         let (tell, told) = futures::channel::oneshot::channel();
         // On a thread of its own, because it waits for other programs.
+        // thread: the end of the program waits for it, with a limit, when no window is left.
         let runs = crate::background::run("dyno-quit", move || {
             // Nobody listens any more when the limit is over.
             let _ = tell.send(match follows {
@@ -466,6 +467,7 @@ fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<
     // Before anybody can quit again: the next quit has to wait for it.
     let work = steps.ops.begin_again();
     let (tell, told) = futures::channel::oneshot::channel();
+    // thread: the message after a stopped update waits for it on no window's thread.
     let runs = crate::background::run("dyno-service-back", move || {
         // Nobody listens any more when the program has gone.
         let _ = tell.send(quit::bring_back(&steps, &work, files));
@@ -519,6 +521,7 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
     notices::post(notice.body(text).until_over(), cx);
     let mut steps = cx.global::<Dyno>().started.stop_steps();
     let (tell, told) = futures::channel::oneshot::channel();
+    // thread: a plain Quit can wait for the same end, which a task of a window can't give it.
     let runs = crate::background::run("dyno-quit-stop", move || {
         // Only the end of the program stops listening.
         let _ = tell.send(quit::stop_all(&mut steps));

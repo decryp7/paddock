@@ -5,6 +5,7 @@ use super::form::change_hint;
 use super::results::featured;
 use super::tables::{delta_columns, run_columns, Deltas, Runs};
 use crate::commands::Export;
+use crate::data::changing;
 use crate::data::{self, Answer, Asked, Came, Outcome, Question, Shows};
 use crate::dto::{CommandError, ErrorCode};
 use crate::pages::parts::{card, column, heading, in_place, note, row, said, title, Tone};
@@ -32,6 +33,8 @@ use std::time::Duration;
 const AGAIN: Duration = Duration::from_secs(1);
 /// The tables are no higher than this, however many runs there are.
 const TABLE: f32 = 420.0;
+/// What a start changes: whether something is measured.
+const RUN: &str = "run";
 
 /// The run that this program began last, by its id and with all that was chosen for it: "Retry" starts it again.
 struct Last {
@@ -59,8 +62,6 @@ pub struct Benchmarks {
     pub(super) picked: Picked,
     pub(super) label: Entity<InputState>,
     pub(super) change: Entity<InputState>,
-    /// A run was asked for, and the agent hasn't answered yet.
-    starting: bool,
     /// A run that the agent starts only after a yes, and its question.
     pub(super) asks_first: Option<(Start, SharedString)>,
     /// The newest result against the one before it.
@@ -136,7 +137,6 @@ impl Benchmarks {
             picked: Picked::default(),
             label,
             change,
-            starting: false,
             asks_first: None,
             last_two,
             comparison: None,
@@ -260,7 +260,12 @@ impl Benchmarks {
     /// Whether a run can start now: the agent answers, none is measuring, none is asked for or has just begun, and no question is open.
     pub(super) fn can_start(&self, cx: &App) -> bool {
         let answers = data::standing(cx).away().is_none();
-        answers && !self.starting && !self.overview.read(cx).settles() && self.asks_first.is_none() && self.running(cx).is_none()
+        answers && self.has_settled(cx) && self.asks_first.is_none() && self.running(cx).is_none()
+    }
+
+    /// Whether the page knows what came of the last start.
+    pub(super) fn has_settled(&self, cx: &App) -> bool {
+        self.overview.read(cx).is_at_rest(RUN)
     }
 
     /// Something else is chosen. The adapters are asked for when they are needed, because the agent starts a program for it.
@@ -344,13 +349,11 @@ impl Benchmarks {
             Ok(request) => request,
             Err(why) => return self.cannot_start(why, cx),
         };
-        self.starting = true;
         self.told = None;
         self.comparison = None;
-        // Every end comes back as an answer here, because each of them ends the starting.
         let work = data::command(cx, move |commands| Ok(commands.ask(request)));
+        let work = changing::sends(&self.overview, vec![RUN.into()], work, cx);
         let answered = |page: &mut Self, answer: Result<Reply, CommandError>, cx: &mut Context<Self>| {
-            page.starting = false;
             match answer {
                 Ok(reply) => {
                     // The yes was for this run.
@@ -365,7 +368,6 @@ impl Benchmarks {
                     if let Some(run) = run {
                         cx.set_global(Last { run, start });
                     }
-                    page.overview.update(cx, Asked::after_change);
                 }
                 Err(e) if e.code == ErrorCode::NeedsConsent => page.asks_first = Some((start, e.message.into())),
                 Err(e) => page.tell(Tone::Danger, trouble::said(&e)),
@@ -376,6 +378,9 @@ impl Benchmarks {
     }
 
     pub(super) fn run_on_battery(&mut self, cx: &mut Context<Self>) {
+        if !self.has_settled(cx) {
+            return;
+        }
         if let Some((mut start, _)) = self.asks_first.take() {
             start.on_battery = true;
             self.start(start, cx);

@@ -883,6 +883,29 @@ fn each_switch_changes_only_its_own_setting(cx: &mut TestAppContext) {
     assert!(!main.shows("settings-problem"));
 }
 
+/// The page shows the old value until it has read the new one, and an end without an answer leads back, too.
+#[gpui::test]
+fn on_the_rules_only_what_was_clicked_waits(cx: &mut TestAppContext) {
+    let stage = Stage::with_settings(cx, &serde_json::json!({ "customAlerts": [own()] }));
+    let main = shows(&stage, "tab-rules");
+    stage.until("the rules are known", || main.shows("rule-busy"));
+    let all = ["rule-busy", "notifications", "new-listener", "new-host"];
+    let are_on = || all.map(|one| main.is_on(one));
+    assert_eq!(are_on(), [true; 4]);
+    main.click("rule-busy");
+    assert_eq!(are_on(), [false, true, true, true]);
+    main.click("notifications");
+    assert_eq!(are_on(), [false, false, true, true]);
+    stage.until("both can be used again", || are_on() == [true; 4]);
+    let now = settings(&stage);
+    assert!(!now.custom_alerts[0].enabled && !now.notifications);
+    stage.agent_goes();
+    main.click("notifications").click("rule-busy");
+    stage.until("it says why", || main.shows("settings-problem") && main.shows("rules-problem"));
+    stage.next_agent();
+    stage.until("they can be used with the next agent", || are_on() == [true; 4]);
+}
+
 #[gpui::test]
 fn quiet_hours_are_saved_when_the_time_is_whole(cx: &mut TestAppContext) {
     let on = serde_json::json!({ "alarms": { "quiet": { "enabled": true } } });
@@ -1236,37 +1259,36 @@ fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
 
 /// Two clicks right after each other are two things that the person wants.
 #[gpui::test]
-fn a_second_click_waits_its_turn(cx: &mut TestAppContext) {
+fn each_click_counts_and_a_second_one_on_the_same_waits(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (page, tab) = alone(&stage, super::active::Active::new);
     three(&stage);
     stage.until("the alarms are there", || page.shows(HIGH));
     let ids = ["low", "mid", "high"].map(|name| the(&stage, name).id);
-    let clicks = |requests: Vec<Request>| {
-        stage.cx.update(|cx| {
-            tab.update(cx, |tab, cx| {
-                for request in requests {
-                    tab.does(request, cx);
-                }
-            });
-        });
-    };
-    let acknowledge = |id| Request::AcknowledgeAlarms { ids: vec![id] };
-    let mute = Request::MuteRule {
-        rule: "alert:high".into(),
-        muted: true,
-    };
-    clicks(vec![acknowledge(ids[0]), acknowledge(ids[1]), mute]);
+    let held = stage.cx.update(crate::data::asked::hold::<asks::Open>);
+    page.click(&format!("acknowledge-{}", ids[0]))
+        .click(&format!("acknowledge-{}", ids[1]));
+    stage
+        .cx
+        .update(|cx| tab.update(cx, |tab, cx| tab.mutes("alert:high".into(), true, cx)));
     stage.until("all three are done", || muted(&stage) == ["alert:high"]);
     let states = ["low", "mid", "high"].map(|name| the(&stage, name).state);
     assert_eq!(states, [AlarmState::Acknowledged, AlarmState::Acknowledged, AlarmState::Active]);
+    stage.until("the alarms are asked for", || held.asked() > 0);
+    let is_on = |what: &str, id: u64| page.is_on(&format!("{what}-{id}"));
+    assert!(!is_on("acknowledge", ids[0]) && !is_on("acknowledge", ids[1]));
+    assert!(is_on("acknowledge", ids[2]) && is_on("shelve", ids[0]), "only what changes is off");
+    page.click_other(HIGH);
+    assert!(!page.is_on("mute") && page.is_on("shelve-hour"), "the menu says it, too");
+    page.press("escape");
+    drop(held);
     stage.until("the page heard it", || page.shows("Muted"));
-    // When one fails, those behind it are not dropped without a word.
+    // A change that fails turns nothing off for good.
     stage.agent_goes();
-    clicks(vec![acknowledge(ids[2]), acknowledge(ids[2])]);
+    page.click(&format!("acknowledge-{}", ids[2]));
     stage.until("it says why", || page.shows("alarms-problem"));
-    let said = stage.cx.read(|cx| tab.read(cx).problem()).unwrap();
-    assert!(said.ends_with("What you clicked after that was not done either."), "{said}");
+    stage.next_agent();
+    stage.until("it can be clicked again", || is_on("acknowledge", ids[2]));
 }
 
 /// So many alarms that the agent doesn't answer all of them.
