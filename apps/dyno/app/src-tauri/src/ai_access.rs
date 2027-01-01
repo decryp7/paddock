@@ -119,7 +119,7 @@ fn make_it(cx: &mut App) {
             Ok(made) => Now::Made(made),
             Err(e) => {
                 log::error!("AI access is not there: {}", e.message);
-                Now::Failed(e.message.into())
+                Now::Waits
             }
         };
         let is_made = matches!(now, Now::Made(_));
