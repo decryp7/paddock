@@ -634,7 +634,7 @@ fn a_full_run_by_day_leaves_out_on_windows_what_the_contract_says_and_the_nightl
         );
         assert_eq!(part.left_out, ["pure::"]);
         let line = format!(
-            "1 groups of tests stay out of this full run ({said} is not the scheduled nightly); the next nightly tests them: pure::"
+            "paddock-dev on windows-latest: 1 groups of tests stay out of this full run; the next nightly tests them ({said} is not the scheduled nightly): pure::"
         );
         assert!(log.contains(&line), "{log}");
         assert_eq!(declared.complete(), Ok(()), "a landing may rest on it");
@@ -644,6 +644,12 @@ fn a_full_run_by_day_leaves_out_on_windows_what_the_contract_says_and_the_nightl
         assert_eq!(at("HEAD~1").unwrap(), [], "a commit without the field allows nothing");
         assert!(at("no-such-commit").is_err());
     }
+    let by_hand = [("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_FULL_OS", "true")];
+    let summary = plan_ci_in(&root, &by_hand).1;
+    assert!(
+        summary.contains("\npaddock-dev on windows-latest: 1 groups of tests stay out of this full run"),
+        "{summary}"
+    );
     let (night, windows, _) = plan("schedule");
     assert_eq!(windows, BTreeSet::from([String::new()]));
     assert!(night.ran.os_full && night.parts.is_empty(), "{}", night.line());

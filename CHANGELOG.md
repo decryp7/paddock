@@ -9,6 +9,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
   their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
 
+### A full run by day can leave tests out on one system, and says which (roadmap 2074)
+
+- `hostTests.fullRun` of a contract names a system and the groups of tests that come back there. Every full run but the scheduled nightly then tests on that system what a landing tests, and those
+  groups. The plan, the run's summary and its scope line say what stays out. Before a tag it is compared with what the run's own commit allows. Only the user may add the field or take a group out.
+- Six groups of the tool's tests run on Windows and macOS again in every run: `build_jobs`, `ci_run`, and `job_record`, `results_adapt`, `results_find` and `step` of `ci_runs`.
+
 ### The tool's contract tests run once in a run, not twice (roadmap 2065)
 
 - The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of

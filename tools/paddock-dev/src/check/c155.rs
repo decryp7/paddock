@@ -88,6 +88,12 @@ fn covered_marks<'a>(name: &str, p: &'a Placement) -> Vec<&'a (String, String)> 
 /// The `skip` and `only` entries and `fullRun` as the keys the merge-base comparison counts: an entry that is new takes an OS away. The groups
 /// that come back in a full run are part of its key, so taking one out is a new key.
 fn removal_keys(ex: &Exceptions) -> Vec<String> {
+    keys_with(ex, &[])
+}
+
+/// [`removal_keys`], where a `fullRun` that one of the `known` keys allows has that key: the same host, and every group of the key comes back. A
+/// group more that comes back takes nothing away, so it needs nobody.
+fn keys_with(ex: &Exceptions, known: &[&String]) -> Vec<String> {
     let mut out = Vec::new();
     for s in &ex.skip {
         if s.modules.is_empty() {
@@ -99,7 +105,14 @@ fn removal_keys(ex: &Exceptions) -> Vec<String> {
         out.push(format!("only {} {}", o.os.as_deref().unwrap_or(""), o.name));
     }
     if let Some(f) = &ex.full_run {
-        out.push(format!("full {}, and also {}", f.os, f.add.join(" ")).trim_end().to_string());
+        let own = format!("full {}, and also {}", f.os, f.add.join(" ")).trim_end().to_string();
+        let start = format!("full {}, and also", f.os);
+        let allows = |key: &str| {
+            key.strip_prefix(&start)
+                .is_some_and(|groups| groups.split_whitespace().all(|g| f.add.iter().any(|a| a == g)))
+        };
+        let of_known = known.iter().find(|k| allows(k)).map(|k| k.to_string());
+        out.push(of_known.unwrap_or(own));
     }
     out.sort();
     out.dedup();
@@ -305,7 +318,13 @@ impl C155 {
             Growth::Added { base, .. } => {
                 let old = old.into_inner();
                 let short = &base[..base.len().min(9)];
-                let current_set: BTreeSet<String> = current.iter().cloned().collect();
+                let approved = register
+                    .records
+                    .iter()
+                    .filter(|r| r.contract == w.contract)
+                    .flat_map(|r| &r.entries);
+                let known: Vec<&String> = old.iter().chain(approved).collect();
+                let current_set: BTreeSet<String> = keys_with(ex, &known).into_iter().collect();
                 // What the branch adds: the entries the merge base lacks (one comparison, the caller's: ER-46).
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
@@ -644,6 +663,15 @@ mod tests {
         };
         assert_eq!(full(&["runs::", "next::"]), ["full windows-latest, and also next:: runs::"]);
         assert_eq!(full(&["runs::"]), ["full windows-latest, and also runs::"]);
+        // A known key allows more that comes back, never less, and never another host.
+        let with = |add: &[&str], known: &str| {
+            let full = json!({"os": "windows-latest", "add": add, "reason": "no system in them"});
+            keys_with(&ex(json!({"fullRun": full})), &[&known.to_string()]) == [known]
+        };
+        assert!(with(&["a::", "b::"], "full windows-latest, and also b::"));
+        assert!(with(&["a::"], "full windows-latest, and also"));
+        assert!(!with(&["a::"], "full windows-latest, and also a:: b::"));
+        assert!(!with(&["a::", "b::"], "full macos-latest, and also b::"));
     }
 
     #[test]

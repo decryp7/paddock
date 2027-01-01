@@ -600,6 +600,11 @@ fn tree_a_full_run_that_leaves_tests_out_needs_the_user_for_exactly_the_groups_t
         findings.into_iter().filter(|(f, _)| f == contract).map(|(_, m)| m).collect()
     };
     assert_eq!(of_contract(), Vec::<String>::new());
+    // A group more that comes back needs nobody, and the approval is not stale by it.
+    full_run(&["runs::", "next::", "overview::"]);
+    git(root, &["commit", "-qam", "chore: more comes back"]);
+    let (findings, _) = run(root);
+    assert!(!findings.iter().any(|(f, m)| f == contract || m.contains("stale")), "{findings:#?}");
     // One group less, and a name that no module has.
     full_run(&["runs::", "no_such_module::"]);
     git(root, &["commit", "-qam", "chore: another full run"]);

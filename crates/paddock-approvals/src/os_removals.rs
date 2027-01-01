@@ -26,7 +26,8 @@ pub struct OsRemovalRecord {
     pub date: String,
     /// Why.
     pub why: String,
-    /// The removal keys exactly as C155 reports them (`only <os> <name>`, `skip <package> [<module>]`).
+    /// The removal keys exactly as C155 reports them (`only <os> <name>`, `skip <package> [<module>]`,
+    /// `full <os>, and also <groups>`).
     pub entries: Vec<String>,
 }
 

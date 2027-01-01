@@ -716,7 +716,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
         // A run that is OS-scoped for another reason too isn't "full but for these".
-        .with_parts(if os_scoped { Vec::new() } else { parts })
+        .with_parts(if os_scoped { Vec::new() } else { parts.clone() })
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -736,6 +736,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     if let Some(path) = env("GITHUB_STEP_SUMMARY") {
         append(&path, &summary(&plan, &reason, &legs, &graph.configs))?;
+        for p in &parts {
+            append(&path, &format!("\n{}\n", left_out_line(&p.job, &p.os, p.left_out.len())))?;
+        }
     }
     Ok(Report::new(
         serde_json::json!({ "base": base, "reason": reason, "apps": legs.len() }),
@@ -792,13 +795,18 @@ pub fn parts_at(root: &Path, rev: &str) -> Result<Vec<PartOnHost>, String> {
     Ok(out)
 }
 
+/// What the log and the summary say of a full run that leaves tests out.
+fn left_out_line(job: &str, os: &str, groups: usize) -> String {
+    format!("{job} on {os}: {groups} groups of tests stay out of this full run; the next nightly tests them")
+}
+
 /// What a full run that is not the scheduled nightly tests on one host of this workspace (`hostTests.fullRun`), with a line that says what
 /// stays out, and that list. `None`: the run is no full run, it is the nightly, or the workspace has no such entry.
 fn part_in_full_run(
     env: &dyn Fn(&str) -> Option<String>,
     host: Option<&HostTests>,
     derived: &crate::host_tests::Derived,
-    dir: &str,
+    job: &str,
     log: &dyn Fn(&str),
 ) -> Option<(String, HostTests, Vec<String>)> {
     // A called workflow keeps the event of its caller, so the jobs of the scheduled nightly see `schedule`. Anything else, and no answer too,
@@ -810,8 +818,8 @@ fn part_in_full_run(
     }
     let out = part.left_out(os, derived);
     log(&format!(
-        "{dir} on {os}: {} groups of tests stay out of this full run ({} is not the scheduled nightly); the next nightly tests them: {}",
-        out.len(),
+        "{} ({} is not the scheduled nightly): {}",
+        left_out_line(job, os, out.len()),
         if event.is_empty() { "an event that is not known" } else { &event },
         out.join(" ")
     ));
@@ -856,7 +864,7 @@ fn workspace_legs_of(
         let derived = graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?;
         let declared = read_host_tests(root, &contract, &derived).map_err(fail)?;
         let (host, part) = match full_os(env) {
-            true if plan[key] == true => (None, part_in_full_run(env, declared.as_ref(), &derived, workspace_dir, log)),
+            true if plan[key] == true => (None, part_in_full_run(env, declared.as_ref(), &derived, w.job, log)),
             true => (None, None),
             false => (declared, None),
         };
