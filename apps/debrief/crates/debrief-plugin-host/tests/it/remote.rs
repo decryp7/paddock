@@ -10,7 +10,7 @@ use debrief_core::plugin::PluginStatus;
 use debrief_core::{PluginRegistry, Profile, Workspace};
 use debrief_ipc::IpcError;
 use debrief_plugin_api::protocol::PluginRequest;
-use debrief_plugin_host::Builtins;
+use debrief_plugin_host::{Builtins, Patience};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -137,21 +137,55 @@ fn revoking_a_permission_restarts_the_plugin_with_fewer() {
     );
 }
 
-#[test]
-fn a_hang_is_stopped_at_its_deadline() {
-    let b = builtins();
+/// The plugins, given up after `patience`.
+fn builtins_with(patience: Patience) -> Builtins {
+    let b = Builtins::load_with(Path::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake")), |spec| {
+        spec.patience = patience
+    });
+    assert!(b.problem().is_none(), "{:?}", b.problem());
+    b
+}
+
+/// Opens a file of which the importer does `what`, with the time budgets of calls in this process: a thousandth of a second each.
+fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin::PluginInfo {
     let dir = tempfile::tempdir().unwrap();
-    let r = registry(&b);
+    let r = registry(b);
+    let short = Some(Duration::from_millis(1));
     r.set_budgets(Budgets {
-        import: Some(Duration::from_secs(2)),
+        sniff: short,
+        import: short,
         ..Budgets::default()
     });
     let mut ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
-    let started = std::time::Instant::now();
-    let _ = ws.open(&[file(dir.path(), "hang.log", "hang")]);
-    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
-    let info = ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap();
-    assert!(info.failures >= 1, "{info:?}");
+    for i in 0..times {
+        let _ = ws.open(&[file(dir.path(), &format!("{what}-{i}.log"), what)]);
+    }
+    ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap()
+}
+
+#[test]
+fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
+    let (soon, never) = (Duration::from_secs(1), Duration::MAX);
+    for (what, patience) in [
+        ("hang", Patience { stall: soon, spin: never }),
+        ("spin", Patience { stall: never, spin: soon }),
+    ] {
+        let b = builtins_with(patience);
+        let info = after_import(&b, what, 1);
+        assert_eq!(info.failures, 1, "{what}: {info:?}");
+        let error = info.last_error.unwrap_or_default();
+        assert!(
+            error.contains("(import) no longer worked on the call; its process was stopped"),
+            "{what}: {error}"
+        );
+    }
+}
+
+/// A call that takes longer than any budget is no failure while the plugin works, and it is not held against it later.
+#[test]
+fn a_plugin_that_answers_late_stays_on() {
+    let info = after_import(&builtins(), "late", 4);
+    assert_eq!((info.failures, info.status), (0, PluginStatus::Active), "{:?}", info.last_error);
 }
 
 #[test]

@@ -16,6 +16,7 @@ use debrief_core::template;
 use debrief_core::time::{self, TimestampParser};
 use debrief_core::workspace::{PageRequest, TimelineRequest};
 use debrief_core::{exceptions, ql, user_regex, Profile, Workspace};
+use paddock_testkit::HANG_GUARD;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -23,23 +24,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const CASES: u32 = 256;
 /// Cases of the properties that share one workspace per thread (cheap: about 2 ms a case).
 const WORKSPACE_CASES: u32 = 2048;
-const HANG_LIMIT: Duration = Duration::from_secs(15);
 
-/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_LIMIT`].
+/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
     });
-    match rx.recv_timeout(HANG_LIMIT) {
+    match rx.recv_timeout(HANG_GUARD) {
         Ok(Ok(v)) => v,
         Ok(Err(p)) => std::panic::resume_unwind(p),
-        Err(_) => panic!("hang: no result within {HANG_LIMIT:?}"),
+        Err(_) => panic!("hang: no result within {HANG_GUARD:?}"),
     }
 }
 

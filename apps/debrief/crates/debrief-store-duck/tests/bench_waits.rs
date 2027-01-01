@@ -1,8 +1,8 @@
 //! Measurement (docs/performance.md, rule 48): what the wait phase logs (`debrief_core::wait_log`) cost a store call.
 //! `summary()` and a 500-row `page()` on the samples store, per call, on one thread and on eight, and the raw cost of
-//! one watch. Off by default: `DEBRIEF_BENCH_WAITS=<calls per thread>` (for example 2000).
+//! one watch. Ignored by default; `DEBRIEF_BENCH_WAITS=<calls per thread>` (for example 2000).
 //!
-//! Run with `--release --test bench_waits -- --nocapture`; the same measurement ran on the commit before the phase logs.
+//! Run with `--release --test bench_waits -- --ignored --nocapture`; the same measurement ran on the commit before the phase logs.
 
 mod common;
 
@@ -26,11 +26,12 @@ fn per_call_us(store: &DuckStore, threads: usize, calls: usize, op: &(dyn Fn(&Du
 }
 
 #[test]
+#[ignore = "a measurement, by hand"]
 fn what_the_wait_logs_cost_a_store_call() {
-    let Some(calls) = std::env::var("DEBRIEF_BENCH_WAITS").ok().and_then(|v| v.parse::<usize>().ok()) else {
-        eprintln!("skipped: set DEBRIEF_BENCH_WAITS=<calls per thread>");
-        return;
-    };
+    let calls: usize = std::env::var("DEBRIEF_BENCH_WAITS")
+        .expect("set DEBRIEF_BENCH_WAITS=<calls per thread>")
+        .parse()
+        .expect("DEBRIEF_BENCH_WAITS is a number");
     let dir = TempDir::new("waits");
     let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     debrief_core::ports::Ingest::open(&store, &log_samples()).unwrap().wait().unwrap();

@@ -9,7 +9,7 @@
 //! `a_256_mb_event_log_imports_within_the_default_plugin_cap` is the regression test of "plugin crash when importing
 //! event viewer" (docs/research/2026-10-plugins-memory-and-manager.md): it fails today because the importer holds the
 //! whole file twice plus every event before the first one is sent. `measure` prints the plugin's peak memory and the
-//! import time for the sizes in `DEBRIEF_EVTX_MEASURE_MB` (e.g. `16,64,128`) and does nothing without it.
+//! import time for the sizes in `DEBRIEF_EVTX_MEASURE_MB` (e.g. `16,64,128`) and is ignored, like `idle_baseline`.
 
 use crate::common;
 
@@ -202,13 +202,10 @@ fn rss_of(pid: u32) -> u64 {
 }
 
 /// The resident memory of every built-in plugin's process right after Debrief warms them up (as the app does at
-/// start), printed when `DEBRIEF_PLUGIN_BASELINE` is set.
+/// start).
 #[test]
+#[ignore = "a measurement, by hand"]
 fn idle_baseline() {
-    if std::env::var_os("DEBRIEF_PLUGIN_BASELINE").is_none() {
-        eprintln!("skipped: set DEBRIEF_PLUGIN_BASELINE=1 to measure");
-        return;
-    }
     let builtins = Builtins::load(common::binary());
     builtins.warm_up();
     let started = Instant::now();
@@ -236,11 +233,9 @@ fn idle_baseline() {
 }
 
 #[test]
+#[ignore = "a measurement, by hand"]
 fn measure() {
-    let Ok(sizes) = std::env::var("DEBRIEF_EVTX_MEASURE_MB") else {
-        eprintln!("skipped: set DEBRIEF_EVTX_MEASURE_MB=16,64 to measure");
-        return;
-    };
+    let sizes = std::env::var("DEBRIEF_EVTX_MEASURE_MB").expect("set DEBRIEF_EVTX_MEASURE_MB=16,64");
     let cap: u64 = std::env::var("DEBRIEF_EVTX_MEASURE_CAP_MB")
         .ok()
         .and_then(|c| c.parse().ok())

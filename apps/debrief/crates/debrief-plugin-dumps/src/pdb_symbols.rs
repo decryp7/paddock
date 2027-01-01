@@ -282,8 +282,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let pdb = exe.with_extension("pdb");
         if !pdb.is_file() {
-            eprintln!("no PDB next to the test binary; skipped");
-            return;
+            paddock_testkit::not_measured!("the test program has no PDB beside it", "build the tests with debug information");
         }
         // Its identity, from the image's CodeView record: the PDB is found by it and matches.
         let id = debrief_symbols::pe::parse_file(&exe).unwrap().pdb.unwrap();

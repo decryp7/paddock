@@ -257,15 +257,17 @@ mod tests {
 
     #[test]
     fn the_folder_rule_matches_pitwalls() {
+        // Only an absolute folder counts, and on Windows one without a drive isn't.
+        let xdg = PathBuf::from(if cfg!(windows) { "C:/x" } else { "/x" });
         let env = FolderEnv {
             home: Some("/h".into()),
             appdata: Some("C:/A".into()),
-            xdg_data_home: Some("/x".into()),
+            xdg_data_home: Some(xdg.clone()),
             ..FolderEnv::default()
         };
         assert_eq!(data_dir(&env, Os::Mac), PathBuf::from("/h/Library/Application Support/Pitwall"));
         assert_eq!(data_dir(&env, Os::Windows), PathBuf::from("C:/A/Pitwall"));
-        assert_eq!(data_dir(&env, Os::Other), PathBuf::from("/x/pitwall"));
+        assert_eq!(data_dir(&env, Os::Other), xdg.join("pitwall"));
         let rel = FolderEnv {
             xdg_data_home: Some("rel".into()),
             ..env.clone()

@@ -22,7 +22,10 @@ pub mod process;
 pub mod profile;
 pub mod remote;
 pub mod sandbox;
+mod working;
 
 pub use builtins::Builtins;
 pub use process::{PluginLimits, PluginProcess, PluginSpec};
 pub use remote::{deadline_for, RemotePlugin};
+#[doc(hidden)]
+pub use working::Patience;

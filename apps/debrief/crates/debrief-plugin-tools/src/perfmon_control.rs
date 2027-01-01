@@ -8,8 +8,11 @@
 //! `Status:`, `Root Path:`, `Output Location:` and `Segment:`; on other display languages
 //! the status is [`RunState::Unknown`] and the paths are missing.
 
+use crate::perfmon_template::MADE_BY_DEBRIEF;
 use crate::Runner;
+use quick_xml::events::Event;
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -35,6 +38,10 @@ pub enum PerfmonError {
     Io(String),
     /// `logman` exited with an error.
     Failed { code: Option<i32>, message: String },
+    /// The set of this name belongs to somebody else, so it is neither deleted nor replaced.
+    NotOurs(String),
+    /// Who made the set of this name could not be found out (`why`), so it is neither deleted nor replaced.
+    OwnerNotKnown { name: String, why: String },
 }
 
 impl fmt::Display for PerfmonError {
@@ -51,6 +58,14 @@ impl fmt::Display for PerfmonError {
                 Some(c) => write!(f, "logman failed (exit code {c}): {message}"),
                 None => write!(f, "logman failed: {message}"),
             },
+            PerfmonError::NotOurs(name) => write!(
+                f,
+                "The set \"{name}\" was not made by Debrief. Choose another collector name, or delete it in Performance Monitor first."
+            ),
+            PerfmonError::OwnerNotKnown { name, why } => write!(
+                f,
+                "It is not known whether Debrief made the set \"{name}\", so it stays ({why}). Choose another collector name, or delete it in Performance Monitor first."
+            ),
         }
     }
 }
@@ -150,9 +165,10 @@ impl PerfmonController {
         self.logman(&["stop", "-n", name]).map(|_| ())
     }
 
-    /// Deletes the set, stopping it first when it is running.
+    /// Deletes a set that Debrief made, stopping it first when it is running. Any other set stays as it is.
     pub fn delete(&self, name: &str) -> Result<(), PerfmonError> {
         check_name(name)?;
+        self.made_by_debrief(name)?;
         if let Ok(s) = self.query(name) {
             if s.status == RunState::Running {
                 self.stop(name)?;
@@ -167,11 +183,63 @@ impl PerfmonController {
         Ok(parse_query(name, &out.stdout))
     }
 
+    /// Fails unless the set says in its description that Debrief made it. It is asked as XML, whose names are the same in every
+    /// display language.
+    fn made_by_debrief(&self, name: &str) -> Result<(), PerfmonError> {
+        let not_known = |why: String| PerfmonError::OwnerNotKnown { name: name.into(), why };
+        let scratch = tempfile::Builder::new()
+            .prefix("debrief-perfmon-")
+            .tempdir()
+            .map_err(|e| not_known(e.to_string()))?;
+        let file = scratch.path().join("set.xml");
+        self.logman(&["export", "-n", name, "-xml", &file.to_string_lossy()])?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&file)
+            .and_then(|f| f.take(MAX_EXPORT + 1).read_to_end(&mut bytes))
+            .map_err(|e| not_known(e.to_string()))?;
+        if bytes.len() as u64 > MAX_EXPORT {
+            return Err(not_known("its settings are too long to read".into()));
+        }
+        match description_of(&bytes) {
+            Ok(text) if text.starts_with(MADE_BY_DEBRIEF) => Ok(()),
+            Ok(_) => Err(PerfmonError::NotOurs(name.into())),
+            Err(why) => Err(not_known(why)),
+        }
+    }
+
     fn exists(&self, name: &str) -> Result<bool, PerfmonError> {
         match self.query(name) {
             Ok(_) => Ok(true),
             Err(PerfmonError::Failed { .. }) => Ok(false),
             Err(e) => Err(e),
+        }
+    }
+}
+
+/// Longest exported set that is read, in bytes: a set with thousands of counters stays far below it.
+const MAX_EXPORT: u64 = 8 << 20;
+
+/// The beginning of the description of an exported set (`logman export`): the one of the set itself, not of a collector in it.
+/// Empty when it has none.
+fn description_of(xml: &[u8]) -> Result<String, String> {
+    let text = debrief_plugin_api::text::decode(xml).ok_or("its settings are not text")?;
+    let mut reader = quick_xml::Reader::from_str(&text);
+    let (mut path, mut seen): (Vec<String>, bool) = (Vec::new(), false);
+    loop {
+        match reader.read_event().map_err(|e| format!("its settings could not be read: {e}"))? {
+            Event::Start(e) => {
+                path.push(e.name().as_ref().to_string());
+                seen |= path == ["DataCollectorSet"];
+            }
+            Event::End(_) => {
+                path.pop();
+            }
+            Event::Text(t) if path == ["DataCollectorSet", "Description"] => {
+                return Ok(t.trim_start().to_string());
+            }
+            Event::Eof if seen => return Ok(String::new()),
+            Event::Eof => return Err("its settings are not those of a collector set".into()),
+            _ => {}
         }
     }
 }
@@ -316,6 +384,31 @@ Status:               Ignored
 Counters:             \\Process(*)\\Private Bytes
 ";
 
+    /// What `logman export` does: writes the set as XML, in UTF-16 as Windows does.
+    fn exported(args: &[String], description: &str) -> Result<CommandOutput, CommandError> {
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?><DataCollectorSet><PerformanceCounterDataCollector>\
+             <Description>Debrief performance capture (planted)</Description></PerformanceCounterDataCollector>\
+             <Description>{description}</Description></DataCollectorSet>"
+        );
+        let bytes: Vec<u8> = [0xFEFF].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&args[4], bytes).unwrap();
+        ok("")
+    }
+
+    const OURS: &str = "Debrief performance capture (cpu) for every process, every 15 s";
+
+    /// The calls without the scratch folder's name.
+    fn calls(fake: &FakeRunner) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .map(|c| match c.split_once(" -xml ") {
+                Some((before, _)) if before.starts_with("logman export") => before.to_string(),
+                _ => c,
+            })
+            .collect()
+    }
+
     fn controller(fake: &Arc<FakeRunner>) -> PerfmonController {
         PerfmonController::with_platform(fake.clone(), true)
     }
@@ -364,13 +457,15 @@ Counters:             \\Process(*)\\Private Bytes
                 *s2.lock().unwrap() = "Stopped";
                 ok("")
             }
+            "export" => exported(args, OURS),
             _ => ok(""),
         }));
         controller(&fake).import("Debrief", Path::new("x.xml"), true).unwrap();
         assert_eq!(
-            fake.calls(),
+            calls(&fake),
             [
                 "logman query Debrief",
+                "logman export -n Debrief",
                 "logman query Debrief",
                 "logman stop -n Debrief",
                 "logman delete -n Debrief",
@@ -446,11 +541,75 @@ Counters:             \\Process(*)\\Private Bytes
 
     #[test]
     fn delete_stops_running_sets_only() {
-        let fake = Arc::new(FakeRunner::new(
-            |_, args| if args[0] == "query" { ok("Status: Stopped\n") } else { ok("") },
-        ));
+        let fake = Arc::new(FakeRunner::new(|_, args| match args[0].as_str() {
+            "query" => ok("Status: Stopped\n"),
+            "export" => exported(args, OURS),
+            _ => ok(""),
+        }));
         controller(&fake).delete("Debrief").unwrap();
-        assert_eq!(fake.calls(), ["logman query Debrief", "logman delete -n Debrief"]);
+        assert_eq!(
+            calls(&fake),
+            ["logman export -n Debrief", "logman query Debrief", "logman delete -n Debrief"]
+        );
+    }
+
+    /// A set of the same name that somebody else made, or whose maker cannot be found out, is neither stopped, deleted nor replaced.
+    #[test]
+    fn a_set_that_debrief_did_not_make_stays_as_it_is() {
+        type Export = fn(&[String]) -> Result<CommandOutput, CommandError>;
+        let cases: [(Export, &str); 6] = [
+            (|a| exported(a, "Watches the web server"), "was not made by Debrief"),
+            (|a| exported(a, ""), "was not made by Debrief"),
+            (|a| exported(a, "Not a Debrief performance capture (x)"), "was not made by Debrief"),
+            (|_| ok(""), "not known whether"),
+            (
+                |a| {
+                    std::fs::write(&a[4], "<DataCollectorSet><Description").unwrap();
+                    ok("")
+                },
+                "not known whether",
+            ),
+            (
+                |a| {
+                    std::fs::write(&a[4], "<Other/>").unwrap();
+                    ok("")
+                },
+                "not known whether",
+            ),
+        ];
+        for (n, (export, says)) in cases.into_iter().enumerate() {
+            let fake = Arc::new(FakeRunner::new(move |_, args| match args[0].as_str() {
+                "query" => ok("Status: Running\n"),
+                "export" => export(args),
+                _ => ok(""),
+            }));
+            let c = controller(&fake);
+            for refused in [c.import("Web", Path::new("x.xml"), true), c.delete("Web")] {
+                let said = refused.unwrap_err().to_string();
+                assert!(
+                    said.contains(says) && said.contains("\"Web\"") && said.contains("another collector name"),
+                    "{n}: {said}"
+                );
+            }
+            assert_eq!(
+                calls(&fake),
+                ["logman query Web", "logman export -n Web", "logman export -n Web"],
+                "{n}"
+            );
+        }
+    }
+
+    /// What Debrief writes into a set is what it looks for.
+    #[test]
+    fn a_set_made_from_a_template_is_known_as_ours() {
+        let xml = crate::perfmon_template::CollectorTemplate::default().to_xml().unwrap();
+        assert!(description_of(xml.as_bytes()).unwrap().starts_with(MADE_BY_DEBRIEF));
+    }
+
+    #[test]
+    fn an_exported_set_never_panics_on_hostile_bytes() {
+        let seed = b"<DataCollectorSet><Description>Debrief performance capture (cpu)</Description></DataCollectorSet>";
+        paddock_testkit::assert_never_panics(&[seed], description_of);
     }
 
     #[test]

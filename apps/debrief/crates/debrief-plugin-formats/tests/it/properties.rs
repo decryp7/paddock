@@ -5,25 +5,24 @@
 
 use debrief_plugin_api::importer::{ImportCtx, TextImporter};
 use debrief_plugin_api::time::TimestampParser;
+use paddock_testkit::HANG_GUARD;
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const CASES: u32 = 256;
-const HANG_LIMIT: Duration = Duration::from_secs(15);
 
-/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_LIMIT`].
+/// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
     });
-    match rx.recv_timeout(HANG_LIMIT) {
+    match rx.recv_timeout(HANG_GUARD) {
         Ok(Ok(v)) => v,
         Ok(Err(p)) => std::panic::resume_unwind(p),
-        Err(_) => panic!("hang: no result within {HANG_LIMIT:?}"),
+        Err(_) => panic!("hang: no result within {HANG_GUARD:?}"),
     }
 }
 

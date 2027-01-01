@@ -874,8 +874,7 @@ mod tests {
         crate::test_support::job_value(app, id.as_u64().expect("a job id"))
     }
 
-    /// The commands over the real IPC path, with the real dumps plugin process when the plugins binary is built
-    /// (the workspace's tests build it); without it, opening says the plugin is unavailable.
+    /// The commands over the real IPC path, with the real dumps plugin process.
     #[test]
     fn commands_open_query_and_close_per_window() {
         use serde_json::json;
@@ -890,10 +889,9 @@ mod tests {
         let opened = open_dump(&app, &a, &dmp);
         let Ok(doc) = opened else {
             let e = opened.unwrap_err();
-            eprintln!("the plugins binary has no dumps plugin; only the unavailable path was tested");
             assert!(e.contains("not available"), "{e}");
             assert_eq!(sniff[0]["kind"], "none");
-            return;
+            paddock_testkit::not_measured!("the dumps plugin is not built", "./dev worktree ready --needs debrief-test-setup");
         };
         assert_eq!(sniff[0]["kind"], "dump");
         assert_eq!(sniff[1]["kind"], "none");

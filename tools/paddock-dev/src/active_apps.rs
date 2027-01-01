@@ -89,7 +89,9 @@ impl ActiveApps {
         match Claim::from_word(t.get("by").and_then(toml::Value::as_str)).verdict("by", Approver::User, "by = \"user\"") {
             Verdict::Approved => {}
             Verdict::Missing { line_to_add } => {
-                return Err(format!("{FILE}: `by` is missing: write {line_to_add} once the user has answered, and quote it in `reason`"));
+                return Err(format!(
+                    "{FILE}: `by` is missing: write {line_to_add} once the user has answered, and quote it in `reason`"
+                ));
             }
             Verdict::Mismatch { why } | Verdict::Stale { why } => return Err(format!("{FILE}: {why}")),
         }
