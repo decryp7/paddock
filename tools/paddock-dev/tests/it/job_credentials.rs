@@ -23,6 +23,7 @@
 //! download's beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
+//! - the launcher's own shell holds its keys while cargo builds `./dev` without them; a process of the same user can read them there;
 //! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
 //!   bytes: it is started and says itself which hash it is for (`is_for_hash` in `dev`), and a forged one can say the same. Branch
 //!   `fix/kept-tool-not-writable`, before the first release (docs/adr/amendments/0085-2026-12-21-before-the-first-release.md).
@@ -40,8 +41,9 @@ const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
 const FETCHING_ACTIONS: [&str; 5] = ["dev-tool-cache", "minisign", "plan", "run-page", "schedule-skip"];
 /// The commands that read the package store themselves.
 const STORE_READERS: [&str; 2] = ["./dev bundle tools ", "bash conformance/ci/dev-tool-publish.sh --plan"];
-/// The one step that does something beside its fetch: it makes `./dev` for the legs and says in the same script what came of it.
-const FETCHES_AND_SAYS: (&str, &str) = ("Build ./dev for this tree's hash (never fails the job)", "bash dev ci build-jobs ");
+/// The one step, by its job and its name, that does something beside its fetch: it makes `./dev` for the legs and says in the same script what
+/// came of it.
+const FETCHES_AND_SAYS: (&str, &str) = ("dev-tool-prebuild", "Build ./dev for this tree's hash (never fails the job)");
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
@@ -329,16 +331,19 @@ fn step_name(step: &Yaml) -> &str {
         .unwrap_or("?")
 }
 
-/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`].
-fn fetches(step: &Yaml) -> bool {
+/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`]. The
+/// step [`FETCHES_AND_SAYS`] may have other commands, but no build or test.
+fn fetches(job: &str, step: &Yaml) -> bool {
     if let Some(action) = local_action(step) {
         return TOOL_ACTIONS.contains(&action) || FETCHING_ACTIONS.contains(&action);
     }
     let code = code_of(step["run"].as_str().unwrap_or_default());
-    let (name, reader) = FETCHES_AND_SAYS;
+    if (job, step_name(step)) == FETCHES_AND_SAYS {
+        return !["cargo ", "ci step ", "ci run "].iter().any(|builds| code.contains(builds));
+    }
     let reads = |command: &Vec<String>| STORE_READERS.iter().any(|r| format!("{} ", command.join(" ")).starts_with(r));
     let commands: Vec<Vec<String>> = words_of(&code).into_iter().filter(|words| !words.is_empty()).collect();
-    (step_name(step) == name && code.contains(reader)) || (!commands.is_empty() && commands.iter().all(reads))
+    !commands.is_empty() && commands.iter().all(reads)
 }
 
 /// What is wrong in one workflow.
@@ -385,7 +390,7 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
         if wide.contains(DOWNLOAD) || (!wide.is_empty() && !exposed.is_empty()) {
             say(format!("every step sees {}; give it to the steps that need it only", names(&wide)));
         }
-        for s in steps.iter().filter(|s| secrets(s).contains(DOWNLOAD) && !fetches(s)) {
+        for s in steps.iter().filter(|s| secrets(s).contains(DOWNLOAD) && !fetches(id, s)) {
             say(format!("step {:?} gets the download credential and fetches nothing", step_name(s)));
         }
         let Some(first) = exposed.first().map(|l| l.at) else {
@@ -503,6 +508,30 @@ fn server_with_tokens(code: &str) -> Vec<String> {
         .collect()
 }
 
+/// The variables that `./dev` takes away from cargo and the cache's server when it builds itself.
+fn hidden_from_builds(launcher: &str) -> Vec<&str> {
+    let line = launcher.lines().find_map(|l| l.strip_prefix("hidden_from_builds='"));
+    line.and_then(|l| l.strip_suffix('\'')).unwrap_or_default().split(' ').collect()
+}
+
+/// `dev` is a shell script and can't read the one list of credentials, so it has the names itself.
+#[test]
+fn the_launcher_hides_every_variable_that_is_named_as_a_credential() {
+    let launcher = Shared::of_the_tree().launcher;
+    let hidden = hidden_from_builds(&launcher);
+    let missing: Vec<&str> = [&["PADDOCK_DEV_TOKEN"][..], &paddock_env::secret_names::NAMED]
+        .concat()
+        .into_iter()
+        .filter(|n| !hidden.contains(n))
+        .collect();
+    assert!(missing.is_empty(), "add these names to `hidden_from_builds` in ./dev: {missing:?}");
+    let harmless: Vec<&&str> = hidden.iter().filter(|n| !paddock_env::secret_names::is_secret_name(n)).collect();
+    assert!(
+        harmless.is_empty(),
+        "`hidden_from_builds` in ./dev takes these away, and they are no credentials: {harmless:?}"
+    );
+}
+
 /// What is wrong in the shared actions, the scripts and the launcher themselves.
 fn shared_problems(shared: &Shared) -> Vec<String> {
     let mut out = Vec::new();
@@ -523,7 +552,9 @@ fn shared_problems(shared: &Shared) -> Vec<String> {
         );
     }
     out.extend(shared.scripts.iter().flat_map(|(name, text)| text_problems(name, text)));
-    out.extend(text_problems("dev", &shared.launcher));
+    // The launcher writes the names once and gives them to `env` as `$hide`.
+    let hide: String = hidden_from_builds(&shared.launcher).iter().map(|n| format!("-u {n} ")).collect();
+    out.extend(text_problems("dev", &shared.launcher.replace("$hide ", &hide)));
     out
 }
 
@@ -992,6 +1023,19 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             format!("{tests_of_debrief}{token}"),
             "rust-test: step \"Tests (workspace)\" gets the download credential and fetches nothing",
         ),
+        // The one step that may say something beside its fetch: a test in it is found, and so is its name in another job.
+        (
+            "ci.yml",
+            "          bash dev ci build-jobs 1 2>\"$blog\"\n".to_string(),
+            "          bash dev ci build-jobs 1 2>\"$blog\"\n          cargo test\n".to_string(),
+            "dev-tool-prebuild: step \"Build ./dev for this tree's hash (never fails the job)\" gets the download credential and fetches nothing",
+        ),
+        (
+            "ci.yml",
+            "\n  dev-tool-prebuild:\n".to_string(),
+            "\n  another:\n".to_string(),
+            "another: step \"Build ./dev for this tree's hash (never fails the job)\" gets the download credential and fetches nothing",
+        ),
         (
             "ci.yml",
             app.to_string(),
@@ -1021,7 +1065,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     }
     // The launcher's own build server.
     let mut changed = Shared::of_the_tree();
-    let clean = "env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server";
+    let clean = "env $hide sccache --start-server";
     assert!(changed.launcher.contains(clean));
     changed.launcher = changed.launcher.replace(clean, "sccache --start-server");
     let found = shared_problems(&changed);
