@@ -456,17 +456,3 @@ fn the_names_behind_the_codes_stay_on_this_computer() {
     std::fs::create_dir(&list).unwrap();
     assert!(matches!(save().0, NameList::NotWritten { .. }));
 }
-
-#[test]
-fn a_program_that_starts_forgets_names_of_which_no_log_is_left() {
-    let root = tempfile::tempdir().unwrap();
-    let dirs = dirs(root.path());
-    std::fs::create_dir_all(dirs.logs()).unwrap();
-    let list = dirs.logs().join("demo-names.txt");
-    std::fs::write(&list, "").unwrap();
-    Diagnostics::new(
-        Setup::new(AppInfo::new("demo", "Demo", "1.0.0", ""), dirs),
-        None,
-    );
-    assert!(!list.try_exists().unwrap());
-}

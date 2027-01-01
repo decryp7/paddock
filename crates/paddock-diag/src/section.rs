@@ -408,7 +408,7 @@ pub mod builtin {
             }
         }
 
-        /// Uses the app's own sentences in the steps, such as "Opened app.log". An app adds such a trail itself
+        /// Uses the app's own sentences in the steps, such as `Opened "/srv/app.log"`, with a file's whole path in quotes ([`paddock_log::steps`]). An app adds such a trail itself
         /// ([`Setup::section`](crate::Setup::section)), before it gives its log.
         pub fn says(
             mut self,

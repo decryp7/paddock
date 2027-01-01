@@ -1,8 +1,7 @@
 use super::*;
-use crate::codes::kept::{NameList, forget, is_in, open, write};
+use crate::codes::kept::{NameList, is_in, open, write};
 use crate::manifest::AppInfo;
 use paddock_env::{AppDirs, AppId, MapVars, Os};
-use std::time::{Duration, SystemTime};
 
 fn codes() -> Codes {
     Codes::new(Some(&[7; 32]), &["demo", "Demo App"])
@@ -181,6 +180,8 @@ fn a_key_is_kept_and_a_new_one_is_told() {
         second.1
     );
     assert_eq!(code(), (second.0.clone(), String::new()));
+    let aside = std::fs::read(key.with_extension("damaged")).unwrap();
+    assert_eq!(aside, b"short");
     // There was a list, so there was a key.
     write(&open(&app, &dirs).0.seen(), &app, &dirs);
     std::fs::remove_file(&key).unwrap();
@@ -191,10 +192,35 @@ fn a_key_is_kept_and_a_new_one_is_told() {
         "{}",
         third.1
     );
-    // A folder stands where the key belongs, so it can neither be read nor written.
-    std::fs::remove_file(&key).unwrap();
-    std::fs::create_dir_all(key.join("x")).unwrap();
-    assert!(code().1.contains("could not be kept"));
+    // The data folder leads nowhere, so there is no key and none can be kept.
+    std::fs::remove_dir_all(dirs.data()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("gone/further", dirs.data()).unwrap();
+    #[cfg(windows)]
+    std::fs::write(dirs.data(), "").unwrap();
+    let last = code();
+    assert!(last.1.contains("could not be kept"), "{}", last.1);
+}
+
+#[test]
+fn a_key_that_cannot_be_read_now_stays_and_makes_no_codes() {
+    let (_root, app, dirs) = computer();
+    let code = || {
+        let (codes, note) = open(&app, &dirs);
+        (codes.value("plan").0, note.unwrap_or_default())
+    };
+    let first = code();
+    // A folder stands in its place for a while.
+    let key = dirs.data().join("report-key");
+    let away = key.with_extension("away");
+    std::fs::rename(&key, &away).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let (name, note) = code();
+    assert_eq!(name, "<name>");
+    assert!(note.contains("cannot be used now"), "{note}");
+    std::fs::remove_dir(&key).unwrap();
+    std::fs::rename(&away, &key).unwrap();
+    assert_eq!(code(), first);
 }
 
 #[test]
@@ -233,37 +259,14 @@ fn the_list_holds_the_newest_names_and_is_known_in_a_report() {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{file:?}");
     }
-    // Full: the names of the newest report stay.
-    let many: Vec<String> = (0..MAX_NAMES).map(|i| format!("n{i}")).collect();
+    // Full: the names of the newest reports stay, and the oldest go.
+    let many: Vec<String> = (0..MAX_NAMES - 2).map(|i| format!("n{i}")).collect();
     write(
         &seen(&many.iter().map(String::as_str).collect::<Vec<_>>()),
         &app,
         &dirs,
     );
     assert_eq!(text().matches(" stands for ").count(), MAX_NAMES);
-    assert!(!text().contains("both.txt"));
-}
-
-#[test]
-fn a_list_goes_when_every_log_is_newer() {
-    let (_root, app, dirs) = computer();
-    let list = dirs.logs().join("demo-names.txt");
-    let log = dirs.logs().join("demo.2027-01-02.log");
-    let old = SystemTime::now() - Duration::from_secs(100);
-    let set = |path, time| {
-        let file = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        file.set_modified(time).unwrap();
-    };
-    forget(&app, &dirs);
-    set(&list, old);
-    set(&log, old - Duration::from_secs(1));
-    forget(&app, &dirs);
-    assert!(list.try_exists().unwrap(), "a log is as old");
-    set(&log, old + Duration::from_secs(1));
-    forget(&app, &dirs);
-    assert!(!list.try_exists().unwrap());
+    let stays = ["new", "both", "old"].map(|name| text().contains(&format!(" stands for {name}")));
+    assert_eq!(stays, [true, true, false]);
 }

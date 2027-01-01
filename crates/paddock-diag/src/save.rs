@@ -186,7 +186,6 @@ impl Diagnostics {
     /// The state of reports of `setup`; `picker` asks the user where to save. Without one a preview works, and a
     /// save is refused ([`DiagErrorCode::NoPicker`]).
     pub fn new(setup: Setup, picker: Option<Arc<dyn SavePicker>>) -> Diagnostics {
-        kept::forget(&setup.app, &setup.dirs);
         Diagnostics {
             app: setup.app,
             dirs: setup.dirs,
