@@ -7,24 +7,24 @@
 #
 # prints `export DUCKDB_LIB_DIR=... DUCKDB_INCLUDE_DIR=...` (and PATH on Windows, where the
 # executable needs duckdb.dll next to it or on PATH). The version must match the `duckdb` crate:
-# duckdb-rs 1.20000.x = DuckDB 2.0.0. Checksums are the GitHub release API digests of v2.0.0. macOS is Apple silicon
+# duckdb-rs 1.20001.x = DuckDB 2.0.1. Checksums are the GitHub release API digests of v2.0.1. macOS is Apple silicon
 # only (osx-arm64): Intel Macs are not supported (CHANGELOG; DuckDB 2.1 drops them too).
 set -eu
 
-VERSION=2.0.0
+VERSION=2.0.1
 CACHE=${1:-${CARGO_TARGET_DIR:-target}/libduckdb}
 
 case "$(uname -s)-$(uname -m)" in
   MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
-    ASSET=duckdb-shared-libs-windows-amd64.tar.gz; SHA=2b83169128239de5f45fe21de80f99bf436e53aa4bb24020dd951a1ba8d4b95f ;;
+    ASSET=duckdb-shared-libs-windows-amd64.tar.gz; SHA=d51f23831423b82418ee1d5bae324484f9fbe4a2c2424fa5b6be3392453c62ce ;;
   MINGW*-aarch64 | MSYS*-aarch64)
-    ASSET=duckdb-shared-libs-windows-arm64.tar.gz; SHA=159ce60eb587112b8c5f290b8beea56af5f13be4d13679de127ad9bfaafb7447 ;;
+    ASSET=duckdb-shared-libs-windows-arm64.tar.gz; SHA=8b5a2b23f78f96bcf8b22204629f02f6b49e08383717338c6b5f951874d1f09e ;;
   Linux-x86_64)
-    ASSET=duckdb-shared-libs-linux-amd64.tar.gz; SHA=993ad89e7dfca66cd6da994c2cad090c2fc160ddf9f550498a098ab4bb13cfb1 ;;
+    ASSET=duckdb-shared-libs-linux-amd64.tar.gz; SHA=e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e ;;
   Linux-aarch64)
-    ASSET=duckdb-shared-libs-linux-arm64.tar.gz; SHA=c60eecf91143ca6bbac55c4f4d40dc22520488b0ac257c86e0fe9a2b451cf2b7 ;;
+    ASSET=duckdb-shared-libs-linux-arm64.tar.gz; SHA=811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2c68593 ;;
   Darwin-arm64)
-    ASSET=duckdb-shared-libs-osx-arm64.tar.gz; SHA=c35d60080b31ba5d11a3ce505a6831be784f003b4c575d32a4c2badb3b41cdf0 ;;
+    ASSET=duckdb-shared-libs-osx-arm64.tar.gz; SHA=d71e4800350f1135bc3f80a2e5cbcc01e199ca03759edf5a376db308b514b341 ;;
   Darwin-x86_64)
     echo "Intel Macs are not supported: Debrief supports Apple silicon Macs only (DuckDB ships an osx-amd64 library, but Debrief does not build or test for it)" >&2; exit 1 ;;
   *) echo "no pinned libduckdb for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
