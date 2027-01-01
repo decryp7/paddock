@@ -68,7 +68,7 @@ pub(super) fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
                     Err(format!("{unclean}: in conflict: {}", files.join(", ")))
                 }
                 // Nobody knows whether it merges.
-                Err(why) => Err(format!("git could not merge {b} into {t}, so there is no result to check: {why}")),
+                Err(why) => Err(format!("{unclean}: {why}")),
             };
             let tree = tree.map_err(|why| {
                 let mut err = gap(why);
