@@ -5,7 +5,7 @@
 //! The old forms are named here too, until commit 6b of roadmap 2047 changes them. [`ANSWERS`] says which rows still have one.
 
 use crate::port_table::ty::*;
-use debrief_core::analysis::run::{AnalysisRun, TracesReply};
+use debrief_core::analysis::run::{AnalysisRun, GroupsReply, TracesReply};
 use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
 use debrief_core::ports::{Bounded, ImportReport};
@@ -49,7 +49,7 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => TracesReply, LanesReply;
+    Tells::Cuts => GroupsReply, TracesReply, LanesReply;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;

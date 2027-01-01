@@ -3,8 +3,10 @@
 
 use super::WaterfallRow;
 use crate::api::TraceSummary;
+use crate::exceptions::ExceptionGroup;
 use crate::ports::page::{required, DataVersion};
-use paddock_limits::Bounded;
+use crate::query::Query;
+use paddock_limits::{Bounded, Limit, Page};
 use serde::{Deserialize, Serialize};
 
 /// The number of a kept result.
@@ -52,6 +54,53 @@ pub enum TraceList {
     Waterfall,
 }
 
+/// The groups of the exceptions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsRequest {
+    pub query: Query,
+    /// The kept result to go on with. `None`: a new question.
+    #[serde(deserialize_with = "required")]
+    pub run: Option<AnalysisRunId>,
+    pub page: GroupsPage,
+}
+
+/// Which part of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupsPage {
+    At(Page),
+    /// The page that holds this group, when the pages have `limit` rows each: a jump from the search.
+    /// [`GroupsReply::sought`] says where in the page it stands.
+    Holding {
+        fingerprint: Box<str>,
+        limit: Limit,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+pub struct GroupsReply {
+    /// The page, and which part of the list it is.
+    pub groups: Bounded<Vec<ExceptionGroup>>,
+    /// The answer to [`GroupsPage::Holding`]. `None`: no group was sought.
+    #[serde(deserialize_with = "required")]
+    pub sought: Option<Sought>,
+}
+
+/// What became of the group that was sought. When it wasn't found, the first page comes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sought {
+    /// It is `groups[n]`.
+    Found(u32),
+    /// The whole list was looked through, and it isn't there (any more).
+    NotThere,
+    /// It isn't in the part that is known, and this is why not all is known: logs are still being read in, or the list was cut.
+    NotKnown(Box<str>),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +116,25 @@ mod tests {
         v.as_object_mut().unwrap().remove("run");
         let error = serde_json::from_value::<AnalysisRun<Bounded<Vec<u32>>>>(v).unwrap_err();
         assert_eq!(error.to_string(), "missing field `run`");
+    }
+
+    #[test]
+    fn a_group_that_was_sought_is_found_or_not_there_or_not_known_and_never_just_missing() {
+        let reply = |sought| json!({"groups": {"result": [], "cuts": []}, "sought": sought});
+        for (wire, sought) in [
+            (json!(null), None),
+            (json!({"found": 7}), Some(Sought::Found(7))),
+            (json!("notThere"), Some(Sought::NotThere)),
+            (
+                json!({"notKnown": "logs are being read in"}),
+                Some(Sought::NotKnown("logs are being read in".into())),
+            ),
+        ] {
+            let got: GroupsReply = serde_json::from_value(reply(wire.clone())).unwrap();
+            assert_eq!(got.sought, sought);
+            assert_eq!(serde_json::to_value(&got).unwrap(), reply(wire));
+        }
+        let error = serde_json::from_value::<GroupsReply>(json!({"groups": {"result": [], "cuts": []}})).unwrap_err();
+        assert_eq!(error.to_string(), "missing field `sought`");
     }
 }
