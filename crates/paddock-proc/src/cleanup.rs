@@ -44,7 +44,7 @@ fn try_join<T>(thread: std::thread::JoinHandle<T>) -> Option<String> {
 /// Removes a file or a folder tree; not there is the goal, so it is no error. The one removal, behind the flag and warn forms.
 fn try_remove(path: &Path, folder: bool) -> Option<std::io::Error> {
     let result = if folder {
-        std::fs::remove_dir_all(path)
+        paddock_env::remove_tree(path)
     } else {
         std::fs::remove_file(path)
     };

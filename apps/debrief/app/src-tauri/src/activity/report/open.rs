@@ -196,14 +196,14 @@ fn prune(reports_dir: &Path, keep: &Path) {
         .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     for (_, d) in dirs.into_iter().skip(KEEP_EXTRACTED.saturating_sub(1)) {
-        let _ = std::fs::remove_dir_all(d);
+        let _ = paddock_env::remove_tree(d);
     }
 }
 
 /// Copies the report's logs out of the zip into `reports_dir/<key>/logs` and returns that folder.
 pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result<PathBuf, String> {
     let root = reports_dir.join(folder_key(zip_path));
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = paddock_env::remove_tree(&root);
     let logs = root.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot prepare {} ({e})", logs.display()))?;
     let mut zip = open_zip(zip_path)?;
@@ -231,7 +231,7 @@ pub fn extract_logs(zip_path: &Path, m: &Manifest, reports_dir: &Path) -> Result
         copied += 1;
     }
     if copied == 0 {
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = paddock_env::remove_tree(&root);
         return Err("it contains no logs".into());
     }
     let source = serde_json::json!({ "zip": zip_path.canonicalize().unwrap_or_else(|_| zip_path.to_path_buf()) });

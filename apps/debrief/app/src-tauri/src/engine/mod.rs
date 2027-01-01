@@ -483,7 +483,7 @@ impl Engine {
             // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
             // swept at the next start.
             Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
                     log::debug!("scratch store not removed yet ({e}); swept at the next start");
                 }
             }
@@ -508,6 +508,7 @@ impl Engine {
 
 /// Removes the store folders in `root` that nothing needs (left by a crash or a busy folder). `may_run` looks at a process.
 pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32) -> bool) {
+    paddock_env::test_guard::before_sweep(root);
     let entries = match there(std::fs::read_dir(root)) {
         There::Yes(entries) => entries,
         There::No => return,
@@ -528,7 +529,7 @@ pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32)
         };
         match life.free_store(root, &path, &Asks::CleanUp(may_run)) {
             Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
                     // The next start tries again.
                     log::debug!("a scratch store is still in use ({e})");
                 }

@@ -614,6 +614,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "windows",
@@ -690,6 +691,7 @@ dependencies = [
  "landlock",
  "libc",
  "log",
+ "paddock-env",
  "paddock-proc",
  "postcard",
  "serde",
@@ -862,6 +864,7 @@ dependencies = [
 name = "debrief-symbols"
 version = "0.1.0"
 dependencies = [
+ "paddock-env",
  "thiserror 2.0.21",
 ]
 

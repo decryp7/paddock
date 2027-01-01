@@ -158,7 +158,7 @@ fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> String {
 
 /// Removes the folder `dir`; the error names it and says why it stays.
 fn remove_folder(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(dir) {
+    match paddock_env::remove_tree(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be removed: {e}", dir.display())),
         _ => Ok(()),
     }
@@ -335,7 +335,7 @@ impl PluginsDir {
             let contract_json = serde_json::to_vec_pretty(&contract).map_err(|e| PackageError::Io(e.to_string()))?;
             std::fs::write(staging.join("contract.json"), contract_json).map_err(io)?;
             if version_dir.exists() {
-                std::fs::remove_dir_all(&version_dir).map_err(io)?;
+                paddock_env::remove_tree(&version_dir).map_err(io)?;
             }
             std::fs::rename(&staging, &version_dir).map_err(io)?;
             let previous = inspection.installed.clone();
@@ -370,7 +370,7 @@ impl PluginsDir {
             Ok(record)
         })();
         if result.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = paddock_env::remove_tree(&staging);
         }
         result
     }

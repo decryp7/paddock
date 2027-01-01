@@ -206,6 +206,7 @@ pub(crate) fn find_vscode(os: Os, var: &dyn Fn(&str) -> Option<OsString>, is_fil
 
 /// VS Code's launcher on this machine, if installed.
 pub(crate) fn installed_vscode() -> Option<PathBuf> {
+    paddock_env::test_guard::before_installed("Visual Studio Code");
     find_vscode(Os::CURRENT, &|v| std::env::var_os(v), &|p| p.is_file())
 }
 

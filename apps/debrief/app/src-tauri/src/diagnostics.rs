@@ -133,6 +133,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
         return 0;
     }
     let max_age = Duration::from_secs(u64::from(max_age_days) * 86_400);
+    paddock_env::test_guard::before_sweep(log_dir);
     let active = format!("{LOG_NAME}.log");
     let Ok(entries) = std::fs::read_dir(log_dir) else {
         return 0;

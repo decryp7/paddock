@@ -491,6 +491,7 @@ fn the_runtime_commands_report_validate_and_refuse_what_cannot_work() {
 /// With a real `ffmpeg` on the PATH: choose it, analyse a generated clip and find its frames in the workspace.
 #[test]
 fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
+    paddock_testkit::only_on_ci!("runs the installed ffmpeg");
     let Some(ffmpeg) = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())

@@ -76,7 +76,7 @@ pub struct HitsCache {
 impl HitsCache {
     /// A cache writing to `dir` (created, emptied of what an earlier run left).
     pub fn new(dir: &Path) -> HitsCache {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = paddock_env::remove_tree(dir);
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!("search hits folder {} unavailable: {e}", dir.display());
         }

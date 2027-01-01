@@ -32,6 +32,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 /// Removes the least recently used PDBs from `cache` until it holds at most `max_bytes`, and the temporary files of
 /// interrupted downloads. Folders emptied on the way are removed. Errors on single files are skipped.
 pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
+    paddock_env::test_guard::before_removing(cache);
     let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     let mut out = Pruned::default();
     'walk: for name in entries(cache).into_iter().filter(|p| p.is_dir()) {

@@ -273,7 +273,9 @@ pub(crate) fn left_behind(pid: u32, own_pid: u32, probe: Probe<'_>) -> bool {
 /// this process's PID, which can only be stale. A live PID keeps its folder whatever its start time says. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
-    let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
+    let instances = data.join(INSTANCES_DIR);
+    paddock_env::test_guard::before_sweep(&instances);
+    let Ok(entries) = std::fs::read_dir(instances) else {
         return 0;
     };
     let mut removed = 0;
@@ -288,7 +290,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
-        if left_behind(pid, own_pid, probe) && std::fs::remove_dir_all(&path).is_ok() {
+        if left_behind(pid, own_pid, probe) && paddock_env::remove_tree(&path).is_ok() {
             removed += 1;
         }
     }
@@ -454,7 +456,7 @@ impl Lifecycle {
         let Some(d) = &self.dir else { return };
         match self.scope {
             InstanceScope::Separate => {
-                let _ = std::fs::remove_dir_all(d);
+                let _ = paddock_env::remove_tree(d);
             }
             InstanceScope::Main => {
                 if !self.stays_are_listed() {
@@ -934,7 +936,7 @@ impl SessionStore {
             else {
                 continue;
             };
-            if let There::NotKnown(e) = there(std::fs::remove_dir_all(folder)) {
+            if let There::NotKnown(e) = there(paddock_env::remove_tree(folder)) {
                 log::warn!("A restored session could not be removed ({e}): it is offered again");
             }
         }
@@ -1083,7 +1085,7 @@ impl SessionStore {
         if let Err(e) = self.list(label, false, stayed) {
             log::warn!(Window = label; "A closed window's session stays listed: {e:#}");
         }
-        if let Some(There::NotKnown(e)) = file.parent().map(|dir| there(std::fs::remove_dir_all(dir))) {
+        if let Some(There::NotKnown(e)) = file.parent().map(|dir| there(paddock_env::remove_tree(dir))) {
             log::warn!(Window = label; "A closed window's session could not be removed ({e})");
         }
     }

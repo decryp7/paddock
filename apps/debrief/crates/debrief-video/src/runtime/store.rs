@@ -340,7 +340,7 @@ impl FfmpegStore {
         let archive = dl.download_checked(&remote, &self.downloads(), progress, is_archive_name)?;
         let staging = self.root.join(format!(".staging-{tag}"));
         if staging.exists() {
-            std::fs::remove_dir_all(&staging)?;
+            paddock_env::remove_tree(&staging)?;
         }
         let result = (|| -> Result<SelfTestReport> {
             on_stage(InstallStage::Unpacking);
@@ -359,7 +359,7 @@ impl FfmpegStore {
             std::fs::write(staging.join(MARKER), marker.to_string())?;
             let dest = self.release_dir(tag);
             if dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
+                paddock_env::remove_tree(&dest)?;
             }
             std::fs::rename(&staging, &dest)?;
             Ok(report)
@@ -367,7 +367,7 @@ impl FfmpegStore {
         let report = match result {
             Ok(r) => r,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&staging);
+                let _ = paddock_env::remove_tree(&staging);
                 return Err(e);
             }
         };
@@ -383,7 +383,7 @@ impl FfmpegStore {
         // Only the active release and the rollback target are kept.
         for t in self.installed() {
             if Some(&t) != s.active.as_ref() && Some(&t) != s.previous.as_ref() {
-                let _ = std::fs::remove_dir_all(self.release_dir(&t));
+                let _ = paddock_env::remove_tree(self.release_dir(&t));
                 s.versions.remove(&t);
             }
         }
@@ -414,7 +414,7 @@ impl FfmpegStore {
         if !self.complete(tag) {
             return Err(VideoError::NotFound(format!("the FFmpeg release {tag}")));
         }
-        std::fs::remove_dir_all(self.release_dir(tag)).map_err(|e| {
+        paddock_env::remove_tree(self.release_dir(tag)).map_err(|e| {
             VideoError::Io(format!(
                 "cannot delete the FFmpeg release ({e}): wait for running analyses and try again"
             ))

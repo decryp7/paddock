@@ -292,7 +292,7 @@ pub const MAC_TEMP_ENV: &str = "MAC_CHROMIUM_TMPDIR";
 fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
     let t = profile.join(BROWSER_TEMP);
     if t.exists() {
-        std::fs::remove_dir_all(&t)?;
+        paddock_env::remove_tree(&t)?;
     }
     std::fs::create_dir_all(&t)?;
     Ok(t)
@@ -547,7 +547,7 @@ fn cleanup(dir: &Path, throwaway: bool, left: &Leftover) {
     } else if throwaway {
         // Chrome may still be flushing for a moment after it was killed.
         for _ in 0..5 {
-            if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+            if paddock_env::remove_tree(dir).is_ok() || !dir.exists() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));

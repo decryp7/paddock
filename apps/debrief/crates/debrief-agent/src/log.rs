@@ -93,6 +93,7 @@ impl AgentLog {
 /// Deletes `debrief-agent*.clef` files in `dir` last modified before `now - max_age`.
 pub fn prune_old(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
     let Some(cutoff) = now.checked_sub(max_age) else { return 0 };
+    paddock_env::test_guard::before_sweep(dir);
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut removed = 0;
     for e in entries.flatten() {

@@ -119,6 +119,7 @@ mod live {
 
     #[test]
     fn follows_the_real_event_log() {
+        paddock_testkit::only_on_ci!("writes into the computer's event log");
         let nonce = format!("debrief-follower-{}-{}", std::process::id(), debrief_plugin_api::time::now_ms());
         let dir_scratch = tempfile::tempdir().unwrap();
         let dir: PathBuf = dir_scratch.path().join(&nonce);

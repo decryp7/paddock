@@ -30,6 +30,7 @@ pub fn watch_parts(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 fn remove_left_parts(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    crate::test_guard::before_removing(dir);
     let mut removed = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let note = entry?.path();

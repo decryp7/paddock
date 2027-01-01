@@ -23,6 +23,7 @@ mod names_eval;
 mod names_perf;
 mod names_search;
 mod offset_before_comma;
+mod one_way_to_remove;
 mod outliers;
 mod package_export_cancel;
 mod parsers;

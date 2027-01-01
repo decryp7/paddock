@@ -124,6 +124,7 @@ pub fn sweep_old_at(
     what: &str,
     keep: &dyn Fn(&str) -> bool,
 ) -> usize {
+    paddock_env::test_guard::before_sweep(root);
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
@@ -147,7 +148,7 @@ pub fn sweep_old_at(
             continue;
         }
         let done = if meta.is_dir() {
-            std::fs::remove_dir_all(&path)
+            paddock_env::remove_tree(&path)
         } else {
             std::fs::remove_file(&path)
         };

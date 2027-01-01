@@ -201,6 +201,7 @@ fn clear_if(
     step: &mut dyn FnMut(Step),
     wanted: impl Fn(&Path) -> Result<bool, String>,
 ) -> StoreClearResult {
+    paddock_env::test_guard::before_sweep(needs.root);
     let mut result = StoreClearResult::default();
     let skip = |result: &mut StoreClearResult, id: &str, reason: String| {
         result.skipped.push(StoreSkipped {

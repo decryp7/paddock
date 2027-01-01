@@ -80,7 +80,7 @@ pub fn apply(output: &Path, policy: &RetentionPolicy, now_ms: i64, current: &str
         if !is_run_name(&id) || id.contains(['/', '\\']) || id.contains("..") {
             continue;
         }
-        match std::fs::remove_dir_all(output.join(&id)) {
+        match paddock_env::remove_tree(output.join(&id)) {
             Ok(()) => deleted.push(id),
             Err(e) => errors.push(format!("cannot delete run {id}: {e}")),
         }

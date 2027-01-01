@@ -36,6 +36,7 @@ fn origin_of(dir: &Path) -> String {
 
 /// The `ffmpeg` programs (with `ffprobe` beside them) in the usual places and in `path_var`'s folders, each once.
 pub fn detect(path_var: Option<&std::ffi::OsStr>) -> Vec<DetectedFfmpeg> {
+    paddock_env::test_guard::before_installed("ffmpeg");
     let mut dirs: Vec<PathBuf> = KNOWN.iter().map(|(d, _)| PathBuf::from(d)).collect();
     if let Some(p) = path_var {
         dirs.extend(std::env::split_paths(p));
