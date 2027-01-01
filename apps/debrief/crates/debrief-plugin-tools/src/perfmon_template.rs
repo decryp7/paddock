@@ -15,6 +15,8 @@ use quick_xml::events::{BytesDecl, BytesText, Event};
 use quick_xml::Writer;
 
 /// Placeholder replaced by each target process instance (or `*`).
+/// Every set that Debrief makes has a description that begins with this; only such a set is replaced or deleted.
+pub const MADE_BY_DEBRIEF: &str = "Debrief performance capture (";
 pub const PROCESS_PLACEHOLDER: &str = "{process}";
 /// Added to every template: lets Debrief map `Process(name)` rows to process ids.
 pub const ID_PROCESS_COUNTER: &str = "\\Process({process})\\ID Process";
@@ -315,7 +317,7 @@ impl CollectorTemplate {
             self.processes.iter().map(|p| instance_name(p)).collect::<Vec<_>>().join(", ")
         };
         let description = format!(
-            "Debrief performance capture ({}) for {described}, every {} s",
+            "{MADE_BY_DEBRIEF}{}) for {described}, every {} s",
             self.presets.join(", "),
             self.sample_interval_secs
         );

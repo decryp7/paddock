@@ -330,12 +330,14 @@ mod tests {
     use super::*;
 
     /// Without administrator rights, starting a session is refused with `Denied` (the UI then offers
-    /// "Restart as administrator"). Run unelevated; skipped when elevated.
+    /// "Restart as administrator"). Not measured when elevated.
     #[test]
     fn unelevated_start_is_denied() {
         if can_record() {
-            eprintln!("skipped: running elevated");
-            return;
+            paddock_testkit::not_measured!(
+                "this user may start a recording, so a refusal cannot be seen",
+                "run the test as a user who is not an administrator"
+            );
         }
         let e = Session::start(&session_name(PREFIX, 0), Preset::Cpu).err().unwrap();
         assert!(matches!(e, EtwError::Denied), "{e:?}");

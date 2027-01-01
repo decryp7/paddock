@@ -14,7 +14,8 @@
 //! empty list, a locked file is a skipped item with its reason.
 
 use super::model::{CategoryClearResult, CategoryId};
-use super::walk::{self, Budget};
+use super::plan::Step;
+use super::walk::{self, Budget, Stays};
 use crate::lifecycle::{NeededStores, SessionUnread};
 use crate::paths::resolved;
 use paddock_env::{there, There};
@@ -216,11 +217,18 @@ fn why(state: StoreState) -> &'static str {
 }
 
 /// Removes the orphaned folders among `ids`; every other id stays with the reason.
-pub fn clear(needs: &Needs, ids: &[String], cancel: &AtomicBool) -> StoreClearResult {
-    clear_if(needs, ids, cancel, |_| Ok(true))
+/// `step` says how far it is.
+pub fn clear(needs: &Needs, ids: &[String], cancel: &AtomicBool, step: &mut dyn FnMut(Step)) -> StoreClearResult {
+    clear_if(needs, ids, cancel, step, |_| Ok(true))
 }
 
-fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(&Path) -> Result<bool, String>) -> StoreClearResult {
+fn clear_if(
+    needs: &Needs,
+    ids: &[String],
+    cancel: &AtomicBool,
+    step: &mut dyn FnMut(Step),
+    wanted: impl Fn(&Path) -> Result<bool, String>,
+) -> StoreClearResult {
     let mut result = StoreClearResult::default();
     let skip = |result: &mut StoreClearResult, id: &str, reason: String| {
         result.skipped.push(StoreSkipped {
@@ -228,9 +236,11 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
             reason,
         });
     };
-    for id in ids {
+    for (n, id) in ids.iter().enumerate() {
+        if n > 0 {
+            step(Step::Item);
+        }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            result.cancelled = true;
             break;
         }
         let Some(dir) = folder_of(needs.root, id) else {
@@ -271,14 +281,17 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
                 continue;
             }
         }
-        let before = walk::size_of(&dir, &mut Budget::standard());
-        if before.unread > 0 {
-            skip(&mut result, id, "a part of it could not be read, so all of it stays".into());
-            continue;
-        }
+        let whole = match walk::whole(&dir, cancel, &mut |n| step(Step::Looked(n))) {
+            Ok(whole) => whole,
+            Err(Stays::Cancelled) => break,
+            Err(stays) => {
+                skip(&mut result, id, stays.reason().into());
+                continue;
+            }
+        };
         let mut part = CategoryClearResult::new(CategoryId::Stores);
-        if walk::remove(&dir, cancel, &mut part) {
-            result.freed_bytes += before.bytes;
+        if walk::remove(&whole, cancel, &mut part) {
+            result.freed_bytes += whole.size.bytes;
             result.removed.push(id.clone());
         } else {
             let reason = part
@@ -288,6 +301,7 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
             skip(&mut result, id, reason);
         }
     }
+    result.cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
     result
 }
 
@@ -314,7 +328,7 @@ pub fn clear_unused_for(needs: &Needs, days: u32, now_ms: i64, cancel: &AtomicBo
         }
     };
     let limit = i64::from(days) * 86_400_000;
-    clear_if(needs, &ids, cancel, |dir| {
+    clear_if(needs, &ids, cancel, &mut |_| {}, |dir| {
         let last = last_used(dir).map_err(|e| format!("when it was last used is not known ({})", walk::reason(&e)))?;
         Ok(now_ms.saturating_sub(last) >= limit)
     })
@@ -387,6 +401,7 @@ mod tests {
             &needs(&root, &[], &Vec::new().into(), &no_one),
             &["w-1-1".into()],
             &AtomicBool::new(false),
+            &mut |_| {},
         );
         assert_eq!((r.removed.len(), r.skipped[0].reason.as_str()), (0, "already gone"));
     }
@@ -403,7 +418,7 @@ mod tests {
         let ids: Vec<String> = ["main-1-1", "w-2-1", "w-3-4", "w-777-1", "../escape", "a/b", "", ".."]
             .map(String::from)
             .to_vec();
-        let r = clear(&needs(&d.0, &open_l, &kept_l, &alive), &ids, &AtomicBool::new(false));
+        let r = clear(&needs(&d.0, &open_l, &kept_l, &alive), &ids, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(r.removed, ["w-3-4"]);
         assert_eq!(r.freed_bytes, 50);
         assert!(!gone.exists() && open.exists() && kept.exists() && d.0.join("w-777-1").exists());
@@ -431,7 +446,7 @@ mod tests {
                 clear_unused_for(&needs, 0, i64::MAX, &AtomicBool::new(false));
                 assert!(dir.try_exists().unwrap(), "the automatic clean-up");
             }
-            let r = clear(&needs, &["w-3-4".into()], &AtomicBool::new(false));
+            let r = clear(&needs, &["w-3-4".into()], &AtomicBool::new(false), &mut |_| {});
             assert_eq!((r.removed.len(), dir.try_exists().unwrap()), (removed, removed == 0));
             if open.is_none() {
                 assert!(r.skipped[0].reason.contains("not known"), "{r:?}");
@@ -451,6 +466,7 @@ mod tests {
             &needs(&d.0, &open, &Vec::new().into(), &no_one),
             &["w-3-4".into()],
             &AtomicBool::new(false),
+            &mut |_| {},
         );
         assert!(r.removed.is_empty() && dir.exists());
     }
@@ -468,6 +484,7 @@ mod tests {
                 &needs(&root, &[], &Vec::new().into(), &no_one),
                 &["w-9-9".into(), "file.txt".into()],
                 &AtomicBool::new(false),
+                &mut |_| {},
             );
             assert!(r.removed.is_empty());
             assert!(target.join("keep.txt").exists());
@@ -492,6 +509,7 @@ mod tests {
                 &needs(&d.0, &[], &Vec::new().into(), &no_one),
                 &["w-3-1".into(), "w-3-2".into()],
                 &AtomicBool::new(false),
+                &mut |_| {},
             );
             // (Root may have deleted the folder already: then there is nothing to unlock.)
             let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700));
@@ -518,7 +536,7 @@ mod tests {
             (needs(&d.0, &needed, &Vec::new().into(), &no_one), StoreState::Open),
             (needs(&d.0, &[], &needed.clone().into(), &no_one), StoreState::Session),
         ] {
-            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false), &mut |_| {});
             assert!(r.removed.is_empty() && unpacked.try_exists().unwrap(), "{r:?}");
             assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
         }
@@ -536,7 +554,7 @@ mod tests {
                 (needs(root, &needed, &Vec::new().into(), &no_one), StoreState::Open),
                 (needs(root, &[], &needed.clone().into(), &no_one), StoreState::Session),
             ] {
-                let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+                let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false), &mut |_| {});
                 assert!(r.removed.is_empty() && needed[0].try_exists().unwrap(), "{root:?} {name:?}: {r:?}");
                 assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
             }
@@ -551,6 +569,7 @@ mod tests {
             &needs(&d.0, &[], &Vec::new().into(), &no_one),
             &["w-3-1".into()],
             &AtomicBool::new(true),
+            &mut |_| {},
         );
         assert!(r.cancelled && r.removed.is_empty());
         assert!(d.0.join("w-3-1").exists());
@@ -622,6 +641,7 @@ mod tests {
             &needs(&d.0, &[], &Vec::new().into(), &no_one),
             &["w-3-1".into()],
             &AtomicBool::new(false),
+            &mut |_| {},
         );
         assert!(r.removed.is_empty() && store.join("data.duckdb").try_exists().unwrap(), "{r:?}");
     }
@@ -639,7 +659,7 @@ mod tests {
             needs(&d.0, &needed, &Vec::new().into(), &no_one),
             needs(&d.0, &[], &needed.clone().into(), &no_one),
         ] {
-            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false), &mut |_| {});
             assert!(r.removed.is_empty() && r.skipped[0].reason.contains("is not known"), "{r:?}");
         }
         assert!(store.try_exists().unwrap());
@@ -650,5 +670,22 @@ mod tests {
         assert!(StoragePolicy { auto_clean_days: 30 }.checked().is_ok());
         assert!(StoragePolicy { auto_clean_days: 0 }.checked().is_ok());
         assert!(StoragePolicy { auto_clean_days: 366 }.checked().unwrap_err().contains("365"));
+    }
+
+    /// A store nested deeper than is looked at was not looked at in full: nothing of it goes.
+    #[test]
+    fn a_store_over_the_depth_limit_stays_whole() {
+        let d = TempDir::new("stores-too-deep");
+        write(&d.0.join("w-3-1").join("data.duckdb"), 10);
+        let deep = crate::storage::walk::tests::write_too_deep(&d.0.join("w-3-1"));
+        let kept = Vec::new().into();
+        let r = clear(
+            &needs(&d.0, &[], &kept, &no_one),
+            &["w-3-1".into()],
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(r.removed.is_empty() && r.skipped[0].reason.contains("nested too deeply"), "{r:?}");
+        assert!(d.0.join("w-3-1").join("data.duckdb").is_file() && deep.is_file());
     }
 }

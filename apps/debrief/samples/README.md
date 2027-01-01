@@ -111,7 +111,7 @@ Not generated as samples:
 - `crates/debrief-core/tests/it/parsers.rs`: the built-in parsers (ADR 0026) on their samples: the right parser per
   file (also in one mixed folder), timestamps, levels, fields and multi-line events.
 - `crates/debrief-core/tests/it/importer_snapshots.rs`: insta snapshots per built-in importer.
-- `crates/debrief-plugins/tests/it/evtx_corpus.rs` (runs only with `DEBRIEF_EVTX_CORPUS=1`; nightly `corpus` workflow): about
+- `crates/debrief-plugins/tests/it/evtx_corpus.rs` (ignored by default; nightly `corpus` workflow): about
   280 real-world event logs of [EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES)
   (GPL-3.0, `LICENSE.GPL`), downloaded for the run (about 6 MB, pinned by commit and SHA-256, kept in
   `DEBRIEF_CORPUS_CACHE` when set) into a temporary folder and never committed or redistributed.

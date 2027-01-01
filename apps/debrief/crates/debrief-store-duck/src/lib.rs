@@ -20,6 +20,7 @@ mod lanes;
 mod mining;
 mod open_folders;
 mod parsers;
+mod paths;
 mod pos;
 mod profiles;
 mod progress;
@@ -1269,16 +1270,7 @@ impl Ingest for DuckStore {
                     _ => p.clone(),
                 });
                 let path = p.to_string_lossy().into_owned();
-                let member = format!("{path}{}%", debrief_core::archive::ENTRY_SEPARATOR.replace('%', "\\%"));
-                let mut stmt = conn
-                    .prepare("SELECT id FROM sources WHERE path = ? OR path LIKE ? ESCAPE '\\'")
-                    .map_err(engine)?;
-                let ids = stmt
-                    .query_map(params![path, member], |r| r.get::<_, u32>(0))
-                    .map_err(engine)?
-                    .collect::<duckdb::Result<Vec<_>>>()
-                    .map_err(engine)?;
-                gone.extend(ids);
+                gone.extend(paths::sources_of(&conn, &path)?);
                 write_lock(&self.inner.state)
                     .unrecognized
                     .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));

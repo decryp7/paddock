@@ -3,14 +3,8 @@
 //! and its formatted message, a restart resumes after the bookmark without
 //! repeating it, and a backfill reads it back with `EvtQuery`.
 //!
-//! Skipped (not failed) off Windows, and when `eventcreate` cannot register
+//! Only on Windows; not measured when `eventcreate` cannot register
 //! its test source (that needs administrator rights).
-
-#[cfg(not(windows))]
-#[test]
-fn follows_the_real_event_log() {
-    eprintln!("skipped: the Windows Event Log exists only on Windows");
-}
 
 #[cfg(windows)]
 mod live {
@@ -134,9 +128,11 @@ mod live {
         let f = start(&sink, &store, true, "none");
         let first = format!("{nonce} first");
         if !write_event(&first) {
-            eprintln!("skipped: eventcreate could not write to the Application log (run elevated to register its source)");
             f.stop().unwrap();
-            return;
+            paddock_testkit::not_measured!(
+                "eventcreate could not write to the Application log",
+                "run the test once as an administrator"
+            );
         }
         wait_for("the live event", || !sink.with(&first).is_empty());
         let status = f.status();

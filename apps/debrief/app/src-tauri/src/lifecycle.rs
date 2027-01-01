@@ -9,6 +9,10 @@
 //! crash restore offers) and the manifest is reset. Missing or corrupt files
 //! fall back to "no session".
 //!
+//! A session that could not be restored is never written over: while it is being opened, and after that failed, the window's
+//! autosave keeps its file and lists it, so the next start offers it again. Once the window holds other work, the old session goes
+//! to a name of its own first (see [`Lifecycle::restoring`]).
+//!
 //! Unclean shutdowns: `running.marker` (`{ "version": 1, "pid": .., "startedAt": .. }`)
 //! names the process that is running. At start a marker left behind is a
 //! crash only when its process is gone: no process with that PID, or one whose
@@ -35,8 +39,10 @@ use debrief_core::project::ProjectFile;
 use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /// Command-line flag that starts Debrief with built-in importers only and the default profile.
 pub const SAFE_MODE_FLAG: &str = "--safe-mode";
@@ -45,8 +51,9 @@ pub const MARKER: &str = "running.marker";
 const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
-/// How the folders of sessions begin that a separate instance handed over at a restart (`restarted-<pid>-<n>`; no window has such a
-/// label). One that nobody opened again stays, and its store with it: Debrief deletes no text that the user pasted without their knowing.
+/// How the folders of sessions begin that a separate instance handed over at a restart, or that could not be restored before their
+/// window got other work (`restarted-<pid>-<n>`; no window has such a label). One that nobody opened again stays, and its store with
+/// it: Debrief deletes no text that the user pasted without their knowing.
 /// "Session backups" in Settings ▸ Storage clears it.
 const TAKEN_OVER: &str = "restarted-";
 const MAX_TAKEN_OVER: u32 = 20;
@@ -252,6 +259,12 @@ fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl F
     }
 }
 
+/// Whether what carries `pid` in its name was left by a process that is gone. Only a pid seen gone counts, and this process's own, which
+/// at start can only be an older one's.
+pub(crate) fn left_behind(pid: u32, own_pid: u32, probe: Probe<'_>) -> bool {
+    pid == own_pid || probe(pid) == Look::Gone
+}
+
 /// Removes the folders of separate instances whose PID is seen gone, and any left with
 /// this process's PID, which can only be stale. A live PID keeps its folder whatever its start time says. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
@@ -271,8 +284,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
-        let live = pid != own_pid && probe(pid) != Look::Gone;
-        if !live && std::fs::remove_dir_all(&path).is_ok() {
+        if left_behind(pid, own_pid, probe) && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
@@ -294,6 +306,52 @@ pub struct Lifecycle {
     sessions: Option<SessionStore>,
     /// `restore_windows` ran in this run.
     restored: AtomicBool,
+    /// By window: the session that it was given and that is not restored (see [`Lifecycle::restoring`]).
+    unrestored: Mutex<BTreeMap<String, Unrestored>>,
+}
+
+/// A session file whose work is nowhere but in it and in the store it names.
+#[derive(Debug, Clone)]
+struct Unrestored {
+    file: PathBuf,
+    /// It is being opened: whether it can be restored is not known yet.
+    opening: bool,
+}
+
+/// What a window holds as it autosaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    /// Nothing opened, pasted or noted: an empty window.
+    Nothing,
+    /// Work, or it could not be found out.
+    Work,
+}
+
+/// A session that is being opened in a window ([`Lifecycle::restoring`]). Dropped before [`Restoring::done`], for example by an error
+/// or a panic on the way, it counts as not restored.
+pub(crate) struct Restoring<'a> {
+    life: &'a Lifecycle,
+    label: String,
+    done: bool,
+}
+
+impl Restoring<'_> {
+    /// All of the session is in the window: its autosave may replace the file.
+    pub(crate) fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Restoring<'_> {
+    fn drop(&mut self) {
+        let mut all = crate::sync::lock(&self.life.unrestored);
+        if self.done {
+            all.remove(&self.label);
+        } else if let Some(session) = all.get_mut(&self.label) {
+            session.opening = false;
+            log::warn!(Window = self.label.as_str(); "A session could not be restored in full: its file is kept");
+        }
+    }
 }
 
 impl Lifecycle {
@@ -342,9 +400,7 @@ impl Lifecycle {
             }
         }
         let sessions = dir.as_ref().map(|d| SessionStore::new(d.clone()));
-        if let Some(s) = &sessions {
-            s.rotate();
-        }
+        let stayed = sessions.as_ref().map(SessionStore::rotate).unwrap_or_default();
         Lifecycle {
             safe_mode,
             previous_crash,
@@ -354,6 +410,7 @@ impl Lifecycle {
             own,
             sessions,
             restored: AtomicBool::new(false),
+            unrestored: Mutex::new(stayed),
         }
     }
 
@@ -394,9 +451,37 @@ impl Lifecycle {
         }
     }
 
+    /// The window `label` begins to open the saved session `file`. Until that is [`Restoring::done`] its autosave leaves the file alone.
+    pub(crate) fn restoring(&self, label: &str, file: &Path) -> Restoring<'_> {
+        let session = Unrestored {
+            file: file.to_path_buf(),
+            opening: true,
+        };
+        crate::sync::lock(&self.unrestored).insert(label.to_string(), session);
+        Restoring {
+            life: self,
+            label: label.to_string(),
+            done: false,
+        }
+    }
+
+    /// Whether the window `label` was given a session that is not restored.
+    fn is_unrestored(&self, label: &str) -> bool {
+        crate::sync::lock(&self.unrestored).contains_key(label)
+    }
+
     /// Autosaves a window's session. In the main instance a session handed over by a restart goes once this one names its store.
-    fn save_session(&self, label: &str, project: &ProjectFile) -> anyhow::Result<()> {
+    fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
+        // Held to the end: a session that begins to open meanwhile waits for this save.
+        let mut unrestored = crate::sync::lock(&self.unrestored);
+        if let Some(session) = unrestored.get(label) {
+            if session.opening || holds == Holds::Nothing {
+                return sessions.keep(label, &session.file);
+            }
+            sessions.set_aside(&session.file, self.own.pid)?;
+            unrestored.remove(label);
+        }
         sessions.save(label, project)?;
         sessions.drop_taken_over(project);
         Ok(())
@@ -446,9 +531,15 @@ impl Lifecycle {
 
     /// A window was closed by the user: it is not restored after a crash.
     pub fn forget_session(&self, label: &str) {
-        if let Some(s) = &self.sessions {
-            s.forget(label);
+        let Some(s) = &self.sessions else { return };
+        // The user never saw what is in a session that could not be restored.
+        if let Some(session) = crate::sync::lock(&self.unrestored).remove(label) {
+            if let Err(e) = s.set_aside(&session.file, self.own.pid) {
+                log::warn!("a session that could not be restored stays in its window's folder: {e:#}");
+                return;
+            }
         }
+        s.forget(label);
     }
 }
 
@@ -571,6 +662,14 @@ fn stores_pasted_into(source: &Path) -> impl Iterator<Item = &Path> {
     source.ancestors().filter(is_paste_dir).filter_map(Path::parent)
 }
 
+/// Whether both paths name one file; compared as they are when one of them cannot be resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// Window labels become folder names: only `[A-Za-z0-9_-]`, 1..=64 characters.
 fn valid_label(label: &str) -> bool {
     !label.is_empty() && label.len() <= 64 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -622,25 +721,35 @@ impl SessionStore {
 
     /// At start: the previous run's sessions become the recovered ones and the
     /// current run starts with an empty manifest. Session files themselves stay
-    /// (a restart reopens them by path). Never fails.
-    pub fn rotate(&self) {
+    /// (a restart reopens them by path). Never fails: a session that could not be copied keeps its place, is listed again for the next
+    /// start, and comes back here by its window, so that the window does not save over it.
+    fn rotate(&self) -> BTreeMap<String, Unrestored> {
         let mut previous = self.listed(SESSIONS_DIR);
         let recovered = self.dir.join(RECOVERED_DIR);
         let _ = std::fs::remove_dir_all(&recovered);
         let mut copied = Vec::new();
+        let mut stayed = BTreeMap::new();
         for label in previous.drain(..) {
-            if let (Some(from), Some(to)) = (self.file(SESSIONS_DIR, &label), self.file(RECOVERED_DIR, &label)) {
-                if to.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::copy(from, to).is_ok() {
-                    copied.push(label);
+            if let (Some(file), Some(to)) = (self.file(SESSIONS_DIR, &label), self.file(RECOVERED_DIR, &label)) {
+                let copy = std::fs::read(&file)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| Ok(paddock_env::write_atomic(&to, &bytes, false)?));
+                match copy {
+                    Ok(()) => copied.push(label),
+                    Err(e) => {
+                        log::warn!(Window = label.as_str(); "A session could not be set aside for recovery ({e:#}): it stays where it is");
+                        stayed.insert(label, Unrestored { file, opening: false });
+                    }
                 }
             }
         }
         if let Err(e) = self
             .write_manifest(RECOVERED_DIR, copied)
-            .and_then(|_| self.write_manifest(SESSIONS_DIR, Vec::new()))
+            .and_then(|_| self.write_manifest(SESSIONS_DIR, stayed.keys().cloned().collect()))
         {
             log::warn!("could not prepare session recovery: {e:#}");
         }
+        stayed
     }
 
     /// Autosaves a window's session and lists the window in this run's manifest.
@@ -648,12 +757,52 @@ impl SessionStore {
         let path = self.file(SESSIONS_DIR, label).ok_or_else(|| anyhow::anyhow!("invalid window"))?;
         std::fs::create_dir_all(path.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
         project.save(&path)?;
+        self.list(label)?;
+        Ok(path)
+    }
+
+    /// Lists the window in this run's manifest: the next start offers its session.
+    fn list(&self, label: &str) -> anyhow::Result<()> {
         let mut windows = self.current_manifest();
         if !windows.iter().any(|w| w == label) {
             windows.push(label.to_string());
             self.write_manifest(SESSIONS_DIR, windows)?;
         }
-        Ok(path)
+        Ok(())
+    }
+
+    /// The session of the window `label` stays the one in `file`, which could not be restored. It is copied to the window's own place
+    /// when it lies elsewhere (the recovered ones go at the next start).
+    fn keep(&self, label: &str, file: &Path) -> anyhow::Result<()> {
+        let to = self.file(SESSIONS_DIR, label).ok_or_else(|| anyhow::anyhow!("invalid window"))?;
+        if !same_file(&to, file) {
+            let Some(bytes) = self.bytes_of(file)? else { return Ok(()) };
+            std::fs::create_dir_all(to.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
+            paddock_env::write_atomic(&to, &bytes, false)?;
+        }
+        if to.try_exists()? {
+            self.list(label)?;
+        }
+        Ok(())
+    }
+
+    /// Gives a session that could not be restored a name of its own before its window saves other work. One that has such a name keeps it.
+    fn set_aside(&self, file: &Path, pid: u32) -> anyhow::Result<()> {
+        let folder = file.parent().and_then(Path::file_name).unwrap_or_default();
+        if !folder.to_string_lossy().starts_with(TAKEN_OVER) && self.bytes_of(file)?.is_some() {
+            self.take_over(file, pid)
+                .context("a session that could not be restored has to be kept first")?;
+        }
+        Ok(())
+    }
+
+    /// What a session file holds, or `None` when there is none any more.
+    fn bytes_of(&self, file: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+        match there(std::fs::read(file)) {
+            There::Yes(bytes) => Ok(Some(bytes)),
+            There::No => Ok(None),
+            There::NotKnown(why) => Err(why).context("a session that could not be restored cannot be read, so nothing is saved over it"),
+        }
     }
 
     /// Copies the session file `from` of the instance `pid` to a name of its own among these sessions: it replaces none.
@@ -668,7 +817,7 @@ impl SessionStore {
             }
             std::fs::create_dir_all(to.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
             paddock_env::write_atomic(&to, &bytes, false)?;
-            log::info!("The session was handed over to the next Debrief");
+            log::info!("A saved session got a name of its own");
             return Ok(to);
         }
         anyhow::bail!("{MAX_TAKEN_OVER} sessions of earlier restarts still lie there; clear the session backups in Settings ▸ Storage")
@@ -1098,7 +1247,13 @@ pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value
     }
     let mut project = crate::workspace_commands::session_of(&state, "Last session".into(), ui).await?;
     project.reports = readable_reports(reports.unwrap_or_default());
-    crate::error::lift(lifecycle.save_session(state.label(), &project).map_err(err))
+    // Asked only where it decides something: it costs a question to the store.
+    let holds = if lifecycle.is_unrestored(state.label()) && project.sources.is_empty() {
+        crate::workspace_commands::holds(&state).await
+    } else {
+        Holds::Work
+    };
+    crate::error::lift(lifecycle.save_session(state.label(), &project, holds).map_err(err))
 }
 
 /// The reports an autosave keeps. It never fails over a report: one that does not parse is left out.
@@ -1771,12 +1926,12 @@ mod tests {
 
         // Another window's save leaves it, and so does a separate instance, whose own session the main one does not see.
         let other = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
-        next.save_session("w-2", &project_with_store(&d.join("stores").join("w-2-10-1")))
+        next.save_session("w-2", &project_with_store(&d.join("stores").join("w-2-10-1")), Holds::Work)
             .unwrap();
-        other.save_session(MAIN, &opened).unwrap();
+        other.save_session(MAIN, &opened, Holds::Work).unwrap();
         assert!(handed.as_ref().unwrap().is_file(), "not opened and saved by the main instance yet");
         // Opened and saved again: the window's own session names the store now.
-        next.save_session(MAIN, &opened).unwrap();
+        next.save_session(MAIN, &opened, Holds::Work).unwrap();
         assert!(!handed.unwrap().try_exists().unwrap());
         assert!(next.session_stores().unwrap().contains(&store));
         std::fs::remove_dir_all(d).unwrap();
@@ -1789,17 +1944,145 @@ mod tests {
         }
     }
 
+    /// A session that could not be restored, in the main window and in one that got it from the sessions of the run before: the
+    /// autosave of the empty window leaves it alone, and the next start offers it again.
+    #[test]
+    fn a_session_that_could_not_be_restored_is_offered_again_at_the_next_start() {
+        let d = temp("unrestored");
+        {
+            let before = SessionStore::new(d.clone());
+            before.save(MAIN, &project("main's work")).unwrap();
+            before.save("w-2", &project("second's work")).unwrap();
+        }
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&[(10, 1_000)]));
+        let recovered = life.sessions.as_ref().unwrap().recovered();
+        drop(life.restoring(MAIN, &life.session_path(MAIN).unwrap()));
+        drop(life.restoring("w-5", &recovered[1].1));
+        for label in [MAIN, "w-5"] {
+            life.save_session(label, &project("empty"), Holds::Nothing).unwrap();
+            life.save_session(label, &project("empty"), Holds::Nothing).unwrap();
+        }
+        let next = SessionStore::new(d.clone());
+        next.rotate();
+        let offered: Vec<_> = next.recovered().into_iter().map(|(label, file)| (label, name_of(&file))).collect();
+        assert_eq!(
+            offered,
+            [("main".into(), "main's work".into()), ("w-5".into(), "second's work".to_string())]
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// At a start nothing can be copied to the recovered sessions, because a file lies in their place. The window's autosave leaves the
+    /// old session alone, and it is offered as soon as the copy works.
+    #[test]
+    fn a_session_that_could_not_be_copied_for_recovery_is_not_saved_over() {
+        let d = temp("not-copied");
+        SessionStore::new(d.clone()).save(MAIN, &project("the work")).unwrap();
+        std::fs::write(d.join(RECOVERED_DIR), "in the way").unwrap();
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&[(10, 1_000)]));
+        assert!(d.join(RECOVERED_DIR).is_file(), "the copy has to fail");
+        life.save_session(MAIN, &project("empty"), Holds::Nothing).unwrap();
+        std::fs::remove_file(d.join(RECOVERED_DIR)).unwrap();
+        let next = SessionStore::new(d.clone());
+        next.rotate();
+        let offered: Vec<_> = next.recovered().iter().map(|(_, file)| name_of(file)).collect();
+        assert_eq!(offered, ["the work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// One of two sessions cannot be read at a start: the other one is offered, and this one is listed for the next start.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_read_at_a_start_is_listed_for_the_next_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("not-read");
+        let store = SessionStore::new(d.clone());
+        store.save(MAIN, &project("main's work")).unwrap();
+        let second = store.save("w-2", &project("second's work")).unwrap();
+        let rights = |mode| std::fs::set_permissions(&second, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        if std::fs::read(&second).is_ok() {
+            rights(0o600);
+            std::fs::remove_dir_all(d).unwrap();
+            paddock_testkit::not_measured!("this user may read every file", "run the test as a user without that right");
+        }
+        store.rotate();
+        let names = |s: &SessionStore| s.recovered().iter().map(|(_, file)| name_of(file)).collect::<Vec<_>>();
+        assert_eq!(names(&store), ["main's work"]);
+        rights(0o600);
+        store.rotate();
+        assert_eq!(names(&store), ["second's work"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// While a session is being opened nobody knows yet whether that works, whatever the window holds by then. Once it is restored
+    /// the autosave is the window's own again.
+    #[test]
+    fn an_autosave_waits_for_the_session_that_is_being_opened() {
+        let d = temp("unrestored-opening");
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&[(10, 1_000)]));
+        life.save_session(MAIN, &project("the work"), Holds::Work).unwrap();
+        let file = life.session_path(MAIN).unwrap();
+        let restoring = life.restoring(MAIN, &file);
+        life.save_session(MAIN, &project("half of it"), Holds::Work).unwrap();
+        assert_eq!(name_of(&file), "the work");
+        restoring.done();
+        life.save_session(MAIN, &project("cleared by the user"), Holds::Nothing).unwrap();
+        assert_eq!(name_of(&file), "cleared by the user");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Other work in the window is saved, and so the old session first gets a name of its own. The same when the user closes the window.
+    #[test]
+    fn a_session_that_could_not_be_restored_outlives_other_work_and_its_window() {
+        let d = temp("unrestored-aside");
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&[(10, 1_000)]));
+        let store = |n: &str| d.join("stores").join(n);
+        for (label, old) in [(MAIN, "old-main"), ("w-2", "old-2")] {
+            life.save_session(label, &project_with_store(&store(old)), Holds::Work).unwrap();
+            drop(life.restoring(label, &life.session_path(label).unwrap()));
+        }
+        life.save_session(MAIN, &project_with_store(&store("new")), Holds::Work).unwrap();
+        life.forget_session("w-2");
+        assert!(life.session_path("w-2").is_none(), "a closed window is not restored");
+        let mut needed = life.session_stores().unwrap().to_vec();
+        needed.sort();
+        assert_eq!(needed, ["new", "old-2", "old-main"].map(store));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// When the old session cannot be kept, nothing is saved over it.
+    #[test]
+    fn work_is_not_saved_over_a_session_that_cannot_be_set_aside() {
+        let d = temp("unrestored-full");
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&[(10, 1_000)]));
+        life.save_session(MAIN, &project("old"), Holds::Work).unwrap();
+        let file = life.session_path(MAIN).unwrap();
+        drop(life.restoring(MAIN, &file));
+        for n in 1..=MAX_TAKEN_OVER {
+            life.sessions
+                .as_ref()
+                .unwrap()
+                .save(&format!("{TAKEN_OVER}10-{n}"), &project("earlier"))
+                .unwrap();
+        }
+        let said = life.save_session(MAIN, &project("new"), Holds::Work).unwrap_err();
+        assert!(format!("{said:#}").contains("clear the session backups"), "{said:#}");
+        assert_eq!(name_of(&file), "old");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// What an earlier restart handed over and nobody opened stays, and so do the main instance's own sessions.
     #[test]
     fn a_handed_over_session_replaces_no_other() {
         let d = temp("hand-over-twice");
         let procs = [(10, 1_000), (20, 2_000)];
         let main = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
-        main.save_session(MAIN, &project("the main one's")).unwrap();
+        main.save_session(MAIN, &project("the main one's"), Holds::Work).unwrap();
         let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
-        old.save_session(MAIN, &project("first")).unwrap();
+        old.save_session(MAIN, &project("first"), Holds::Work).unwrap();
         let first = old.session_to_hand_over(MAIN).unwrap().unwrap();
-        old.save_session(MAIN, &project("second")).unwrap();
+        old.save_session(MAIN, &project("second"), Holds::Work).unwrap();
         let second = old.session_to_hand_over(MAIN).unwrap().unwrap();
         let names = [first, second, main.session_path(MAIN).unwrap()].map(|p| name_of(&p));
         assert_eq!(names, ["first", "second", "the main one's"]);

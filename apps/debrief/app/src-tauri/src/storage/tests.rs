@@ -45,7 +45,7 @@ fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancell
     let cats = plan::categories(&log_folders(&d.0));
     let ids = [CategoryId::Logs, CategoryId::ErrorSnapshots, CategoryId::Stores];
     let mut seen = Vec::new();
-    let r = clear_all(&cats, &ids, &AtomicBool::new(false), &mut |f| seen.push(f));
+    let r = clear_all(&cats, &ids, &AtomicBool::new(false), &mut |s| seen.push(s));
     assert_eq!(r.freed_bytes, 35);
     assert!(!r.cancelled);
     assert_eq!(r.categories.iter().map(|c| c.id).collect::<Vec<_>>(), ids);
@@ -54,8 +54,8 @@ fn clearing_several_categories_reports_each_with_progress_and_stops_when_cancell
         CategoryClearResult::new(CategoryId::Stores),
         "absent categories have nothing to clear"
     );
-    assert_eq!(seen.last().copied(), Some(1.0));
-    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    let steps = [Step::Looked(1), Step::Item].repeat(items_of(&cats, &ids));
+    assert_eq!((seen.len(), seen), (6, steps), "each item is looked at, then done");
 
     write(&d.0.join("logs").join("debrief.2026-10-15.log"), 10);
     let cats = plan::categories(&log_folders(&d.0));
@@ -87,6 +87,10 @@ fn one_clear_runs_at_a_time_as_a_maintenance_job() {
         ended.lock().unwrap()[0],
         (crate::jobs::JobKind::Maintenance, crate::jobs::JobState::Done)
     );
+    drop(Job::begin(app.handle()).unwrap());
+    let id = ipc(&main, "storage_stores_clear", json!({ "ids": ["not-there"] })).unwrap();
+    let end = ipc(&main, "jobs_wait", json!({ "id": id })).unwrap();
+    assert_eq!(end["result"]["value"]["skipped"][0]["reason"], "already gone", "{end}");
     drop(Job::begin(app.handle()).unwrap());
 }
 
@@ -286,7 +290,7 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
             kept: kept.as_ref(),
             alive: &process_alive,
         };
-        stores::clear(&needs, &ids, &AtomicBool::new(false))
+        stores::clear(&needs, &ids, &AtomicBool::new(false), &mut |_| {})
     };
     let r = clear(&life.session_stores());
     assert!(r.removed.is_empty() && store.try_exists().unwrap(), "{r:?}");
@@ -306,7 +310,7 @@ fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread
         kept: kept.as_ref(),
         alive: &process_alive,
     };
-    stores::clear(&needs, ids, &AtomicBool::new(false))
+    stores::clear(&needs, ids, &AtomicBool::new(false), &mut |_| {})
 }
 
 /// A second Debrief beside the main one has sessions of its own and shares the stores folder: neither its start, nor the automatic

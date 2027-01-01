@@ -5,12 +5,14 @@
 //!   removes the link itself and leaves its target alone.
 //! - Sizing stops at an entry budget and a deadline shared by the whole scan; the result says so
 //!   (`capped`), and the UI shows the sizes as lower bounds.
+//! - Removal takes a [`Whole`]: what was looked at to its end just before, without those limits (it can be cancelled). What could not
+//!   be looked at in full stays in full.
 //! - Removal only touches paths whose parent resolves inside a category's canonical root
 //!   ([`confined`]), and reports what it could not delete (in use, read-only) instead of failing.
 
 use super::model::CategoryClearResult;
 use paddock_env::{there, There};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -63,8 +65,67 @@ pub struct Size {
 
 /// The size of a file or a folder (recursively), without following links. Missing paths are empty.
 pub fn size_of(path: &Path, budget: &mut Budget) -> Size {
+    walk(path, &mut || budget.take())
+}
+
+/// What [`whole`] looked at to its end, and so may be removed.
+#[derive(Debug)]
+pub struct Whole {
+    path: PathBuf,
+    pub size: Size,
+}
+
+/// Why something may not be removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stays {
+    Unread,
+    TooDeep,
+    Cancelled,
+}
+
+impl Stays {
+    /// In words for the UI.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Stays::Unread => "a part of it could not be read, so all of it stays",
+            Stays::TooDeep => "its folders are nested too deeply to look at all of it, so all of it stays",
+            Stays::Cancelled => "the clean-up was cancelled before all of it was looked at",
+        }
+    }
+}
+
+/// How often [`whole`] says how far it is: at the first entry and then after this many.
+const SAY_EVERY: u64 = 1_000;
+
+/// Looks at all of a file or folder before it is removed, however much that is: until `cancel` is set. `looked` gets the number of
+/// entries seen so far.
+pub fn whole(path: &Path, cancel: &AtomicBool, looked: &mut dyn FnMut(u64)) -> Result<Whole, Stays> {
+    let mut seen = 0u64;
+    let size = walk(path, &mut || {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        seen += 1;
+        if seen % SAY_EVERY == 1 {
+            looked(seen);
+        }
+        true
+    });
+    match size {
+        _ if cancel.load(Ordering::Relaxed) => Err(Stays::Cancelled),
+        Size { unread: 1.., .. } => Err(Stays::Unread),
+        Size { capped: true, .. } => Err(Stays::TooDeep),
+        size => Ok(Whole {
+            path: path.to_path_buf(),
+            size,
+        }),
+    }
+}
+
+/// Sums up what lies under `path`; `take` is asked before each entry and ends the walk with `false`.
+fn walk(path: &Path, take: &mut dyn FnMut() -> bool) -> Size {
     let mut size = Size::default();
-    if !budget.take() {
+    if !take() {
         size.capped = true;
         return size;
     }
@@ -103,7 +164,7 @@ pub fn size_of(path: &Path, budget: &mut Budget) -> Size {
             }
         };
         for entry in entries {
-            if !budget.take() {
+            if !take() {
                 size.capped = true;
                 return size;
             }
@@ -135,11 +196,11 @@ pub fn reason(e: &std::io::Error) -> String {
     e.to_string()
 }
 
-/// Removes a file, a link (not its target) or a folder with everything in it. Whatever cannot be
+/// Removes what was looked at: a file, a link (not its target) or a folder with everything in it. Whatever cannot be
 /// deleted is recorded in `out` and left in place, together with the folders that contain it. Returns
-/// whether `path` is gone. Stops early (returning false) once `cancel` is set.
-pub fn remove(path: &Path, cancel: &AtomicBool, out: &mut CategoryClearResult) -> bool {
-    remove_at(path, cancel, out, 0)
+/// whether it is gone. Stops early (returning false) once `cancel` is set.
+pub fn remove(what: &Whole, cancel: &AtomicBool, out: &mut CategoryClearResult) -> bool {
+    remove_at(&what.path, cancel, out, 0)
 }
 
 fn remove_at(path: &Path, cancel: &AtomicBool, out: &mut CategoryClearResult, depth: usize) -> bool {
@@ -277,10 +338,46 @@ pub(crate) mod tests {
         let root = d.0.join("root");
         write(&root.join("small.bin"), 1);
         if !link_dir(&outside, &root.join("link")) {
-            eprintln!("cannot create links here; skipped");
-            return;
+            paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
         }
         assert_eq!(size_of(&root, &mut Budget::standard()).bytes, 1);
+    }
+
+    fn looked_at(path: &Path) -> Whole {
+        whole(path, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    }
+
+    /// Makes a file that lies deeper under `root` than is looked at.
+    pub fn write_too_deep(root: &Path) -> PathBuf {
+        let file = (0..=MAX_DEPTH).fold(root.to_path_buf(), |p, _| p.join("d")).join("deep.bin");
+        write(&file, 3);
+        file
+    }
+
+    #[test]
+    fn the_look_before_a_removal_has_no_limit_says_how_far_it_is_and_can_be_cancelled() {
+        let d = TempDir::new("storage-whole");
+        for i in 0..2_500 {
+            std::fs::File::create(d.0.join(i.to_string())).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut said = Vec::new();
+        let size = whole(&d.0, &cancel, &mut |n| said.push(n)).unwrap().size;
+        assert_eq!((size.files, said), (2_500, vec![1, 1_001, 2_001]));
+        let mut said = Vec::new();
+        let stopped = whole(&d.0, &cancel, &mut |n| {
+            said.push(n);
+            cancel.store(n > 1_000, Ordering::Relaxed);
+        });
+        assert_eq!((stopped.unwrap_err(), said), (Stays::Cancelled, vec![1, 1_001]));
+    }
+
+    #[test]
+    fn what_is_nested_too_deeply_was_not_looked_at() {
+        let d = TempDir::new("storage-too-deep");
+        write(&d.0.join("a.bin"), 1);
+        write_too_deep(&d.0);
+        assert_eq!(whole(&d.0, &AtomicBool::new(false), &mut |_| {}).unwrap_err(), Stays::TooDeep);
     }
 
     #[test]
@@ -289,11 +386,12 @@ pub(crate) mod tests {
         write(&d.0.join("x/a.bin"), 5);
         write(&d.0.join("x/y/b.bin"), 7);
         let mut out = CategoryClearResult::new(CategoryId::Logs);
-        assert!(remove(&d.0.join("x"), &AtomicBool::new(false), &mut out));
+        let x = looked_at(&d.0.join("x"));
+        assert!(remove(&x, &AtomicBool::new(false), &mut out));
         assert!(!d.0.join("x").exists());
         assert_eq!((out.freed_bytes, out.removed_files, out.skipped_count), (12, 2, 0));
         // Already gone counts as removed.
-        assert!(remove(&d.0.join("x"), &AtomicBool::new(false), &mut out));
+        assert!(remove(&x, &AtomicBool::new(false), &mut out));
     }
 
     #[test]
@@ -304,11 +402,10 @@ pub(crate) mod tests {
         let root = d.0.join("root");
         std::fs::create_dir_all(&root).unwrap();
         if !link_dir(&outside, &root.join("link")) {
-            eprintln!("cannot create links here; skipped");
-            return;
+            paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
         }
         let mut out = CategoryClearResult::new(CategoryId::WebviewCache);
-        assert!(remove(&root, &AtomicBool::new(false), &mut out));
+        assert!(remove(&looked_at(&root), &AtomicBool::new(false), &mut out));
         assert!(!root.exists());
         assert!(outside.join("keep.bin").is_file(), "the link's target must survive");
         assert_eq!(out.freed_bytes, 0);
@@ -319,7 +416,7 @@ pub(crate) mod tests {
         let d = TempDir::new("storage-cancel");
         write(&d.0.join("x/a.bin"), 5);
         let mut out = CategoryClearResult::new(CategoryId::Logs);
-        assert!(!remove(&d.0.join("x"), &AtomicBool::new(true), &mut out));
+        assert!(!remove(&looked_at(&d.0.join("x")), &AtomicBool::new(true), &mut out));
         assert!(d.0.join("x/a.bin").is_file());
     }
 
@@ -330,11 +427,13 @@ pub(crate) mod tests {
         write(&busy, 4);
         write(&d.0.join("x/free.bin"), 6);
         let Some(_hold) = hold(&busy) else {
-            eprintln!("cannot make a file undeletable here (running as root?); skipped");
-            return;
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
         };
         let mut out = CategoryClearResult::new(CategoryId::WebviewCache);
-        let gone = remove(&d.0.join("x"), &AtomicBool::new(false), &mut out);
+        let gone = remove(&looked_at(&d.0.join("x")), &AtomicBool::new(false), &mut out);
         release(&busy);
         assert!(!gone);
         assert!(busy.is_file(), "the file in use stays");
@@ -406,8 +505,7 @@ pub(crate) mod tests {
         let root = d.0.join("root");
         std::fs::create_dir_all(&root).unwrap();
         if !link_dir(&outside, &root.join("link")) {
-            eprintln!("cannot create links here; skipped");
-            return;
+            paddock_testkit::not_measured!("no link can be made here", "run the test as a user who may make links");
         }
         let canon = std::fs::canonicalize(&root).unwrap();
         assert!(confined(&canon, &root.join("link").join("victim.bin")).is_err());

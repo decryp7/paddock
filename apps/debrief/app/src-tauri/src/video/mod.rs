@@ -36,7 +36,7 @@ pub(crate) const MEDIA_BASE: &str = if cfg!(windows) {
 pub struct VideoState {
     pub(crate) ffmpeg: FfmpegStore,
     pub(crate) catalog: FfmpegCatalog,
-    /// Scratch folders of passes and self-tests (emptied at start).
+    /// Scratch folders of passes and self-tests (at start, those of a Debrief that is gone are removed).
     pub(crate) scratch: PathBuf,
     edit: Mutex<()>,
     /// Where this machine's describe-rate history is kept.
@@ -46,7 +46,7 @@ pub struct VideoState {
 impl VideoState {
     pub(crate) fn new(root: PathBuf) -> VideoState {
         let scratch = root.join("scratch");
-        let _ = std::fs::remove_dir_all(&scratch);
+        sweep_scratch(&scratch, std::process::id(), &crate::lifecycle::os_probe);
         VideoState {
             ffmpeg: FfmpegStore::new(root.join("ffmpeg")),
             catalog: FfmpegCatalog::embedded(),
@@ -89,6 +89,28 @@ impl VideoState {
         let dir = self.scratch.join(format!("{what}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         Ok(Scratch(dir))
+    }
+}
+
+/// Removes the scratch folders (`<what>-<pid>-<n>`) that an ended Debrief left. Another Debrief may be at work in the same folder: what
+/// belongs to a process that runs, or of which nothing is known, stays, and so does anything of another name.
+fn sweep_scratch(scratch: &std::path::Path, own_pid: u32, probe: crate::lifecycle::Probe<'_>) {
+    let entries = match std::fs::read_dir(scratch) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            log::warn!("video: left-over scratch folders stay until the next start: {e}");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|n| n.rsplit('-').nth(1)?.parse::<u32>().ok());
+        if pid.is_some_and(|pid| crate::lifecycle::left_behind(pid, own_pid, probe)) {
+            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                log::warn!("video: a left-over scratch folder stays until the next start: {e}");
+            }
+        }
     }
 }
 

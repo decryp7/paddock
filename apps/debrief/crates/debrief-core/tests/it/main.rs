@@ -22,6 +22,7 @@ mod mixed_sources;
 mod names_eval;
 mod names_perf;
 mod names_search;
+mod offset_before_comma;
 mod outliers;
 mod package_export_cancel;
 mod parsers;

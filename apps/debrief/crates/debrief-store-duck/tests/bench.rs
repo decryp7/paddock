@@ -1,7 +1,6 @@
-//! The ADR 0014 benchmark at scale: `DEBRIEF_BENCH_EVENTS=10000000 cargo test --release --test bench -- --nocapture`
+//! The ADR 0014 benchmark at scale: `DEBRIEF_BENCH_EVENTS=10000000 cargo test --release --test bench -- --ignored --nocapture`
 //! generates the corpus (once, in `DEBRIEF_BENCH_DIR`, default the temp folder), imports it, reopens the store
-//! and times the interactive operations, with the peak RSS of each phase. Without `DEBRIEF_BENCH_EVENTS` it
-//! does nothing.
+//! and times the interactive operations, with the peak RSS of each phase. Ignored by default.
 
 mod common;
 
@@ -46,12 +45,13 @@ fn dir_mb(p: &std::path::Path) -> f64 {
 }
 
 #[test]
+#[ignore = "a benchmark: run by debrief-bench.yml"]
 fn interactive_operations_at_scale() {
     debrief_alloc::tune();
-    let Some(events) = std::env::var("DEBRIEF_BENCH_EVENTS").ok().and_then(|v| v.parse::<u64>().ok()) else {
-        eprintln!("skipped: set DEBRIEF_BENCH_EVENTS (e.g. 10000000) to run the benchmark");
-        return;
-    };
+    let events: u64 = std::env::var("DEBRIEF_BENCH_EVENTS")
+        .expect("set DEBRIEF_BENCH_EVENTS (e.g. 10000000)")
+        .parse()
+        .expect("DEBRIEF_BENCH_EVENTS is a number");
     // Without `DEBRIEF_BENCH_DIR` the corpus goes into a private folder that is removed at the end (set it to keep and reuse
     // the corpus between runs).
     let scratch = tempfile::tempdir().unwrap();
