@@ -664,9 +664,7 @@ fn the_real_read_of_the_health_page_keeps_the_status_and_the_whole_page() {
 
 /// The services of a command that starts a run.
 fn to_start() -> Vec<Service> {
-    let mut list = services("https://gitea.invalid", &HashMap::new(), false).0;
-    list.push(parts_of("https://gitea.invalid"));
-    list
+    real_services("https://gitea.invalid", "a test", false)
 }
 
 #[test]
