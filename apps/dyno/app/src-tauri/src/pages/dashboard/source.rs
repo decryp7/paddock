@@ -26,6 +26,9 @@ pub(super) struct Source {
     pub known: Known,
     asker: Asker,
     _hears: [Subscription; 2],
+    /// What a test has put there stays, whatever the agent says.
+    #[cfg(test)]
+    planted: Vec<Topic>,
 }
 
 impl Source {
@@ -71,6 +74,8 @@ impl Source {
                     source.happens(&[Topic::Activities], cx);
                 }),
             ],
+            #[cfg(test)]
+            planted: Vec::new(),
         }
     }
 
@@ -109,6 +114,10 @@ impl Source {
                     log::warn!("the dashboard has no answer to {topic:?}: {} ({:?})", e.message, e.code);
                 }
                 let told = source.update(cx, |source, cx| {
+                    #[cfg(test)]
+                    if source.planted.contains(&topic) {
+                        return;
+                    }
                     source.known.came(topic, range, answer);
                     // Something may have happened meanwhile.
                     source.asks(cx);
@@ -174,5 +183,11 @@ impl Source {
         let answer = data::said(answer, cx);
         self.known.came(topic, self.known.chosen.range, answer);
         cx.notify();
+    }
+
+    /// The same for the rest of the test: no answer of the agent takes its place, neither one on its way nor one after news.
+    pub fn plants(&mut self, topic: Topic, found: Found, cx: &mut Context<Self>) {
+        self.planted.push(topic);
+        self.answer(topic, Ok(found), cx);
     }
 }

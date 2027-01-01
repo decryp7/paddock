@@ -33,9 +33,12 @@ pub(crate) fn page(stage: &Stage, section: &'static str) -> Page {
     stage.cx.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
     page.resize(900.0, 1400.0);
     // The rows push what is below them down, and a click would miss it.
-    stage.until("the settings are there", || {
-        let known = |cx: &App| cx.global::<This>().0.read(cx).live.current(&data::standing(cx)).is_ok();
-        stage.cx.read(known)
+    // They may be there from before. An answer that is still on its way would take the place of what the test does next.
+    stage.until("the settings are there, and no question waits", || {
+        stage.cx.read(|cx| {
+            let known = cx.global::<This>().0.read(cx);
+            known.waits.is_none() && known.live.current(&data::standing(cx)).is_ok()
+        })
     });
     page
 }
@@ -117,10 +120,7 @@ fn settings_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext) {
     stage.until("the settings are there", || page.shows(row));
     stage.cx.update(|cx| {
         let failed = data::said(Err(crate::dto::CommandError::internal("The disk is full.")), cx);
-        cx.global::<This>().0.clone().update(cx, |known, cx| {
-            known.live.merges(failed, newer);
-            known.tells(cx);
-        });
+        cx.global::<This>().0.clone().update(cx, |known, cx| known.came(failed, cx));
     });
     assert!(!page.shows(row));
     page.click("elsewhere-again");
