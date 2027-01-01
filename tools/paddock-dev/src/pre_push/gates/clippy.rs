@@ -31,6 +31,21 @@ pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Pl
     Planned::Run(g)
 }
 
+/// The workspaces that are also looked at with their default features, each with all of them in the first look. A program of ours is built
+/// without the kit's `test-support`, so a test module that needs it and isn't marked for it compiles in the first look and not in the second
+/// (run 15321). Here only for this system: the same form for Windows is CI's, in the job `kit` on its Windows leg.
+const ALSO_WITH_DEFAULTS: [&str; 1] = ["kit"];
+
+/// The second look at a workspace of [`ALSO_WITH_DEFAULTS`], in the build folder of the first: 4 s after a change, 93 s the first time.
+pub(super) fn default_clippy_row(ws: &str, facts: &Facts) -> Option<Planned> {
+    let Planned::Run(mut g) = ALSO_WITH_DEFAULTS.contains(&ws).then(|| host_clippy_row(ws, false, facts))? else {
+        return None;
+    };
+    g.id = format!("clippy-default {ws}");
+    g.next = "what only a test needs is marked for its feature, such as `cfg(all(test, feature = \"test-support\"))`".into();
+    Some(Planned::Run(g))
+}
+
 /// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
 /// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. An inactive app's workspace gets it
 /// too (the row table's `Inactive::Runs`, decision 218). A heavy row through sccache that runs beside the others (rank 3).

@@ -42,7 +42,7 @@ pub struct RowKind {
     pub main_push: bool,
     /// What its reuse key reads (fixed repository-wide rows only).
     pub reads: Reads,
-    /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-windows`), where an inactive app's rows are named.
+    /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-default`, `clippy-windows`), where an inactive app's rows are named.
     pub lint: bool,
     /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
     pub inactive: Inactive,
@@ -116,6 +116,11 @@ pub const ROWS: &[RowKind] = &[
         lint: true,
         inactive: Inactive::Runs,
         ..per_workspace("clippy")
+    },
+    RowKind {
+        lint: true,
+        inactive: Inactive::Runs,
+        ..per_workspace("clippy-default")
     },
     // Decision 218 (2026-12-02): the Windows Clippy runs for an inactive app too, as CI's rule-54 throwaway run is otherwise the only
     // place that sees an app's Windows-only errors.
@@ -362,7 +367,7 @@ pub fn reads_of(first: &str) -> Reads {
     kind_named(first).filter(|k| !k.per_workspace).map_or(Reads::Nothing, |k| k.reads)
 }
 
-/// The per-workspace lint rows (`fmt`, `clippy`, `clippy-windows`) an inactive app's workspace has left out, in table order.
+/// The per-workspace lint rows (`fmt`, `clippy`, `clippy-default`, `clippy-windows`) an inactive app's workspace has left out, in table order.
 pub fn inactive_skipped_lint_kinds() -> Vec<&'static str> {
     ROWS.iter()
         .filter(|k| k.lint && k.inactive == Inactive::Skipped)

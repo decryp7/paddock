@@ -191,6 +191,48 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
     assert_eq!(by("commit-lint").args.join(" "), "conformance commit-lint --range abc..HEAD");
 }
 
+/// Run 15321 was red on a form that only CI looked at (roadmap 2045): the push check has each `cargo clippy` of CI's job `kit`, and what stays
+/// CI's for Windows stands here.
+#[test]
+fn the_push_looks_at_the_kit_in_every_form_that_ci_does() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
+    let ci = &yaml_rust2::YamlLoader::load_from_str(&text).unwrap()[0];
+    let forms = |words: &str| -> BTreeSet<String> {
+        let runs = ci["jobs"]["kit"]["steps"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["run"].as_str());
+        let lines = runs.flat_map(str::lines).filter_map(|l| l.split_once(words));
+        lines.map(|(_, form)| form.trim().to_string()).collect()
+    };
+    let ci = forms("-- cargo clippy ");
+    assert_eq!(ci.len(), 2, "{ci:?}");
+    let mut plan = plan();
+    plan["packages"]["kit"] = json!(["paddock-kit"]);
+    let mut facts = facts();
+    // Without a folder of its own the arguments are CI's.
+    facts.target_dir = None;
+    let planned = plan_gates(&plan, &change(&["kit/paddock-kit/src/lib.rs"]), &facts);
+    let here = |before: &str| -> BTreeSet<String> {
+        let of_kit = run_gates(&planned).into_iter().filter(|g| g.cwd == "kit");
+        let args = of_kit.map(|g| g.args.join(" "));
+        args.filter_map(|a| a.strip_prefix(before).map(str::to_string)).collect()
+    };
+    assert_eq!(here("clippy "), ci);
+    let windows = here("xwin clippy --config build.target-dir='target/xwin' --target x86_64-pc-windows-msvc ");
+    let only_ci: Vec<&String> = ci.difference(&windows).collect();
+    assert_eq!(only_ci, ["--workspace --all-targets --locked -- -D warnings"], "{windows:?}");
+    // Both looks at this system share the build folder, and so do not run at once.
+    let folders: BTreeSet<_> = run_gates(&planned)
+        .into_iter()
+        .filter(|g| g.args.first().is_some_and(|a| a == "clippy"))
+        .map(|g| &g.build_dir)
+        .collect();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+}
+
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads
 /// them from it and not from a hand list (ER-42).
 fn real_registry() -> crate::generators::registry::Registry {

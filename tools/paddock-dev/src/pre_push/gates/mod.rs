@@ -30,7 +30,7 @@ use audits::member_audits;
 pub use audits::{AUDIT_BLIND, AUDIT_PROFILE, audit_dev_filter, split_audit_filter};
 pub use clippy::WINDOWS_LINTED_TOOLS;
 pub(super) use clippy::windows_skip_reason;
-use clippy::{host_clippy_row, inactive_windows_unreached, windows_clippy_row};
+use clippy::{default_clippy_row, host_clippy_row, inactive_windows_unreached, windows_clippy_row};
 use commit_lint::commit_lint;
 use conformance::{approval_stage_env, conformance, conformance_tests};
 use dropped_errors::dropped_errors;
@@ -390,7 +390,6 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
     out.push(registrations(facts));
     for ws in workspaces(plan) {
-        // CI also lints the kit with its default features; here one look with all of them is enough.
         let all_features = matches!(ws.as_str(), "crates" | "kit");
         out.push(Planned::Run(gate(
             format!("lockfile {ws}"),
@@ -416,6 +415,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                 });
             }
             out.push(host_clippy_row(&ws, all_features, facts));
+            out.extend(default_clippy_row(&ws, facts));
             out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
@@ -428,6 +428,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             "format your own files (`rustfmt --edition 2024 <file>`; never `cargo fmt --all` while others edit), then re-run `./dev check --pre-push`".to_string(),
         )));
         out.push(host_clippy_row(&ws, all_features, facts));
+        out.extend(default_clippy_row(&ws, facts));
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     out.extend(dropped_errors(plan, &own, facts));
