@@ -32,7 +32,7 @@ use crate::workspace::{
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::Result;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -101,6 +101,8 @@ pub struct LiveSession {
     /// up for by the next one.
     silence_judged: Option<i64>,
     prev_detect: Option<i64>,
+    /// The crashes that the detectors found so far, by time and instance, as long as their window can show one again.
+    crashes: BTreeSet<(i64, Option<String>)>,
     last_detect_at: Option<Instant>,
     /// Up to when each rule has looked, by its name. It moves only when the rule really looked, as [`Self::silence_judged`].
     rules_looked: HashMap<String, i64>,
@@ -172,6 +174,7 @@ impl LiveSession {
             baseline: None,
             silence_judged: None,
             prev_detect: None,
+            crashes: BTreeSet::new(),
             last_detect_at: None,
             rules_owed: false,
             detectors_owed: false,
@@ -187,6 +190,7 @@ impl LiveSession {
         self.baseline = store.summary()?.to;
         self.silence_judged = None;
         self.prev_detect = None;
+        self.crashes.clear();
         self.last_detect_at = None;
         self.rules_owed = false;
         self.detectors_owed = false;
@@ -660,6 +664,7 @@ impl LiveSession {
             )?;
         }
         self.prev_detect = Some(now);
+        self.crashes.retain(|(at, _)| *at >= now.saturating_sub(rules.window));
         report.not_judged.extend(lost);
         Ok(())
     }
@@ -681,8 +686,17 @@ impl LiveSession {
             },
         })?;
         for a in found.result {
-            // Silence has its own live detector; older findings were reported (or not) before.
-            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || since.is_some_and(|p| a.span.last() < p) {
+            // Silence has its own live detector.
+            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) {
+                continue;
+            }
+            // Older findings were reported (or not) before. A crash is seen only when the program has ended, so it can be older
+            // than the last look: it is new when it was not among the crashes seen so far.
+            let seen = match a.kind {
+                AnomalyKind::Crash => !self.crashes.insert((a.span.from(), a.instance.clone())),
+                _ => since.is_some_and(|p| a.span.last() < p),
+            };
+            if seen {
                 continue;
             }
             let kind = crate::workspace::kind_name(a.kind);

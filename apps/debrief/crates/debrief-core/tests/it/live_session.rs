@@ -503,6 +503,35 @@ fn a_crash_then(tag: &str, fail: bool, moves_on_to: u32) -> (TailReport, TailRep
     (first, next)
 }
 
+/// A program writes its last words in two lines; the second one is its last. The alerts of that round, and of the next one.
+fn last_words(tag: &str, trigger: &str) -> (Vec<String>, Vec<String>) {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1s\"\n";
+    let dir = Dir::new(tag);
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(&path, &format!("{trigger}{}", line(22, "INF", "WEB01", "closing the files")));
+    let same = of_kind(&refresh(&store, &mut session, &path), "crash");
+    let mut later = Vec::new();
+    for second in [45, 50, 55] {
+        append(&path, &line(second, "INF", "WEB02", "tick"));
+        later.extend(of_kind(&refresh(&store, &mut session, &path), "crash"));
+    }
+    (same, later)
+}
+
+#[test]
+fn a_crash_is_told_once_though_the_program_wrote_one_more_line_and_the_log_went_on_later() {
+    let error = "2026-10-14 10:00:20.000 +00:00 [ERR] Request failed {\"MachineName\": \"WEB01\"}\nSystem.InvalidOperationException: boom\n   at Shop.Pay()\n";
+    assert_eq!(last_words("last-words-error", error), (vec![], vec!["WEB01".to_string()]));
+}
+
+#[test]
+fn a_fatal_event_that_nothing_follows_is_told_as_a_crash_and_only_once() {
+    let fatal = line(20, "FTL", "WEB01", "Host terminated unexpectedly");
+    assert_eq!(last_words("last-words-fatal", &fatal), (vec!["WEB01".to_string()], vec![]));
+}
+
 #[test]
 fn the_detectors_make_up_for_the_time_in_which_they_could_not_look() {
     let (answered, _) = a_crash_then("crash-seen", false, 50);
