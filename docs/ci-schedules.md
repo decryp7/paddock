@@ -99,6 +99,12 @@ nightly and debrief hold many unrelated jobs; only the stagger and the runner's 
 
 ## Active apps
 
+**A test of an app stands in the app's contract** (`apps/<app>/paddock.ci.json`), never as a step of `nightly.yml`: there it would run every night, also
+while the app waits, and its failure would hold every landing. Two stand there that were steps of the nightly: the deep check of Dyno's link (1.08
+million states, 7 s), and the start of the pinned browser out of its archive for Spotter. Such a line runs wherever the app's Linux leg runs: in a
+landing that reaches the app and every night while the app is active, and in the weekly run always. The planner decides it, as for all tests of an app.
+An app's fuzz targets can't stand in a contract, because they need another image. They are jobs of `weekly-apps.yml`, or of the app's own workflow.
+
 **Foundation first (user, 2026-11-24):** "Focus on foundation first then slowly turn the products on one by one." Branch
 CI (ci.yml, debrief.yml and the release workflows' plans) run the foundation, that is the shared crates, the ui packages,
 paddock-dev, conformance, icons, eslint and the workflow and gates checks, plus only the apps named in `docs/ci-active-apps.toml`:
