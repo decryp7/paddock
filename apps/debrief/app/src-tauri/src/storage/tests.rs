@@ -170,6 +170,39 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
     (d, life, store)
 }
 
+/// The user looks at the list, and then a window opens one of the sessions on it, or saves it: it stays, whichever line was chosen.
+#[test]
+fn a_session_that_a_window_took_since_the_list_was_shown_stays() {
+    use crate::lifecycle::keep::tests::{offered, run, session};
+    use crate::lifecycle::Holds;
+    let d = TempDir::new("storage-taken");
+    run(&d.0, 1).save_session("w-2", &session("work", None), Holds::Work).unwrap();
+    let life = run(&d.0, 2);
+    let file = offered(&life, "work").unwrap();
+    let listed = || {
+        let mut f = log_folders(&d.0);
+        f.data = Some(d.0.clone());
+        f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+        f.waiting_sessions = life.waiting_folders();
+        plan::categories(&f)
+    };
+    let clear = |shown: &[plan::Category], id| {
+        let r = clear_all(shown, &[id], &AtomicBool::new(false), &mut |_| {}, &guard(&life));
+        r.categories.into_iter().next().unwrap()
+    };
+    let shown = listed();
+    let opening = life.restoring("w-5", &file).unwrap();
+    let r = clear(&shown, CategoryId::WaitingSessions);
+    assert!(file.is_file() && r.skipped[0].reason.contains("is opening"), "{r:?}");
+    opening.done();
+    life.save_session("w-5", &session("work", None), Holds::Work).unwrap();
+    let r = clear(&shown, CategoryId::WaitingSessions);
+    assert!(file.is_file() && r.skipped[0].reason.contains("does not wait"), "{r:?}");
+    clear(&listed(), CategoryId::Sessions);
+    let saved = d.0.join("sessions").join("w-5").join(file.file_name().unwrap());
+    assert!(!file.exists() && saved.is_file(), "the old copy goes, the window's own stays");
+}
+
 /// Which bundle a damaged session needs nobody can say, so the bundle of a healthy one is not in danger either.
 #[test]
 fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {

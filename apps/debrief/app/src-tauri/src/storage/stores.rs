@@ -410,6 +410,20 @@ mod tests {
         }
     }
 
+    /// The look at a large store takes a while, and a window opens it meanwhile.
+    #[test]
+    fn a_store_opened_while_it_is_looked_at_is_not_removed() {
+        let d = TempDir::new("stores-meanwhile");
+        let dir = make(&d.0, "w-3-4", 10);
+        let knows = knows(&[], &[]);
+        let mut held = None;
+        let r = clear(&knows.needs(&d.0, &no_one), &["w-3-4".into()], &AtomicBool::new(false), &mut |_| {
+            held.get_or_insert_with(|| knows.life.hold(&dir));
+        });
+        assert!(held.is_some() && dir.join("data.duckdb").is_file(), "{r:?}");
+        assert!(r.skipped[0].reason.contains("open"), "{r:?}");
+    }
+
     #[test]
     fn a_store_opened_after_the_list_was_shown_is_not_removed() {
         let d = TempDir::new("stores-race");

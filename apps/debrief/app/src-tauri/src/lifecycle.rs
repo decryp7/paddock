@@ -553,7 +553,7 @@ impl Lifecycle {
     }
 
     /// Autosaves a window's session. What the window restored no longer waits after that.
-    fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
+    pub(crate) fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
         let mut restores = crate::sync::lock(&self.restores);
         if restores.stayed.holds(label) {

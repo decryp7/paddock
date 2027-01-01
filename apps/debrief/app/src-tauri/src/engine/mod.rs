@@ -752,19 +752,22 @@ mod tests {
     #[test]
     fn a_store_goes_with_its_window_only_when_it_may() {
         let t = crate::test_support::TempDir::new("engine-owns");
-        for (kind, asked, goes) in [
-            (StoreKind::Scratch, true, true),
-            (StoreKind::Project, true, false),
-            (StoreKind::Scratch, false, false),
+        for (kind, asked, needed, goes) in [
+            (StoreKind::Scratch, true, false, true),
+            (StoreKind::Scratch, true, true, false),
+            (StoreKind::Project, true, false, false),
+            (StoreKind::Scratch, false, false, false),
         ] {
             let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
-            if asked {
-                engine.kept_by(&knows(&[], &[]).life);
-            }
             let dir = engine.store().unwrap().store_dir();
+            // A session of another window may name it.
+            let knows = knows(&[], if needed { std::slice::from_ref(&dir) } else { &[] });
+            if asked {
+                engine.kept_by(&knows.life);
+            }
             engine.reopen(&dir, kind).unwrap();
             engine.shutdown(false);
-            assert_eq!(dir.try_exists().unwrap(), !goes, "{kind:?}, asked: {asked}");
+            assert_eq!(dir.try_exists().unwrap(), !goes, "{kind:?}, asked: {asked}, needed: {needed}");
         }
     }
 

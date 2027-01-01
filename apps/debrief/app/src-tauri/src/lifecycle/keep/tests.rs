@@ -28,7 +28,7 @@ pub(crate) fn stays(life: &Lifecycle, dir: &Path) -> Option<Kept> {
     life.why_kept(dir.parent().unwrap(), dir, &Asks::CleanUp(&|_| false))
 }
 
-fn session(name: &str, store: Option<&Path>) -> ProjectFile {
+pub(crate) fn session(name: &str, store: Option<&Path>) -> ProjectFile {
     ProjectFile {
         version: 1,
         name: name.into(),
@@ -38,7 +38,7 @@ fn session(name: &str, store: Option<&Path>) -> ProjectFile {
     }
 }
 
-fn run(data: &Path, pid: u32) -> Arc<Lifecycle> {
+pub(crate) fn run(data: &Path, pid: u32) -> Arc<Lifecycle> {
     let look = |p: u32| if p == pid { Look::Started(1_000) } else { Look::Gone };
     Arc::new(Lifecycle::begin_with(
         Some(data.to_path_buf()),
@@ -50,7 +50,7 @@ fn run(data: &Path, pid: u32) -> Arc<Lifecycle> {
 }
 
 /// The waiting session with this name, as Debrief offers it.
-fn offered(life: &Lifecycle, name: &str) -> Option<PathBuf> {
+pub(crate) fn offered(life: &Lifecycle, name: &str) -> Option<PathBuf> {
     let named = |file: &PathBuf| ProjectFile::load(file).unwrap().name == name;
     life.waiting().into_iter().map(|(_, file)| file).find(named)
 }
