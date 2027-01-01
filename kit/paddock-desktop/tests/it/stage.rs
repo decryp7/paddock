@@ -21,6 +21,8 @@ const EACH: Duration = Duration::from_secs(3);
 struct Other {
     value: Arc<AtomicUsize>,
     asked: Arc<AtomicUsize>,
+    /// What the page showed at each click.
+    seen: Arc<Mutex<Vec<usize>>>,
     /// Who holds it keeps the answers back.
     busy: Arc<Mutex<()>>,
 }
@@ -74,7 +76,10 @@ impl Looks {
 impl Render for Looks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shows = format!("shows-{}", self.shows);
-        let adds = cx.listener(|this: &mut Self, _, _, cx| this.waits = Self::asks(&this.other, 1, cx));
+        let adds = cx.listener(|this: &mut Self, _, _, cx| {
+            this.other.seen.lock().unwrap().push(this.shows);
+            this.waits = Self::asks(&this.other, 1, cx);
+        });
         div()
             .size_full()
             .child(Button::new("add", Kind::Ordinary, "Add one").on_click(adds))
@@ -107,6 +112,11 @@ fn two_clicks_land_one_after_the_other(cx: &mut TestAppContext) {
     page.click("add").click("add");
     stage.rests();
     assert!(page.shows("shows-2"));
+    assert_eq!(
+        *other.seen.lock().unwrap(),
+        [0, 1],
+        "the page knew the first answer at the second click"
+    );
     assert_eq!(other.asked(), 3, "one look of its own and two clicks");
     stage.ends();
 }
