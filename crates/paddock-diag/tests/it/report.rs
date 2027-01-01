@@ -169,7 +169,7 @@ fn nothing_private_survives_in_any_file() {
         assert!(v.is_object());
     }
     assert!(
-        log.contains("<user>") && log.contains("~/Documents/a.log"),
+        log.contains("<user>") && log.contains("~/Documents/<left out: 12 characters>"),
         "{log}"
     );
 }
