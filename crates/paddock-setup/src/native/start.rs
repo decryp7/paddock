@@ -6,8 +6,8 @@ use super::wide::to_wide;
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
-    DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, GetExitCodeProcess, LOGON_WITH_PROFILE,
@@ -56,30 +56,14 @@ fn copy_of_token(process: &Owned) -> Result<Owned, String> {
         | TOKEN_ADJUST_DEFAULT
         | TOKEN_ADJUST_SESSIONID;
     let failed = |what: &str| format!("{what} (Windows error {})", handle::last_error());
-    let (mut token, mut copy) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let mut token = std::ptr::null_mut();
     // SAFETY: valid handles and out pointers; each handle that Windows gives is owned at once.
     unsafe {
-        if OpenProcessToken(process.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) == 0 {
-            return Err(failed(
-                "the token of the desktop's user could not be opened",
-            ));
-        }
-        let token = Owned(token);
-        if DuplicateTokenEx(
-            token.0,
-            FOR_A_START,
-            std::ptr::null(),
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut copy,
-        ) == 0
-        {
-            return Err(failed(
-                "the token of the desktop's user could not be copied",
-            ));
+        if OpenProcessToken(process.0, FOR_A_START, &mut token) == 0 {
+            return Err(failed("the token could not be opened"));
         }
     }
-    Ok(Owned(copy))
+    Ok(Owned(token))
 }
 
 /// Starts `program` with the arguments `args` and the rights, the folders and the environment of the person whose desktop this is.
