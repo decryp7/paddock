@@ -251,12 +251,15 @@ struct Bench {
     changes: Rc<Cell<u32>>,
 }
 
-fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
-    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+fn started(cx: &TestAppContext) -> TestAppContext {
+    start(cx, Look::new(Accent::GRAPHITE), |cx| {
         cx.set_global(Disk::default());
         dock::start(kinds(), cx);
-    });
-    open(&cx, saved)
+    })
+}
+
+fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
+    open(&started(cx), saved)
 }
 
 /// A second dock of the same program.
@@ -1624,10 +1627,7 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
 
 /// A dock whose left side has a panel that says how much room it wants and needs.
 fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
-    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
-        cx.set_global(Disk::default());
-        dock::start(kinds(), cx);
-    });
+    let cx = started(cx);
     let mut parts = parts();
     (parts[0].size, parts[0].panels) = (named, vec![WIDE]);
     open_with(&cx, parts, saved)
@@ -1663,6 +1663,47 @@ fn the_divider_of_a_side_stops_at_the_least_size_of_its_panel(cx: &mut TestAppCo
     assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0));
     b.page.drag("divider-left", 2000.0, 0.0);
     assert!(size_of(&b, "panel-sample.counter").0 > 98.0, "the middle keeps its least size too");
+}
+
+#[gpui::test]
+fn the_dividers_at_the_right_and_at_the_bottom_stop_too(cx: &mut TestAppContext) {
+    // The least height is meant for the whole part, its title included.
+    for (area, divider, by, least) in [
+        (Area::Right, "divider-right", (900.0, 0.0), 180.0),
+        (Area::Bottom, "divider-bottom", (0.0, 100.0), 250.0),
+    ] {
+        let of = |b: &Bench| {
+            let (wide, high) = size_of(b, "panel-sample.wide");
+            if area == Area::Right { wide } else { high }
+        };
+        let mut parts = parts();
+        parts.retain(|part| part.area == Area::Center);
+        parts.push(Start {
+            area,
+            size: 300.0,
+            panels: vec![WIDE],
+            hidden: false,
+        });
+        let b = open_with(&started(cx), parts, None);
+        let before = of(&b);
+        let (dx, dy) = if area == Area::Right { (-40.0, 0.0) } else { (0.0, -40.0) };
+        b.page.drag(divider, dx, dy);
+        assert!(
+            is_near(of(&b), before + 40.0),
+            "{divider} goes with the pointer: {before} {}",
+            of(&b)
+        );
+        b.page.hold(divider, by.0, by.1);
+        let held = of(&b);
+        assert!(
+            (least - 30.0..=least + 1.0).contains(&held),
+            "{divider} while it is dragged: {held}"
+        );
+        b.page.release();
+        let after = of(&b);
+        assert!((least - 30.0..=least + 1.0).contains(&after), "{divider} after that: {after}");
+        b.close();
+    }
 }
 
 /// Puts the log below the wide panel, as a group of its own.
