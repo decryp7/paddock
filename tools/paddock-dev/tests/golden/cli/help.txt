@@ -100,7 +100,7 @@ Commands:
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
-  clippy-args          The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. What the look for Windows needs is not there on Linux yet, so it is not among them. Exit 2 when the packages can't be read
+  clippy-args          The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. Where the push check also reads the code for Windows, those looks follow. Exit 2 when the packages can't be read, 1 when the contract of the app can't
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   windows-files        Microsoft's SDK and C library for the checks of our Windows code on CI's Linux machine (roadmap 2062). Gives each folder a link to the files, which all jobs of the machine share, and fetches them when no job did it before. The later steps of the job get the versions
@@ -477,7 +477,7 @@ Options:
   -h, --help                   Print help
 
 === ci clippy-args
-The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. What the look for Windows needs is not there on Linux yet, so it is not among them. Exit 2 when the packages can't be read
+The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. Where the push check also reads the code for Windows, those looks follow. Exit 2 when the packages can't be read, 1 when the contract of the app can't
 
 Usage: dev ci clippy-args [OPTIONS] --workspace <WORKSPACE> --packages <PACKAGES>
 
@@ -485,6 +485,7 @@ Options:
       --json                   Write exactly one JSON object to standard output (errors included)
       --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)
       --packages <PACKAGES>    The packages, with a space between two, or `*` for the whole workspace
+      --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                   Print help
 
 === ci old-versions

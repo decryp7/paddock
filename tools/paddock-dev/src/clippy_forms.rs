@@ -38,6 +38,16 @@ pub fn of(ws: &str) -> Vec<Form> {
     [Some(first), also.then_some(second)].into_iter().flatten().collect()
 }
 
+/// The workspaces without a contract key for it whose Clippy also runs for Windows, like `crates` (user, 2026-11-26): four Windows-only
+/// CI failures in `tools/paddock-dev` in one day, the latest an import used only by `cfg(unix)` tests (dead code on Windows), found
+/// only by CI's Windows leg.
+pub const WINDOWS_LINTED_TOOLS: &[&str] = &["kit", "tools/paddock-dev"];
+
+/// Whether the code of `ws` is also read as Windows builds it. An app opts in with `windowsClippy` in its `paddock.ci.json`.
+pub fn for_windows(ws: &str, opted_in: bool) -> bool {
+    takes_every_feature(ws) || WINDOWS_LINTED_TOOLS.contains(&ws) || opted_in
+}
+
 /// What is looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Packages {

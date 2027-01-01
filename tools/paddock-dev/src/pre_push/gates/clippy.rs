@@ -40,9 +40,9 @@ pub(super) fn default_clippy_row(ws: &str, facts: &Facts) -> Option<Planned> {
 }
 
 /// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
-/// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. A heavy row through sccache that runs beside the others (rank 3).
+/// an app that opts in with `windowsClippy` and the developer tools of [`clippy_forms::WINDOWS_LINTED_TOOLS`]. A heavy row through sccache that runs beside the others (rank 3).
 pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
-    if !(all_features || facts.windows_clippy.contains(ws) || WINDOWS_LINTED_TOOLS.contains(&ws)) {
+    if !clippy_forms::for_windows(ws, facts.windows_clippy.contains(ws)) {
         return Planned::Skip {
             id: format!("clippy-windows {ws}"),
             reason: SkipReason::NotHere(NotHere::NoWindowsLint(ws.to_string())),
@@ -70,13 +70,8 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
     Planned::Run(g)
 }
 
-/// The workspaces without a contract key for it whose Clippy also runs for Windows here, through xwin on the Mac like `crates` (user, 2026-11-26): four Windows-only
-/// CI failures in `tools/paddock-dev` in one day, the latest an import used only by `cfg(unix)` tests (dead code on Windows), found
-/// only by CI's Windows leg. Selected by the plan like every other row: a tool the change reaches.
-pub const WINDOWS_LINTED_TOOLS: &[&str] = &["kit", "tools/paddock-dev"];
-
 /// Why a workspace gets no Windows lint here. An app opts in with `windowsClippy` in its `paddock.ci.json`; a workspace with no
-/// such contract (a tool other than [`WINDOWS_LINTED_TOOLS`]) is linted by CI's own job on every OS leg, so on Windows natively.
+/// such contract (a tool other than [`clippy_forms::WINDOWS_LINTED_TOOLS`]) is linted by CI's own job on every OS leg, so on Windows natively.
 pub(in crate::pre_push) fn windows_skip_reason(ws: &str) -> String {
     if ws.starts_with("apps/") {
         "CI lints this workspace on the host OSes only (no windowsClippy in its paddock.ci.json)".into()

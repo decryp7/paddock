@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::ci_runs::run_test::{
     ARTIFACT, INPUTS, TEST_JOB, WORKFLOW,
-    clippy::{LOOKS, MEMBERS},
+    clippy::{LOOKS, LOOKS_LEFT_OUT, MEMBERS},
 };
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
@@ -380,6 +380,14 @@ fn clippy_problems(text: &str) -> Vec<String> {
             "the results are not in the artifact's folder",
             script.contains("results=\"$RUNNER_TEMP/run-test-results\""),
         ),
+        (
+            "why Windows is left out is not where the command reads it",
+            script.contains(&format!("> \"$results/{LOOKS_LEFT_OUT}\"")),
+        ),
+        (
+            "a look for Windows without Microsoft's files is not red",
+            script.contains("clippy-windows*) red=1; continue ;;"),
+        ),
         ("a red look ends green", script.trim_end().ends_with("exit \"$red\"")),
         (
             "a build script sees a credential",
@@ -407,6 +415,8 @@ fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command
         ("ci clippy-args --workspace", "ci other-args --workspace"),
         (LOOKS, "x.txt"),
         (MEMBERS, "x.json"),
+        (LOOKS_LEFT_OUT, "x-left-out.txt"),
+        ("clippy-windows*) red=1; continue ;;", "clippy-windows*) continue ;;"),
         ("$look.json\" < /dev/null || red=1", "$look.json\" < /dev/null"),
         ("exit \"$red\"", "exit 0"),
         ("\"$dev\" ci step --name \"Clippy", "X=1 \"$dev\" ci step --name \"Clippy"),

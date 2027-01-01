@@ -107,19 +107,27 @@ describe('the workflow and ci.yml', () => {
 
   test('VERSION is a number', () => assert.match(version, /^[1-9]\d*$/));
 
-  // The kit, Dyno and Debrief need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
+  // The kit and the apps need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
   // all again.
-  test('ci.yml runs every Linux job in the image named by VERSION, the kit, Dyno and Debrief in version 4, and nothing in another', () => {
+  test('ci.yml runs every Linux job in the image named by VERSION, the kit and the apps in version 4, and nothing in another', () => {
     const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
     const job = (id) => ci.match(new RegExp(`^ {2}${id}:\\n(?: {4,}.*\\n| {2}#.*\\n|\\n)*`, 'm'))?.[0] ?? '';
     const gpui = image.replace(/\d+$/, '4');
     assert.deepEqual(found(job('kit')), [gpui]);
     const app = job('app');
-    assert.deepEqual(found(app), [gpui, image]);
-    assert.ok(app.includes(`((matrix.app == 'dyno' || matrix.app == 'debrief') && '${gpui}' || '${image}')`), 'only Dyno and Debrief have version 4 among the apps');
+    assert.deepEqual(found(app), [gpui]);
     const refs = found(ci.replace(job('kit'), '').replace(app, ''));
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);
+  });
+
+  // The next app would be forgotten. Should an app ever need an image of its own, its paddock.ci.json says so.
+  test('no name of an app or a workspace chooses the image of a job', () => {
+    const choosing = (text) => text.split('\n').filter((l) => /^ {4,}(container|image):/.test(l) && /(matrix\.app|inputs\.(app|workspace))\b/.test(l));
+    const files = workflowFiles(root);
+    assert.ok(files.length >= 10, `${files.length} workflows`);
+    for (const f of files) assert.deepEqual(choosing(read(`.gitea/workflows/${f}`)), [], f);
+    assert.equal(choosing(`    container: \${{ matrix.app == 'dyno' && 'a:v4' || 'a:v3' }}`).length, 1, 'the search finds what it looks for');
   });
 
   test('ci.yml no longer installs Node, browsers or system packages per job', () => {
