@@ -90,12 +90,12 @@ impl Tiles {
     }
 
     /// The steps of which there are tiles, from the nearest finer one down.
-    pub fn finer(&self, than: Step) -> impl Iterator<Item = Step> {
+    pub fn finer(&self, than: Step) -> impl Iterator<Item = Step> + '_ {
         self.steps.range(..than).rev().map(|(step, _)| *step)
     }
 
     /// The steps of which there are tiles, from the nearest longer one up.
-    pub fn longer(&self, than: Step) -> impl Iterator<Item = Step> + Clone {
+    pub fn longer(&self, than: Step) -> impl Iterator<Item = Step> + '_ {
         let after = (std::ops::Bound::Excluded(than), std::ops::Bound::Unbounded);
         self.steps.range(after).map(|(step, _)| *step)
     }
@@ -221,6 +221,7 @@ fn part<T>(all: &[T], before: impl Fn(&T) -> bool, within: impl Fn(&T) -> bool) 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::super::counts::{Counts, Tone};
     use super::*;

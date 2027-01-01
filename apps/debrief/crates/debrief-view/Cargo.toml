@@ -7,8 +7,27 @@ license.workspace = true
 publish = false
 
 [lib]
-doctest = false
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[features]
+# A source with prepared counts, and the kit's windows in memory. Never in a shipped program.
+test-support = ["paddock-kit/test-support"]
 
 [dependencies]
+futures = "0.3"
+jiff.workspace = true
+log.workspace = true
 paddock-desktop = { path = "../../../../kit/paddock-desktop" }
 paddock-kit = { path = "../../../../kit/paddock-kit" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["test-support"]
+
+[[example]]
+name = "frames"
+required-features = ["test-support"]
+
+[lints]
+workspace = true

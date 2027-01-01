@@ -197,6 +197,7 @@ pub fn size(question: &Question) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::super::counts::{Bar, Counts, Tone};
     use super::*;
