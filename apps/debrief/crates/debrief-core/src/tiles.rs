@@ -51,7 +51,7 @@ pub fn evaluate<S: TileStore + ?Sized>(
                     query: with_ql(base, tile.query.as_deref()),
                 })?
                 .result
-                .into_result();
+                .into_without_cuts("a tile shows the first few, as its limit says");
             items.truncate(tile.limit_or(20, 200));
             Ok(TileData::Alerts { items })
         }

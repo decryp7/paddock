@@ -129,7 +129,7 @@ mod tests {
         r.id = u32::MAX;
         let id = EventId::new(4_294_967_296).unwrap();
         previewer.add(id, &r, "a.log");
-        assert_eq!(previewer.finish().samples.result()[0].record_id, id);
+        assert_eq!(previewer.finish().samples.parts().0[0].record_id, id);
         let sample = crate::redact::view::sample(id, &r, &Record::new(1));
         assert_eq!(sample.record_id, id);
     }

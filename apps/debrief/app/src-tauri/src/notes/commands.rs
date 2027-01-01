@@ -22,7 +22,41 @@ use std::sync::Arc;
 pub struct NoteItem {
     #[serde(flatten)]
     pub note: Note,
-    pub resolved: bool,
+    pub resolved: Resolved,
+}
+
+/// Whether what a note is about is in the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Resolved {
+    Found,
+    /// It was looked for and isn't there.
+    Gone,
+    /// The logs could not be asked. It can be there.
+    NotKnown {
+        why: String,
+    },
+}
+
+impl Resolved {
+    fn of(found: bool) -> Resolved {
+        if found {
+            Resolved::Found
+        } else {
+            Resolved::Gone
+        }
+    }
+
+    /// Whether `known` holds it, when that could be read.
+    fn among<T: std::hash::Hash + Eq + std::borrow::Borrow<Q>, Q: std::hash::Hash + Eq + ?Sized>(
+        known: &CmdResult<HashSet<T>>,
+        it: &Q,
+    ) -> Resolved {
+        match known {
+            Ok(known) => Resolved::of(known.contains(it)),
+            Err(why) => Resolved::NotKnown { why: why.to_string() },
+        }
+    }
 }
 
 /// The window's notes and the limits.
@@ -45,15 +79,25 @@ pub struct NotesRestore {
 }
 
 /// The paths the window's workspace lists (sources and files it did not recognise).
-fn listed_paths(win: &WindowState) -> HashSet<String> {
-    let Some(s) = win.engine.opened().and_then(|store| store.summary().ok()) else {
-        return HashSet::new();
+fn listed_paths(win: &WindowState) -> CmdResult<HashSet<String>> {
+    let Some(store) = win.engine.opened() else {
+        return Ok(HashSet::new());
     };
-    s.sources
-        .into_iter()
-        .map(|x| x.path)
-        .chain(s.unrecognized.into_iter().map(|u| u.path))
-        .collect()
+    let s = store.summary()?;
+    let paths = s.sources.into_iter().map(|x| x.path);
+    Ok(paths.chain(s.unrecognized.into_iter().map(|u| u.path)).collect())
+}
+
+/// Whether the window's workspace lists `raw`, so that it may be opened without being chosen again. When that can't be read, no: the
+/// user can still choose the file.
+pub(crate) fn is_listed(win: &WindowState, raw: &str) -> bool {
+    match listed_paths(win) {
+        Ok(paths) => paths.contains(raw),
+        Err(why) => {
+            log::warn!("a file is not opened by its place in the workspace, whose files can't be read: {why}");
+            false
+        }
+    }
 }
 
 /// Which of `notes` resolve now. Blocking (asks the store).
@@ -63,28 +107,28 @@ fn resolve(win: &WindowState, notes: &[Note]) -> Vec<NoteItem> {
         .filter_map(|n| n.anchor.event_id().and_then(|id| EventId::new(id).ok()))
         .collect();
     let store = win.engine.opened();
-    let found: HashSet<u64> = match (&store, ids.is_empty()) {
+    let found: CmdResult<HashSet<u64>> = match (&store, ids.is_empty()) {
         (Some(s), false) => s
             .events(&EventsRequest { ids, group_by: Vec::new() })
             .map(|found| found.rows.into_iter().map(|e| e.id.get()).collect())
-            .unwrap_or_default(),
-        _ => HashSet::new(),
+            .map_err(CmdError::from),
+        _ => Ok(HashSet::new()),
     };
     let needs_paths = notes.iter().any(|n| matches!(n.anchor, Anchor::Source { .. }));
-    let paths = if needs_paths { listed_paths(win) } else { HashSet::new() };
+    let paths = if needs_paths { listed_paths(win) } else { Ok(HashSet::new()) };
     let dir = store.as_ref().map(|s| s.store_dir());
     notes
         .iter()
         .map(|n| {
             let resolved = match &n.anchor {
-                Anchor::Event { event_id, .. } => found.contains(event_id),
-                Anchor::Source { path } => paths.contains(path),
-                Anchor::Image { image, .. } => {
+                Anchor::Event { event_id, .. } => Resolved::among(&found, event_id),
+                Anchor::Source { path } => Resolved::among(&paths, path),
+                Anchor::Image { image, .. } => Resolved::of(
                     win.notes.images.get(&image.key).is_some()
                         || dir.as_deref().is_some_and(|d| images::find_copy(d, &image.key).is_some())
-                        || image.path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file())
-                }
-                _ => true,
+                        || image.path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()),
+                ),
+                _ => Resolved::Found,
             };
             NoteItem { note: n.clone(), resolved }
         })
@@ -118,7 +162,7 @@ fn fill(win: &WindowState, anchor: &Anchor) -> CmdResult<Anchor> {
             }
         }
         Anchor::Source { path } => {
-            if !listed_paths(win).contains(path) {
+            if !listed_paths(win)?.contains(path) {
                 return Err(CmdError::invalid("the source is not in the workspace"));
             }
             anchor.clone()
@@ -212,7 +256,7 @@ pub async fn notes_restore(win: CurrentWindow, record: Option<Value>) -> CmdResu
 /// notes on: decoded in Rust into a clean copy.
 pub async fn notes_image_open(win: CurrentWindow, grants: crate::paths::WindowGrants, path: String) -> CmdResult<NoteImage> {
     let w = win.arc().clone();
-    let granted = grants.read_or_listed(&path, debrief_image::SourceFormat::EXTENSIONS, |raw| listed_paths(&w).contains(raw))?;
+    let granted = grants.read_or_listed(&path, debrief_image::SourceFormat::EXTENSIONS, |raw| is_listed(&w, raw))?;
     let file = granted.path().to_path_buf();
     blocking(move || {
         let img = images::open_file(&file)?;
@@ -242,7 +286,7 @@ pub async fn notes_image_get(win: CurrentWindow, key: String) -> CmdResult<NoteI
         let img = match images::open_copy(&dir, &known) {
             Ok(img) => img,
             // No copy (a note made before a store existed): the original, if it is still there and listed.
-            Err(e) => match known.path.as_deref().filter(|p| listed_paths(&w).contains(*p)) {
+            Err(e) => match known.path.as_deref().filter(|p| is_listed(&w, p)) {
                 Some(p) => images::open_file(std::path::Path::new(p))?,
                 None => return Err(e),
             },
@@ -250,4 +294,19 @@ pub async fn notes_image_get(win: CurrentWindow, key: String) -> CmdResult<NoteI
         Ok(w.notes.images.insert(img).dto.clone())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_is_only_gone_when_the_logs_could_be_asked() {
+        let known = Ok(HashSet::from([7u64]));
+        assert_eq!(Resolved::among(&known, &7), Resolved::Found);
+        assert_eq!(Resolved::among(&known, &8), Resolved::Gone);
+        let failed: CmdResult<HashSet<u64>> = Err(CmdError::invalid("the store is busy"));
+        let said = serde_json::to_value(Resolved::among(&failed, &7)).unwrap();
+        assert_eq!(said, serde_json::json!({ "state": "notKnown", "why": "the store is busy" }));
+    }
 }

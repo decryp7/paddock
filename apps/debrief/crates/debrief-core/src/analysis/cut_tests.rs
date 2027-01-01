@@ -67,7 +67,7 @@ fn traces_and_requests() {
     assert!(traces(TRACES.limit()).is_complete());
     let cut = traces(TRACES.limit() + 1);
     assert_eq!(said(&cut), ["traces: 200 of 201"]);
-    assert_eq!(cut.result()[0].trace_id, "t200", "the longest are kept");
+    assert_eq!(cut.parts().0[0].trace_id, "t200", "the longest are kept");
 
     let requests = |n: u64| {
         let all = (0..n).map(|i| RequestSpan {
@@ -118,7 +118,7 @@ fn the_lists_of_the_moment() {
                 ..event(i, Level::Error, &[])
             })
             .collect();
-        said(&moment(&all).instances.result()[0].patterns)
+        said(&moment(&all).instances.parts().0[0].patterns)
     };
     assert!(patterns(&["disk full", "no route to host", "password expired today again"]).is_empty());
     let four = ["disk full", "no route to host", "password expired today again", "a b c d e f"];
@@ -246,7 +246,7 @@ fn the_lines_of_a_chart() {
     assert!(lines(CHART_SERIES.limit()).is_complete());
     let cut = lines(CHART_SERIES.limit() + 1);
     assert_eq!(said(&cut), ["series: 7 of 9"]);
-    assert_eq!(cut.result().last().unwrap().key, "Other", "the other two are added up");
+    assert_eq!(cut.parts().0.last().unwrap().key, "Other", "the other two are added up");
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn ends_of_programs() {
             &AnomalyConfig::default(),
         )
     };
-    assert_eq!(ends(1_000).result().len(), 1_000);
+    assert_eq!(ends(1_000).parts().0.len(), 1_000);
     assert!(ends(1_000).is_complete());
     assert_eq!(said(&ends(1_001)), ["ends: 1000 of 1001"]);
 }

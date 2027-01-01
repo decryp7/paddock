@@ -118,7 +118,7 @@ fn composing_the_recommended_proposals_gives_a_profile_the_workspace_applies() {
     let after = ws.summary();
     assert_ne!(before_lanes, after.default_group_by);
     assert_eq!(after.default_group_by, vec!["MachineName".to_string()]);
-    assert!(after.fields.result().iter().any(|f| f.name == "CpuPercent" && f.numeric));
+    assert!(after.fields.parts().0.iter().any(|f| f.name == "CpuPercent" && f.numeric));
 }
 
 #[test]

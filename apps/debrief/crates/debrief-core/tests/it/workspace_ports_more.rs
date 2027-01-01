@@ -1,19 +1,14 @@
 //! The in-memory workspace behind the store ports, part two: clock skew, live tail, partial search matches,
 //! redaction summaries, cancelled queries and the operations it leaves to a real store. Data is invented per test.
 
-use crate::common::delegate::Delegating;
-use debrief_core::api::{FacetRequest, QueryRequest};
-use debrief_core::ports::in_logs::{in_logs, InLogs};
-use debrief_core::ports::page::ScreenPages;
-use debrief_core::ports::timeline::{BarsOf, BarsRequest, LaneOrder, LanesRequest, Step};
+use debrief_core::api::QueryRequest;
 use debrief_core::ports::{
-    Analysis, Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, ReadQuery, Redaction, Search, Skew,
-    StoreError, Tail, TailRead, Total,
+    Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew, StoreError, Tail,
+    TailRead, Total,
 };
 use debrief_core::ql::QueryControl;
-use debrief_core::query::{Query, TextIn, TextMode};
+use debrief_core::query::{Query, TextMode};
 use debrief_core::skew::{ClockOffsets, OffsetSpec, SetOffsetRequest, SuggestRequest};
-use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
 use std::path::{Path, PathBuf};
@@ -74,14 +69,16 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
 
     let suggestion = store.suggest_offsets(&SuggestRequest::default()).unwrap();
     let for_b = suggestion
-        .result()
+        .parts()
+        .0
         .suggestions
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|s| s.source == sb)
         .expect("a suggestion for B");
     assert_eq!(for_b.suggested_ms, 3_980);
-    assert_eq!(suggestion.result().reference, Some(sa));
+    assert_eq!(suggestion.parts().0.reference, Some(sa));
 
     let change = store
         .set_source_offset(&SetOffsetRequest {
@@ -113,9 +110,11 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
     let after = store.suggest_offsets(&SuggestRequest::default()).unwrap();
     assert_eq!(
         after
-            .result()
+            .parts()
+            .0
             .suggestions
-            .result()
+            .parts()
+            .0
             .iter()
             .find(|s| s.source == source(&store, "b.log"))
             .unwrap()
@@ -134,7 +133,7 @@ fn opening_at_the_end_follows_only_what_is_written_next() {
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
     assert_eq!(store.summary().unwrap().total, 0, "nothing before the end is read");
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Append);
     assert_eq!(files[0].size, std::fs::metadata(&path).unwrap().len());
@@ -165,7 +164,7 @@ fn a_file_that_cannot_be_followed_from_the_middle_is_listed_as_read_whole() {
     );
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
-    let files = store.tail_files().unwrap().into_result();
+    let files = store.tail_files().unwrap().into_parts().0;
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Whole);
     assert_eq!(store.summary().unwrap().total, 2, "the file was read in full");
@@ -237,9 +236,9 @@ fn redaction_summaries_and_unsupported_operations_through_the_ports() {
         .collect();
     store.open(&[d.write("r.log", &text)]).unwrap().wait().unwrap();
     let req = serde_json::from_value(serde_json::json!({"samples": 3})).unwrap();
-    let s = store.redaction_summary(&req).unwrap().into_result();
+    let s = store.redaction_summary(&req).unwrap().into_parts().0;
     assert_eq!((s.scanned, s.changed), (2, 1));
-    assert_eq!(s.samples.result()[0].after, "mail <email>");
+    assert_eq!(s.samples.parts().0[0].after, "mail <email>");
 
     // What only a real store can do is Unsupported, with the feature named.
     let unsupported = |e: StoreError| assert!(matches!(e, StoreError::Unsupported { .. }), "{e}");
@@ -272,75 +271,7 @@ fn run_rule_drafts_are_previewed_through_the_profiles_port() {
         "draft": {"kind": "", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}
     }))
     .unwrap();
-    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_result();
+    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_parts().0;
     assert!(!preview.errors.is_empty(), "{preview:?}");
-    assert!(preview.runs.result().is_empty());
-}
-
-/// No store can search the values of fields yet. Each question with such a filter is refused, so an empty answer never
-/// stands for "looked in the fields and found nothing".
-#[test]
-fn a_search_in_the_fields_is_refused_by_every_question() {
-    let d = Dir::new("fields");
-    let store = fresh();
-    store.open(&[two_servers(&d).0]).unwrap().wait().unwrap();
-    let filter = Query {
-        text: "c3".into(),
-        text_in: TextIn::TextAndFields,
-        ..Query::default()
-    };
-    let refused = |question: &str, answer: Result<(), StoreError>| {
-        assert_eq!(
-            answer,
-            Err(StoreError::Invalid("fields can't be searched yet".into())),
-            "{question}"
-        );
-    };
-    let page = ReadQuery::first(filter.clone(), 500);
-    refused("page", store.page(&page.page).map(drop));
-    refused("read", QueryPort::read(&store, &page).map(drop));
-    let lanes = LanesRequest::first(filter.clone(), LaneOrder::Name, 1).unwrap();
-    refused("lanes", store.timeline_lanes(&lanes).map(drop));
-    let bars = BarsRequest {
-        query: filter.clone(),
-        of: BarsOf::Together,
-        rule: 0,
-        step: Step::ALL[0],
-        span: TimeSpan::holding(0, 1),
-        since: None,
-        always_show_lifecycle: false,
-    };
-    refused("bars", store.timeline_bars(&bars).map(drop));
-    let facet = FacetRequest {
-        query: filter.clone(),
-        field: "CorrelationId".into(),
-        limit: 10,
-        search: String::new(),
-    };
-    refused("facet", store.facet(&facet).map(drop));
-    refused("partial matches", store.partial_matches(&filter).map(drop));
-    refused("patterns", store.patterns(&QueryRequest { query: filter }).map(drop));
-}
-
-/// While a store can't be read, nobody learns from `in_logs` that a text is not in the logs, or that it is.
-#[test]
-fn a_store_that_can_not_read_yet_makes_in_logs_not_known() {
-    let d = Dir::new("in-logs");
-    let store = fresh();
-    store.open(&[two_servers(&d).0]).unwrap().wait().unwrap();
-    for (text, why) in [
-        ("A 3", "paging is unavailable"),
-        ("nowhere", "paging is unavailable"),
-        ("  ", "there is no text to look for"),
-    ] {
-        let mut failing = Delegating::new(&store);
-        failing.page_fails_from = Some(0);
-        match in_logs(&failing, text) {
-            InLogs::NotKnown(reason) => assert!(reason.contains(why), "{text:?}: {reason}"),
-            other => panic!("{text:?}: {other:?}"),
-        }
-    }
-    assert!(matches!(in_logs(&store, "A 3"), InLogs::Found));
-    // No store can look into the values of fields yet.
-    assert!(matches!(in_logs(&store, "nowhere"), InLogs::NotKnown(_)));
+    assert!(preview.runs.parts().0.is_empty());
 }

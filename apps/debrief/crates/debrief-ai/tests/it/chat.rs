@@ -551,7 +551,8 @@ fn starter_prompts_come_from_the_overview() {
     let findings = store()
         .overview(&debrief_core::api::QueryRequest { query: Default::default() })
         .unwrap()
-        .into_result();
+        .into_parts()
+        .0;
     assert!(!findings.is_empty());
     assert!(p.iter().any(|s| s.contains(&findings[0].title)), "{p:?} vs {}", findings[0].title);
     assert!(p.iter().any(|s| s.contains("What happened around")), "{p:?}");

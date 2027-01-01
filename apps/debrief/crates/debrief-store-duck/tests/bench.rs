@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
 fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
     let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
-    let first = lanes.lanes.result().iter().take(50).map(|l| l.key.clone()).collect();
+    let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
     let mut bars = 0;
     for of in [BarsOf::Each(first), BarsOf::Together] {
         if let Some(asked) = lanes.bars(query.clone(), of, most) {
@@ -221,7 +221,8 @@ fn interactive_operations_at_scale() {
             })
             .unwrap()
             .values
-            .result()
+            .parts()
+            .0
             .len() as u64
     });
     time("field stats Elapsed (SQL)", &mut || {
@@ -273,7 +274,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .result()
+            .parts()
+            .0
             .len() as u64
     });
     time("text total + 100 ids, Tantivy", &mut || {
@@ -283,7 +285,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .result()
+            .parts()
+            .0
             .len() as u64
     });
     time("search hits fetched (100 rows)", &mut || {
@@ -293,7 +296,8 @@ fn interactive_operations_at_scale() {
                 limit: 100,
             })
             .unwrap()
-            .into_result();
+            .into_parts()
+            .0;
         store.rows(&ids).unwrap().iter().map(|b| b.num_rows() as u64).sum()
     });
     eprintln!("RSS peak while querying {query_peak} MB, idle after {} MB", current() >> 20);

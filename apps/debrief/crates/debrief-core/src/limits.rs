@@ -128,6 +128,8 @@ rows! {
     SEARCH_HITS: First = "search.hits", 10_000;
     /// Events with all words that are read to see whether the words stand side by side in them.
     SEARCH_PHRASES: Maybe = "search.phrases", 1_000;
+    /// Events that a search for words lists while logs are still being indexed.
+    SEARCH_INDEXED: Maybe = "search.indexed", 10_000;
     /// Names that are compared with the words looked for.
     NAMES_ALIKE: First = "names.alike", 2_000;
     /// Names that the book of names is made from, those of the most events.
@@ -167,10 +169,10 @@ pub const fn highest(name: &'static str) -> SortKey {
 
 /// How many items there are, the ones left out included. [`Total::AtLeast`]: nobody counted them all.
 pub fn found<T>(list: &Bounded<Vec<T>>) -> Total {
-    let totals = || list.cuts().iter().map(|cut| cut.total());
+    let (shown, cuts) = list.parts();
+    let totals = || cuts.iter().map(|cut| cut.total());
     let more = totals().find(|t| !matches!(t, Total::Exact { .. }));
-    let shown = list.result().len() as u64;
-    more.or_else(|| totals().next()).unwrap_or(Total::Exact { n: shown })
+    more.or_else(|| totals().next()).unwrap_or(Total::Exact { n: shown.len() as u64 })
 }
 
 #[cfg(test)]

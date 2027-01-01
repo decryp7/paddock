@@ -157,11 +157,11 @@ impl Redactor {
             return;
         }
         let values = std::mem::replace(&mut facet.values, Bounded::complete(Vec::new()));
-        let all = values.is_complete();
-        let held = values.result().len();
+        let (values, cuts) = values.into_parts();
+        let (all, held) = (cuts.is_empty(), values.len());
         let mut merged: Vec<FacetValue> = Vec::with_capacity(held);
         let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(held);
-        for v in values.into_result() {
+        for v in values {
             let value = self
                 .field(&facet.field, Cow::Borrowed(v.value.as_str()), &mut Counts::new())
                 .into_owned();
@@ -395,13 +395,13 @@ mod tests {
         for (distinct, hidden) in [(3, crate::ports::Total::Exact { n: 2 }), (4, crate::ports::Total::Unknown)] {
             let mut f = Facet::new("User", vec![v("a@b.io", 5), v("bob", 4), v("c@d.io", 2)], distinct, 11);
             r.view_facet(&mut f);
-            let got: Vec<(&str, usize)> = f.values.result().iter().map(|v| (v.value.as_str(), v.count)).collect();
+            let got: Vec<(&str, usize)> = f.values.parts().0.iter().map(|v| (v.value.as_str(), v.count)).collect();
             assert_eq!(got, vec![("<email>", 7), ("bob", 4)]);
             assert_eq!((f.distinct(), f.total), (hidden, 11), "{distinct} values");
         }
         let mut other = Facet::new("Host", vec![v("a@b.io", 1)], 1, 1);
         r.view_facet(&mut other);
-        assert_eq!(other.values.result()[0].value, "a@b.io");
+        assert_eq!(other.values.parts().0[0].value, "a@b.io");
     }
 
     #[test]
@@ -414,8 +414,8 @@ mod tests {
             note: None,
         };
         r.view_context(&mut c);
-        assert_eq!(c.lines.result()[0].text, "from <ipv4>");
-        assert_eq!(c.lines.result()[1].text, "plain");
+        assert_eq!(c.lines.parts().0[0].text, "from <ipv4>");
+        assert_eq!(c.lines.parts().0[1].text, "plain");
         let columns = vec!["User".to_string(), "Host".to_string(), "count()".to_string()];
         let mut ql = QlResult::Table {
             columns: columns.clone(),
@@ -462,7 +462,7 @@ mod tests {
             ),
         };
         r.view_tile(&mut top);
-        assert!(matches!(&top, TileData::Top { facet } if facet.values.result()[0].value == "<email>"));
+        assert!(matches!(&top, TileData::Top { facet } if facet.values.parts().0[0].value == "<email>"));
         let mut alerts = TileData::Alerts { items: Vec::new() };
         r.view_tile(&mut alerts);
     }

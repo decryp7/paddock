@@ -199,13 +199,9 @@ impl FakeBrowser {
         writeln!(f, "{}", action.word())
     }
 
-    /// A click of ours leads to `url` from now on, and the script answers, or the page is gone before it could. Without this a click
-    /// has no answer and leads nowhere.
-    pub fn click_leads_to(&self, url: &str, answers: bool) -> std::io::Result<()> {
-        std::fs::write(
-            click_file(&self.url_file),
-            format!("{}{url}", if answers { ANSWERED } else { NOT_ANSWERED }),
-        )
+    /// A click of ours leads to `url` from now on. Without this it has no answer and leads nowhere.
+    pub fn click_leads_to(&self, url: &str, click: Click) -> std::io::Result<()> {
+        std::fs::write(click_file(&self.url_file), format!("{click:?} {url}"))
     }
 
     /// The DevTools methods the fake was sent so far, in order.
@@ -223,8 +219,19 @@ impl FakeBrowser {
     }
 }
 
-const ANSWERED: char = '+';
-const NOT_ANSWERED: char = '-';
+/// How a click of ours goes ([`FakeBrowser::click_leads_to`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    /// The script answers, and the page it leads to is open.
+    Answered,
+    /// The page is gone before the script could answer.
+    NotAnswered,
+    /// The script answers, and the server of the next page answers only after the page was asked for its address and its state.
+    Later,
+}
+
+/// The page that a click leads to, until the server answers, and how often the old one is asked about its state before that.
+static COMING: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
 
 fn click_file(url_file: &Path) -> PathBuf {
     url_file.with_extension("click")
@@ -242,12 +249,37 @@ fn clicked(args: &Value, url_file: &str, at: &str) -> Value {
     let Ok(leads) = std::fs::read_to_string(click_file(Path::new(url_file))) else {
         return json!({});
     };
-    let _ = std::fs::write(url_file, leads.trim_start_matches([ANSWERED, NOT_ANSWERED]));
-    if leads.starts_with(NOT_ANSWERED) {
+    let Some((how, to)) = leads.split_once(' ') else {
+        return json!({});
+    };
+    if how == format!("{:?}", Click::Later) {
+        *COMING.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.to_string(), 3));
+    } else {
+        let _ = std::fs::write(url_file, to);
+    }
+    if how == format!("{:?}", Click::NotAnswered) {
         return json!({});
     }
     let origin = at.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
     json!({"result": {"value": json!({"nonce": args["nonce"], "origin": origin}).to_string()}})
+}
+
+/// The next page's server answers when the old page was asked often enough: the event that the load ended.
+fn arrives(url_file: &str) -> Option<Value> {
+    let mut coming = COMING.lock().unwrap_or_else(|e| e.into_inner());
+    let (to, asked) = coming.as_mut()?;
+    *asked -= 1;
+    if *asked > 0 {
+        return None;
+    }
+    let _ = std::fs::write(url_file, &*to);
+    *coming = None;
+    Some(load_event("Page.frameStoppedLoading"))
+}
+
+/// The fake's page is `T1`, and so is its frame.
+fn load_event(method: &str) -> Value {
+    json!({"method": method, "sessionId": "S1", "params": {"frameId": "T1"}})
 }
 
 /// Becomes the fake browser when this process was started by [`FakeBrowser::install`]'s script; returns at once otherwise
@@ -468,6 +500,19 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         if matches!(method, "Page.navigate" | "Page.navigateToHistoryEntry") && !closed && !LOADS_STALLED.load(Ordering::SeqCst) {
             let ev = json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}});
             let _ = ws.send(Message::text(ev.to_string()));
+        }
+        let expression = req["params"]["expression"].as_str().unwrap_or("");
+        let event = match a_click(expression) {
+            Some(_) => COMING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+                .then(|| load_event("Page.frameStartedLoading")),
+            None if expression == "document.readyState" => arrives(url_file),
+            None => None,
+        };
+        if let Some(event) = event {
+            let _ = ws.send(Message::text(event.to_string()));
         }
         if method == "Browser.close" && !ignore {
             let _ = std::io::stdout().flush();

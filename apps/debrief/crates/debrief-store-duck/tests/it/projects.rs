@@ -51,7 +51,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     let dir = TempDir::new("diag");
     let logs = logs(&dir);
     let store = import(&dir.0.join("p.debrief"), &logs);
-    let problems = store.problems().unwrap().into_result();
+    let problems = store.problems().unwrap().into_parts().0;
     let ts = problems
         .iter()
         .find(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv"))
@@ -104,7 +104,7 @@ fn problems_come_with_fixes_the_engine_checks() {
             p.user = true;
         }
     }
-    let stale = store.set_parsers(&setup).unwrap().into_result();
+    let stale = store.set_parsers(&setup).unwrap().into_parts().0;
     assert!(stale.contains(&ts.source.unwrap()), "{stale:?}");
     store.reread_parsers().unwrap().wait().unwrap();
     let after = store.summary().unwrap();
@@ -112,7 +112,8 @@ fn problems_come_with_fixes_the_engine_checks() {
     assert!(!store
         .problems()
         .unwrap()
-        .result()
+        .parts()
+        .0
         .iter()
         .any(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv")));
     // A presentation change does no data work.
@@ -168,7 +169,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     };
     let live = store.source_context(&req).unwrap();
     assert_eq!(live.note, None);
-    assert!(live.lines.result().iter().any(|l| l.line == event.line), "{live:?}");
+    assert!(live.lines.parts().0.iter().any(|l| l.line == event.line), "{live:?}");
     let total = store.summary().unwrap().total;
     let mut manifest = ProjectManifest {
         name: "incident".into(),
@@ -197,11 +198,12 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     assert!(shared.note.as_deref().is_some_and(|n| n.contains("not available")), "{shared:?}");
     let line = shared
         .lines
-        .result()
+        .parts()
+        .0
         .iter()
         .find(|l| l.line == event.line)
         .expect("the event's line");
-    assert_eq!(line.text, live.lines.result().iter().find(|l| l.line == event.line).unwrap().text);
+    assert_eq!(line.text, live.lines.parts().0.iter().find(|l| l.line == event.line).unwrap().text);
     assert!(matches!(
         opened.source_context(&ContextRequest {
             record_id: EventId::from(u32::MAX),

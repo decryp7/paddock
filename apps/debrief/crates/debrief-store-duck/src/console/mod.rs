@@ -15,8 +15,8 @@ use crate::{engine, lock, DuckStore};
 use debrief_core::batch::EventId;
 use debrief_core::limits::{FieldPath, Selection, SQL_EVENTS, SQL_KEPT, SQL_PAGE};
 use debrief_core::ports::{
-    Bounded, Console, Cut, Inspect, SqlColumn, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlNote, SqlPageRequest, SqlRequest,
-    SqlResult, SqlRow, SqlSchema, StoreError, StoreResult, MAX_CELL_CHARS, MAX_SQL_LEN, SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS,
+    Bounded, Console, Cut, SqlColumn, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlNote, SqlPageRequest, SqlRequest, SqlResult,
+    SqlRow, SqlSchema, StoreError, StoreResult, MAX_CELL_CHARS, MAX_SQL_LEN, SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS,
     SQL_MEMORY_LIMIT, SQL_NOTE_CHARS, SQL_PAGE_ROWS, SQL_THREADS, SQL_TIME_LIMIT, SQL_VIEWS_VERSION,
 };
 use debrief_core::ql::{QlError, QueryControl};
@@ -337,7 +337,7 @@ impl DuckStore {
                 .map_err(engine)?;
             drop(stmt);
             drop(main);
-            let fields = self.store_fields()?;
+            let fields = self.fields_up_to(i64::MAX as u64)?;
             c.execute_batch("DELETE FROM debrief.sources; DELETE FROM debrief.fields;")
                 .map_err(engine)?;
             {
@@ -350,7 +350,10 @@ impl DuckStore {
                         .map_err(engine)?;
                 }
                 let mut insert = c.prepare("INSERT INTO debrief.fields VALUES (?, ?, ?, ?, ?, ?)").map_err(engine)?;
-                for f in fields.fields.result() {
+                for f in fields
+                    .fields
+                    .without_cuts("the view has no room for a note; the page of the fields has it")
+                {
                     insert
                         .execute(params![
                             f.key,

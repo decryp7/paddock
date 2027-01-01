@@ -163,6 +163,7 @@ mod tests {
 
     #[test]
     fn reads_around_the_offset_and_checks_the_line() {
+        paddock_testkit::only_on_ci!("removes the log that it wrote");
         let text = "one\ntwo\r\nthree\nfour\nfive\n";
         let path = file("plain", text.as_bytes());
         let offset = text.find("three").unwrap() as u64;
@@ -191,7 +192,7 @@ mod tests {
             let (lines, more) = from_file(&path_of_long, at, &here, line, &around(asked)).ok().unwrap();
             assert_eq!((lines.len(), more), (shown, lacking), "line {line}, {asked} on each side");
         }
-        let _ = std::fs::remove_file(path_of_long);
+        let _ = paddock_env::remove_file(path_of_long);
         assert!(matches!(from_file(&path, offset, "other", 3, &around(1)), Err(Fallback::Changed)));
         assert!(matches!(from_file(&path, 999, "three", 3, &around(1)), Err(Fallback::Changed)));
         assert!(matches!(

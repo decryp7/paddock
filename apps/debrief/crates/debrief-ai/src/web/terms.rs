@@ -218,12 +218,9 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                     }
                 }
             }
-            let hostish = summary
-                .fields
-                .result()
-                .iter()
-                .filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
-            if !summary.fields.is_complete() {
+            let (fields, unlisted) = summary.fields.parts();
+            let hostish = fields.iter().filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
+            if !unlisted.is_empty() {
                 because(
                     &mut not_checked,
                     "your logs have more fields than Debrief can list, and names in the others can't be read",
@@ -277,8 +274,8 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
         limit: MAX_NAMES,
         search: String::new(),
     })?;
-    let all = facet.values.is_complete();
-    Ok((facet.values.into_result().into_iter().map(|v| v.value).collect(), all))
+    let (values, cuts) = facet.values.into_parts();
+    Ok((values.into_iter().map(|v| v.value).collect(), cuts.is_empty()))
 }
 
 /// Events that are read to tell whether a text stands in their templates.

@@ -97,9 +97,9 @@ fn an_exceptions_view_with_50_000_groups_returns_at_most_its_limit_and_says_trun
     let req = QueryRequest { query: Default::default() };
     let answer = store.exception_groups(&req).unwrap().result;
     assert!(
-        answer.result().len() <= GROUP_LIMIT,
+        answer.parts().0.len() <= GROUP_LIMIT,
         "the exceptions view returned {} groups; a view returns at most its limit ({GROUP_LIMIT})",
-        answer.result().len()
+        answer.parts().0.len()
     );
     assert!(!answer.is_complete(), "the answer says it was cut");
 }
@@ -138,14 +138,14 @@ fn a_1_6_million_row_catalogue_is_read_within_the_query_budget() {
     let reply = reply.unwrap_or_else(|e| panic!("catalogue(all) over {CATALOGUE_ROWS} rows failed within the 192 MB query budget: {e}"));
     eprintln!(
         "catalogue(all) over {CATALOGUE_ROWS} rows: {} names in {:.2} s",
-        reply.candidates.result().len(),
+        reply.candidates.parts().0.len(),
         started.elapsed().as_secs_f64()
     );
     assert!(reply.built, "the catalogue is built");
     assert!(
-        reply.candidates.result().len() <= debrief_core::catalogue::MAX_NAMES,
+        reply.candidates.parts().0.len() <= debrief_core::catalogue::MAX_NAMES,
         "{} candidates; a read returns at most {}",
-        reply.candidates.result().len(),
+        reply.candidates.parts().0.len(),
         debrief_core::catalogue::MAX_NAMES
     );
 }

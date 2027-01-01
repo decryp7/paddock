@@ -79,6 +79,8 @@ struct ProgressDetail {
     finished_ms: Option<u64>,
     /// The plugins from which nothing has come for a while, the longest wait first.
     waits: Vec<(u64, PluginWait)>,
+    /// The files of which a plugin could not say whether it reads them, because a limit stopped it.
+    not_said: Vec<(PathBuf, crate::guard::OverLimit)>,
     next_wait: u64,
 }
 
@@ -337,6 +339,24 @@ impl ImportProgress {
     /// Names the step of the `Finishing` phase once the files are read (`None` clears it).
     pub fn set_stage(&self, stage: Option<&str>) {
         self.detail().stage = stage.map(str::to_string);
+    }
+
+    /// A limit stopped a plugin before it could say whether it reads `file`.
+    pub fn not_said(&self, file: &Path, stop: crate::guard::OverLimit) {
+        self.detail().not_said.push((file.to_path_buf(), stop));
+    }
+
+    /// Why nobody reads `file`: a limit that stopped a plugin before it could say whether it does, else `reason`. The first such plugin
+    /// is named, and it is told once.
+    pub(crate) fn why_unread(&self, file: &Path, reason: String) -> NotRead {
+        let first = self.detail().not_said.iter().find(|(f, _)| f == file).map(|(_, stop)| stop.clone());
+        self.is_read(file);
+        first.map_or_else(|| reason.into(), |stop| NotRead::from(&anyhow::Error::new(stop)))
+    }
+
+    /// Somebody reads `file`: what a limit kept another plugin from saying about it doesn't matter.
+    pub(crate) fn is_read(&self, file: &Path) {
+        self.detail().not_said.retain(|(f, _)| f != file);
     }
 
     /// Shows that nothing has come from `plugin` for a while, and that it has `file`, until the answer is dropped.
@@ -1299,10 +1319,14 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         text: score_text.as_deref(),
         progress: file.progress,
     };
+    let unread = |reason: String| match file.progress {
+        Some(progress) => progress.why_unread(path, reason),
+        None => reason.into(),
+    };
     let choice = match parsers.choose(&candidate, importers) {
         Ok(c) => c,
-        Err(_) if score_text.is_none() => return Err("binary file".into()),
-        Err(reason) => return Err(reason.into()),
+        Err(_) if score_text.is_none() => return Err(unread("binary file".into())),
+        Err(reason) => return Err(unread(reason)),
     };
     let profile: &CompiledProfile = choice.profile;
     let ctx = ImportCtx {
@@ -1325,9 +1349,11 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             )
         }
         None => {
-            let content = decode(bytes).ok_or("binary file")?;
+            let content = decode(bytes).ok_or_else(|| unread("binary file".into()))?;
             let head: String = content.chars().take(64 * 1024).collect();
-            let importer = importers.select(&ctx, &head).ok_or("no importer recognises this format")?;
+            let importer = importers
+                .select(&ctx, &head)
+                .ok_or_else(|| unread("no importer recognises this format".into()))?;
             identity = importer.identity_fields();
             let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
             // Probe: an importer that cannot append is tailed by re-reading the file.
@@ -1342,6 +1368,9 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             (importer.id().to_string(), imported)
         }
     };
+    if let Some(progress) = file.progress {
+        progress.is_read(path);
+    }
     if imported.records.is_empty() {
         return Err(format!("{id} importer found no events").into());
     }

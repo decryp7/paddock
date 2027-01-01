@@ -102,6 +102,17 @@ pub struct WindowBrowser {
     pub lease: Lease,
 }
 
+/// A step that was taken on a page.
+#[derive(Default)]
+struct Taken {
+    /// The browser's events from then on belong to it.
+    since: u64,
+    /// The address of the page it was taken on, when the page said it.
+    from: Option<String>,
+    /// It did what it was to do.
+    ran: bool,
+}
+
 /// Who works with a page.
 enum Hand {
     /// Reads what is open and takes no step.
@@ -212,26 +223,38 @@ impl ChromiumPage {
     }
 
     /// After an action or navigation: wait for the load it started, hand off challenges, enforce the chat's site rules.
-    fn settle(&self, s: &Session, activity: Activity) -> Result<(), BrowserError> {
+    fn settle(&self, s: &Session, activity: Activity, step: &Taken) -> Result<(), BrowserError> {
         std::thread::sleep(SETTLE);
         let end = Instant::now() + ACT_LOAD_TIMEOUT;
         // A page that loads for longer is read as it is. One that doesn't answer is not loaded; whether it answers at all is asked next.
         while Instant::now() < end {
             match s.page.load_finished() {
-                Ok(true) => break,
+                Ok(true) if !s.page.is_loading(step.since) => break,
                 Err(DriverError::Closed) => return Err(BrowserError::Closed),
-                Ok(false) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                Ok(_) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
+        }
+        if s.page.is_loading(step.since) {
+            // What is judged next is the page that stays.
+            s.page.stop_loading().map_err(failed)?;
         }
         let ready = self.hand_off_challenges(s);
         let at = answer(ANSWER_WAIT, || s.page.info()).map(|now| now.url);
         if let Hand::Chat { rules, .. } = &self.hand {
             match may_stay(rules, &at) {
+                // On a page that the chat was on before, it stays.
+                _ if at.as_ref().is_ok_and(|url| step.from.as_ref() == Some(url)) => {}
                 Ok(()) => {}
                 Err(_) if matches!(ready, Err(BrowserError::Closed)) || at == Err(BrowserError::Closed) => {
                     return Err(BrowserError::Closed)
                 }
-                Err(why) => return Err(BrowserError::Failed(self.leave(s, rules, why))),
+                Err(why) => {
+                    let left = self.leave(s, rules, why);
+                    return Err(BrowserError::Failed(match step.ran {
+                        true => format!("the step ran, but the page it led to is not open: {left}"),
+                        false => left,
+                    }));
+                }
             }
         }
         ready?;
@@ -269,18 +292,23 @@ impl ChromiumPage {
     /// Takes a step and looks at the page it led to. A step that failed and left the page where it was leads nowhere.
     fn step(&self, s: &Session, take: impl FnOnce() -> Result<(), BrowserError>) -> Result<(), BrowserError> {
         let at = || s.page.info().ok().map(|now| now.url);
-        let before = at();
+        let mut step = Taken {
+            since: s.page.mark(),
+            from: at(),
+            ran: false,
+        };
         let taken = take();
         if taken == Err(BrowserError::Closed) {
             return taken;
         }
+        step.ran = taken.is_ok();
         if taken.is_err() {
             std::thread::sleep(SETTLE);
-            if before.is_some() && at() == before {
+            if step.from.is_some() && at() == step.from && !s.page.is_loading(step.since) {
                 return taken;
             }
         }
-        self.settle(s, Activity::Reading)?;
+        self.settle(s, Activity::Reading, &step)?;
         taken
     }
 
@@ -1136,10 +1164,10 @@ mod tests {
                 let r = rig(Mode::Obey, 1);
                 research_step(&r);
                 let s = r.renderers.current("main").unwrap();
-                assert_eq!(r.page.settle(&s, Activity::Reading), Ok(()));
+                assert_eq!(r.page.settle(&s, Activity::Reading, &Taken::default()), Ok(()));
                 r.fake.act(refusal).unwrap();
                 assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || refuses(&s)));
-                let end = r.page.settle(&s, Activity::Reading);
+                let end = r.page.settle(&s, Activity::Reading, &Taken::default());
                 assert!(
                     matches!(&end, Err(BrowserError::Failed(why)) if why.contains("not now")),
                     "{refusal:?}: {end:?}"
@@ -1163,25 +1191,30 @@ mod tests {
         /// The page that a link leads to decides, not the page it is on.
         #[test]
         fn a_click_is_judged_by_the_page_it_leads_to() {
-            let result = WebUrl::parse("http://127.0.0.1:9/result").unwrap();
-            for (expected, answers) in [(true, true), (false, true), (false, false)] {
+            use chromium_driver::fake::Click;
+            let (here, result) = ("http://127.0.0.1:9/results", "http://127.0.0.1:9/result");
+            let blocked = |end: &Result<(), BrowserError>, ran: bool| matches!(end, Err(BrowserError::Failed(why)) if why.contains("may not visit") && why.starts_with("the step ran") == ran);
+            for (leads_to, expected, click, stays) in [
+                (result, true, Click::Answered, true),
+                (here, false, Click::Answered, true),
+                (result, false, Click::Answered, false),
+                (result, false, Click::NotAnswered, false),
+                (result, false, Click::Later, false),
+            ] {
                 let r = rig(Mode::Obey, 1);
                 research_step(&r);
                 let rules = rules_without_a_site();
                 if expected {
-                    rules.expect_load(&result);
+                    rules.expect_load(&WebUrl::parse(leads_to).unwrap());
                 }
-                r.fake.click_leads_to(result.as_str(), answers).unwrap();
+                r.fake.click_leads_to(leads_to, click).unwrap();
                 let end = chat(&r, &rules).click(&element());
                 let at = r.renderers.current("main").unwrap().page.info().unwrap().url;
-                if expected {
-                    assert_eq!((end, at.as_str()), (Ok(()), result.as_str()));
+                if stays {
+                    assert_eq!((end, at.as_str()), (Ok(()), leads_to));
                 } else {
-                    assert!(
-                        matches!(&end, Err(BrowserError::Failed(why)) if why.contains("may not visit")),
-                        "{end:?}"
-                    );
-                    assert_eq!(at, "about:blank", "the click answers: {answers}");
+                    assert!(blocked(&end, click != Click::NotAnswered), "{click:?}: {end:?}");
+                    assert_eq!(at, "about:blank", "{click:?}");
                 }
                 r.renderers.kill_all();
             }
@@ -1243,7 +1276,7 @@ mod tests {
                     let refuses = || s.page.navigate(&s.page.info().unwrap().url, ANSWER_WAIT).is_err();
                     assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, refuses));
                 }
-                let end = page.settle(&s, Activity::Reading);
+                let end = page.settle(&s, Activity::Reading, &Taken::default());
                 assert!(
                     matches!(&end, Err(BrowserError::Failed(why)) if why.contains("may not visit") && why.contains(said)),
                     "{end:?}"
@@ -1349,11 +1382,28 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = l.local_addr().unwrap().port();
             std::thread::spawn(move || {
+                let mut late = None;
                 for mut s in l.incoming().flatten() {
                     let mut b = [0u8; 2048];
                     let n = s.read(&mut b).unwrap_or(0);
                     let first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
-                    let body = if first.contains("/check") {
+                    if first.contains("/late") {
+                        // Answered when the old page asks for `/go`, which it does while it waits.
+                        late = Some(s);
+                        continue;
+                    }
+                    if first.contains("/go") {
+                        if let Some(mut s) = late.take() {
+                            let _ = write!(
+                                s,
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            );
+                        }
+                    }
+                    let body = if first.contains("/link") {
+                        // Later than a step waits before it looks at the page for the first time.
+                        "<title>Link</title><body><a href=/late onclick=\"setTimeout(()=>fetch('/go'),1600)\">Late</a></body>"
+                    } else if first.contains("/check") {
                         // A human check that goes away after three seconds, as if the user had solved it.
                         "<title>Just a moment</title><body><p id=m>Verify you are human to continue</p><script>setTimeout(()=>{document.title='Done';m.textContent='Welcome. This is the real page.'},3000)</script></body>"
                     } else {
@@ -1446,6 +1496,24 @@ mod tests {
             assert!(renderers.kill("main"));
             wait_exit(browser, "the stopped browser");
             assert!(renderers.current("main").is_none());
+        }
+
+        /// The old page is complete and open until the server answers.
+        #[test]
+        fn a_step_ends_on_the_page_it_leads_to_however_late_the_server_answers() {
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let port = serve();
+            let url = |path: &str| WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            page.navigate(&url("/link")).expect("navigate");
+            let seen = page.snapshot().unwrap();
+            let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            page.click(link).expect("the click ends well");
+            let s = renderers.current("main").unwrap();
+            assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(s);
+            renderers.kill_all();
         }
 
         #[test]

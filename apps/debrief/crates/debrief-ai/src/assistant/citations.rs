@@ -1,6 +1,7 @@
 //! Pulling evidence references out of an answer: record ids and queries. The chat shows them as links
 //! to the grid and timeline; ids the model never saw in a tool result are flagged as unverified.
 
+use crate::access::StoreRef;
 use debrief_core::batch::EventId;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,17 @@ fn numbers() -> &'static Regex {
 fn backticks() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"`([^`\n]{3,300})`").unwrap_or_else(|_| unreachable!("static pattern")))
+}
+
+/// Whether the store accepts the text as a query. When it can't say, the text stays without a link and the log says why.
+pub(crate) fn accepts_query(store: StoreRef<'_>, ql: &str) -> bool {
+    match store.with(|s| s.check_query(ql)) {
+        Ok(wrong) => wrong.is_none(),
+        Err(why) => {
+            log::warn!("a query in an answer gets no link, because whether it is one isn't known: {why}");
+            false
+        }
+    }
 }
 
 /// `known_ids`: ids that appeared in tool results this turn. `is_query`: true when the engine accepts the text

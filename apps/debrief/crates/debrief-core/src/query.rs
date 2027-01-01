@@ -25,9 +25,6 @@ pub struct Query {
     /// substring search).
     #[serde(skip_serializing_if = "TextMode::is_substring")]
     pub text_mode: TextMode,
-    /// Where the search box text is looked for.
-    #[serde(skip_serializing_if = "TextIn::is_text")]
-    pub text_in: TextIn,
     pub filters: Vec<FieldFilter>,
     pub group_by: Vec<String>,
     pub groups: Vec<String>,
@@ -107,24 +104,6 @@ impl TextMode {
     }
 }
 
-/// Where the search box text is looked for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TextIn {
-    /// In the message, the exception and the template.
-    #[default]
-    Text,
-    /// There and in the values of all fields. No store can do that yet: [`CompiledQuery::new_scoped`] refuses it, so that a
-    /// search of less is never taken for one of everything.
-    TextAndFields,
-}
-
-impl TextIn {
-    fn is_text(&self) -> bool {
-        *self == TextIn::Text
-    }
-}
-
 /// The query with its live window made a range for "now" = `now` (ms): from `last_ms` before it on, without an end. A query
 /// without a live window is returned as it is.
 pub fn resolve_live_window(q: &Query, now: i64) -> Cow<'_, Query> {
@@ -194,9 +173,6 @@ impl CompiledQuery {
                 "the query restricts to {} sources, more than the maximum of {MAX_QUERY_SOURCES}; clear the source selection",
                 q.sources.len()
             );
-        }
-        if q.text_in == TextIn::TextAndFields {
-            anyhow::bail!("fields can't be searched yet");
         }
         let mut keys = FieldKeys::new();
         let mut content = Vec::new();
@@ -457,23 +433,6 @@ mod tests {
         assert_eq!(group_key_row(c.group_keys(), &row), "app.log");
         // No key fields at all: one lane for everything.
         assert_eq!(group_key_row(&[], &row), "all");
-    }
-
-    #[test]
-    fn a_search_in_the_fields_is_refused_until_it_is_built() {
-        for text in ["A-1001", ""] {
-            let q = Query {
-                text: text.into(),
-                text_in: TextIn::TextAndFields,
-                ..Default::default()
-            };
-            let why = CompiledQuery::new(&q, &[], &[]).err().map(|e| e.to_string());
-            assert_eq!(why.as_deref(), Some("fields can't be searched yet"), "{text:?}");
-        }
-        let json = serde_json::json!({"textIn": "textAndFields"});
-        assert_eq!(serde_json::from_value::<Query>(json).unwrap().text_in, TextIn::TextAndFields);
-        assert!(serde_json::from_value::<Query>(serde_json::json!({"textIn": "everywhere"})).is_err());
-        assert!(serde_json::to_value(Query::default()).unwrap().get("textIn").is_none());
     }
 
     #[test]

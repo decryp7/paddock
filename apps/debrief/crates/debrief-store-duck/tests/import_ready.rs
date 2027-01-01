@@ -196,7 +196,7 @@ fn search_times(store: &DuckStore) {
                         limit: 0,
                     })
                     .unwrap();
-                std::hint::black_box(r.result().len());
+                std::hint::black_box(r.parts().0.len());
                 t.elapsed().as_secs_f64() * 1000.0
             })
             .collect();

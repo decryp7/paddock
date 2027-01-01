@@ -205,7 +205,7 @@ pub fn verify(parser: &Parser, sample: &VerifySample, preview: &ParsePreview, fa
     if let Some(e) = &preview.error {
         return ParserVerdict::failed(e.clone(), zone::detect(&ZoneEvidence::default()));
     }
-    let records: &[ParsedPreview] = preview.records.result();
+    let records: &[ParsedPreview] = preview.records.without_cuts("the caller asks for all lines of the sample");
     // The importer that read the sample decides: line patterns for text, columns or keys otherwise.
     let text_kind = preview.importer.as_deref().map_or(parser.format.kind == "text", |i| i == "text");
     // JSON and CSV: levels are read when the level column or key gives some event a level of its own.

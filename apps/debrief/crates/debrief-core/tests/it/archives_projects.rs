@@ -130,10 +130,10 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     assert_eq!(c.source_name, "plain.log");
     assert_eq!(c.line, 16);
     assert_eq!(
-        c.lines.result().iter().map(|l| l.line).collect::<Vec<_>>(),
+        c.lines.parts().0.iter().map(|l| l.line).collect::<Vec<_>>(),
         [14, 15, 16, 17, 18, 19]
     );
-    assert!(c.lines.result()[2].text.contains("WEB01 event 15"));
+    assert!(c.lines.parts().0[2].text.contains("WEB01 event 15"));
 
     let first = ws
         .source_context(&ContextRequest {
@@ -142,7 +142,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
             after: 0,
         })
         .unwrap();
-    assert_eq!(first.lines.result().len(), 1);
+    assert_eq!(first.lines.parts().0.len(), 1);
     let last = ws
         .source_context(&ContextRequest {
             record_id: id_of(&ws, "WEB01", 29).into(),
@@ -150,7 +150,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
             after: 100,
         })
         .unwrap();
-    assert_eq!(last.lines.result().last().unwrap().text, "   at X()");
+    assert_eq!(last.lines.parts().0.last().unwrap().text, "   at X()");
 
     let gz = ws
         .source_context(&ContextRequest {
@@ -159,7 +159,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
             after: 1,
         })
         .unwrap();
-    assert_eq!(gz.lines.result().len(), 3);
+    assert_eq!(gz.lines.parts().0.len(), 3);
     let z = ws
         .source_context(&ContextRequest {
             record_id: id_of(&ws, "ZIP", 4).into(),
@@ -168,7 +168,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
         })
         .unwrap();
     assert_eq!(z.source_name, "z.zip/in/zip.log");
-    assert_eq!(z.lines.result().len(), 2);
+    assert_eq!(z.lines.parts().0.len(), 2);
 
     let req: ContextRequest = serde_json::from_str(r#"{"recordId": 0}"#).unwrap();
     assert_eq!((req.before, req.after), (10, 10));

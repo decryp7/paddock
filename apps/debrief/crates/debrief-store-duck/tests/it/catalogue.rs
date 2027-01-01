@@ -33,7 +33,8 @@ fn lookup(store: &DuckStore, text: &str) -> Vec<(Scope, String, u64)> {
         })
         .unwrap()
         .candidates
-        .into_result()
+        .into_parts()
+        .0
         .into_iter()
         .map(|c| (c.scope, c.name, c.count))
         .collect()
@@ -189,7 +190,7 @@ fn an_unbuilt_catalogue_falls_back_to_facets_and_reports_pending() {
             ..Default::default()
         })
         .unwrap();
-    assert!(reply.built && reply.candidates.result().is_empty() && reply.pending == 0);
+    assert!(reply.built && reply.candidates.parts().0.is_empty() && reply.pending == 0);
 }
 
 /// A source whose build failed is given up on, not retried until the store is reopened: it counts as done (the catalogue is
@@ -243,7 +244,7 @@ fn a_catalogue_that_did_not_keep_every_name_says_so() {
             ..Default::default()
         };
         let names = store.catalogue(&all).unwrap().candidates;
-        let users = names.result().iter().filter(|c| c.name.starts_with("user")).count();
+        let users = names.parts().0.iter().filter(|c| c.name.starts_with("user")).count();
         let totals: Vec<Total> = names.cuts().iter().map(Cut::total).collect();
         let expected = if kept == values { vec![] } else { vec![Total::Unknown] };
         assert_eq!((users, totals), (kept, expected), "{values} values");
@@ -273,7 +274,7 @@ fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellin
         })
         .unwrap();
     assert!(all.built && all.candidates.is_complete());
-    let names = all.candidates.result();
+    let names = all.candidates.parts().0;
     assert!(names.len() >= 3, "{names:?}");
     assert!(names.windows(2).all(|w| w[0].count >= w[1].count), "most events first");
 

@@ -33,10 +33,10 @@ use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long live tail waits for a running import before it gives up for this change.
-pub(crate) const TAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const TAIL_WAIT: Duration = Duration::from_secs(30);
 
 /// Why a file imported in full cannot be followed from where the import stopped.
 const UNFINISHED_LINE: &str = "its last line was not finished when it was opened";
@@ -66,7 +66,7 @@ struct Tracked {
 }
 
 fn wall_ms() -> i64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
@@ -134,6 +134,27 @@ fn save_tracked(conn: &Connection, source: u32, t: &Tracked) -> duckdb::Result<(
     .map(drop)
 }
 
+/// How a file looked before it was read whole: as long, and last written at the same time, it holds the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Look {
+    size: u64,
+    written: SystemTime,
+}
+
+/// A file written this short a time ago can be written once more without another time on it.
+const JUST_NOW: Duration = Duration::from_secs(2);
+
+impl Look {
+    /// `None`: when it was written isn't known, or it is too short ago to tell by it.
+    fn at(meta: &std::fs::Metadata) -> Option<Look> {
+        // A system or a file without such a time: the file is read each time.
+        let written = meta.modified().ok()?;
+        // A time in the future can't be told by either.
+        let ago = written.elapsed().ok()?;
+        (ago > JUST_NOW).then_some(Look { size: meta.len(), written })
+    }
+}
+
 /// What one refresh does with one followed file.
 enum Action {
     /// Read the appended bytes of this source, from where the last read stopped (`None`: derive that first).
@@ -193,6 +214,8 @@ impl Inner {
                 None => by_file.push((file, vec![s])),
             }
         }
+        let mut read_whole = lock(&self.read_whole);
+        read_whole.retain(|read, _| by_file.iter().any(|(file, _)| file == read));
         let mut actions = Vec::new();
         for (file, group) in by_file {
             let named = hint.iter().any(|h| Path::new(&file).starts_with(h));
@@ -208,6 +231,12 @@ impl Inner {
                 }
             };
             let size = meta.len();
+            // Its folder is named when a file beside it changes. Of an event log the system writes the time later than the events.
+            let itself = held || hint.iter().any(|h| h == Path::new(&file)) || group.iter().any(|s| s.file_kind == "Binary");
+            let read = read_whole.get(&file).copied();
+            if !itself && read.is_some() && read == Look::at(&meta) {
+                continue;
+            }
             if group.len() > 1 {
                 actions.push(Action::Whole(group, "its lines are routed to several sources".into()));
                 continue;
@@ -490,7 +519,7 @@ impl DuckStore {
                     "an import is running; live tail reads the changes afterwards".into(),
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
         }
         if self.inner.importing.swap(true, Ordering::SeqCst) {
             return Err(StoreError::Busy(
@@ -555,7 +584,23 @@ impl DuckStore {
             .iter()
             .map(|(f, truncated, why)| (file_of(&f.path).to_string(), (*truncated, why.clone())))
             .collect();
+        let looks: HashMap<String, Look> = reread
+            .iter()
+            .filter(|(_, shrank, _)| !shrank)
+            .filter_map(|(f, _, _)| {
+                let file = file_of(&f.path);
+                // One that can't be looked at is read again, and that says why.
+                let meta = std::fs::metadata(file).ok()?;
+                Some((file.to_string(), Look::at(&meta)?))
+            })
+            .collect();
         let report = self.inner.import(&paths, &self.inner.progress)?;
+        for s in &report.sources {
+            let file = file_of(&s.path);
+            if let Some(look) = looks.get(file) {
+                lock(&self.inner.read_whole).insert(file.to_string(), *look);
+            }
+        }
         out.appended += report.events;
         if report.events > 0 && out.first_new.is_none() {
             out.first_new = Some(NewEvents { id: mark, ts: None });

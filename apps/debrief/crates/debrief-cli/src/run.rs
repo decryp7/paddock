@@ -415,8 +415,8 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
     match kind {
         AnalyzeKind::Patterns => {
             let a = store.patterns(&req).map_err(store_message)?.result;
-            left_out(&mut found, a.cuts());
-            let mut p = a.into_result();
+            let (mut p, cuts) = a.into_parts();
+            left_out(&mut found, &cuts);
             p.sort_by_key(|x| std::cmp::Reverse(x.count));
             found.total = p.len();
             for x in p.iter().take(limit) {
@@ -426,8 +426,8 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
         }
         AnalyzeKind::Exceptions => {
             let a = store.exception_groups(&req).map_err(store_message)?.result;
-            left_out(&mut found, a.cuts());
-            let mut g = a.into_result();
+            let (mut g, cuts) = a.into_parts();
+            left_out(&mut found, &cuts);
             g.sort_by_key(|x| std::cmp::Reverse(x.count));
             found.total = g.len();
             for x in g.iter().take(limit) {
@@ -439,8 +439,8 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
         }
         AnalyzeKind::Anomalies => {
             let a = store.anomalies(&req).map_err(store_message)?.result;
-            left_out(&mut found, a.cuts());
-            let mut v = a.into_result();
+            let (mut v, cuts) = a.into_parts();
+            left_out(&mut found, &cuts);
             v.sort_by(|x, y| y.score.total_cmp(&x.score));
             found.total = v.len();
             for x in v.iter().take(limit) {
@@ -459,15 +459,16 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
                 },
             )
             .map_err(store_message)?;
-            left_out(&mut found, a.outliers.cuts());
+            let (outliers, cuts) = a.outliers.parts();
+            left_out(&mut found, cuts);
             if !a.partly_examined.is_empty() {
                 let names = a.partly_examined.join(", ");
                 found
                     .limits
                     .push(format!("only the most frequent values were examined of: {names}"));
             }
-            found.total = a.outliers.result().len();
-            for o in a.outliers.result() {
+            found.total = outliers.len();
+            for o in outliers {
                 found.lines.push(format!(
                     "{:>8} vs {:<8}  {:>6.1}x  {}={}",
                     o.subset_count, o.rest_count, o.lift, o.field, o.value

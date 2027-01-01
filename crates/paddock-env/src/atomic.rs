@@ -102,6 +102,7 @@ fn behind_a_link(path: &Path) -> std::io::Result<PathBuf> {
 
 fn part_name(target: &Path) -> PathBuf {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    // conformance: dropped-error — before 1970 the number beside it still makes the name a new one
     let now = since.map_or(0, |d| d.as_nanos());
     let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let mut name = target.file_name().unwrap_or_default().to_os_string();

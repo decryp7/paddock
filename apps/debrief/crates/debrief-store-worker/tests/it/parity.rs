@@ -73,7 +73,7 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions + Scree
     };
     let lanes_asked = LanesRequest::first(all.clone(), LaneOrder::Events, 100).unwrap();
     let lanes = s.timeline_lanes(&lanes_asked).unwrap();
-    let keys = lanes.lanes.result().iter().map(|l| l.key.clone()).collect();
+    let keys = lanes.lanes.parts().0.iter().map(|l| l.key.clone()).collect();
     let bars = |of| j(s.timeline_bars(&lanes.bars(Filter::default(), of, 100).unwrap()).unwrap());
     let text = |r: Result<Value, StoreError>| r.unwrap_or_else(|e| Value::String(format!("error: {e}")));
     let mut out: Vec<(String, Value)> = vec![
@@ -264,7 +264,8 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
             "fields".into(),
             j(summary
                 .fields
-                .result()
+                .parts()
+                .0
                 .iter()
                 .map(|f| (&f.name, f.count, f.distinct))
                 .collect::<Vec<_>>()),
@@ -278,7 +279,7 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
     out.push(("lanes".into(), json!([lanes.lanes, asked.step, bars.rows[0].bars])));
     for field in ["@level", "Application", "Logger", "Host", "App", "ProcId", "ProcessId"] {
         let f = s.facet(&req(json!({"query": {}, "field": field, "limit": 50}))).unwrap();
-        let values: Vec<Value> = f.values.result().iter().map(|v| json!([v.value, v.count])).collect();
+        let values: Vec<Value> = f.values.parts().0.iter().map(|v| json!([v.value, v.count])).collect();
         out.push((format!("facet {field}"), json!([f.total, f.distinct(), values])));
     }
     let page = s.read(&ReadQuery::first(Filter::default(), 5000)).unwrap();
@@ -363,7 +364,7 @@ fn the_redaction_summary_over_the_worker_answers_like_the_store() {
     local.open(&[samples().join("serilog-clef")]).unwrap().wait().unwrap();
     let request: debrief_core::redact::RedactionSummaryRequest = req(json!({"query": {}, "samples": 4}));
     let expected = local.redaction_summary(&request).unwrap();
-    assert!(expected.result().changed > 0, "the samples hold something to redact");
+    assert!(expected.parts().0.changed > 0, "the samples hold something to redact");
     drop(local);
 
     let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
@@ -397,9 +398,11 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
     out.push((
         "suggest".into(),
         j(suggest
-            .result()
+            .parts()
+            .0
             .suggestions
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|x| (x.suggested_ms, x.pairs, x.agreeing))
             .collect::<Vec<_>>()),
@@ -435,7 +438,8 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
         name(j(s
             .tail_files()
             .unwrap()
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|f| (f.name.clone(), f.offset, f.lines, f.read))
             .collect::<Vec<_>>())),

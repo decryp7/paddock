@@ -267,7 +267,7 @@ mod tests {
     }
 
     fn keys(reply: &LanesReply) -> Vec<&str> {
-        reply.lanes.result().iter().map(|l| l.key.as_str()).collect()
+        reply.lanes.parts().0.iter().map(|l| l.key.as_str()).collect()
     }
 
     #[test]
@@ -298,20 +298,20 @@ mod tests {
         let lanes: Vec<LaneHead> = (0..10_001).map(|i| head(&format!("Lane {i:05}"), i, i, 1, 0)).collect();
         let reply = |of, search, offset| ask(of, search, LaneOrder::Name, offset, 10_000).answer(lanes.clone(), looked(false));
         let first = reply(LanesOf::All, None, 0);
-        assert_eq!((first.lanes.result().len(), first.all), (10_000, 10_001));
+        assert_eq!((first.lanes.parts().0.len(), first.all), (10_000, 10_001));
         assert_eq!(crate::limits::found(&first.lanes), Total::Exact { n: 10_001 });
         let second = reply(LanesOf::All, None, 10_000);
         assert_eq!(keys(&second), ["Lane 10000"]);
         assert!(!second.lanes.is_complete(), "it says that it is a part");
         let past = reply(LanesOf::All, None, 20_000);
         assert!(
-            past.lanes.result().is_empty() && !past.lanes.is_complete(),
+            past.lanes.parts().0.is_empty() && !past.lanes.is_complete(),
             "never read as no lanes"
         );
 
         let found = reply(LanesOf::All, Some("lane 0000"), 0);
         assert_eq!(
-            (found.lanes.result().len(), found.all, found.lanes.is_complete()),
+            (found.lanes.parts().0.len(), found.all, found.lanes.is_complete()),
             (10, 10_001, true)
         );
         let pinned = reply(LanesOf::These(vec![LaneKey::new("gone"), LaneKey::new("Lane 00007")]), None, 0);
@@ -394,7 +394,8 @@ mod tests {
         assert_eq!((&reply.rows[0].lane, &reply.rows[0].state), (&None, &BarsState::Exact));
         let found: Vec<(&str, i64, u64, u32, usize)> = reply.rows[0]
             .marks
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|m| (&*m.kind, m.ts, m.id.get(), m.count, m.message.len()))
             .collect();
@@ -425,10 +426,10 @@ mod tests {
         let whole = marks(&["start"], 16);
         assert!(whole.marks.is_complete() && whole.sources.is_complete());
         let cut = marks(&["start", "stop"], 17);
-        assert_eq!(cut.marks.result().len(), 4_000);
+        assert_eq!(cut.marks.parts().0.len(), 4_000);
         assert_eq!(crate::limits::found(&cut.marks), Total::Exact { n: 8_000 });
         assert_eq!(
-            cut.sources.result().first(),
+            cut.sources.parts().0.first(),
             Some(&SourceId(1)),
             "the log that began last is left out"
         );

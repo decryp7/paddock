@@ -142,9 +142,11 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     let (mut anomalies, mut groups) = (Vec::new(), Vec::new());
     if req.analyses {
         let found = (store.anomalies(&analysis)?.result, store.exception_groups(&analysis)?.result);
-        left_out.extend(found.0.cuts().iter().chain(found.1.cuts()).cloned());
+        let (cut, more);
+        (anomalies, cut) = found.0.into_parts();
+        (groups, more) = found.1.into_parts();
+        left_out.extend(cut.into_iter().chain(more));
         left_out.dedup();
-        (anomalies, groups) = (found.0.into_result(), found.1.into_result());
     }
     let history = match history(store, req)? {
         Some((history, cuts)) => {
@@ -199,15 +201,16 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec
             .get_mut(bar.at as usize)
             .ok_or_else(|| wrong("a bar lies outside of its time"))? = bar.levels;
     }
-    let mut cuts = row.marks.cuts().to_vec();
+    let (marks, mut cuts) = row.marks.into_parts();
     let mut markers: Vec<HomeMarker> = Vec::new();
-    markers.extend(row.marks.result().iter().take(MAX_HOME_MARKS).map(|m| HomeMarker {
+    markers.extend(marks.iter().take(MAX_HOME_MARKS).map(|m| HomeMarker {
         kind: m.kind.to_string(),
         ts: m.ts,
         count: m.count,
     }));
-    let markers = Bounded::counted(markers, row.marks.result().len() as u64, &HOME_MARKS, FieldPath::lit("markers"));
-    cuts.extend(markers.cuts().iter().cloned());
+    let markers = Bounded::counted(markers, marks.len() as u64, &HOME_MARKS, FieldPath::lit("markers"));
+    let (markers, more) = markers.into_parts();
+    cuts.extend(more);
     let history = HomeHistory {
         state: row.state,
         from: asked.whole().from(),
@@ -218,7 +221,7 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec
             .collect(),
         warning_trend: histogram.iter().map(|b| b[Level::Warning.index()]).collect(),
         histogram,
-        markers: markers.into_result(),
+        markers,
     };
     Ok((history, cuts))
 }

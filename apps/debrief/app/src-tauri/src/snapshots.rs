@@ -413,11 +413,21 @@ impl SnapshotStore {
             zip.write_all(steps.as_bytes())?;
             count += 1;
         }
-        if let Some(tail) = self.log_file.as_deref().and_then(|p| tail_of(p, EXPORT_LOG_TAIL)) {
+        let log = match self.log_file.as_deref().map(|p| tail_of(p, EXPORT_LOG_TAIL)) {
             // Named `debrief.log` in the archive whatever today's file is called.
-            zip.start_file(format!("logs/{}.log", crate::diagnostics::LOG_NAME), opts)
-                .map_err(zerr)?;
-            zip.write_all(&tail)?;
+            Some(Ok(tail)) => Some((format!("logs/{}.log", crate::diagnostics::LOG_NAME), tail)),
+            // No log was written yet.
+            None => None,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // The archive says so, or whoever reads it takes the log for empty.
+            Some(Err(e)) => Some((
+                "logs/not-readable.txt".into(),
+                format!("Debrief's log can't be read: {e}\n").into_bytes(),
+            )),
+        };
+        if let Some((name, data)) = log {
+            zip.start_file(name, opts).map_err(zerr)?;
+            zip.write_all(&data)?;
             count += 1;
         }
         zip.finish().map_err(zerr)?;
@@ -555,22 +565,22 @@ pub(crate) fn checked_destination(dest: &Path) -> Result<PathBuf, SnapshotError>
     Ok(parent.join(name))
 }
 
-/// The last `max_bytes` of a file, starting at a line boundary.
-pub(crate) fn tail_of(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+/// The last `max_bytes` of a file, starting at a line boundary, or why it can't be read.
+pub(crate) fn tail_of(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     // Start one byte early so a cut that falls exactly on a line start keeps that line.
-    file.seek(SeekFrom::Start(start.saturating_sub(1))).ok()?;
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
     let mut buf = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
     if start > 0 {
         if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
             buf.drain(..=nl);
         }
     }
-    Some(buf)
+    Ok(buf)
 }
 
 /// Line numbers (and CLEF timestamps) of the last `n` lines of Debrief's log. Contents are not kept.
@@ -1110,7 +1120,7 @@ mod tests {
     fn log_helpers_cope_with_missing_and_large_files() {
         let d = temp("log");
         assert!(last_log_refs(&d.join("nope.log"), 5).is_empty());
-        assert!(tail_of(&d.join("nope.log"), 10).is_none());
+        assert_eq!(tail_of(&d.join("nope.log"), 10).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         std::fs::write(d.join("a.log"), "one\ntwo\nthree\nfour\n").unwrap();
         assert_eq!(tail_of(&d.join("a.log"), 1000).unwrap(), b"one\ntwo\nthree\nfour\n");
         // Starts at a line boundary when cut.

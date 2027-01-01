@@ -245,7 +245,13 @@ impl DuckStore {
 
     /// The parsers of the project's sources (for `project.toml`).
     pub(crate) fn parser_refs(&self) -> StoreResult<Vec<ParserRef>> {
-        Ok(self.inner.parser_uses()?.into_result().into_iter().map(|u| u.parser).collect())
+        Ok(self
+            .inner
+            .parser_uses()?
+            .into_without_cuts("the list of a store's parsers is never cut")
+            .into_iter()
+            .map(|u| u.parser)
+            .collect())
     }
 }
 
@@ -282,10 +288,10 @@ mod tests {
         std::fs::write(r.0.join("logs/app.log"), TEXT).unwrap();
         let store = DuckStore::create(&r.0.join("store"), Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
         store.open(&[r.0.join("logs")]).unwrap().wait().unwrap();
-        let uses = store.parsers().unwrap().into_result();
+        let uses = store.parsers().unwrap().into_parts().0;
         let ids: Vec<&str> = uses.iter().map(|u| u.parser.id.as_str()).collect();
         assert_eq!(ids, ["generic", "log4net-csv", "serilog-clef"]);
-        assert!(uses.iter().all(|u| u.sources.result().len() == 1));
+        assert!(uses.iter().all(|u| u.sources.parts().0.len() == 1));
         for u in &uses {
             let toml = store.inner.parser_toml(&u.parser.hash).unwrap().unwrap();
             assert!(toml.contains(&format!("id = \"{}\"", u.parser.id)));
@@ -314,14 +320,14 @@ mod tests {
             enabled: true,
             user: true,
         });
-        let stale = store.set_parsers(&setup).unwrap().into_result();
+        let stale = store.set_parsers(&setup).unwrap().into_parts().0;
         assert_eq!(stale.len(), 1, "only the CLEF source");
         store.reread_parsers().unwrap().wait().unwrap();
-        let mut ids: Vec<String> = store.parsers().unwrap().into_result().into_iter().map(|u| u.parser.id).collect();
+        let mut ids: Vec<String> = store.parsers().unwrap().into_parts().0.into_iter().map(|u| u.parser.id).collect();
         ids.sort();
         assert_eq!(ids, ["generic", "notes"]);
         assert!(store.inner.unrecognized().is_empty(), "the notes are read now");
-        assert!(store.set_parsers(&setup).unwrap().result().is_empty());
+        assert!(store.set_parsers(&setup).unwrap().parts().0.is_empty());
     }
 
     #[test]
@@ -331,20 +337,20 @@ mod tests {
         let dir = r.0.join("store");
         let store = DuckStore::create(&dir, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
         store.open(&[r.0.join("logs")]).unwrap().wait().unwrap();
-        let first = store.parsers().unwrap().into_result();
-        assert!(first[0].chosen.result().is_empty(), "matched automatically");
-        let source = first[0].sources.result()[0];
+        let first = store.parsers().unwrap().into_parts().0;
+        assert!(first[0].chosen.parts().0.is_empty(), "matched automatically");
+        let source = first[0].sources.parts().0[0];
         store.assign_parser(source, Some("generic")).unwrap().wait().unwrap();
-        let uses = store.parsers().unwrap().into_result();
+        let uses = store.parsers().unwrap().into_parts().0;
         assert_eq!(uses[0].parser.id, "generic");
         assert_eq!(uses[0].chosen, uses[0].sources, "chosen by the user");
         assert!(matches!(
-            store.assign_parser(uses[0].sources.result()[0], Some("nope")),
+            store.assign_parser(uses[0].sources.parts().0[0], Some("nope")),
             Err(StoreError::NotFound(_))
         ));
         assert!(matches!(store.assign_parser(SourceId(999), None), Err(StoreError::NotFound(_))));
         // The choice is the store's: a reopen keeps it.
-        let id = uses[0].sources.result()[0];
+        let id = uses[0].sources.parts().0[0];
         drop(store);
         let store = DuckStore::open(&dir, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
         let path = std::fs::canonicalize(r.0.join("logs/orders.clef"))
@@ -354,9 +360,9 @@ mod tests {
         assert_eq!(store.inner.parser_set().override_of(&path), Some("generic"));
         // Automatic again.
         store.assign_parser(id, None).unwrap().wait().unwrap();
-        let auto = store.parsers().unwrap().into_result();
+        let auto = store.parsers().unwrap().into_parts().0;
         assert_eq!(auto[0].parser.id, "serilog-clef");
-        assert!(auto[0].chosen.result().is_empty());
+        assert!(auto[0].chosen.parts().0.is_empty());
         assert!(overrides(&store.inner.conn().unwrap()).is_empty());
     }
 
@@ -374,10 +380,10 @@ mod tests {
             toml: p.canonical_toml(),
         };
         let same = store.classify_parser(&def(clef)).unwrap();
-        assert_eq!((same.class, same.sources.result().len()), (ChangeClass::Presentation, 0));
+        assert_eq!((same.class, same.sources.parts().0.len()), (ChangeClass::Presentation, 0));
         let changed = clef.with_override("[format]\ntimestamp_formats = [\"%d.%m.%Y\"]").unwrap();
         let c = store.classify_parser(&def(&changed)).unwrap();
-        assert_eq!((c.class, c.sources.result().len()), (ChangeClass::Parsing, 1));
+        assert_eq!((c.class, c.sources.parts().0.len()), (ChangeClass::Parsing, 1));
         assert!(store
             .classify_parser(&ParserDef {
                 id: "x".into(),

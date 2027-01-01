@@ -337,14 +337,14 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
             search: String::new(),
         })
         .unwrap();
-    assert!(!f.values.result().is_empty());
+    assert!(!f.values.parts().0.is_empty());
     let hits = store
         .search(&SearchRequest {
             text: "timeout".into(),
             limit: 10,
         })
         .unwrap();
-    assert!(!hits.result().is_empty());
+    assert!(!hits.parts().0.is_empty());
     assert!(matches!(
         debrief_core::limits::found(&hits),
         debrief_core::ports::Total::Exact { .. }
@@ -767,8 +767,8 @@ fn the_store_pane_reaches_the_worker() {
     assert_eq!(overview.events, report.events as u64);
     let segments = store.store_segments(&SegmentsRequest::default()).unwrap();
     assert!(segments.is_complete());
-    assert_eq!(segments.result().len() as u64, overview.segments);
-    assert!(!store.store_fields().unwrap().fields.result().is_empty());
+    assert_eq!(segments.parts().0.len() as u64, overview.segments);
+    assert!(!store.store_fields().unwrap().fields.parts().0.is_empty());
     assert_eq!(store.store_index().unwrap().events, overview.events);
     let memory = store.store_memory().unwrap();
     let worker = memory.worker.expect("the worker fills in its process");
@@ -784,7 +784,7 @@ fn the_store_pane_reaches_the_worker() {
         ..SqlRequest::default()
     };
     let n = store.sql_run(&sql("SELECT count(*) FROM events")).unwrap();
-    assert_eq!(n.rows.result()[0][0], report.events as u64);
+    assert_eq!(n.rows.parts().0[0][0], report.events as u64);
     assert!(matches!(store.sql_run(&sql("ATTACH 'x' AS y")), Err(StoreError::Query(_))));
     let many = store.sql_run(&sql("SELECT * FROM range(2000)")).unwrap();
     let page = store
@@ -793,7 +793,7 @@ fn the_store_pane_reaches_the_worker() {
             offset: 1500,
         })
         .unwrap();
-    assert_eq!(page.result().len(), 500);
+    assert_eq!(page.parts().0.len(), 500);
     let control = debrief_core::ql::QueryControl::new();
     let c = control.clone();
     let cancel = std::thread::spawn(move || {
@@ -806,7 +806,7 @@ fn the_store_pane_reaches_the_worker() {
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
-        store.sql_run(&sql("SELECT 7")).unwrap().rows.result()[0][0],
+        store.sql_run(&sql("SELECT 7")).unwrap().rows.parts().0[0][0],
         7,
         "the console works after a cancel"
     );

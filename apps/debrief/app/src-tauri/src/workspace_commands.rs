@@ -1122,12 +1122,12 @@ mod tests {
 
         let asked = LanesRequest::first(Query::default(), LaneOrder::Events, 50).unwrap();
         let lanes = block(query_lanes(st(), asked)).unwrap();
-        assert!(!lanes.lanes.result().is_empty());
+        assert!(!lanes.lanes.parts().0.is_empty());
         let asked = lanes.bars(Query::default(), BarsOf::Together, 50).unwrap();
         assert!(!block(query_bars(st(), asked)).unwrap().rows[0].bars.is_empty());
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
         let values = block(query_facet(st(), facet)).unwrap().values;
-        assert_eq!((values.is_complete(), values.result().len()), (true, 2));
+        assert_eq!((values.is_complete(), values.parts().0.len()), (true, 2));
         let chart: ChartRequest = serde_json::from_value(json!({"chartId": "events-by-level"})).unwrap();
         assert!(block(query_chart(st(), chart)).unwrap().json()["series"]["result"].is_array());
         let preview: ExtractPreviewRequest = serde_json::from_value(json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
@@ -1178,7 +1178,7 @@ mod tests {
         // Another window has its own (empty) workspace.
         window(&app, "w-2");
         let other = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
-        assert_eq!(block(query_runs(other, Default::default())).unwrap().runs.result().len(), 0);
+        assert_eq!(block(query_runs(other, Default::default())).unwrap().runs.parts().0.len(), 0);
     }
     #[test]
     fn problems_fixes_and_the_index_of_the_calling_window() {
@@ -1190,7 +1190,7 @@ mod tests {
         .unwrap();
         let app = test_app(None);
         // Nothing opened: nothing to report, without starting the store.
-        assert!(block(import_problems(main_window(&app))).unwrap().result().is_empty());
+        assert!(block(import_problems(main_window(&app))).unwrap().parts().0.is_empty());
         assert!(block(index_status(main_window(&app))).unwrap().ready);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         crate::test_support::finished(
@@ -1203,7 +1203,7 @@ mod tests {
         )
         .unwrap();
         let problems = block(import_problems(main_window(&app))).unwrap();
-        assert!(!problems.result().is_empty(), "the unreadable timestamps are a problem");
+        assert!(!problems.parts().0.is_empty(), "the unreadable timestamps are a problem");
         let fix: debrief_core::ports::QuickFix =
             serde_json::from_value(json!({"parserOverride": "[format]\ntimestamp_formats = ['%d.%m.%Y %H:%M:%S']\n"})).unwrap();
         let e = block(evaluate_fix(main_window(&app), fix)).unwrap();
@@ -1378,7 +1378,7 @@ mod tests {
         assert!(save(&app, "main", &file, "x", Value::Null, Some(vec![json!({})]), Some(true)).is_err());
 
         let ctx: ContextRequest = serde_json::from_value(json!({"recordId": 5, "before": 1, "after": 1})).unwrap();
-        assert!(!block(source_context(st(), ctx)).unwrap().lines.result().is_empty());
+        assert!(!block(source_context(st(), ctx)).unwrap().lines.parts().0.is_empty());
 
         // The log files go away; the project opens in another window all the same.
         std::fs::remove_dir_all(&logs).unwrap();

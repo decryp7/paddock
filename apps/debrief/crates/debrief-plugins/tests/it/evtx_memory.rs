@@ -205,7 +205,7 @@ fn a_plugin_stopped_at_its_cap_says_so_instead_of_crashed() {
         Some("performance.pluginMemoryMb")
     );
     assert!(
-        !file.crashed && !text.contains("crashed"),
+        !file.crashed && !file.reason.contains("crash"),
         "a stop at the cap is not a crash: {text}"
     );
 }

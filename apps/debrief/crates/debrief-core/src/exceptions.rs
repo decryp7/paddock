@@ -72,11 +72,12 @@ pub struct ExceptionGroup {
 impl ExceptionGroup {
     /// How many instances it occurred in, with those that are not listed.
     pub fn instance_count(&self) -> u64 {
-        let of_all = self.instances.cuts().iter().find_map(|c| match c.total() {
+        let (listed, cuts) = self.instances.parts();
+        let of_all = cuts.iter().find_map(|c| match c.total() {
             Total::Exact { n } => Some(n),
             _ => None,
         });
-        of_all.unwrap_or(self.instances.result().len() as u64)
+        of_all.unwrap_or(listed.len() as u64)
     }
 }
 

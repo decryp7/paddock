@@ -75,7 +75,7 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         req(json!({"def": {"id": "c", "title": "c", "y": "count()", "bucket": "auto", "split_by": [], "kind": "line", "unit": ""}}));
     same(store.chart(&c).unwrap(), ws.chart(&c).unwrap());
     let s: FieldStatsRequest = req(json!({"field": "ProcessId"}));
-    same(store.field_stats(&s).unwrap().into_result(), ws.field_stats(&s).unwrap());
+    same(store.field_stats(&s).unwrap().into_parts().0, ws.field_stats(&s).unwrap());
     let x: ContextRequest = req(json!({"recordId": 3, "before": 2, "after": 2}));
     same(store.source_context(&x).unwrap(), ws.source_context(&x).unwrap());
     assert_eq!(
@@ -87,16 +87,16 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         text: "lev".into(),
         cursor: 3,
     };
-    same(store.complete_query(&comp).unwrap().into_result(), ws.complete_query(&comp));
+    same(store.complete_query(&comp).unwrap().into_parts().0, ws.complete_query(&comp));
 
     let q = QueryRequest { query: errors.clone() };
-    same(store.patterns(&q).unwrap().result.into_result(), ws.patterns(&q).unwrap());
+    same(store.patterns(&q).unwrap().result.into_parts().0, ws.patterns(&q).unwrap());
     same(
-        store.exception_groups(&q).unwrap().result.into_result(),
+        store.exception_groups(&q).unwrap().result.into_parts().0,
         ws.exception_groups(&q).unwrap(),
     );
-    same(store.anomalies(&q).unwrap().result.into_result(), ws.anomalies(&q).unwrap());
-    same(store.overview(&q).unwrap().into_result(), ws.overview(&q).unwrap());
+    same(store.anomalies(&q).unwrap().result.into_parts().0, ws.anomalies(&q).unwrap());
+    same(store.overview(&q).unwrap().into_parts().0, ws.overview(&q).unwrap());
     assert!(store.patterns(&q).unwrap().result.is_complete());
 
     let summary = QueryPort::summary(&store).unwrap();
@@ -112,10 +112,10 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         },
     };
     let compared = store.compare(&cmp).unwrap();
-    same(compared.result(), ws.compare(&cmp).unwrap());
-    assert!(compared.result().a.count > 0);
+    same(compared.parts().0, ws.compare(&cmp).unwrap());
+    assert!(compared.parts().0.a.count > 0);
     let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
-    same(store.moment(&m).unwrap().into_result(), ws.moment(&m).unwrap());
+    same(store.moment(&m).unwrap().into_parts().0, ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());
     let rq: RequestsRequest = req(json!({}));
@@ -177,7 +177,7 @@ regex = \"(\"
     same(store.preview_parse(&p).unwrap(), LogStore::preview_parse(&*store.read(), &p));
     let e: ExtractPreviewRequest = req(json!({"toml": "", "extractor": "x"}));
     same(
-        store.preview_extractor(&e).unwrap().into_result(),
+        store.preview_extractor(&e).unwrap().into_parts().0,
         LogStore::preview_extractor(&*store.read(), &e),
     );
 
@@ -192,15 +192,15 @@ regex = \"(\"
 #[test]
 fn parser_ports_report_assign_and_classify() {
     let store = opened(&[samples().join("serilog-clef"), samples().join("csv")]);
-    let uses = store.parsers().unwrap().into_result();
+    let uses = store.parsers().unwrap().into_parts().0;
     assert!(!uses.is_empty());
-    let sources: usize = uses.iter().map(|u| u.sources.result().len()).sum();
+    let sources: usize = uses.iter().map(|u| u.sources.parts().0.len()).sum();
     assert_eq!(sources, store.read().sources().len(), "every source is read by one parser");
     assert!(uses
         .windows(2)
         .all(|w| (&w[0].parser.id, &w[0].parser.hash) <= (&w[1].parser.id, &w[1].parser.hash)));
     for u in &uses {
-        assert!(u.sources.result().windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(u.sources.parts().0.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     // A changed version of a parser in use touches its sources; an unrelated one touches none.
@@ -226,7 +226,7 @@ fn parser_ports_report_assign_and_classify() {
         })
         .unwrap();
     assert_eq!(
-        (same_parser.class, same_parser.sources.result().len()),
+        (same_parser.class, same_parser.sources.parts().0.len()),
         (ChangeClass::Presentation, 0)
     );
     assert!(matches!(
@@ -244,27 +244,29 @@ fn parser_ports_report_assign_and_classify() {
         store
             .parsers()
             .unwrap()
-            .result()
+            .parts()
+            .0
             .iter()
             .filter(|u| u.parser.id == id)
-            .map(|u| u.sources.result().len())
+            .map(|u| u.sources.parts().0.len())
             .sum::<usize>()
     };
     let clef = store
         .parsers()
         .unwrap()
-        .into_result()
+        .into_parts()
+        .0
         .into_iter()
         .find(|u| u.parser.id == "serilog-clef")
         .expect("the clef samples");
     let (clefs, generics) = (count("serilog-clef"), count("generic"));
     assert!(matches!(store.assign_parser(SourceId(9_999), None), Err(StoreError::NotFound(_))));
     assert!(matches!(
-        store.assign_parser(clef.sources.result()[0], Some("no-such-parser")),
+        store.assign_parser(clef.sources.parts().0[0], Some("no-such-parser")),
         Err(StoreError::NotFound(_))
     ));
     store
-        .assign_parser(clef.sources.result()[0], Some("generic"))
+        .assign_parser(clef.sources.parts().0[0], Some("generic"))
         .unwrap()
         .wait()
         .unwrap();
@@ -272,12 +274,14 @@ fn parser_ports_report_assign_and_classify() {
     let moved = store
         .parsers()
         .unwrap()
-        .into_result()
+        .into_parts()
+        .0
         .into_iter()
         .find(|u| u.parser.id == "generic")
         .unwrap()
         .sources
-        .into_result()
+        .into_parts()
+        .0
         .into_iter()
         .max_by_key(|s| s.0)
         .unwrap();
@@ -293,7 +297,7 @@ fn parser_ports_report_assign_and_classify() {
         ws.parsers().setup().clone()
     };
     assert!(
-        store.set_parsers(&setup).unwrap().result().is_empty(),
+        store.set_parsers(&setup).unwrap().parts().0.is_empty(),
         "the same setup changes no source"
     );
     store.reread_parsers().unwrap().wait().unwrap();
@@ -375,7 +379,7 @@ fn what_the_workspace_cannot_do_is_unsupported() {
     if let Ok(fix) = fix {
         unsupported(store.evaluate_fix(&fix).map(|_| ()));
     }
-    assert!(store.problems().unwrap().result().is_empty());
+    assert!(store.problems().unwrap().parts().0.is_empty());
     assert_eq!(store.store_dir(), PathBuf::new());
     // A poisoned lock is recovered, not propagated.
     let s = std::sync::Arc::new(opened(&[samples().join("serilog-clef")]));

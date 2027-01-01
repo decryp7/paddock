@@ -91,8 +91,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     };
     wait(&store);
     let before = hits(&store);
-    assert_eq!((before.is_complete(), before.result()), (true, &in_time_order(&store)));
-    assert_eq!(before.result().len(), 4);
+    assert_eq!((before.is_complete(), before.parts().0), (true, &in_time_order(&store)));
+    assert_eq!(before.parts().0.len(), 4);
     store.set_source_offset(&manual(source_of(&store, "b.log"), 20_000)).unwrap();
     let order: Vec<String> = times(&store).into_iter().map(|(m, _)| m).collect();
     assert_eq!(
@@ -102,8 +102,8 @@ fn search_hits_follow_an_offset_in_time_order() {
     );
     wait(&store);
     let after = hits(&store);
-    assert_eq!(after.result().len(), 4, "each event once");
-    assert_eq!(after.result(), &in_time_order(&store), "hits in the new time order");
+    assert_eq!(after.parts().0.len(), 4, "each event once");
+    assert_eq!(after.parts().0, &in_time_order(&store), "hits in the new time order");
 }
 
 /// Segments from before `segment_blocks` whose ranges overlap get no blocks when the store opens (left for ADR 0062's
@@ -202,8 +202,8 @@ fn overlapping_legacy_segments_are_not_compacted_and_an_offset_keeps_one_hit_eac
             limit: 0,
         })
         .unwrap();
-    assert_eq!((hits.is_complete(), hits.result().len()), (true, 8), "every event once");
-    let mut ids = hits.into_result();
+    assert_eq!((hits.is_complete(), hits.parts().0.len()), (true, 8), "every event once");
+    let mut ids = hits.into_parts().0;
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 8);
@@ -376,22 +376,24 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
     let req = SuggestRequest::default();
     let (w, d) = (p.ws.suggest_offsets(&req), Skew::suggest_offsets(&p.duck, &req).unwrap());
     assert!(w.is_complete() && d.is_complete());
-    let (w, d) = (w.into_result(), d.into_result());
+    let (w, d) = (w.into_parts().0, d.into_parts().0);
     assert_eq!(d.fields, w.fields);
-    assert_eq!(d.suggestions.result().len(), 1);
+    assert_eq!(d.suggestions.parts().0.len(), 1);
     assert_eq!(
         d.suggestions
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>(),
         w.suggestions
-            .result()
+            .parts()
+            .0
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>()
     );
-    assert_eq!(d.suggestions.result()[0].suggested_ms.abs(), 2_500);
+    assert_eq!(d.suggestions.parts().0[0].suggested_ms.abs(), 2_500);
 
     // Aligning the first event of web02 on the first event of web01 gives the same offset in both.
     let by_path = |paths: &std::collections::HashMap<u32, String>, host: &str| *paths.iter().find(|(_, p)| p.contains(host)).unwrap().0;

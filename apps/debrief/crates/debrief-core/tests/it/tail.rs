@@ -656,7 +656,7 @@ when = [{ field = "@message", op = "contains", value = "noise" }]
     assert_eq!(s.dropped, 1);
     assert_eq!(summary.pipeline[0].input, 3);
     assert_eq!(summary.pipeline[0].output, 2);
-    assert!(summary.fields.result().iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
+    assert!(summary.fields.parts().0.iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
 }
 
 // ---------------------------------------------------------------------------

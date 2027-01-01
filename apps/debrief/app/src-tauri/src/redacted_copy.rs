@@ -367,7 +367,7 @@ mod tests {
         };
         let preview = block(redacted_copy_preview(main_window(&app), options())).unwrap();
         assert_eq!(
-            (preview.included, preview.excluded.len(), preview.summary.result().changed),
+            (preview.included, preview.excluded.len(), preview.summary.parts().0.changed),
             (1, 0, 1)
         );
         let refused = block(redacted_copy_preview(

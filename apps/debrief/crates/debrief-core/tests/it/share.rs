@@ -100,9 +100,9 @@ fn the_redacted_view_masks_pages_facets_and_context() {
         .unwrap();
     assert_eq!(
         (
-            facet.values.result().len(),
-            facet.values.result()[0].value.as_str(),
-            facet.values.result()[0].count
+            facet.values.parts().0.len(),
+            facet.values.parts().0[0].value.as_str(),
+            facet.values.parts().0[0].count
         ),
         (1, "<email>", 3)
     );
@@ -116,13 +116,14 @@ fn the_redacted_view_masks_pages_facets_and_context() {
         .unwrap();
     assert!(
         ctx.lines
-            .result()
+            .parts()
+            .0
             .iter()
             .all(|l| !l.text.contains("contoso.com") && !l.text.contains("hunter2")),
         "{:?}",
         ctx.lines
     );
-    assert!(ctx.lines.result().iter().any(|l| l.text.contains("<email>")));
+    assert!(ctx.lines.parts().0.iter().any(|l| l.text.contains("<email>")));
 
     // A profile change keeps the view redacted with the new rules...
     store
@@ -249,12 +250,12 @@ fn previews_and_summaries() {
         })
         .unwrap();
     assert!(s.is_complete());
-    let s = s.into_result();
+    let s = s.into_parts().0;
     assert_eq!((s.scanned, s.changed), (4, 3));
-    assert_eq!(s.samples.result().len(), 2);
-    assert_eq!(s.samples.result()[0].after, "Login by <email> from <ipv4>");
+    assert_eq!(s.samples.parts().0.len(), 2);
+    assert_eq!(s.samples.parts().0[0].after, "Login by <email> from <ipv4>");
     assert_eq!(
-        s.hits.result().iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
+        s.hits.parts().0.iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
         ["password", "email", "ipv4"]
     );
 }
@@ -294,8 +295,8 @@ fn every_tile_of_the_sample_dashboard_evaluates() {
                 assert_eq!(sum, value.unwrap(), "the sparkline adds up to the total");
             }
             ("p95-latency", TileData::Stat { value, unit, .. }) => assert!(value.unwrap() > 0.0 && unit.as_deref() == Some("ms")),
-            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.result().is_empty(), "{}", tile.id),
-            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.result().is_empty()),
+            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.parts().0.is_empty(), "{}", tile.id),
+            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.parts().0.is_empty()),
             ("slow-endpoints", TileData::Table { columns, rows, .. }) => {
                 assert_eq!(columns, ["RequestPath", "requests", "p95"]);
                 assert!(!rows.is_empty() && rows.len() <= 10);
@@ -326,7 +327,8 @@ fn tiles_of_every_kind_and_their_errors() {
     assert_eq!(titled.def.title, "Problems");
     assert!(data
         .series
-        .result()
+        .parts()
+        .0
         .iter()
         .all(|s| s.key == "Warning" || s.key == "Error" || s.key == "Fatal"));
 
@@ -620,7 +622,7 @@ fn everything_works_through_the_store_trait() {
             samples: 1,
         })
         .unwrap();
-    assert_eq!(s.result().changed, 3);
+    assert_eq!(s.parts().0.changed, 3);
     let r = store.resolve_report(&report(&[0]), false).unwrap();
     assert_eq!(r.title, "Outage for alice@contoso.com");
     let opts = BundleOptions {

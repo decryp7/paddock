@@ -140,6 +140,87 @@ impl DuckStore {
             }
         }
     }
+
+    /// The fields with the most events, at most `at_most` of them.
+    pub(crate) fn fields_up_to(&self, at_most: u64) -> StoreResult<StoreFields> {
+        let conn = self.inner.conn()?;
+        let (events, _) = totals(&conn)?;
+        // Promoted columns per key: in how many segments, and with which type.
+        let mut promoted: HashMap<String, (u64, PType)> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT promoted FROM segments").map_err(engine)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(engine)?;
+            for row in rows {
+                for (k, t) in Promotion::decode(&row.map_err(engine)?).keys {
+                    let e = promoted.entry(k).or_insert((0, t));
+                    e.0 += 1;
+                    if e.1 != t {
+                        e.1 = PType::Text;
+                    }
+                }
+            }
+        }
+        let mut total = 0;
+        let declared: HashMap<String, ColumnType> = self.inner.schema.declared().iter().map(|c| (c.name.clone(), c.ty)).collect();
+        let mut stmt = conn
+            .prepare(
+                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*), count(*) OVER () FROM segment_fields \
+                 GROUP BY key ORDER BY n DESC, key LIMIT ?",
+            )
+            .map_err(engine)?;
+        let rows = stmt
+            .query_map(params![at_most], |r| {
+                total = r.get(5)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, u64>(3)?,
+                    r.get::<_, u64>(4)?,
+                ))
+            })
+            .map_err(engine)?
+            .collect::<duckdb::Result<Vec<_>>>()
+            .map_err(engine)?;
+        let fields: Vec<StoreField> = rows
+            .into_iter()
+            .map(|(key, n, numeric, distinct, with_key)| {
+                let all_numeric = n > 0 && numeric == n;
+                let (ty, storage, promoted_segments) = match (declared.get(&key), promoted.get(&key)) {
+                    (Some(t), _) => (declared_type(*t), FieldStorage::Declared, with_key),
+                    (None, Some((p, t))) => (
+                        ptype(*t, all_numeric),
+                        if *p >= with_key {
+                            FieldStorage::Promoted
+                        } else {
+                            FieldStorage::Partly
+                        },
+                        *p,
+                    ),
+                    (None, None) => (
+                        if all_numeric { FieldType::Number } else { FieldType::Text },
+                        FieldStorage::Overflow,
+                        0,
+                    ),
+                };
+                StoreField {
+                    fill_rate: if events == 0 { 0.0 } else { (n as f64 / events as f64).min(1.0) },
+                    approx_distinct: distinct,
+                    events: n,
+                    segments: with_key,
+                    promoted_segments,
+                    key,
+                    ty,
+                    storage,
+                }
+            })
+            .collect();
+        let (of, shown) = (|| FieldPath::lit("fields"), fields.len() as u64);
+        let unknown = crate::stats::may_miss_fields(&conn).map_err(engine)?;
+        let fields = Bounded::with(fields, Cut::counted_top(&STORE_FIELDS, of(), shown, total, highest("events"), 0))
+            .and(unknown.then(|| Cut::maybe(&KEPT_FIELDS, of(), shown, Selection::First { from: 0 })));
+        Ok(StoreFields { events, fields })
+    }
 }
 
 impl Inspect for DuckStore {
@@ -245,83 +326,7 @@ impl Inspect for DuckStore {
     }
 
     fn store_fields(&self) -> StoreResult<StoreFields> {
-        let conn = self.inner.conn()?;
-        let (events, _) = totals(&conn)?;
-        // Promoted columns per key: in how many segments, and with which type.
-        let mut promoted: HashMap<String, (u64, PType)> = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT promoted FROM segments").map_err(engine)?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(engine)?;
-            for row in rows {
-                for (k, t) in Promotion::decode(&row.map_err(engine)?).keys {
-                    let e = promoted.entry(k).or_insert((0, t));
-                    e.0 += 1;
-                    if e.1 != t {
-                        e.1 = PType::Text;
-                    }
-                }
-            }
-        }
-        let mut total = 0;
-        let declared: HashMap<String, ColumnType> = self.inner.schema.declared().iter().map(|c| (c.name.clone(), c.ty)).collect();
-        let mut stmt = conn
-            .prepare(
-                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*), count(*) OVER () FROM segment_fields \
-                 GROUP BY key ORDER BY n DESC, key LIMIT ?",
-            )
-            .map_err(engine)?;
-        let rows = stmt
-            .query_map(params![MAX_FIELD_ROWS as u64], |r| {
-                total = r.get(5)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, u64>(2)?,
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, u64>(4)?,
-                ))
-            })
-            .map_err(engine)?
-            .collect::<duckdb::Result<Vec<_>>>()
-            .map_err(engine)?;
-        let fields: Vec<StoreField> = rows
-            .into_iter()
-            .map(|(key, n, numeric, distinct, with_key)| {
-                let all_numeric = n > 0 && numeric == n;
-                let (ty, storage, promoted_segments) = match (declared.get(&key), promoted.get(&key)) {
-                    (Some(t), _) => (declared_type(*t), FieldStorage::Declared, with_key),
-                    (None, Some((p, t))) => (
-                        ptype(*t, all_numeric),
-                        if *p >= with_key {
-                            FieldStorage::Promoted
-                        } else {
-                            FieldStorage::Partly
-                        },
-                        *p,
-                    ),
-                    (None, None) => (
-                        if all_numeric { FieldType::Number } else { FieldType::Text },
-                        FieldStorage::Overflow,
-                        0,
-                    ),
-                };
-                StoreField {
-                    fill_rate: if events == 0 { 0.0 } else { (n as f64 / events as f64).min(1.0) },
-                    approx_distinct: distinct,
-                    events: n,
-                    segments: with_key,
-                    promoted_segments,
-                    key,
-                    ty,
-                    storage,
-                }
-            })
-            .collect();
-        let (of, shown) = (|| FieldPath::lit("fields"), fields.len() as u64);
-        let unknown = crate::stats::may_miss_fields(&conn).map_err(engine)?;
-        let fields = Bounded::with(fields, Cut::counted_top(&STORE_FIELDS, of(), shown, total, highest("events"), 0))
-            .and(unknown.then(|| Cut::maybe(&KEPT_FIELDS, of(), shown, Selection::First { from: 0 })));
-        Ok(StoreFields { events, fields })
+        self.fields_up_to(MAX_FIELD_ROWS as u64)
     }
 
     fn store_index(&self) -> StoreResult<StoreIndex> {

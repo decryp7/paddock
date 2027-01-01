@@ -32,8 +32,12 @@ pub struct Delegating<'a, S> {
     pub check_query_error: Option<StoreError>,
     /// Makes `summary` fail with this error.
     pub summary_error: Option<StoreError>,
+    /// What `summary` left out of the fields.
+    pub fields_cut: Option<Cut>,
     /// Makes `facet` fail with this error.
     pub facet_error: Option<StoreError>,
+    /// Makes `events` fail with this error.
+    pub events_error: Option<StoreError>,
     /// Makes `anomalies` fail with this error.
     pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
@@ -51,7 +55,9 @@ impl<'a, S> Delegating<'a, S> {
             pages: Default::default(),
             check_query_error: None,
             summary_error: None,
+            fields_cut: None,
             facet_error: None,
+            events_error: None,
             anomalies_error: None,
             overview: None,
         }
@@ -127,7 +133,10 @@ impl<S: Query> Query for Delegating<'_, S> {
     fn summary(&self) -> StoreResult<SummaryReply> {
         match &self.summary_error {
             Some(e) => Err(e.clone()),
-            None => self.inner.summary(),
+            None => self.inner.summary().map(|s| SummaryReply {
+                fields: s.fields.and(self.fields_cut.clone()),
+                ..s
+            }),
         }
     }
     fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
@@ -138,7 +147,10 @@ impl<S: Query> Query for Delegating<'_, S> {
         self.inner.read(req)
     }
     fn events(&self, req: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
-        self.inner.events(req)
+        match &self.events_error {
+            Some(e) => Err(e.clone()),
+            None => self.inner.events(req),
+        }
     }
     fn timeline_lanes(&self, req: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
         self.inner.timeline_lanes(req)

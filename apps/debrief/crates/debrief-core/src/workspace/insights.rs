@@ -83,7 +83,7 @@ impl Workspace {
             Err(e) => Some(e),
             Ok(program) => {
                 let fields: Vec<String> = self.fields.iter().map(|f| f.name.clone()).collect();
-                ql::unknown_field(&program, &fields)
+                ql::unknown_field(&program, &Bounded::complete(fields))
             }
         }
     }
@@ -371,6 +371,7 @@ mod tests {
     /// 2366: ten events, one in each second, and an analysis looks at three. Each says so, in its own list.
     #[test]
     fn every_analysis_says_how_many_events_it_did_not_look_at() {
+        paddock_testkit::only_on_ci!("removes the folder with its logs");
         use crate::ports::Analysis;
         use crate::query::Times;
         use crate::time_span::TimeSpan;
@@ -419,7 +420,7 @@ mod tests {
             "events: 3 of Exact { n: 5 }",
         ];
         assert_eq!(said(&store.moment(&moment).unwrap()), expected);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = paddock_env::remove_tree(dir);
     }
 
     #[test]

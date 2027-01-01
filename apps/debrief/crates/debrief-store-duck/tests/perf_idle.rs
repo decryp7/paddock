@@ -113,7 +113,7 @@ fn background_phases_and_idle_loops() {
             all: true,
             ..CatalogueRequest::default()
         }) {
-            Ok(reply) => cands = reply.candidates.result().len(),
+            Ok(reply) => cands = reply.candidates.parts().0.len(),
             Err(e) => {
                 failed += 1;
                 if failed == 1 {
@@ -154,8 +154,8 @@ fn background_phases_and_idle_loops() {
         };
         let t_cat = t.elapsed();
         let t = Instant::now();
-        let vocab = vocabulary_from(reply.candidates.result());
-        let groups = group(reply.candidates.result(), &vocab);
+        let vocab = vocabulary_from(reply.candidates.parts().0);
+        let groups = group(reply.candidates.parts().0, &vocab);
         let t_group = t.elapsed();
         let wanted = look_alikes(&groups, 200);
         let mut pages = Vec::new();
@@ -176,7 +176,7 @@ fn background_phases_and_idle_loops() {
         }
         eprintln!(
             "names steps: catalogue(all) {:.0} ms ({} candidates); vocabulary+group {:.0} ms ({} groups); {} look-alikes; page query per look-alike {:?} ms",
-            ms(t_cat), reply.candidates.result().len(), ms(t_group), groups.len(), wanted.len(), pages
+            ms(t_cat), reply.candidates.parts().0.len(), ms(t_group), groups.len(), wanted.len(), pages
         );
     }
     // The name table rebuild (`Names::refresh`): catalogue, grouping, co-occurrence merge.

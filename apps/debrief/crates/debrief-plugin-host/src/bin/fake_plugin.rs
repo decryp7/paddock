@@ -1,6 +1,6 @@
 //! A fake plugin for the host's supervision tests (never bundled): its importer misbehaves on demand.
 //!
-//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` computes a moment and never answers, `spin` computes and
+//! The text importer `fake` fills 200 MB when it is asked about a file that starts with `#big`. It reads a file's first line: `crash` exits at once, `hang` computes a moment and never answers, `spin` computes and
 //! never answers, `big <mb>` fills that much memory and waits, `late` answers after half a second, `panic` panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
 //! (the last applied value of `level`), `echo` (its arguments) and `pid` (its process id). The annotator
 //! `fake.notes` marks the time range of the records it selects through the host's view. `--manifests` prints the manifest
@@ -34,7 +34,9 @@ impl TextImporter for Fake {
     }
 
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
-        if head.starts_with("#fake") {
+        if head.starts_with("#big") {
+            fill(200)
+        } else if head.starts_with("#fake") {
             100
         } else {
             0

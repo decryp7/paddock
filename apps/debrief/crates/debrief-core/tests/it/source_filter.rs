@@ -99,7 +99,7 @@ fn every_query_honours_the_source_selection() {
     let facet = |q: &Query| {
         let req: FacetRequest = serde_json::from_value(json!({ "query": q, "field": "Run" })).unwrap();
         let f = ws.facet(&req).unwrap();
-        (f.values.result().len(), f.values.result().first().map(|v| v.value.clone()))
+        (f.values.parts().0.len(), f.values.parts().0.first().map(|v| v.value.clone()))
     };
     assert_eq!(facet(&run1), (1, Some("run1".to_string())));
     assert_eq!(facet(&run2), (1, Some("run2".to_string())));
@@ -108,7 +108,8 @@ fn every_query_honours_the_source_selection() {
         let req: ChartRequest = serde_json::from_value(json!({ "query": q, "chartId": "events-by-level", "buckets": 10 })).unwrap();
         let c = ws.chart(&req).unwrap();
         c.series
-            .result()
+            .parts()
+            .0
             .iter()
             .flat_map(|s| s.points.iter().filter_map(|p| p.1))
             .sum::<f64>()

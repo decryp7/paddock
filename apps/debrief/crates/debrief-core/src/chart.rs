@@ -334,7 +334,7 @@ mod tests {
         b.add_acc(usize::MAX, "db".into(), &acc);
         b.add(1_500, 1.0, "web".into());
         b.add(9_999, 1.0, "web".into()); // outside the buckets: ignored
-        let series = b.finish(&def, Agg::Sum).into_result();
+        let series = b.finish(&def, Agg::Sum).into_parts().0;
         assert_eq!(series.len(), 1, "series that only had out-of-range values do not exist: {series:?}");
         assert_eq!(series[0].key, "web");
         assert_eq!(series[0].points.iter().map(|p| p.1).collect::<Vec<_>>(), [None, Some(13.0), None]);
@@ -359,7 +359,7 @@ mod tests {
             for k in names.iter().rev().cloned().chain(["Error".to_string(), "Information".to_string()]) {
                 b.add(0, 1.0, k);
             }
-            let keys: Vec<String> = b.finish(&def, Agg::Count).into_result().into_iter().map(|s| s.key).collect();
+            let keys: Vec<String> = b.finish(&def, Agg::Count).into_parts().0.into_iter().map(|s| s.key).collect();
             assert_eq!(keys[..2], ["Information".to_string(), "Error".to_string()]);
             let mut rest = keys[2..].to_vec();
             rest.sort();

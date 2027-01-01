@@ -66,7 +66,13 @@ mod tests {
         )
         .unwrap();
         let st = || main_window(&app);
-        let suggested = block(suggest_offsets(st(), None)).unwrap().into_result().suggestions.into_result();
+        let suggested = block(suggest_offsets(st(), None))
+            .unwrap()
+            .into_parts()
+            .0
+            .suggestions
+            .into_parts()
+            .0;
         assert_eq!(suggested.len(), 1);
         assert_eq!(suggested[0].suggested_ms.abs(), 2_500);
         let target = suggested[0].source;
@@ -76,7 +82,7 @@ mod tests {
         assert_eq!((change.source, change.ids_changed_from), (target, None));
         // The corrected source now agrees with the reference: nothing left to suggest for it.
         let after = block(suggest_offsets(st(), None)).unwrap();
-        assert_eq!(after.result().suggestions.result()[0].current_ms, suggested[0].suggested_ms);
+        assert_eq!(after.parts().0.suggestions.parts().0[0].current_ms, suggested[0].suggested_ms);
         // Refused: too large.
         let big: SetOffsetRequest =
             serde_json::from_value(serde_json::json!({"kind": "manual", "source": target, "offsetMs": 9_999_999_999i64})).unwrap();

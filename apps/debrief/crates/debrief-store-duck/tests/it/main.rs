@@ -12,6 +12,7 @@ mod annotators;
 mod catalogue;
 mod differential;
 mod encodings;
+mod event_numbers;
 mod exit;
 mod facet_search;
 mod import_phases;

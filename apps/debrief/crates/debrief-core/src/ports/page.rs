@@ -16,7 +16,6 @@ use crate::time_span::TimeSpan;
 use paddock_limits::Total;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Ordering;
-use std::num::NonZeroU64;
 
 /// Reads a field whose `null` has a meaning of its own ("it did not stop", "everything was sent"). Serde would take a field
 /// that is missing for `null`; here it is an error.
@@ -415,8 +414,6 @@ impl ReadQuery {
 pub enum Count {
     /// Only the rows: reading ends when the page is full.
     RowsOnly,
-    /// Until so many are found.
-    UpTo(NonZeroU64),
     /// All of them.
     All,
 }

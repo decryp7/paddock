@@ -53,6 +53,9 @@ pub trait Desk: Send + Sync {
     fn ask_to_notify(&self);
     /// This process is no longer the one that a second start hands over to.
     fn give_up_place(&self);
+    /// This process is again the one that a second start hands over to, after [`Desk::give_up_place`]. An error when another has the
+    /// place by now.
+    fn take_place_back(&self) -> Result<(), String>;
     /// Ends the program.
     fn end(&self);
 }

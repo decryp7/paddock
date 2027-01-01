@@ -104,7 +104,7 @@ fn programs_run_like_the_workspace() {
         text: "Mach".into(),
         cursor: 4,
     };
-    assert_eq!(p.duck.complete_query(&c).unwrap().into_result(), p.ws.complete_query(&c));
+    assert_eq!(p.duck.complete_query(&c).unwrap().into_parts().0, p.ws.complete_query(&c));
     // A cancelled run stops with Cancelled.
     let control = QueryControl::new();
     control.cancel();

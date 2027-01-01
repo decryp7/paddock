@@ -77,7 +77,7 @@ fn finds_words_across_punctuation_and_follows_the_data() {
             limit: 3,
         })
         .unwrap();
-    assert_eq!((counted(&r), r.result().len()), (500, 3));
+    assert_eq!((counted(&r), r.parts().0.len()), (500, 3));
     // A removed source leaves the index.
     let b = store.summary().unwrap().sources.into_iter().find(|s| s.name == "b.clef").unwrap();
     store.remove_source(debrief_core::batch::SourceId(b.id)).unwrap();
@@ -191,7 +191,7 @@ fn a_phrase_that_was_not_looked_for_in_every_event_says_so() {
     };
     assert_eq!(counted(&hits("disk full", 100)), 1_200);
     let phrase = hits("\"disk full\"", 5_000);
-    assert_eq!((phrase.result().len(), found(&phrase)), (500, Total::Unknown));
+    assert_eq!((phrase.parts().0.len(), found(&phrase)), (500, Total::Unknown));
 }
 
 /// Many segments are indexed in batches through the read / build / add pipeline: every event is found, and an index
@@ -232,7 +232,7 @@ fn indexing_many_segments_in_batches_is_complete_and_repeatable() {
             .unwrap();
         // Equal timestamps may come in either order: compare the sets.
         let total = counted(&r);
-        let mut ids = r.into_result();
+        let mut ids = r.into_parts().0;
         ids.sort();
         (total, ids)
     };
@@ -302,61 +302,4 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
         })
         .unwrap();
     assert_eq!(counted(&r), (commits * 200) as u64);
-}
-
-/// No store can search the values of fields yet. Each question with such a filter is refused, so an empty answer never
-/// stands for "looked in the fields and found nothing".
-#[test]
-fn a_search_in_the_fields_is_refused_by_every_question() {
-    use debrief_core::api::{FacetRequest, QueryRequest};
-    use debrief_core::ports::page::ScreenPages;
-    use debrief_core::ports::timeline::{BarsOf, BarsRequest, LaneOrder, LanesRequest, Step};
-    use debrief_core::ports::{Analysis, Filter, ReadQuery, StoreError};
-    use debrief_core::query::TextIn;
-    use debrief_core::time_span::TimeSpan;
-    let logs = TempDir::new("fields-logs");
-    std::fs::write(
-        logs.0.join("a.clef"),
-        "{\"@t\":\"2026-10-14T10:02:00Z\",\"@m\":\"done\",\"CorrelationId\":\"c3\"}\n",
-    )
-    .unwrap();
-    let dir = TempDir::new("fields-store");
-    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    let filter = Filter {
-        text: "c3".into(),
-        text_in: TextIn::TextAndFields,
-        ..Filter::default()
-    };
-    let refused = |question: &str, answer: Result<(), StoreError>| {
-        assert_eq!(
-            answer,
-            Err(StoreError::Invalid("fields can't be searched yet".into())),
-            "{question}"
-        );
-    };
-    let page = ReadQuery::first(filter.clone(), 500);
-    refused("page", store.page(&page.page).map(drop));
-    refused("read", store.read(&page).map(drop));
-    let lanes = LanesRequest::first(filter.clone(), LaneOrder::Name, 1).unwrap();
-    refused("lanes", store.timeline_lanes(&lanes).map(drop));
-    let bars = BarsRequest {
-        query: filter.clone(),
-        of: BarsOf::Together,
-        rule: 0,
-        step: Step::ALL[0],
-        span: TimeSpan::holding(0, 1),
-        since: None,
-        always_show_lifecycle: false,
-    };
-    refused("bars", store.timeline_bars(&bars).map(drop));
-    let facet = FacetRequest {
-        query: filter.clone(),
-        field: "CorrelationId".into(),
-        limit: 10,
-        search: String::new(),
-    };
-    refused("facet", store.facet(&facet).map(drop));
-    refused("partial matches", store.partial_matches(&filter).map(drop));
-    refused("patterns", store.patterns(&QueryRequest { query: filter }).map(drop));
 }

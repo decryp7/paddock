@@ -26,11 +26,11 @@ fn only_cut<T>(b: &Bounded<T>) -> &Cut {
 #[test]
 fn first_at_the_limit_has_no_cut_and_one_over_has_one() {
     let at = Bounded::first(0..5, &F5, ROWS);
-    assert_eq!(at.result(), &vec![0, 1, 2, 3, 4]);
+    assert_eq!(at.parts().0, &vec![0, 1, 2, 3, 4]);
     assert!(at.is_complete());
 
     let over = Bounded::first(0..1000, &F5, ROWS);
-    assert_eq!(over.result().len(), 5);
+    assert_eq!(over.parts().0.len(), 5);
     let c = only_cut(&over);
     assert_eq!(c.limit().as_str(), "test.first");
     assert_eq!(c.of().as_str(), "rows");
@@ -51,14 +51,14 @@ fn first_reads_one_more_item_and_no_further() {
         &F5,
         ROWS,
     );
-    assert_eq!(b.result().len(), 5);
+    assert_eq!(b.parts().0.len(), 5);
     assert_eq!(pulled, 6);
 }
 
 #[test]
 fn first_with_uses_the_setting_value() {
     let b = Bounded::first_with(0..100, &SETTING, SETTING.limit_of(10).unwrap(), ROWS);
-    assert_eq!(b.result().len(), 10);
+    assert_eq!(b.parts().0.len(), 10);
     let c = only_cut(&b);
     assert_eq!(c.total(), Total::AtLeast { n: 11 });
     assert_eq!(c.next(), Next::RaiseSetting);
@@ -99,7 +99,7 @@ fn page_says_where_it_starts_and_how_to_get_more() {
 #[test]
 fn ranked_keeps_the_limit_and_counts_what_it_saw() {
     let b = Bounded::ranked((0..10).rev().collect(), &TOP, ROWS, key());
-    assert_eq!(b.result(), &vec![9, 8, 7]);
+    assert_eq!(b.parts().0, &vec![9, 8, 7]);
     let c = only_cut(&b);
     assert_eq!(c.shown(), 3);
     assert_eq!(c.total(), Total::Exact { n: 10 });
@@ -150,11 +150,11 @@ fn maybe_is_the_only_way_to_an_unknown_total() {
 fn complete_with_and_map() {
     let b = Bounded::complete(7);
     assert!(b.is_complete());
-    assert_eq!(*b.result(), 7);
+    assert_eq!(*b.parts().0, 7);
     let b = Bounded::with(1, Cut::at_least(&F5, ROWS, 5, 6)).map(|n| n + 1);
-    assert_eq!(*b.result(), 2);
+    assert_eq!(*b.parts().0, 2);
     assert_eq!(b.cuts().len(), 1);
-    assert_eq!(b.into_result(), 2);
+    assert_eq!(b.into_parts().0, 2);
     assert!(Cut::at_least(&F5, ROWS, 6, 6).is_none());
     assert!(Cut::page(&F5, ROWS, 0, 6, 6).is_none());
     assert!(Cut::counted_top(&TOP, ROWS, 6, 5, key(), 0).is_none());

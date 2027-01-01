@@ -8,7 +8,7 @@ use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
 use debrief_core::batch::EventId;
-use debrief_core::ports::{Bounded, Cut, EventView, EventsRequest, Store, StoreError, StoreResult};
+use debrief_core::ports::{Cut, EventView, EventsRequest, Store, StoreError, StoreResult};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::time_span::TimeSpan;
@@ -243,8 +243,8 @@ struct NeighbourArg {
 }
 
 /// What the store left out of a list, in words: the model must not take a part for everything.
-fn left_out<T>(list: &Bounded<T>) -> Vec<String> {
-    list.cuts().iter().map(Cut::describe).collect()
+fn left_out(cuts: &[Cut]) -> Vec<String> {
+    cuts.iter().map(Cut::describe).collect()
 }
 
 fn query_of(ql: &str) -> Query {
@@ -619,11 +619,11 @@ impl EngineTools<'_> {
                 let a = parse!(OptQl);
                 match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(p) => {
-                        let n = p.result().len();
-                        let left_out = left_out(&p);
-                        let top: Vec<_> = p.into_result().into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
+                        let (all, cuts) = p.into_parts();
+                        let n = all.len();
+                        let top: Vec<_> = all.into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
                         self.finish(
-                            json!({"total": n, "patterns": top, "leftOut": left_out}),
+                            json!({"total": n, "patterns": top, "leftOut": left_out(&cuts)}),
                             format!("{n} patterns"),
                             vec![a.ql].into_iter().filter(|q| !q.is_empty()).collect(),
                         )
@@ -635,9 +635,10 @@ impl EngineTools<'_> {
                 let a = parse!(OptQl);
                 match s.exception_groups(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(g) => {
-                        let n = g.result().len();
+                        let (groups, cuts) = g.parts();
+                        let n = groups.len();
                         self.finish(
-                            json!({"total": n, "groups": g.result(), "leftOut": left_out(&g)}),
+                            json!({"total": n, "groups": groups, "leftOut": left_out(cuts)}),
                             format!("{n} exception groups"),
                             vec![],
                         )
@@ -647,9 +648,10 @@ impl EngineTools<'_> {
             }
             "overview" => match s.overview(&QueryRequest { query: Query::default() }) {
                 Ok(f) => {
-                    let n = f.result().len();
+                    let (findings, cuts) = f.parts();
+                    let n = findings.len();
                     self.finish(
-                        json!({"findings": f.result(), "leftOut": left_out(&f)}),
+                        json!({"findings": findings, "leftOut": left_out(cuts)}),
                         format!("{n} findings"),
                         vec![],
                     )
@@ -664,7 +666,7 @@ impl EngineTools<'_> {
                     span: TimeSpan::holding(a.from, a.to),
                 }) {
                     Ok(m) => {
-                        let total = m.result().total;
+                        let total = m.without_cuts("the answer goes out with its cuts").total;
                         self.finish(
                             serde_json::to_value(&m).unwrap_or(Value::Null),
                             format!("{total} events in the window"),
