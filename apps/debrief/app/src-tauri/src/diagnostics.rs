@@ -117,14 +117,13 @@ impl DiagnosticsSettings {
 }
 
 pub fn load(dir: Option<&Path>) -> DiagnosticsSettings {
-    // A newer file's values are re-validated (clamped), like the settings.
     ConfigStore::new(dir.map(Path::to_path_buf))
-        .load_doc::<DiagnosticsSettings>(FILE)
+        .load::<DiagnosticsSettings>(FILE, VERSION)
         .clamped()
 }
 
 pub fn save(dir: &Path, s: &DiagnosticsSettings) -> anyhow::Result<()> {
-    Ok(ConfigStore::new(Some(dir.to_path_buf())).save_doc(FILE, s)?)
+    Ok(ConfigStore::new(Some(dir.to_path_buf())).save(FILE, VERSION, s)?)
 }
 
 /// Deletes Debrief log files older than `max_age_days` (the active file is kept).
@@ -218,7 +217,7 @@ mod tests {
         let d = dir("clamp");
         std::fs::write(
             d.join(FILE),
-            r#"{"version":7,"log":{"maxFileMb":0,"keepFiles":1000,"maxAgeDays":99999},"snapshots":{"maxCount":0,"maxTotalMb":999999}}"#,
+            r#"{"version":1,"log":{"maxFileMb":0,"keepFiles":1000,"maxAgeDays":99999},"snapshots":{"maxCount":0,"maxTotalMb":999999}}"#,
         )
         .unwrap();
         let s = load(Some(&d));

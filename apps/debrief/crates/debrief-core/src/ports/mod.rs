@@ -131,6 +131,12 @@ impl StoreError {
     }
 }
 
+impl From<crate::overwrite::FileExists> for StoreError {
+    fn from(e: crate::overwrite::FileExists) -> StoreError {
+        StoreError::Invalid(e.to_string())
+    }
+}
+
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e.to_string())

@@ -225,8 +225,8 @@ pub fn safe_entry_path(name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Extracts `bundle` into a new folder under `dest_root` (replacing an
-/// earlier extraction of the same bundle) and checks it against its manifest.
+/// Extracts `bundle` into a folder under `dest_root` and checks it against its manifest. An earlier extraction of the same
+/// bundle is replaced only when the new one is whole and checked; after an error it is as it was.
 pub fn extract(bundle: &Path, dest_root: &Path) -> Result<ExtractedBundle> {
     extract_capped(
         bundle,
@@ -278,11 +278,9 @@ fn extract_capped(bundle: &Path, dest_root: &Path, limits: Limits) -> Result<Ext
         names.push((i, name, path));
     }
     cap(WHOLE, declared, limits.total)?;
-    let dir = dest_root.join(folder_name(bundle));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot replace {}", dir.display()))?;
-    }
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let unpacking = Unpacking::beside(dest_root.join(folder_name(bundle)))?;
+    let dir = unpacking.fresh();
+    std::fs::create_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let mut total = 0u64;
     let mut hashes = std::collections::HashMap::new();
     for (i, name, rel) in names {
@@ -309,8 +307,70 @@ fn extract_capped(bundle: &Path, dest_root: &Path, limits: Limits) -> Result<Ext
             }
         }
     }
+    let dir = unpacking.take_place()?;
     let project = Some(dir.join(PROJECT_NAME)).filter(|p| p.is_file());
     Ok(ExtractedBundle { dir, manifest, project })
+}
+
+/// A bundle on its way into `target`: it is unpacked beside it, in a folder of its own that goes when this does.
+struct Unpacking {
+    target: PathBuf,
+    work: tempfile::TempDir,
+}
+
+impl Unpacking {
+    fn beside(target: PathBuf) -> Result<Unpacking> {
+        let root = target
+            .parent()
+            .ok_or_else(|| anyhow!("there is no folder to unpack the bundle into"))?;
+        std::fs::create_dir_all(root).with_context(|| format!("cannot create {}", root.display()))?;
+        let work = tempfile::Builder::new()
+            .prefix(".unpacking-")
+            .tempdir_in(root)
+            .with_context(|| format!("cannot create a folder in {}", root.display()))?;
+        Ok(Unpacking { target, work })
+    }
+
+    /// Where the bundle is unpacked to (not made yet).
+    fn fresh(&self) -> PathBuf {
+        self.work.path().join("new")
+    }
+
+    /// Puts what was unpacked into the target's place, and returns the target. When that fails, the folder that was there is back.
+    fn take_place(self) -> Result<PathBuf> {
+        let old = self.work.path().join("old");
+        let replace = || {
+            format!(
+                "cannot replace {}; close what uses it and open the bundle again",
+                self.target.display()
+            )
+        };
+        let moved = match std::fs::rename(&self.target, &old) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e).with_context(replace),
+        };
+        if let Err(e) = std::fs::rename(self.fresh(), &self.target) {
+            if moved {
+                if let Err(back) = std::fs::rename(&old, &self.target) {
+                    let kept = self.work.keep();
+                    return Err(e).with_context(|| {
+                        format!(
+                            "cannot replace {}; the earlier copy is in {} ({back})",
+                            self.target.display(),
+                            kept.display()
+                        )
+                    });
+                }
+            }
+            return Err(e).with_context(replace);
+        }
+        // What was there goes with the working folder; when it can't be removed, the clean-up of old bundle folders takes it later.
+        if let Err(e) = self.work.close() {
+            log::warn!("The folder of an unpacked bundle stays for now: {e}");
+        }
+        Ok(self.target)
+    }
 }
 
 /// The share manifest of an extracted bundle; `None` when there is none or
@@ -465,8 +525,20 @@ mod tests {
         assert_eq!(std::fs::read(x.dir.join("logs/a.log")).unwrap(), log);
         assert_eq!(x.manifest.unwrap().entries.len(), 1);
         assert!(x.project.is_none());
-        // Extracting again replaces the folder.
+        // Extracting again replaces the folder, and nothing else is left.
+        std::fs::write(x.dir.join("more.txt"), "x").unwrap();
         assert_eq!(extract(&good, &d.join("out")).unwrap().dir, x.dir);
+        assert!(!x.dir.join("more.txt").exists());
+        assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 1);
+
+        // A damaged one of the same name: the folder of the last opening is as it was.
+        zip_file(
+            &good,
+            &[("logs/a.log", b"HELLO"), (MANIFEST_NAME, manifest(&sha256_hex(log), 1).as_bytes())],
+        );
+        assert!(extract(&good, &d.join("out")).unwrap_err().to_string().contains("damaged"));
+        assert_eq!(std::fs::read(x.dir.join("logs/a.log")).unwrap(), log);
+        assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 1);
 
         let bad = d.join("bad.debriefz");
         zip_file(

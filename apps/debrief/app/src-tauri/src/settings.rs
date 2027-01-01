@@ -8,9 +8,8 @@
 //! AI assistant; until then the `ai` section shows "not installed").
 //!
 //! `settings.json` is `{ "version": 1, "sections": { "<id>": { "<key>": value } } }`.
-//! A missing, unreadable or corrupt file means defaults (a corrupt one is kept
-//! as `settings.json.corrupt`); sections nobody provides (e.g. an uninstalled
-//! plugin) are kept untouched; writes are atomic (temp file plus rename).
+//! It is read and written through [`crate::config_store`], which says what happens when it can't be used;
+//! sections nobody provides (e.g. an uninstalled plugin) are kept untouched.
 //! Sections whose values already live elsewhere (diagnostics in
 //! `diagnostics.json`, enabled plugins in `plugins.json`) keep that file as
 //! their single source of truth and are not duplicated here.
@@ -35,8 +34,8 @@ pub use crate::builtin_sections::*;
 
 const FILE: &str = "settings.json";
 const VERSION: u32 = 1;
-/// Settings files (and imports) larger than this are rejected.
-const MAX_FILE_BYTES: u64 = 1 << 20;
+/// A larger file is not a settings file (imports).
+const MAX_IMPORT_BYTES: u64 = 1 << 20;
 const MAX_ID_LEN: usize = 128;
 /// Id of the AI assistant's section, registered by the AI module when installed.
 pub const AI_SECTION: &str = "ai";
@@ -140,46 +139,44 @@ pub struct SettingsFile {
     pub sections: BTreeMap<String, Value>,
 }
 
-/// Reads `settings.json`; missing, unreadable, oversized or corrupt files give
-/// defaults. A corrupt file is moved aside so the next save does not destroy it.
+fn store(dir: Option<&Path>) -> crate::config_store::ConfigStore {
+    crate::config_store::ConfigStore::new(dir.map(Path::to_path_buf))
+}
+
+/// Reads `settings.json`. A file that can't be used gives the last good copy or the defaults, and the user is told ([`crate::config_store`]).
 pub fn load_file(dir: Option<&Path>) -> SettingsFile {
-    let Some(path) = dir.map(|d| d.join(FILE)) else {
-        return SettingsFile::default();
-    };
-    match read_settings_file(&path) {
-        Ok(Some(file)) => file,
-        Ok(None) => SettingsFile::default(),
-        Err(e) => {
-            log::warn!("ignoring the settings file {}: {e}", path.display());
-            let _ = std::fs::rename(&path, path.with_extension("json.corrupt"));
-            SettingsFile::default()
-        }
+    SettingsFile {
+        version: VERSION,
+        ..store(dir).load(FILE, VERSION)
     }
 }
 
-/// `Ok(None)` when the file does not exist.
-fn read_settings_file(path: &Path) -> Result<Option<SettingsFile>, String> {
-    use crate::config_store::{read_json, ReadError};
-    if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > MAX_FILE_BYTES) {
-        return Err(format!("the file is larger than {} KB", MAX_FILE_BYTES / 1024));
+/// The settings in a file the user chose. It is only read: it stays where it is, whatever it holds.
+fn read_import(path: &Path) -> Result<SettingsFile, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "the file does not exist".to_string(),
+        _ => format!("the file could not be read: {e}"),
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("the file could not be read: {e}"))?;
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(format!("the file is larger than {} KB", MAX_IMPORT_BYTES / 1024));
     }
-    let value = match read_json(path) {
-        Ok(v) => v,
-        Err(ReadError::Missing) => return Ok(None),
-        Err(ReadError::Damaged(why)) => return Err(format!("not a settings file: {why}")),
-        Err(ReadError::Newer(v)) => return Err(format!("written by a newer Debrief (format {v})")),
-    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("not a settings file: {e}"))?;
     if !value.is_object() {
         return Err("not a settings file: expected a JSON object".into());
     }
     let file: SettingsFile = serde_json::from_value(value).map_err(|e| format!("not a settings file: {e}"))?;
     if file.version > VERSION {
         log::warn!(
-            "settings file version {} is newer than {VERSION}; values are re-validated",
+            "the imported settings have version {}, newer than {VERSION}; values are re-validated",
             file.version
         );
     }
-    Ok(Some(file))
+    Ok(file)
 }
 
 /// Writes `file` to `path` atomically: a temp file next to it, then a rename.
@@ -458,7 +455,7 @@ impl SettingsService {
         let mut next = file.clone();
         change(&mut next);
         std::fs::create_dir_all(dir)?;
-        write_atomic(&dir.join(FILE), &next)?;
+        store(Some(dir)).save(FILE, VERSION, &next)?;
         *file = next;
         Ok(())
     }
@@ -477,7 +474,7 @@ impl SettingsService {
     /// with any invalid value is rejected whole; sections that cannot be
     /// applied now (not installed, disabled) are kept for later.
     pub fn import(&self, path: &Path) -> Result<ImportResult, String> {
-        let imported = read_settings_file(path)?.ok_or("the file does not exist")?;
+        let imported = read_import(path)?;
         let mut result = ImportResult {
             applied: Vec::new(),
             kept: Vec::new(),
@@ -924,11 +921,28 @@ pub(crate) mod tests {
         o.sections.iter().find(|s| s.section.id == id).unwrap()
     }
 
+    /// After a step back to an older Debrief a change is refused with the reason, and the newer file stays whole.
+    #[test]
+    fn a_change_does_not_replace_the_settings_of_a_newer_debrief() {
+        let _serial = serial();
+        let t = Temp::new("newer");
+        let text = r#"{"version": 99, "sections": {"workspace": {"x": 1}}}"#;
+        std::fs::write(t.0.join(FILE), text).unwrap();
+        let fx = fixture(Some(&t.0), false, &[]);
+        let said = fx.service.set("workspace", &json!({ "liveTailDebounceMs": 900 })).unwrap_err();
+        assert!(said.contains("newer version"), "{said}");
+        assert_eq!(std::fs::read_to_string(t.0.join(FILE)).unwrap(), text);
+    }
+
     #[test]
     fn file_round_trip_and_tolerance() {
         let t = Temp::new("file");
-        assert_eq!(load_file(None), SettingsFile::default());
-        assert_eq!(load_file(Some(&t.0)), SettingsFile::default());
+        let empty = SettingsFile {
+            version: VERSION,
+            ..SettingsFile::default()
+        };
+        assert_eq!(load_file(None), empty);
+        assert_eq!(load_file(Some(&t.0)), empty);
         let mut f = SettingsFile::default();
         f.sections.insert("a".into(), json!({ "k": 1 }));
         write_atomic(&t.0.join(FILE), &f).unwrap();
@@ -940,19 +954,11 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, [FILE]);
-        // A newer version is still read (values are re-validated anyway).
-        std::fs::write(t.0.join(FILE), r#"{"version": 99, "sections": {"b": {}}}"#).unwrap();
-        assert!(load_file(Some(&t.0)).sections.contains_key("b"));
-        // Corrupt: defaults, and the file is moved aside.
+        // Damaged, or a folder in its place: defaults.
         std::fs::write(t.0.join(FILE), "{ nope").unwrap();
-        assert_eq!(load_file(Some(&t.0)), SettingsFile::default());
-        assert!(t.0.join("settings.json.corrupt").exists() && !t.0.join(FILE).exists());
-        // Oversized.
-        std::fs::write(t.0.join(FILE), " ".repeat(MAX_FILE_BYTES as usize + 1)).unwrap();
-        assert_eq!(load_file(Some(&t.0)), SettingsFile::default());
-        // A folder where the file should be.
+        assert_eq!(load_file(Some(&t.0)), empty);
         std::fs::create_dir_all(t.0.join(FILE)).unwrap();
-        assert_eq!(load_file(Some(&t.0)), SettingsFile::default());
+        assert_eq!(load_file(Some(&t.0)), empty);
         // A missing folder is created; a folder in the way fails cleanly.
         assert!(write_atomic(&t.0.join("missing/settings.json"), &f).is_ok());
         assert!(write_atomic(Path::new("/"), &f).is_err());

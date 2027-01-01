@@ -9,7 +9,9 @@
 //! - key id: the first 16 hex digits of the SHA-256 of the public key.
 
 use crate::PackageError;
+use paddock_env::{there, There};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 const PUBLIC_PREFIX: &str = "debrief-plugin-public-key ed25519 ";
 const SECRET_PREFIX: &str = "debrief-plugin-secret-key ed25519 ";
@@ -94,7 +96,26 @@ impl SecretKey {
             })
     }
 
-    /// The text form (write it to a private file).
+    /// Makes a key and keeps it in the new file `path`, which only this user can read. A file that is there is never replaced: a lost key
+    /// can't be made again.
+    pub fn generate_to(path: &Path) -> Result<SecretKey, PackageError> {
+        match there(path.symlink_metadata()) {
+            There::No => {}
+            There::Yes(_) => {
+                return Err(PackageError::InvalidKey(format!(
+                    "{} exists; never overwrite a key",
+                    path.display()
+                )))
+            }
+            There::NotKnown(why) => return Err(PackageError::Io(format!("cannot look at {}: {why}", path.display()))),
+        }
+        let key = SecretKey::generate()?;
+        paddock_env::write_atomic(path, format!("{}\n", key.to_text()).as_bytes(), true)
+            .map_err(|e| PackageError::Io(format!("cannot write the key: {e}")))?;
+        Ok(key)
+    }
+
+    /// The text form (keep it in a private file: [`SecretKey::generate_to`]).
     pub fn to_text(&self) -> String {
         format!("{SECRET_PREFIX}{}", to_hex(&self.0))
     }
@@ -117,6 +138,26 @@ impl SecretKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_key_is_kept_for_this_user_only_and_never_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("me.key");
+        let key = SecretKey::generate_to(&path).unwrap();
+        assert_eq!(SecretKey::parse(&std::fs::read_to_string(&path).unwrap()).unwrap(), key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            // A link that leads nowhere stands there too.
+            let link = d.path().join("link.key");
+            std::os::unix::fs::symlink(d.path().join("elsewhere"), &link).unwrap();
+            assert!(SecretKey::generate_to(&link).is_err());
+        }
+        let said = SecretKey::generate_to(&path).unwrap_err().to_string();
+        assert!(said.contains("never overwrite a key"), "{said}");
+        assert_eq!(SecretKey::parse(&std::fs::read_to_string(&path).unwrap()).unwrap(), key);
+    }
 
     #[test]
     fn keys_sign_verify_and_roundtrip_through_text() {

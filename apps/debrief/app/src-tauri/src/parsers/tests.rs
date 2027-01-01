@@ -134,7 +134,7 @@ fn parsers_are_shared_through_files_the_user_chose() {
     );
     let older = crate::test_support::Older::of(&out);
     export(Some(true)).unwrap();
-    older.is_whole();
+    older.assert_whole();
 }
 
 #[test]

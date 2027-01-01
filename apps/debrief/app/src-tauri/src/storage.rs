@@ -357,7 +357,9 @@ fn policy_store(app: &App) -> crate::config_store::ConfigStore {
 
 /// The automatic clean-up policy (off by default).
 pub async fn storage_policy(app: App) -> CmdResult<stores::StoragePolicy> {
-    Ok(policy_store(&app).load(POLICY_FILE, POLICY_VERSION))
+    let policy = policy_store(&app).load(POLICY_FILE, POLICY_VERSION);
+    crate::config_store::tell_troubles(&app);
+    Ok(policy)
 }
 
 /// Sets the automatic clean-up policy; refused with what to enter when out of range.

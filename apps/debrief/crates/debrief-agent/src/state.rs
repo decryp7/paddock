@@ -1,9 +1,9 @@
 //! `state.json`: when each schedule last ran, so timers survive restarts.
-//! Versioned; a missing file means "never ran"; a corrupt or newer file is
-//! set aside as `state.json.corrupt` and the agent starts from defaults.
-//! Written atomically (temporary file, then rename).
+//! A missing file means "never ran". One that can't be used gives the last good copy or "never ran" and is never lost: a damaged one
+//! is kept beside, a newer one and one that can't be read stay, and the agent doesn't save over them ([`VersionedFile`]).
 
 use crate::run::RunStatus;
+use paddock_env::VersionedFile;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,67 +22,19 @@ pub struct ScheduleState {
     pub last_run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentState {
-    pub version: u32,
     #[serde(default)]
     pub schedules: BTreeMap<String, ScheduleState>,
 }
 
-impl Default for AgentState {
-    fn default() -> Self {
-        AgentState {
-            version: STATE_VERSION,
-            schedules: BTreeMap::new(),
-        }
-    }
-}
-
-/// What happened when loading the state.
-#[derive(Debug, PartialEq)]
-pub enum Loaded {
-    Fresh,
-    Read,
-    /// The file was unusable; the reason, and where it was moved.
-    Recovered(String),
+/// The state file in `dir`. One value from the load to the last save: it refuses to write over a file that could not be used.
+pub fn state_file(dir: &Path) -> VersionedFile<AgentState> {
+    VersionedFile::new(dir.join(STATE_FILE), STATE_VERSION)
 }
 
 impl AgentState {
-    pub fn load(dir: &Path) -> (AgentState, Loaded) {
-        let path = dir.join(STATE_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (AgentState::default(), Loaded::Fresh),
-            Err(e) => {
-                return (
-                    AgentState::default(),
-                    Loaded::Recovered(format!("cannot read {}: {e}", path.display())),
-                )
-            }
-        };
-        let reason = match serde_json::from_str::<AgentState>(&text) {
-            Ok(s) if s.version <= STATE_VERSION => return (s, Loaded::Read),
-            Ok(s) => format!("{} has unknown version {}", path.display(), s.version),
-            Err(e) => format!("{} is corrupt ({e})", path.display()),
-        };
-        let aside = dir.join(format!("{STATE_FILE}.corrupt"));
-        let _ = std::fs::rename(&path, &aside);
-        (
-            AgentState::default(),
-            Loaded::Recovered(format!("{reason}; moved to {}", aside.display())),
-        )
-    }
-
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        Ok(paddock_env::write_atomic(
-            &dir.join(STATE_FILE),
-            &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
-            false,
-        )?)
-    }
-
     pub fn get(&self, schedule: &str) -> ScheduleState {
         self.schedules.get(schedule).cloned().unwrap_or_default()
     }
@@ -95,43 +47,66 @@ impl AgentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_env::Problem;
+
+    fn file(dir: &Path) -> VersionedFile<AgentState> {
+        state_file(dir)
+    }
+
+    fn ran(ms: i64) -> AgentState {
+        let mut s = AgentState::default();
+        s.entry("nightly").last_run_ms = Some(ms);
+        s.entry("nightly").last_status = Some(RunStatus::Ok);
+        s
+    }
 
     #[test]
     fn round_trip_and_missing_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, how) = AgentState::load(dir.path());
-        assert_eq!((s.clone(), how), (AgentState::default(), Loaded::Fresh));
-        let mut s = s;
-        s.entry("nightly").last_run_ms = Some(5);
-        s.entry("nightly").last_status = Some(RunStatus::Ok);
-        s.save(&dir.path().join("sub")).unwrap();
-        let (back, how) = AgentState::load(&dir.path().join("sub"));
-        assert_eq!(how, Loaded::Read);
-        assert_eq!(back, s);
-        assert_eq!(back.get("nightly").last_run_ms, Some(5));
-        assert_eq!(back.get("other"), ScheduleState::default());
+        let loaded = file(dir.path()).load();
+        assert_eq!((loaded.value, loaded.problem), (AgentState::default(), None));
+        let s = ran(5);
+        let sub = dir.path().join("sub");
+        file(&sub).save(&s).unwrap();
+        let back = file(&sub).load();
+        assert_eq!((&back.value, back.problem), (&s, None));
+        assert_eq!(back.value.get("nightly").last_run_ms, Some(5));
+        assert_eq!(back.value.get("other"), ScheduleState::default());
     }
 
     #[test]
-    fn corrupt_or_newer_state_falls_back_to_defaults() {
+    fn a_state_damaged_twice_leaves_both_copies() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(STATE_FILE), "{ garbage").unwrap();
-        let (s, how) = AgentState::load(dir.path());
-        assert_eq!(s, AgentState::default());
-        assert!(matches!(how, Loaded::Recovered(ref m) if m.contains("corrupt")), "{how:?}");
-        assert!(dir.path().join("state.json.corrupt").exists());
-        assert!(!dir.path().join(STATE_FILE).exists());
+        let mut kept = Vec::new();
+        for text in ["{ first", "{ second"] {
+            std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
+            let loaded = file(dir.path()).load();
+            assert_eq!(loaded.value, AgentState::default());
+            let Some(Problem::Damaged { kept_as: Some(path), .. }) = loaded.problem else {
+                panic!("{:?}", loaded.problem)
+            };
+            kept.push((path, text));
+        }
+        for (path, text) in kept {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        }
+    }
 
-        std::fs::write(dir.path().join(STATE_FILE), r#"{"version": 99}"#).unwrap();
-        let (_, how) = AgentState::load(dir.path());
-        assert!(matches!(how, Loaded::Recovered(ref m) if m.contains("unknown version 99")));
+    #[test]
+    fn a_state_that_is_newer_or_cannot_be_read_stays_after_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        let newer = r#"{"version": 99}"#;
+        std::fs::write(&path, newer).unwrap();
+        let f = file(dir.path());
+        assert!(matches!(f.load().problem, Some(Problem::Newer { found: 99, .. })));
+        assert!(f.save(&ran(5)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
 
-        // Unreadable (a folder in its place).
-        std::fs::create_dir(dir.path().join(STATE_FILE)).unwrap();
-        let (s, how) = AgentState::load(dir.path());
-        assert_eq!(s, AgentState::default());
-        assert!(matches!(how, Loaded::Recovered(ref m) if m.contains("cannot read")));
-        // And it cannot be saved over.
-        assert!(AgentState::default().save(dir.path()).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let f = file(dir.path());
+        assert!(matches!(f.load().problem, Some(Problem::Unreadable { .. })));
+        assert!(f.save(&ran(5)).is_err() && path.is_dir());
     }
 }

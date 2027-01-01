@@ -106,6 +106,17 @@ pub fn ends_before_it_starts() -> Option<i32> {
     crate::activity::report::cli::run_if_requested()
 }
 
+/// Removes what an export left beside its target when Debrief was killed, and notes this process' own exports for the next start. On a
+/// thread of its own, because the target may lie on a slow network drive.
+fn clean_part_files(data: Option<&std::path::Path>) {
+    let Some(notes) = data.map(|d| d.join("exports")) else { return };
+    std::thread::spawn(move || {
+        if let Err(e) = paddock_env::watch_parts(&notes) {
+            log::warn!("Exports that were cut off can't be cleaned up: {e}");
+        }
+    });
+}
+
 /// Whether this process was started as a test's fake browser (`chromium_driver::fake`): such a process must never
 /// build the app or open a window on the user's desktop (Paddock rule 7), whatever binary the fake names.
 fn started_as_fake_browser(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
@@ -192,6 +203,7 @@ pub fn start(
     // Scratch stores no window or session will use again (left by a crash) are removed in the background. Nobody waits for it: what
     // it has not removed when Debrief quits, the next start removes.
     crate::storage::clean_stores_at_start(context.config.clone(), &state.store_root, &lifecycle);
+    clean_part_files(context.data.as_deref());
     timings.step("plugins warm-up and sweep");
     let windows = Windows::new(state.factory());
     // The startup window opens the paths given on the command line.
@@ -237,6 +249,7 @@ pub fn start(
     crate::share::init_bundles_root(&app);
     crate::browser::init(&app);
     step("browser");
+    crate::config_store::tell_troubles(&app);
     crate::snapshots::prune_on_startup(&app);
     step("snapshots");
 

@@ -32,20 +32,28 @@ impl Workspace {
         };
         let redactor = if req.redact { Some(self.export_redactor()?) } else { None };
         let mut counts = crate::redact::Counts::new();
+        // A source's and an instance's name stand beside the event, not in it.
+        let clean = |name: &str, counts: &mut crate::redact::Counts| match &redactor {
+            Some(x) => x.apply(name, counts).into_owned(),
+            None => name.to_string(),
+        };
+        let names: Vec<String> = self.names.iter().map(|name| clean(name, &mut counts)).collect();
         let mut rows = order.map(|&id| {
             let record = &self.records[id as usize];
             let source_name = self.source_name(record.source);
-            let group = cq.group_key(record, source_name);
+            let group = clean(&cq.group_key(record, source_name), &mut counts);
             ExportRow {
                 record: match &redactor {
                     Some(r) => r.record(record, &mut counts),
                     None => Cow::Borrowed(record),
                 },
-                source_name,
+                source_name: names.get(record.source as usize).map_or("", String::as_str),
                 group,
             }
         });
-        let events = paddock_env::write_atomic_with(std::path::Path::new(&req.path), |out| exporter.export(&mut rows, out))?;
+        let events = crate::overwrite::write_asking(std::path::Path::new(&req.path), req.overwrite, |out| {
+            exporter.export(&mut rows, out)
+        })?;
         drop(rows);
         Ok(ExportResult {
             format: exporter.id().into(),

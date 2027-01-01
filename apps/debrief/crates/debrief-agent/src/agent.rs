@@ -7,9 +7,10 @@ use crate::clock::Clock;
 use crate::config::{AgentConfig, TriggerSpec, When};
 use crate::job::{run_schedule, JobDeps, Outcome};
 use crate::run::{RunReason, RunStatus};
-use crate::state::{AgentState, Loaded};
+use crate::state::{state_file, AgentState};
 use crate::trigger::{LogWatch, ProcessWatch, Sampler};
 use jiff::Timestamp;
+use paddock_env::VersionedFile;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +50,7 @@ pub struct Agent {
     cfg: Arc<AgentConfig>,
     deps: Deps,
     state: AgentState,
+    state_file: VersionedFile<AgentState>,
     /// Timers are due relative to this (the last run, or when the agent started).
     anchors: HashMap<String, Timestamp>,
     watches: HashMap<String, Watch>,
@@ -59,10 +61,18 @@ pub struct Agent {
 impl Agent {
     pub fn new(cfg: AgentConfig, deps: Deps, stop: Arc<AtomicBool>) -> Agent {
         let log = deps.job.log.clone();
-        let (state, loaded) = AgentState::load(&cfg.state_dir);
-        if let Loaded::Recovered(why) = loaded {
-            log.warn("Agent state was unusable; starting from defaults", &[("Reason", Value::from(why))]);
+        let state_file = state_file(&cfg.state_dir);
+        let loaded = state_file.load();
+        if let Some(problem) = &loaded.problem {
+            log.warn(
+                "Agent state was unusable",
+                &[
+                    ("Path", Value::from(state_file.path().to_string_lossy().into_owned())),
+                    ("Reason", Value::from(problem.to_string())),
+                ],
+            );
         }
+        let state = loaded.value;
         let now = deps.job.clock.now();
         let mut anchors = HashMap::new();
         let mut watches = HashMap::new();
@@ -90,6 +100,7 @@ impl Agent {
             cfg: Arc::new(cfg),
             deps,
             state,
+            state_file,
             anchors,
             watches,
             running: HashMap::new(),
@@ -181,7 +192,7 @@ impl Agent {
     }
 
     fn save_state(&self) {
-        if let Err(e) = self.state.save(&self.cfg.state_dir) {
+        if let Err(e) = self.state_file.save(&self.state) {
             self.deps
                 .job
                 .log
