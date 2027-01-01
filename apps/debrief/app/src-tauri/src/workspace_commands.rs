@@ -1612,7 +1612,24 @@ mod tests {
     #[test]
     fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294);
+        let list = |when: &str| {
+            let root = store.parent().unwrap();
+            let names = |d: &std::path::Path| match std::fs::read_dir(d) {
+                Ok(all) => all.map(|e| e.unwrap().file_name()).collect::<Vec<_>>(),
+                Err(e) => vec![e.to_string().into()],
+            };
+            eprintln!("PLANT {when}: in the root {:?}, in the store {:?}", names(root), names(&store));
+        };
+        list("before");
         app.state::<Windows>().remove("w-2").unwrap();
+        list("after");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        list("a second later");
+        let jobs = app.state::<crate::jobs::Jobs>();
+        for id in jobs.find_active(|_| true) {
+            jobs.wait_end(id);
+        }
+        list("after the jobs");
         assert!(!store.try_exists().unwrap());
     }
 

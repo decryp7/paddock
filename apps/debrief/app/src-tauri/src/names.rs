@@ -458,6 +458,9 @@ fn rebuild_job<S: SearchSource + Sync + ?Sized>(
     slice: Duration,
     stall: Duration,
 ) -> RebuildReport {
+    let held = current();
+    std::thread::sleep(Duration::from_secs(2));
+    drop(held);
     let clock = std::time::Instant::now();
     let waited = wait_for_catalogue(&current, &mut gate, slice, stall, || clock.elapsed());
     let joined = names.0.joined.swap(0, std::sync::atomic::Ordering::SeqCst);

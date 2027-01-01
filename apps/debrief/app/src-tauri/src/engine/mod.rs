@@ -483,12 +483,17 @@ impl Engine {
             // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
             // swept at the next start.
             Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
+                let gone = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir)));
+                eprintln!("PLANT retire of {}: {gone:?}", dir.display());
+                if let Err(e) = gone {
                     log::debug!("scratch store not removed yet ({e}); swept at the next start");
                 }
             }
             Err(why @ Kept::NotKnown(_)) => log::warn!("A window's store stays until a later start: {why}"),
-            Err(why) => log::info!("A window's store stays: {why}"),
+            Err(why) => {
+                eprintln!("PLANT retire refused: {why}");
+                log::info!("A window's store stays: {why}")
+            }
         }
     }
 
