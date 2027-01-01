@@ -105,7 +105,7 @@ pub fn beginning(offers: impl IntoIterator<Item = Offer>, before: &str, part: &s
 /// The values of `arg` for the typed `part` of a word that begins with `before`.
 fn values(first: &str, arg: &Arg, before: &str, part: &str) -> Fits {
     let list = arg.get_value_delimiter().and_then(|d| part.rfind(d).map(|at| at + d.len_utf8()));
-    let (earlier, part) = part.split_at(list.unwrap_or(0));
+    let (earlier, part) = part.split_at(list.map_or(0, |_| 0));
     let before = format!("{before}{earlier}");
     let fixed = arg.get_possible_values();
     match kind(first, arg) {
