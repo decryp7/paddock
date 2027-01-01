@@ -1,6 +1,6 @@
 use crate::open;
 use gpui::menu;
-use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
+use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::tip::tip;
@@ -99,6 +99,31 @@ fn columns_fit_the_room() {
         assert!((sum - room as f32).abs() < 0.01, "{sum} in {room}");
     }
     assert_eq!(PAD, 6.0);
+}
+
+/// A table that scrolls sideways keeps every column, and each one its width.
+#[test]
+fn no_column_goes_away_in_a_table_that_scrolls_sideways() {
+    let share = |share, least| Width::Share { share, least };
+    let columns = [
+        Column::new("name", "Name").always().width(share(2.0, 100.0)),
+        Column::new("user", "User").width(share(1.0, 80.0)),
+        Column::new("size", "Size").width(Width::Fixed(60.0)),
+        Column::new("path", "Path").from_width(700.0).width(Width::Fixed(100.0)),
+        Column::new("rare", "Rare").off(),
+    ];
+    let shown = |room| {
+        side_by_side(&columns, |c| c.id != "rare", room)
+            .into_iter()
+            .map(|(i, width)| (columns[i].id, width.round()))
+            .collect::<Vec<_>>()
+    };
+    let own = [("name", 140.0), ("user", 92.0), ("size", 72.0), ("path", 112.0)];
+    for room in [1.0, 150.0, 415.0] {
+        assert_eq!(shown(room), own, "in {room}");
+    }
+    assert_eq!(shown(500.0), [("name", 211.0), ("user", 105.0), ("size", 72.0), ("path", 112.0)]);
+    assert_eq!(shown(900.0), [("name", 477.0), ("user", 239.0), ("size", 72.0), ("path", 112.0)]);
 }
 
 /// Made-up rows: a row is its number, and nothing is stored.
