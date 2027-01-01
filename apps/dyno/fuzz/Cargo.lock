@@ -1948,6 +1948,8 @@ dependencies = [
 name = "paddock-diag"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
+ "hmac",
  "jiff",
  "libc",
  "log",
@@ -1960,6 +1962,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sysinfo",
  "zip",
 ]
