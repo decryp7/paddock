@@ -277,6 +277,14 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
 
+      # The image's browser, if it is the build that Debrief pins.
+      - name: The tests' browser
+        if: ${{ success() && inputs.workspace == 'apps/debrief' && runner.os == 'Linux' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node ../../conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --rust-source app/src-tauri/src/browser/runtime.rs
+
       # What the app's contract prepares, as its leg of ci.yml does and only where that does: on Linux. Without it a test that needs the packages
       # of another system (Dyno's cargo_tree_finds_no_keychain_adapter_for_macos) is red or green by what the machine happens to have (roadmap 1982).
       - name: Prepare the app

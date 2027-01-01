@@ -50,6 +50,28 @@ test('plan CLI: writes run=false to GITHUB_OUTPUT and a notice', () => {
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const RUST = `const PINNED_VERSION: &str = "140.0.1";\nconst BASE: &str = "https://storage.example.test/cft";\nconst SUMS: [(&str, &str); 2] = [("linux64", "${'a'.repeat(64)}"), ("mac-arm64", "${'b'.repeat(64)}")];\n`;
 
+test('install-test-browser --installed: a browser that is not the pin is red with the next step, and nothing is installed', { skip: process.platform === 'win32' && 'the stand-in is a shell script; only Linux jobs ask' }, () => {
+  const dir = makeApp({ 'runtime.rs': RUST, 'browser': '' });
+  const ask = (exe) => node('install-test-browser.mjs', ['--installed', exe, '--rust-source', join(dir, 'runtime.rs')], { GITHUB_ENV: join(dir, 'env') });
+  const browser = (code) => { writeFileSync(join(dir, 'browser'), `#!/bin/sh\n${code}\n`); chmodSync(join(dir, 'browser'), 0o755); return join(dir, 'browser'); };
+  const pinned = ask(browser('echo "Google Chrome for Testing 140.0.1 "'));
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.match(pinned.stdout, /is the pinned 140\.0\.1/);
+  for (const [given, problem] of [
+    [() => browser('echo "Google Chrome for Testing 140.0.10 "'), /would run with "Google Chrome for Testing 140\.0\.10", but the app pins 140\.0\.1\. Next: give ci-image\/Dockerfile/],
+    [() => browser('exit 1'), /does not say its version .*Next: /s],
+    [() => browser(':'), /would run with "", but the app pins/],
+    [() => join(dir, 'gone'), /does not say its version .*Next: /s],
+    [() => '', /CHROMIUM_TEST_PATH is empty\. Next: /],
+  ]) {
+    const r = ask(given());
+    assert.equal(r.status, 1, `${given}: ${r.stdout}`);
+    assert.match(r.stderr, problem);
+  }
+  assert.equal(existsSync(join(dir, 'env')), false, 'it only asks');
+  assert.throws(() => parseArgs(['--installed', 'x', '--catalogue', 'y']), /--installed needs --rust-source/);
+});
+
 test('install-test-browser: pins from JSON or Rust source are validated; ids, urls and executables per platform', () => {
   const pin = parseRustPin(RUST);
   assert.deepEqual(pin, { version: '140.0.1', base: 'https://storage.example.test/cft', sums: { linux64: 'a'.repeat(64), 'mac-arm64': 'b'.repeat(64) } });

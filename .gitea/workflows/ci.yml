@@ -464,7 +464,8 @@ jobs:
         run: ./dev ci step --name "Install" --kind setup -- npm ci
 
       # Debrief's tests link its pinned DuckDB. A missing store worker or browser fails its test instead of leaving it not measured; the browser
-      # is the image's, and root, which Linux runs as, has to start it without its sandbox. The Mac opens no browser (.config/nextest.toml).
+      # is the image's, if it is the build that Debrief pins, and root, which Linux runs as, has to start it without its sandbox. The Mac opens no
+      # browser (.config/nextest.toml).
       - name: What Debrief's tests need
         if: matrix.app == 'debrief'
         shell: bash
@@ -473,6 +474,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           bash scripts/ci/libduckdb-env.sh
+          if [ "$RUNNER_OS" = Linux ]; then node ../../conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --rust-source app/src-tauri/src/browser/runtime.rs; fi
           printf '%s=1\n' DEBRIEF_REQUIRE_STORE_WORKER DEBRIEF_REQUIRE_TEST_BROWSER DEBRIEF_BROWSER_NO_SANDBOX >> "$GITHUB_ENV"
 
       # For the look after the tests. On Linux the daily debrief.yml looks (docs/testing/temp-leaks.md).

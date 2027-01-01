@@ -45,12 +45,6 @@ describe('pins', () => {
     assert.ok(linux.includes(`/${version}/linux64/chrome-linux64.zip`));
   });
 
-  test("Debrief's tests take the browser of the image, so Debrief's own pin is the same build", () => {
-    const pin = read('apps/debrief/app/src-tauri/src/browser/runtime.rs');
-    assert.equal(pin.match(/PINNED_VERSION: &str = "([^"]+)"/)[1], arg('CHROME_VERSION'));
-    assert.equal(pin.match(/\("linux64", "([0-9a-f]{64})"\)/)[1], arg('CHROME_SHA256_AMD64'));
-  });
-
   test('shellcheck is the v0.11.0 release pin shared with engineering-playbook, fetched only through the verified download', () => {
     assert.equal(arg('SHELLCHECK_VERSION'), '0.11.0');
     assert.equal(arg('SHELLCHECK_SHA256_AMD64'), '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198');

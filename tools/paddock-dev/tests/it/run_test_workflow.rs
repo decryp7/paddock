@@ -267,6 +267,59 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
     );
 }
 
+/// Debrief's tests take the browser of the CI image. Is it the build that Debrief pins? That is asked in the job itself, before the tests, wherever
+/// they run: no change of the pin starts a test that compares the two files.
+#[test]
+fn debriefs_tests_start_only_with_the_browser_that_it_pins() {
+    let asks = "node ../../conformance/ci/install-test-browser.mjs --installed \"${CHROMIUM_TEST_PATH:-}\" --rust-source app/src-tauri/src/browser/runtime.rs";
+    let in_order = |text: &str, job: &str| {
+        let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+        let steps = doc["jobs"][job]["steps"].as_vec().unwrap();
+        let tests = steps
+            .iter()
+            .position(|s| {
+                s["uses"].as_str() == Some("./.gitea/actions/app-gates")
+                    || s["run"].as_str().is_some_and(|r| r.contains("cargo nextest run"))
+            })
+            .expect("no step runs the tests");
+        steps[..tests].iter().any(|s| s["run"].as_str().is_some_and(|r| r.contains(asks)))
+    };
+    for (file, job) in [("ci.yml", "app"), ("debrief.yml", "rust-test"), ("run-test.yml", "run-test")] {
+        let text = read_real(&format!(".gitea/workflows/{file}"));
+        assert!(in_order(&text, job), "{file}, job {job}: no step before the tests asks `{asks}`");
+        assert!(
+            !in_order(&text.replace("--installed", "--dir"), job),
+            "{file}: the look does not see a missing question"
+        );
+    }
+}
+
+/// The steps of a job that can read the key for the finished `./dev`; the whole job counts as a step named `env`.
+fn steps_with_the_key(job: &Yaml) -> Vec<String> {
+    let holds = |env: &Yaml| {
+        let values = env.as_hash().into_iter().flatten().filter_map(|(_, v)| v.as_str());
+        values.into_iter().any(|v| v.contains("BUILD_INPUTS_TOKEN"))
+    };
+    let steps = job["steps"].as_vec().unwrap().iter().filter(|s| holds(&s["env"]));
+    let names = steps.map(|s| s["uses"].as_str().or(s["name"].as_str()).unwrap_or("?").to_string());
+    holds(&job["env"]).then(|| "env".to_string()).into_iter().chain(names).collect()
+}
+
+/// The jobs of Debrief's daily run start tests and foreign build scripts. None of those sees the key: only the step that fetches the tool has it.
+#[test]
+fn debriefs_daily_run_gives_the_key_only_to_the_step_that_fetches_the_tool() {
+    let doc = &YamlLoader::load_from_str(&read_real(".gitea/workflows/debrief.yml")).unwrap()[0];
+    for job in ["rust-test", "plugin-sdk"] {
+        assert_eq!(steps_with_the_key(&doc["jobs"][job]), ["./.gitea/actions/setup-rust"], "{job}");
+    }
+    let planted =
+        "env: { T: '${{ secrets.BUILD_INPUTS_TOKEN }}' }\nsteps:\n  - name: Tests\n    env: { T: '${{ secrets.BUILD_INPUTS_TOKEN }}' }\n";
+    assert_eq!(
+        steps_with_the_key(&YamlLoader::load_from_str(planted).unwrap()[0]),
+        ["env", "Tests"]
+    );
+}
+
 /// What is wrong with how the workflow asks which tests could not look (`paddock_env::not_measured`): the tests step makes the file empty and
 /// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
 fn not_measured_problems(text: &str) -> Vec<String> {
