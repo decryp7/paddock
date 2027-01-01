@@ -475,6 +475,8 @@ fn nobody_is_silent_while_the_store_cannot_say_who_wrote() {
         told(&round),
         ["instances that fall silent can't look at the events: the disk is full"]
     );
+    append(&path, &line(60, "INF", "WEB01", "tick"));
+    assert!(of_kind(&refresh(&store, &mut session, &path), "silence").is_empty());
     append(&path, &line(70, "INF", "WEB01", "tick"));
     assert_eq!(of_kind(&refresh(&store, &mut session, &path), "silence"), ["WEB02"]);
 }
@@ -1036,7 +1038,7 @@ fn a_log_hours_ahead_or_behind_hides_no_silence() {
         session.start(&store).unwrap();
         let mut told = Vec::new();
         for (file, text) in [
-            (&path, here(5)),
+            (&path, [here(4), here(5)].concat()),
             (&other, far(6, "WEB02")),
             (&path, here(10)),
             (&other, [far(20, "WEB02"), far(20, "WEB03")].concat()),

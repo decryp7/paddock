@@ -116,7 +116,7 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
     assert!(!key.is_empty(), "the samples name an instance key");
     let mut session = LiveSession::default();
     session.start(&store).unwrap();
-    // Lines of both arrive at second 10, and thirty seconds later only some of WEB01.
+    // Three lines of both arrive at second 12, and thirty seconds later only some of WEB01.
     let mut round = |second: i64, text: &str| {
         append(&path, text);
         let appended = debrief_core::ports::Ingest::append_tail(&store, std::slice::from_ref(&path)).unwrap();
@@ -124,9 +124,9 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
         let steady = debrief_core::live::Moment::now().steady + second * 1_000;
         session.after_refresh_at(&store, &appended, &options(), debrief_core::live::Moment { steady, wall })
     };
-    let both = [line(10, "Information", "WEB01", "a"), line(10, "Information", "WEB02", "b")].concat();
-    assert!(round(10, &both).alerts.is_empty());
-    let r = round(35, &(11..36).map(|i| line(i, "Information", "WEB01", "a")).collect::<String>());
+    let both = |i| [line(i, "Information", "WEB01", "a"), line(i, "Information", "WEB02", "b")].concat();
+    assert!(round(12, &(10..13).map(both).collect::<String>()).alerts.is_empty());
+    let r = round(36, &(13..37).map(|i| line(i, "Information", "WEB01", "a")).collect::<String>());
     let silence: Vec<_> = r.alerts.iter().filter(|a| a.kind == "silence").collect();
     assert_eq!(silence.len(), 1, "{:?}", r.alerts);
     assert!(silence[0].instance.as_deref().is_some_and(|i| i.contains("WEB02")), "{silence:?}");
