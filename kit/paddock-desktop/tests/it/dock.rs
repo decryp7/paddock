@@ -695,7 +695,7 @@ fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext)
     ] {
         let b = open(&start.cx, None);
         b.show(ONE).page.click("text-one-");
-        let out = b.popped_out(CLEAN);
+        let out = b.show(CLEAN).popped_out(CLEAN);
         let main = b.page.window();
         let go = || match name {
             "all documents" => b.act(|dock, window, cx| dock.close(&[ONE.into(), CLEAN.into()], window, cx)),
@@ -826,7 +826,7 @@ fn a_draft_is_saved_until_it_is_given_up(cx: &mut TestAppContext) {
 fn only_what_was_asked_about_is_discarded(cx: &mut TestAppContext) {
     let b = bench(cx);
     let main = b.page.window();
-    let out = b.show(OTHER).popped_out(ONE);
+    let out = b.show(ONE).show(OTHER).popped_out(ONE);
     b.act(|dock, window, cx| dock.close(&[ONE.into(), OTHER.into()], window, cx));
     let question = b.question(main).expect("they are unsaved");
     out.click("text-one-");
@@ -945,7 +945,9 @@ fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
     b.click_middle("tab-sample.log");
     assert_eq!(b.place("sample.log"), Place::Docked);
     let out = b.popped_out("sample.files");
-    out.click_close();
+    // As its X. The one of a window in memory can't be used: the window goes in that very step, and GPUI's test looks at it once more.
+    b.cx.clone().update(|cx| windows::ask_to_close(out.window(), cx));
+    b.cx.run_until_parked();
     assert_eq!(b.place("sample.files"), Place::Closed);
     assert!(!b.cx.windows().contains(&out.window()));
 }
@@ -989,6 +991,8 @@ fn the_others_close_and_this_one_stays(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_panel_used_before_gets_the_keyboard(cx: &mut TestAppContext) {
     let b = bench(cx);
+    // GPUI tells of the keyboard only in the window in front.
+    b.act(|_, window, _| window.activate_window());
     let [one, two, three] = ["one", "two", "three"].map(|key| format!("sample.draft#clean-{key}"));
     for id in ["sample.log", &one, &two, &three, "sample.log", &two] {
         b.show(id);
