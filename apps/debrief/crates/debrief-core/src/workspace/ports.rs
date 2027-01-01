@@ -11,17 +11,17 @@ use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
-    WorkspaceSummary,
+    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState, WorkspaceSummary,
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
 use crate::limits::{EVENTS, SEARCH_HITS};
 use crate::patterns::Pattern;
 use crate::ports::{
-    page, Analysis, AnalysisRun, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest, Filter, FixEvaluation,
-    ImportReport, ImportSession, IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix,
-    ReadQuery, ReadReply, ScreenPages, Search, SearchRequest, StoreError, StoreResult, SummaryReply, TracesReply,
+    page, Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest,
+    Filter, FixEvaluation, ImportReport, ImportSession, IndexStatus, Ingest, LanesReply, LanesRequest, PageQuery, PageReply,
+    PartialMatches, Positions, Profiles, Projects, Query, QuickFix, ReadQuery, ReadReply, ScreenPages, Search, SearchRequest, StoreError,
+    StoreResult, SummaryReply, TracesReply,
 };
 use crate::ql::{Completion, QlError, QlResult, QueryControl};
 use crate::store::LogStore;
@@ -248,8 +248,11 @@ impl Query for WorkspaceStore {
             })
         }))
     }
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
-        self.read().timeline(req).map_err(invalid)
+    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply> {
+        self.read().lanes(req)
+    }
+    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply> {
+        self.read().bars(req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
         self.read().facet(req).map_err(invalid)

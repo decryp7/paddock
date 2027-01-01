@@ -4,6 +4,7 @@
 //! (this checks the protocol table, the dispatch and that every DTO survives its JSON round trip).
 //! Also: a scan streams every event, a cancelled query stops, and an operation on a closed store fails typed.
 
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
 use debrief_core::ports::{
     Analysis, Diagnostics, Filter, Ingest, PageQuery, Positions, Profiles, Projects, Query, ReadQuery, ScreenPages, Search, StoreError,
 };
@@ -70,12 +71,18 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions + Scree
     let screen = |query: &Value, anchor: Value, after: u32, descending: bool| -> PageQuery {
         req(json!({"query": query, "anchor": anchor, "before": 0, "after": after, "descending": descending}))
     };
+    let lanes_asked = LanesRequest::first(all.clone(), LaneOrder::Events, 100).unwrap();
+    let lanes = s.timeline_lanes(&lanes_asked).unwrap();
+    let keys = lanes.lanes.result().iter().map(|l| l.key.clone()).collect();
+    let bars = |of| j(s.timeline_bars(&lanes.bars(Filter::default(), of, 100).unwrap()).unwrap());
     let text = |r: Result<Value, StoreError>| r.unwrap_or_else(|e| Value::String(format!("error: {e}")));
     let mut out: Vec<(String, Value)> = vec![
         ("summary".into(), j(&summary)),
         ("page".into(), text(s.page(&screen(&j(&errors), json!("start"), 49, true)).map(j))),
         ("anchor".into(), text(s.page(&screen(&json!({}), json!({"event": first}), 19, false)).map(j))),
-        ("timeline".into(), text(s.timeline(&req(json!({"query": all, "buckets": 100, "alwaysShowLifecycle": true}))).map(j))),
+        ("lanes".into(), j(&lanes)),
+        ("bars".into(), bars(BarsOf::Each(keys))),
+        ("bars of all lanes".into(), bars(BarsOf::Together)),
         ("facet".into(), text(s.facet(&req(json!({"query": all, "field": "@level", "limit": 10}))).map(j))),
         (
             "chart".into(),
@@ -253,11 +260,11 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
         ),
         ("sources".into(), Value::Array(sources)),
     ];
-    let timeline = s
-        .timeline(&req(json!({"query": {}, "buckets": 200, "alwaysShowLifecycle": true})))
-        .unwrap();
-    let lanes: Vec<Value> = timeline.lanes.iter().map(|l| json!([l.key, l.total, l.first, l.last])).collect();
-    out.push(("lanes".into(), json!([timeline.histogram, lanes])));
+    let asked = LanesRequest::first(Filter::default(), LaneOrder::FirstSeen, 10_000).unwrap();
+    let lanes = s.timeline_lanes(&asked).unwrap();
+    let asked = lanes.bars(Filter::default(), BarsOf::Together, 200).unwrap();
+    let bars = s.timeline_bars(&asked).unwrap();
+    out.push(("lanes".into(), json!([lanes.lanes, asked.step, bars.rows[0].bars])));
     for field in ["@level", "Application", "Logger", "Host", "App", "ProcId", "ProcessId"] {
         let f = s.facet(&req(json!({"query": {}, "field": field, "limit": 50}))).unwrap();
         let values: Vec<Value> = f.values.result().iter().map(|v| json!([v.value, v.count])).collect();

@@ -13,13 +13,13 @@ use crate::windows::CurrentWindow;
 use crate::{err, CmdError, CmdResult};
 use debrief_core::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, Finding,
-    SourceContext, Timeline, TimelineRequest, WorkspaceSummary,
+    SourceContext, WorkspaceSummary,
 };
 use debrief_core::batch::SourceId;
 use debrief_core::events::SubscriberMetrics;
 use debrief_core::package::ProjectManifest;
 use debrief_core::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use debrief_core::ports::{Bounded, ImportReport, PageQuery, PageReply};
+use debrief_core::ports::{BarsReply, BarsRequest, Bounded, ImportReport, LanesReply, LanesRequest, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -397,8 +397,14 @@ pub async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<P
     .await
 }
 
-pub async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
-    with_store(&state, move |s| s.timeline(&request)).await
+/// One page of the list of lanes of the timeline.
+pub async fn query_lanes(state: CurrentWindow, request: LanesRequest) -> CmdResult<LanesReply> {
+    with_store(&state, move |s| s.timeline_lanes(&request)).await
+}
+
+/// The bars of some lanes.
+pub async fn query_bars(state: CurrentWindow, request: BarsRequest) -> CmdResult<BarsReply> {
+    with_store(&state, move |s| s.timeline_bars(&request)).await
 }
 
 pub async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
@@ -905,6 +911,7 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{block, main_window, samples, test_app, window, TempDir};
     use crate::windows::{queue_open, Windows};
+    use debrief_core::ports::timeline::{BarsOf, LaneOrder};
     use debrief_core::query::Query;
     use debrief_core::DEFAULT_PROFILE_TOML;
     use serde_json::json;
@@ -1094,11 +1101,11 @@ mod tests {
         };
         assert!(block(query_page(st(), page(5, bad))).is_err());
 
-        let tl: TimelineRequest = serde_json::from_value(json!({"buckets": 50})).unwrap();
-        assert!(!block(query_timeline(st(), tl)).unwrap().json()["lanes"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        let asked = LanesRequest::first(Query::default(), LaneOrder::Events, 50).unwrap();
+        let lanes = block(query_lanes(st(), asked)).unwrap();
+        assert!(!lanes.lanes.result().is_empty());
+        let asked = lanes.bars(Query::default(), BarsOf::Together, 50).unwrap();
+        assert!(!block(query_bars(st(), asked)).unwrap().rows[0].bars.is_empty());
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
         let values = block(query_facet(st(), facet)).unwrap().values;
         assert_eq!((values.is_complete(), values.result().len()), (true, 2));

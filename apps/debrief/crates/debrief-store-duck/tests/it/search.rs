@@ -308,10 +308,12 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
 /// stands for "looked in the fields and found nothing".
 #[test]
 fn a_search_in_the_fields_is_refused_by_every_question() {
-    use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
+    use debrief_core::api::{FacetRequest, QueryRequest};
     use debrief_core::ports::page::ScreenPages;
+    use debrief_core::ports::timeline::{BarsOf, BarsRequest, LaneOrder, LanesRequest, Step};
     use debrief_core::ports::{Analysis, Filter, ReadQuery, StoreError};
     use debrief_core::query::TextIn;
+    use debrief_core::time_span::TimeSpan;
     let logs = TempDir::new("fields-logs");
     std::fs::write(
         logs.0.join("a.clef"),
@@ -336,13 +338,18 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
     let page = ReadQuery::first(filter.clone(), 500);
     refused("page", store.page(&page.page).map(drop));
     refused("read", store.read(&page).map(drop));
-    let timeline = TimelineRequest {
+    let lanes = LanesRequest::first(filter.clone(), LaneOrder::Name, 1).unwrap();
+    refused("lanes", store.timeline_lanes(&lanes).map(drop));
+    let bars = BarsRequest {
         query: filter.clone(),
-        buckets: 10,
+        of: BarsOf::Together,
+        rule: 0,
+        step: Step::ALL[0],
+        span: TimeSpan::holding(0, 1),
+        since: None,
         always_show_lifecycle: false,
-        lanes: DEFAULT_LANES,
     };
-    refused("timeline", store.timeline(&timeline).map(drop));
+    refused("bars", store.timeline_bars(&bars).map(drop));
     let facet = FacetRequest {
         query: filter.clone(),
         field: "CorrelationId".into(),

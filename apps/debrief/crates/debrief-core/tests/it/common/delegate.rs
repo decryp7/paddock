@@ -5,8 +5,7 @@ use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, Request
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-    WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
@@ -35,8 +34,10 @@ pub struct Delegating<'a, S> {
     pub summary_error: Option<StoreError>,
     /// Makes `facet` fail with this error.
     pub facet_error: Option<StoreError>,
-    /// Makes `timeline` fail with this error.
-    pub timeline_error: Option<StoreError>,
+    /// Makes the list of lanes fail with this error.
+    pub lanes_error: Option<StoreError>,
+    /// What the list of lanes says about its numbers, instead of the store's word.
+    pub lanes_counted: Option<debrief_core::ports::timeline::Counted>,
     /// Makes `anomalies` fail with this error.
     pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
@@ -55,7 +56,8 @@ impl<'a, S> Delegating<'a, S> {
             check_query_error: None,
             summary_error: None,
             facet_error: None,
-            timeline_error: None,
+            lanes_error: None,
+            lanes_counted: None,
             anomalies_error: None,
             overview: None,
         }
@@ -144,11 +146,18 @@ impl<S: Query> Query for Delegating<'_, S> {
     fn events(&self, req: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         self.inner.events(req)
     }
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
-        match &self.timeline_error {
-            Some(e) => Err(e.clone()),
-            None => self.inner.timeline(req),
+    fn timeline_lanes(&self, req: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
+        if let Some(e) = &self.lanes_error {
+            return Err(e.clone());
         }
+        let mut reply = self.inner.timeline_lanes(req)?;
+        if let Some(counted) = &self.lanes_counted {
+            reply.counted = counted.clone();
+        }
+        Ok(reply)
+    }
+    fn timeline_bars(&self, req: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
+        self.inner.timeline_bars(req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
         match &self.facet_error {

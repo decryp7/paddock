@@ -6,14 +6,15 @@ pub mod delegate;
 
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest,
-    QueryRequest, SourceContext, SourceInfo, Timeline, TimelineRequest,
+    QueryRequest, SourceContext, SourceInfo,
 };
 use debrief_core::batch::{
     ColumnType, EventBatch, EventBatchBuilder, EventId, EventSchema, EventTime, FieldValue, LevelCode, NewEvent, SourceId,
 };
 use debrief_core::ports::page::{DataVersion, Earlier, Look, PageKey, Standing};
 use debrief_core::ports::{
-    Bounded, EventView, EventsRequest, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply, Total,
+    BarsReply, BarsRequest, Bounded, EventView, EventsRequest, Filter, LanesReply, LanesRequest, Query, ReadQuery, ReadReply, StoreError,
+    StoreResult, SummaryReply, Total,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::{Profile, Workspace};
@@ -156,7 +157,10 @@ impl Query for Fake {
     fn events(&self, _: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
-    fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
+    fn timeline_lanes(&self, _: &LanesRequest) -> StoreResult<LanesReply> {
+        unsupported()
+    }
+    fn timeline_bars(&self, _: &BarsRequest) -> StoreResult<BarsReply> {
         unsupported()
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {

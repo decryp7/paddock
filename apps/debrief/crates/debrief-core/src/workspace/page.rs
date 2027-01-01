@@ -9,7 +9,7 @@ use crate::query::CompiledQuery;
 use anyhow::Result;
 use std::borrow::Cow;
 
-fn key(r: &Record) -> PageKey {
+pub(super) fn key(r: &Record) -> PageKey {
     PageKey {
         ts: r.ts,
         source: SourceId(r.source),

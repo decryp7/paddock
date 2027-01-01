@@ -8,8 +8,9 @@
 //! `DEBRIEF_BENCH_PARSE_THREADS=<n>` gives the worker n parse threads (`StoreTuning::parse_threads`) instead of its
 //! default (cores - 1, at most 8) in normal mode, so a machine with fewer cores can measure what the CI runner (8) uses.
 
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::FacetRequest;
 use debrief_core::batch::SourceId;
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
 use debrief_core::ports::{Analysis, Ingest, Projects, Query, ReadQuery, Search, SearchRequest, StoreError};
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
@@ -324,15 +325,10 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
     assert_eq!(summary.total, report.events);
     let page = store.read(&ReadQuery::first(Default::default(), 200)).unwrap();
     assert_eq!(page.rows.len(), 200);
-    let t = store
-        .timeline(&TimelineRequest {
-            query: Default::default(),
-            buckets: 400,
-            always_show_lifecycle: true,
-            lanes: DEFAULT_LANES,
-        })
-        .unwrap();
-    assert_eq!(t.histogram.len(), 400);
+    let asked = LanesRequest::first(Default::default(), LaneOrder::Events, 100).unwrap();
+    let lanes = store.timeline_lanes(&asked).unwrap();
+    let asked = lanes.bars(Default::default(), BarsOf::Together, 400).unwrap();
+    assert!(!store.timeline_bars(&asked).unwrap().rows[0].bars.is_empty());
     let f = store
         .facet(&FacetRequest {
             query: Default::default(),

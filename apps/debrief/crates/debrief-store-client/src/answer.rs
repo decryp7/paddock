@@ -6,7 +6,6 @@
 
 use crate::port_table::ty::*;
 use debrief_core::analysis::run::GroupsReply;
-use debrief_core::ports::timeline::{BarsReply, LanesReply};
 use debrief_core::ports::{ImportReport, OpenedFiles};
 use debrief_core::workspace::ProgressSnapshot;
 
@@ -57,7 +56,7 @@ answers! {
     Tells::Otherwise("its number is a `Total`, which says when it can be more") => PartialMatches;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => SummaryReply, Timeline;
+    Tells::NotYet => SummaryReply;
 }
 
 /// One row of the port table and what its answer tells.
@@ -137,7 +136,7 @@ mod tests {
     #[test]
     fn each_row_that_does_not_tell_yet_is_named_here() {
         // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
-        const NOT_YET: &[&str] = &["Summary", "Timeline"];
+        const NOT_YET: &[&str] = &["Summary"];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
     }

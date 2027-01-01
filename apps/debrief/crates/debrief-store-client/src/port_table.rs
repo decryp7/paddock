@@ -29,8 +29,7 @@ pub mod ty {
     pub use debrief_core::api::{
         ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
         ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-        ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-        WorkspaceState,
+        ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
     };
     pub use debrief_core::batch::{EventId, SourceId};
     pub use debrief_core::catalogue::{CatalogueReply, CatalogueRequest, CatalogueStatus, CatalogueStatusRequest};
@@ -40,12 +39,12 @@ pub mod ty {
     pub use debrief_core::parser::ParserSetup;
     pub use debrief_core::patterns::Pattern;
     pub use debrief_core::ports::{
-        Analysis, AnalysisRun, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter, FixEvaluation,
-        ImportSession, IndexStatus, Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, ParserChange,
-        ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, ReadQuery, ReadReply, Redaction, ScreenPages,
-        Search, SearchRequest, SegmentRow, SegmentsRequest, Skew, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest,
-        SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-        SummaryReply, Tail, TailAppend, TailFile, TracesReply,
+        Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter,
+        FixEvaluation, ImportSession, IndexStatus, Ingest, Inspect, LanesReply, LanesRequest, Maintain, MaintenanceAction,
+        MaintenanceReport, PageQuery, PageReply, ParserChange, ParserDef, ParserUse, PartialMatches, Positions, Profiles, Projects, Query,
+        QuickFix, ReadQuery, ReadReply, Redaction, ScreenPages, Search, SearchRequest, SegmentRow, SegmentsRequest, Skew, SqlExportRequest,
+        SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex,
+        StoreMemory, StoreOverview, StoreResult, SummaryReply, Tail, TailAppend, TailFile, TracesReply,
     };
     pub use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
     pub use debrief_core::redact::copy::{RedactedExport, RedactedExportRequest};
@@ -83,7 +82,8 @@ macro_rules! store_port_table {
                     call Summary: fn summary() -> SummaryReply;
                     analysis Read: fn read(req: &ReadQuery) -> ReadReply;
                     call Events: fn events(req: &EventsRequest) -> EventsReply;
-                    call Timeline: fn timeline(req: &TimelineRequest) -> Timeline;
+                    analysis TimelineLanes: fn timeline_lanes(req: &LanesRequest) -> LanesReply;
+                    analysis TimelineBars: fn timeline_bars(req: &BarsRequest) -> BarsReply;
                     call Facet: fn facet(req: &FacetRequest) -> Facet;
                     analysis Chart: fn chart(req: &ChartRequest) -> ChartData;
                     analysis FieldStats: fn field_stats(req: &FieldStatsRequest) -> Bounded<FieldStats>;

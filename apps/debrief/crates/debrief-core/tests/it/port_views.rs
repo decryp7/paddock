@@ -4,11 +4,14 @@
 
 use debrief_core::api::{
     ChartData, ChartRequest, CompletionRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest,
-    QueryRequest, SourceContext, Timeline, TimelineRequest,
+    QueryRequest, SourceContext,
 };
 use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
-use debrief_core::ports::{Bounded, EventsRequest, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{
+    BarsReply, BarsRequest, Bounded, EventsRequest, Filter, LanesReply, LanesRequest, Query, ReadQuery, ReadReply, StoreError, StoreResult,
+    SummaryReply,
+};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
@@ -199,8 +202,11 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)
@@ -341,8 +347,11 @@ fn the_scan_stops_at_the_cap() {
         fn events(&self, r: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
             self.0.events(r)
         }
-        fn timeline(&self, r: &TimelineRequest) -> StoreResult<Timeline> {
-            self.0.timeline(r)
+        fn timeline_lanes(&self, r: &LanesRequest) -> StoreResult<LanesReply> {
+            self.0.timeline_lanes(r)
+        }
+        fn timeline_bars(&self, r: &BarsRequest) -> StoreResult<BarsReply> {
+            self.0.timeline_bars(r)
         }
         fn facet(&self, r: &FacetRequest) -> StoreResult<Facet> {
             self.0.facet(r)

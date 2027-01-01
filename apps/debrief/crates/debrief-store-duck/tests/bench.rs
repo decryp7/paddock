@@ -10,13 +10,27 @@ static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::rss::{current, Sampler};
 use common::TempDir;
-use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
+use debrief_core::api::FacetRequest;
 use debrief_core::model::Level;
+use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
 use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
+fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
+    let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
+    let first = lanes.lanes.result().iter().take(50).map(|l| l.key.clone()).collect();
+    let mut bars = 0;
+    for of in [BarsOf::Each(first), BarsOf::Together] {
+        if let Some(asked) = lanes.bars(query.clone(), of, most) {
+            bars += store.timeline_bars(&asked)?.rows.iter().map(|r| r.bars.len() as u64).sum::<u64>();
+        }
+    }
+    Ok(bars)
+}
 
 /// Interactive budget (ADR 0014): every operation under half a second, cold.
 const INTERACTIVE_MS: f64 = 500.0;
@@ -195,16 +209,7 @@ fn interactive_operations_at_scale() {
         store.read(&ReadQuery::first(errors.clone(), 500)).unwrap().counted().unwrap() as u64
     });
     time("timeline 1000 buckets", &mut || {
-        store
-            .timeline(&TimelineRequest {
-                query: Default::default(),
-                buckets: 1000,
-                always_show_lifecycle: true,
-                lanes: DEFAULT_LANES,
-            })
-            .unwrap()
-            .histogram
-            .len() as u64
+        timeline(&store, &Default::default(), 1000).unwrap()
     });
     time("facet MachineName", &mut || {
         store

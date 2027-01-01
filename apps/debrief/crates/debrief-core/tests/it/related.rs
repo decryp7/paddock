@@ -5,7 +5,7 @@
 use debrief_core::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest, PageRequest,
 };
-use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext, Timeline, TimelineRequest};
+use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext};
 use debrief_core::batch::{EventBatch, EventId, SourceId, TsState};
 use debrief_core::ports::{Bounded, EventView, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
@@ -101,7 +101,10 @@ impl Query for Port {
     fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
-    fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
+    fn timeline_lanes(&self, _: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
+        unsupported()
+    }
+    fn timeline_bars(&self, _: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
         unsupported()
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {

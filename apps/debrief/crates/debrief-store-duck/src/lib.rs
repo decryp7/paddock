@@ -353,9 +353,11 @@ pub(crate) struct Inner {
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
-    /// From this many events on, timelines use the pre-aggregated histogram (approximate at bucket edges)
-    /// instead of grouping the events.
+    /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
+    /// events.
     pub(crate) preaggregate_above: AtomicU64,
+    /// How many questions about the timeline the kept counts answered.
+    pub(crate) answered_from_counts: AtomicU64,
     /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
     pub(crate) analysed_at_most: std::sync::atomic::AtomicUsize,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
@@ -1091,6 +1093,7 @@ impl DuckStore {
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                answered_from_counts: AtomicU64::new(0),
                 analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
                 folder,
@@ -1175,6 +1178,11 @@ impl DuckStore {
 
     pub fn set_preaggregate_above(&self, events: u64) {
         self.inner.preaggregate_above.store(events, Ordering::Relaxed);
+    }
+
+    /// How many questions about the timeline the kept counts answered: their answer is the same as the one from the events.
+    pub fn answered_from_counts(&self) -> u64 {
+        self.inner.answered_from_counts.load(Ordering::Relaxed)
     }
 
     /// Runs `f` with `control` interrupting every statement the store runs for it on this thread: a cancelled

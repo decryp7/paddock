@@ -25,10 +25,12 @@
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
 use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
-use crate::api::{QueryRequest, Severity, SourceInfo, TimelineRequest, MAX_LANES};
+use crate::api::{QueryRequest, Severity, SourceInfo};
 use crate::batch::SourceId;
+use crate::ports::timeline::{Counted, LaneOrder, LanesRequest};
 use crate::ports::{
-    Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
+    Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead,
+    MAX_PAGE_ROWS,
 };
 use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
@@ -46,6 +48,8 @@ use watch::{reached, Finding, Look, Verdict, Watch};
 
 /// Events read to find when a rule's threshold was reached between two rounds: twice the highest threshold.
 const MAX_RULE_EVENTS: usize = 20_000;
+/// Instances of one log that are watched at most.
+const MAX_LANES: u32 = 2_000;
 /// How the alarms are called in [`crate::workspace::NotJudged`]; a rule goes by its own name.
 const ALERTS: &str = "live alerts";
 const SILENCE: &str = "instances that fall silent";
@@ -687,25 +691,29 @@ impl LiveSession {
         for (log, from) in asked {
             let Question { span, sources } = logs.question(&log, Some(from), sources);
             // per-item: one question for each log that was written to; the times of two logs say nothing of each other.
-            let timeline = store.timeline(&TimelineRequest {
-                query: Query {
-                    time: Times::During(span),
-                    sources,
-                    group_by: group_by.to_vec(),
-                    ..Query::default()
-                },
-                buckets: 1,
-                always_show_lifecycle: false,
-                lanes: MAX_LANES,
-            })?;
-            let lines = timeline.lanes.into_iter().map(|l| Lines {
-                who: l.key,
+            let query = Query {
+                time: Times::During(span),
+                sources,
+                group_by: group_by.to_vec(),
+                ..Query::default()
+            };
+            let reply = store.timeline_lanes(&LanesRequest::first(query, LaneOrder::FirstSeen, MAX_LANES)?)?;
+            // A part of the lines would make the others silent.
+            match reply.counted {
+                Counted::Exact => {}
+                Counted::Counting { looked, of } => {
+                    return Err(StoreError::Busy(format!("{looked} of {of} events are counted")).into());
+                }
+                Counted::NotKnown(why) => return Err(StoreError::Busy(why.into()).into()),
+            }
+            let lines = reply.lanes.result().iter().map(|l| Lines {
+                who: l.key.as_str().to_string(),
                 last: l.last,
-                total: l.total,
+                total: l.total as usize,
             });
             answers.push(Answer {
                 programs: lines.collect(),
-                left_out: timeline.truncated_lanes,
+                left_out: reply.all.saturating_sub(reply.lanes.result().len() as u64) as usize,
                 log,
             });
         }

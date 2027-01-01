@@ -16,6 +16,7 @@ mod console_views;
 mod dto;
 pub mod in_logs;
 mod inspect;
+pub mod lanes;
 mod live;
 pub mod page;
 mod session;
@@ -42,6 +43,7 @@ pub use dto::{
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use page::{PageAnchor, PageKey, PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
 pub use session::ImportSession;
+pub use timeline::{BarsReply, BarsRequest, LanesReply, LanesRequest};
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
 pub use crate::analysis::run::{AnalysisRun, TracesReply};
@@ -51,7 +53,7 @@ use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -193,8 +195,10 @@ pub trait Query: Send + Sync {
     fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;
     /// Events by id, and which of the ids name none.
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply>;
-    /// Instance lanes and the level histogram (timed events only).
-    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline>;
+    /// One page of the list of lanes: one lane for each instance with timed events.
+    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply>;
+    /// The bars, marks and logs of some lanes.
+    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply>;
     /// Value counts of one field.
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet>;
     /// Every matching event in time order, batch by batch, until `visit` breaks. The batches leave the
