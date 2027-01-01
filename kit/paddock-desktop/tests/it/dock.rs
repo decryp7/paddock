@@ -9,10 +9,11 @@ use gpui::{
 };
 use paddock_desktop::beside::beside;
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start, Typed};
-use paddock_desktop::{dialogs, windows};
+use paddock_desktop::{dialogs, notices, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -1610,4 +1611,38 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
         bench.close();
         assert_eq!(cx.windows(), []);
     });
+}
+
+/// The person works in the window of a panel. A message for the window of its dock is seen from there, and one for another window isn't.
+#[gpui::test]
+fn the_window_of_a_panel_stands_for_the_window_of_its_dock(cx: &mut TestAppContext) {
+    let bench = bench(cx);
+    let other = open(&bench.cx, None);
+    assert!(other.page.window() != bench.page.window());
+    let system = Arc::new(notices::FakeToaster::default());
+    let program = notices::Program {
+        show: Box::new(|_| {}),
+        actions: vec![],
+        settings: notices::SharedOsSettings::new(notices::OsSettings::default()),
+        list: None,
+        file: None,
+        clock: Arc::new(notices::SystemClock),
+    };
+    let toaster = system.clone();
+    bench.cx.update(|cx| notices::start(program, toaster, cx));
+    let panel = bench.popped_out("sample.log").window();
+    bench
+        .cx
+        .update(|cx| panel.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    bench.cx.run_until_parked();
+    for (window, shown) in [("main-0", 0), ("main-1", 1)] {
+        let (scope, severity) = (notices::NoticeScope::App, notices::NoticeSeverity::Error);
+        let new = notices::NewNotice::new(window, "app", severity, "It is done", scope);
+        bench.cx.update(|cx| {
+            let window = windows::opening(window, cx).unwrap();
+            notices::post_in(window, new, cx);
+        });
+        assert_eq!(system.shown().len(), shown, "{window}");
+    }
 }

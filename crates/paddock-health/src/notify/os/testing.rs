@@ -1,7 +1,8 @@
 //! A [`Toaster`] that shows nothing: it records the toasts, can be told to fail, and plays clicks back. Public so an
 //! app's wiring tests use the same fake (rule 7: tests never post real notifications).
 
-use super::{Click, ClickSink, NoticeId, OsToast, Permission, ToastError, Toaster};
+use super::{Click, ClickSink, NoticeId, OsToast, Permission, Target, ToastError, Toaster};
+use crate::notify::os::Tag;
 use std::sync::Mutex;
 
 /// Records toasts instead of showing them.
@@ -26,7 +27,7 @@ impl FakeToaster {
         lock(&self.shown).clone()
     }
 
-    /// The messages whose toasts were taken away.
+    /// The messages whose toasts were shown and taken away.
     pub fn withdrawn(&self) -> Vec<NoticeId> {
         lock(&self.withdrawn).clone()
     }
@@ -51,10 +52,17 @@ impl FakeToaster {
         *lock(&self.settings_opened)
     }
 
-    /// Plays a click from the OS. False when nobody subscribed.
-    pub fn click(&self, click: Click) -> bool {
+    /// Plays a click on the last toast of this message. It gives back exactly what the toast held, as the OS does. False when there was no such
+    /// toast, or nobody subscribed.
+    pub fn click(&self, notice: NoticeId, target: Target) -> bool {
+        let shown = lock(&self.shown);
+        let tag = shown.iter().rev().map(|toast| &toast.tag);
+        let Some(tag) = tag.clone().find(|tag| tag.notice() == notice).cloned() else {
+            return false;
+        };
+        drop(shown);
         let sink = lock(&self.sink).clone();
-        sink.map(|s| s(click)).is_some()
+        sink.map(|s| s(Click { tag, target })).is_some()
     }
 }
 
@@ -67,8 +75,11 @@ impl Toaster for FakeToaster {
         Ok(())
     }
 
-    fn withdraw(&self, notice: NoticeId, _: &str) {
-        lock(&self.withdrawn).push(notice);
+    fn withdraw(&self, tag: &Tag) {
+        // The OS takes away the toast with exactly this tag.
+        if lock(&self.shown).iter().any(|toast| toast.tag == *tag) {
+            lock(&self.withdrawn).push(tag.notice());
+        }
     }
 
     fn subscribe(&self, sink: ClickSink) {

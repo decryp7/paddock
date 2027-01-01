@@ -8,6 +8,8 @@ use crate::ending::Ending;
 pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, before_end, end, quit};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::ending::{not_stored, pretend_stuck};
+use crate::last_window;
+pub use crate::last_window::{OnClose, main, on_last_close};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -58,9 +60,26 @@ impl std::error::Error for OpenError {
 /// The end of [`show`]: the window, once it is open. It may be dropped; the window opens all the same.
 pub type Showing = Shared<Task<Result<AnyWindowHandle, OpenError>>>;
 
+/// One opening of a window with a name, from the moment that [`show`] asks for it until the window goes. A later window can have the same name,
+/// never the same opening. So whatever belongs to what is open in a window names this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Opening(u64);
+
+impl Opening {
+    /// As a text, for parts that know nothing of windows.
+    pub(crate) fn key(self) -> SharedString {
+        self.0.to_string().into()
+    }
+
+    /// The opening with this [`Self::key`].
+    pub(crate) fn of_key(key: &str) -> Option<Self> {
+        // conformance: dropped-error — a text that is no number names no opening
+        key.parse().ok().map(Self)
+    }
+}
+
 struct Named {
-    /// Tells this window from a later one of the same name.
-    serial: u64,
+    opening: Opening,
     /// The type of its view.
     view: TypeId,
     showing: Showing,
@@ -74,6 +93,8 @@ pub(crate) struct Windows {
     named: HashMap<SharedString, Named>,
     /// What decides whether a window may close, in the order in which it is asked.
     asks: HashMap<WindowId, Vec<Ask>>,
+    /// The window that a dialog or the window of a panel belongs to.
+    belongs: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) ending: Ending,
 }
 
@@ -145,12 +166,12 @@ pub fn show<V: Render>(
     }
     let windows = cx.default_global::<Windows>();
     windows.next += 1;
-    let serial = windows.next;
+    let number = Opening(windows.next);
     let opening = open(options, cx, build);
     let key = name.clone();
     let task = cx.spawn(async move |cx| {
         let result = opening.await;
-        cx.update(|cx| opened(&key, serial, result.map(|o| o.window), cx))
+        cx.update(|cx| opened(&key, number, result.map(|o| o.window), cx))
     });
     let showing = task.shared();
     // One of its own, whoever drops the others: `close` drops the one in `Named`, and then nobody would close the window that still opens.
@@ -161,7 +182,7 @@ pub fn show<V: Render>(
     })
     .detach();
     let named = Named {
-        serial,
+        opening: number,
         view: TypeId::of::<V>(),
         showing: showing.clone(),
         window: None,
@@ -176,6 +197,58 @@ pub fn get(name: &str, cx: &App) -> Option<AnyWindowHandle> {
     cx.windows().contains(&window).then_some(window)
 }
 
+/// Notes that this window belongs to `host`, as a dialog and the window of a panel do.
+pub(crate) fn belongs_to(host: AnyWindowHandle, window: &Window, cx: &mut App) {
+    let open = cx.windows();
+    let belongs = &mut cx.default_global::<Windows>().belongs;
+    belongs.retain(|id, _| open.iter().any(|w| w.window_id() == *id));
+    belongs.insert(window.window_handle().window_id(), host);
+}
+
+/// The present opening of the window with this name, also while it opens.
+pub fn opening(name: &str, cx: &App) -> Option<Opening> {
+    Some(cx.try_global::<Windows>()?.named.get(name)?.opening)
+}
+
+/// The opening of this window. A dialog and the window of a panel count for the window that they belong to. While the window opens it isn't
+/// known by its handle yet: take [`opening`] there.
+pub fn opening_of(window: AnyWindowHandle, cx: &App) -> Option<Opening> {
+    let windows = cx.try_global::<Windows>()?;
+    let mut window = window;
+    loop {
+        if let Some(named) = windows.named.values().find(|named| named.window == Some(window)) {
+            return Some(named.opening);
+        }
+        window = *windows.belongs.get(&window.window_id())?;
+    }
+}
+
+/// The window of this opening. None while it opens and once it has gone.
+pub fn of_opening(opening: Opening, cx: &App) -> Option<AnyWindowHandle> {
+    let mut named = cx.try_global::<Windows>()?.named.values();
+    let window = named.find(|named| named.opening == opening)?.window?;
+    cx.windows().contains(&window).then_some(window)
+}
+
+/// Whether this window hasn't gone: it is open, or opens now.
+pub fn is_there(opening: Opening, cx: &App) -> bool {
+    let mut named = cx.try_global::<Windows>().into_iter().flat_map(|w| w.named.values());
+    let named = named.find(|named| named.opening == opening);
+    named.is_some_and(|named| named.window.is_none_or(|window| cx.windows().contains(&window)))
+}
+
+/// Takes windows out of those with a name. Every way in which a window goes leads through here, and what belongs to its opening goes in the same
+/// step.
+fn take_out(goes: impl Fn(&str, &Named) -> bool, cx: &mut App) -> Option<AnyWindowHandle> {
+    let named = &mut cx.default_global::<Windows>().named;
+    let gone: Vec<Named> = named.extract_if(|name, named| goes(name, named)).map(|(_, named)| named).collect();
+    if !gone.is_empty() {
+        let openings: Vec<Opening> = gone.iter().map(|named| named.opening).collect();
+        crate::notices::gone(&openings, cx);
+    }
+    gone.into_iter().find_map(|named| named.window)
+}
+
 /// Brings the open window with this name to the front. False when there is none.
 pub fn to_front(name: &str, cx: &mut App) -> bool {
     let window = get(name, cx);
@@ -187,7 +260,7 @@ pub fn to_front(name: &str, cx: &mut App) -> bool {
 
 /// Closes the window with this name, also one that is still opening. Nothing happens when there is none.
 pub fn close(name: &str, cx: &mut App) {
-    if let Some(Named { window: Some(window), .. }) = cx.default_global::<Windows>().named.remove(name) {
+    if let Some(window) = take_out(|known, _| known == name, cx) {
         close_window(window, cx);
     }
 }
@@ -211,7 +284,7 @@ pub(crate) fn ask_before_close(
     cx: &mut App,
     may: impl Fn(&Agreed, &mut Window, &mut App) -> Option<Task<bool>> + 'static,
 ) -> u64 {
-    window.on_window_should_close(cx, closes_now);
+    watch_close(window, cx);
     let windows = cx.default_global::<Windows>();
     windows.next += 1;
     let serial = windows.next;
@@ -221,6 +294,11 @@ pub(crate) fn ask_before_close(
     serial
 }
 
+/// What the button of this window does comes through here.
+pub(crate) fn watch_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, closes_now);
+}
+
 /// The part with this number has gone.
 pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
     if let Some(asks) = cx.default_global::<Windows>().asks.get_mut(&window.window_id()) {
@@ -228,8 +306,13 @@ pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
     }
 }
 
-/// Whether the window closes at once. If not, it does so by itself as soon as it may.
+/// Whether the window closes at once. If not, it does so by itself as soon as it may, or the program ends with it.
 fn closes_now(window: &mut Window, cx: &mut App) -> bool {
+    last_window::may_close(window, cx) && closes_itself(window, cx)
+}
+
+/// As [`closes_now`], without a look at what it means for the program.
+fn closes_itself(window: &mut Window, cx: &mut App) -> bool {
     let agreed = Agreed::default();
     let Some(mut asked) = asked(window, &agreed, cx) else { return true };
     let handle = window.window_handle();
@@ -288,10 +371,19 @@ fn asked(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool
 
 /// Closes a window as its button does: it may refuse ([`before_close`]).
 pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
+    close_if(closes_now, window, cx);
+}
+
+/// As [`ask_to_close`], when it is decided already what that means for the program.
+pub(crate) fn ask_only_itself(window: AnyWindowHandle, cx: &mut App) {
+    close_if(closes_itself, window, cx);
+}
+
+fn close_if(closes: fn(&mut Window, &mut App) -> bool, window: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
         gpui::if_there(window.update(cx, |_, w, cx| {
-            if closes_now(w, cx) {
+            if closes(w, cx) {
                 w.remove_window();
             }
         }));
@@ -350,7 +442,7 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> Option<Agreed> {
 
 /// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.
 pub fn close_window(window: AnyWindowHandle, cx: &mut App) {
-    cx.default_global::<Windows>().named.retain(|_, n| n.window != Some(window));
+    take_out(|_, named| named.window == Some(window), cx);
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
         gpui::if_there(window.update(cx, |_, w, _| w.remove_window()));
@@ -358,9 +450,9 @@ pub fn close_window(window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// Notes how the opening of a named window ended.
-fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, cx: &mut App) -> Result<AnyWindowHandle, OpenError> {
+fn opened(name: &str, number: Opening, result: Result<AnyWindowHandle, OpenError>, cx: &mut App) -> Result<AnyWindowHandle, OpenError> {
     let named = &mut cx.default_global::<Windows>().named;
-    let mine = named.get_mut(name).filter(|n| n.serial == serial);
+    let mine = named.get_mut(name).filter(|n| n.opening == number);
     match (&result, mine) {
         (Ok(window), Some(mine)) => mine.window = Some(*window),
         (Ok(window), None) => {
@@ -370,7 +462,7 @@ fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, c
         (Err(e), mine) => {
             log::error!("{name}: {:#}", anyhow::Error::from(e.clone()));
             if mine.is_some() {
-                named.remove(name);
+                take_out(|known, _| known == name, cx);
             }
         }
     }
@@ -378,15 +470,14 @@ fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, c
 }
 
 /// Forgets the windows that are closed. A window can go without us: the person closes it, or the system ends it.
-fn forget_gone(cx: &mut App) {
+pub(crate) fn forget_gone(cx: &mut App) {
     let open = cx.windows();
-    let gone = |n: &Named| n.window.is_some_and(|w| !open.contains(&w));
+    take_out(|_, named| named.window.is_some_and(|w| !open.contains(&w)), cx);
     let windows = cx.default_global::<Windows>();
-    windows.named.retain(|_, n| !gone(n));
     windows.asks.retain(|id, _| open.iter().any(|w| w.window_id() == *id));
 }
 
-fn bring(window: AnyWindowHandle, cx: &mut App) {
+pub(crate) fn bring(window: AnyWindowHandle, cx: &mut App) {
     cx.activate(true);
     cx.defer(move |cx| {
         // The only failure is that the window closed since.
@@ -432,5 +523,51 @@ pub(crate) fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HW
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use crate::notices::{self, FakeToaster, NewNotice, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock};
+    use gpui::test_support::start;
+    use gpui::theme::{Accent, Look};
+    use gpui::{AppContext, IntoElement, TestAppContext, div};
+
+    struct Empty;
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// The system refuses a window only outside of a test, so its answer is given here.
+    #[gpui::test]
+    fn a_window_that_could_not_open_leaves_no_message(cx: &mut TestAppContext) {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+            let program = Program {
+                show: Box::new(|_| {}),
+                actions: Vec::new(),
+                settings: SharedOsSettings::default(),
+                list: None,
+                file: None,
+                clock: Arc::new(SystemClock),
+            };
+            notices::start(program, Arc::<FakeToaster>::default(), cx);
+        });
+        cx.update(|cx| {
+            drop(show("main", WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty)));
+            let number = opening("main", cx).unwrap();
+            let new = NewNotice::new("a", "app", NoticeSeverity::Error, "It is not read", NoticeScope::App);
+            notices::post_in(number, new, cx);
+            assert_eq!(notices::saved(number, cx).notices.len(), 1);
+            let refused = OpenError::Failed(Arc::new(anyhow::anyhow!("no display")));
+            opened("main", number, Err(refused), cx).unwrap_err();
+            assert!(!is_there(number, cx));
+            assert_eq!((notices::count_unread(cx), notices::saved(number, cx).notices.len()), (0, 0));
+        });
+        cx.run_until_parked();
     }
 }

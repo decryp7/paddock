@@ -66,6 +66,7 @@ pub(super) fn open(panel: &Entity<DockPanel>, bounds: Option<SavedBounds>, displ
     cx.defer(move |cx| {
         let opening = windows::open(options, cx, move |window, cx| {
             let handle = window.window_handle();
+            windows::belongs_to(host, window, cx);
             window.set_window_title(&panel.read(cx).name(cx));
             // conformance: dropped-error — without its dock nobody wants the window, and it closes
             let wanted = dock.update(cx, |dock, _| dock.has_window(&panel, handle)).unwrap_or(false);

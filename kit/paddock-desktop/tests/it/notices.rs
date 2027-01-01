@@ -10,9 +10,7 @@ use paddock_desktop::notices::{
 };
 use paddock_desktop::windows;
 use paddock_health::notify::centre::NoticeId;
-use paddock_health::notify::os::{
-    Click, ClockTime, FakeToaster, LocalTime, OsLevel, OsSettings, QuietHours, Slot, SystemLocalTime, Target,
-};
+use paddock_health::notify::os::{ClockTime, FakeToaster, LocalTime, OsLevel, OsSettings, QuietHours, Slot, SystemLocalTime, Target};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -315,15 +313,13 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
     app.post(message("done", NoticeSeverity::Error, "It is done"));
     app.main().vanish();
     let click = |notice, target| {
-        assert!(app.system.click(Click {
-            notice: NoticeId(notice),
-            target
-        }));
+        assert!(app.system.click(NoticeId(notice), target));
         app.cx.run_until_parked();
     };
     click(1, Target::Toast);
     assert!(app.main().shows("It is done"));
     // Also when its time in the window was over.
+    app.go_away();
     app.post(message("copy", NoticeSeverity::Warning, "Copied, with a gap"));
     app.cx.update(|cx| windows::to_front("main", cx));
     assert!(app.main().shows("Copied, with a gap"));
@@ -331,6 +327,7 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
     assert!(!app.main().shows("Copied, with a gap"));
     click(2, Target::Toast);
     assert!(app.main().shows("Copied, with a gap"));
+    app.go_away();
     app.post(report("report"));
     app.main().vanish();
     click(3, Target::Button(Slot::Primary));
@@ -341,11 +338,59 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
     assert!(app.main().shows("The report is gone."));
     // A message that is gone, and a button that it doesn't have.
     app.main().vanish();
-    click(99, Target::Button(Slot::Primary));
+    app.cx.update(|cx| notices::resolve("report", cx));
+    click(3, Target::Button(Slot::Primary));
     assert!(app.page("main").is_some() && app.opened.borrow().len() == 1);
     app.main().vanish();
     click(1, Target::Button(Slot::Tertiary));
     assert!(app.page("main").is_some());
+}
+
+/// The person works in one of the program's windows, and the message is for another one.
+#[gpui::test(iterations = 20)]
+fn a_message_for_a_window_is_seen_only_there(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.cx.update(|cx| show("second", cx));
+    let second = app.page("second").unwrap().window();
+    let [main, other] = ["main", "second"].map(|name| app.cx.read(|cx| windows::opening(name, cx)).unwrap());
+    let told = |cause: &str, window: Option<&str>| {
+        let before = app.system.shown().len();
+        let new = message(cause, NoticeSeverity::Error, cause);
+        match window {
+            Some(name) => app
+                .cx
+                .update(|cx| notices::post_in(if name == "main" { main } else { other }, new, cx)),
+            None => app.post(new),
+        }
+        app.cx.run_until_parked();
+        app.system.shown().len() > before
+    };
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.cx.run_until_parked();
+    assert_eq!(
+        [told("a", Some("main")), told("b", Some("second")), told("c", None)],
+        [false, true, false]
+    );
+    // The window comes that the message is for.
+    assert!(app.system.click(NoticeId(2), Target::Toast));
+    app.cx.run_until_parked();
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(second));
+    assert_eq!([told("d", Some("second")), told("e", Some("main"))], [false, true]);
+    // A dialog stands for its window.
+    app.cx.update(|cx| dialogs::ask(second, question(), cx)).detach();
+    app.cx.run_until_parked();
+    let dialog = app.cx.read(|cx| dialogs::blocking(second.window_id(), cx)).unwrap();
+    app.cx.update(|cx| dialog.update(cx, |_, w, _| w.activate_window())).unwrap();
+    app.cx.run_until_parked();
+    assert_eq!([told("f", Some("second")), told("g", Some("main"))], [false, true]);
+    Page::new("dialog", dialog, &app.cx).press("escape");
+    // It has closed since: the main window comes.
+    app.page("second").unwrap().vanish();
+    app.go_away();
+    assert!(told("h", Some("second")));
+    app.main().vanish();
+    assert!(app.system.click(NoticeId(8), Target::Toast));
+    assert!(app.main().shows("h"));
 }
 
 /// Twelve quiet hours that neither begin nor end within an hour of now.
@@ -612,6 +657,49 @@ fn the_system_gets_a_message_with_its_buttons_and_gives_it_back_when_it_is_over(
     cx.run_until_parked();
     let left = cx.delivered_system_notifications();
     assert!(left.iter().all(|n| n.tag.as_ref() != "2:disk"));
+}
+
+/// The system gives back what it was given, and that holds the window too.
+#[gpui::test(iterations = 20)]
+fn a_click_on_the_systems_notification_of_a_window_acts_and_leads_there(cx: &mut TestAppContext) {
+    let done = Rc::<Cell<u32>>::default();
+    let count = done.clone();
+    let native = |cx: &mut gpui::App| -> Arc<dyn Toaster> { Arc::new(notices::Native::new("a.b.c", "Name", cx)) };
+    let cx = with_save_again(cx, move |_| count.set(count.get() + 1), native);
+    cx.update(|cx| {
+        show("main", cx);
+        show("second", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| windows::to_front("main", cx));
+    cx.run_until_parked();
+    let second = cx.read(|cx| windows::opening("second", cx)).unwrap();
+    for cause in ["save", "disk"] {
+        let new = message(cause, NoticeSeverity::Error, cause).primary(NoticeAction::new("again"));
+        cx.update(|cx| notices::post_in(second, new, cx));
+        cx.run_until_parked();
+    }
+    let given: Vec<_> = cx.shown_system_notifications().iter().map(|n| n.tag.clone()).collect();
+    let press = |tag: usize, button: Option<&'static str>| {
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: given[tag].clone(),
+            action_id: button.map(Into::into),
+        });
+        cx.run_until_parked();
+    };
+    press(0, Some("primary"));
+    assert_eq!(done.get(), 1, "the button does its work");
+    let front = || cx.read(|cx| (cx.active_window(), windows::get("second", cx)));
+    assert_ne!(front().0, front().1, "precondition");
+    press(1, None);
+    assert!(
+        front().0.is_some() && front().0 == front().1,
+        "the notification leads to its window"
+    );
+    cx.update(|cx| notices::resolve_in(second, "disk", cx));
+    cx.run_until_parked();
+    let left = cx.delivered_system_notifications();
+    assert!(left.iter().all(|n| n.tag != given[1]));
 }
 
 /// A message that must not be missed needs an open window, and one that comes to the front when the person isn't in it.

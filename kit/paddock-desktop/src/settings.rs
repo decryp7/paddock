@@ -179,6 +179,9 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
     cx.spawn(async move |_| changed.await)
 }
 
+/// The name of [`settled`] at the end of the program.
+pub(crate) const STORES: &str = "settings";
+
 /// The end of the changes that were made until now. What stands in a field and isn't taken over yet is one of them; a wrong value isn't
 /// stored, as when the person leaves the field.
 pub(crate) fn settled(cx: &mut App) -> Stores {
@@ -189,7 +192,7 @@ pub(crate) fn settled(cx: &mut App) -> Stores {
     }
     let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
     let ends = last.unwrap_or_else(|| Task::ready(()).shared());
-    Stores::new("settings", ends, cx)
+    Stores::new(STORES, ends, cx)
 }
 
 /// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a

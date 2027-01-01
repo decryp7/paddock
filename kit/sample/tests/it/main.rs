@@ -78,6 +78,30 @@ fn the_keys_change_the_look_and_close_the_window(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
+#[gpui::test(iterations = 20)]
+fn the_sample_asks_what_it_means_that_its_last_window_closes(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("dialogs").click("asks-when-closed");
+    cx.update(|cx| windows::ask_to_close(main.window(), cx));
+    cx.run_until_parked();
+    let question = cx
+        .read(|cx| dialogs::blocking(main.window().window_id(), cx))
+        .expect("the question is open");
+    Window::new("dialog", question, cx).click("tray");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0, "the window closed, and the icon is left");
+}
+
+#[gpui::test(iterations = 20)]
+fn a_message_of_the_sample_leads_to_its_place_in_the_list(cx: &mut TestAppContext) {
+    let main = started(cx);
+    cx.update(|cx| ["update", "save"].map(|name| paddock_sample::notices::post(name, cx)));
+    cx.run_until_parked();
+    main.click("notice-lead-2");
+    cx.run_until_parked();
+    assert!(main.shows("list-marked-2") && main.shows("Files (1)") && main.shows("Updates (1)"));
+}
+
 #[gpui::test]
 fn the_settings_open_from_the_keyboard(cx: &mut TestAppContext) {
     let main = started(cx);
