@@ -605,6 +605,16 @@ fn tree_a_full_run_that_leaves_tests_out_needs_the_user_for_exactly_the_groups_t
     git(root, &["commit", "-qam", "chore: more comes back"]);
     let (findings, _) = run(root);
     assert!(!findings.iter().any(|(f, m)| f == contract || m.contains("stale")), "{findings:#?}");
+    // The same after it has landed: main holds three groups and the approval of two, and a branch without a change is right at every stage.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after the landing"]);
+    for stage in [paddock_approvals::Stage::BranchPush, paddock_approvals::Stage::Landing] {
+        let found = run_at(root, stage);
+        assert!(
+            !found.iter().any(|(f, m, _)| f == contract || m.contains("stale")),
+            "{stage:?}: {found:#?}"
+        );
+    }
     // One group less, and a name that no module has.
     full_run(&["runs::", "no_such_module::"]);
     git(root, &["commit", "-qam", "chore: another full run"]);

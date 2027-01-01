@@ -359,8 +359,10 @@ impl C155 {
                             );
                         }
                         // Quiet only while the contract still has the entry: an approval of an entry the branch removed must go.
+                        // It asks whether the approval allows the contract, not for the same key: main's own may have a group more by now.
                         Verdict::Stale { .. }
-                            if current_set.contains(&kv.key) && inherited.contains(&format!("{} {}", w.contract, kv.key)) => {}
+                            if keys_with(ex, &[&kv.key]).contains(&kv.key) && inherited.contains(&format!("{} {}", w.contract, kv.key)) => {
+                        }
                         Verdict::Stale { why } => {
                             out.push(growth_approval::at_severity(stale_approval(w.contract, &kv.key, why), severity))
                         }
