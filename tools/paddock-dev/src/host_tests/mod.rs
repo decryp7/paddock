@@ -206,7 +206,7 @@ impl HostTests {
     pub fn in_full_run(&self) -> Option<(&str, HostTests)> {
         let (os, more) = self.full_run.as_ref()?;
         let mut only = self.only.get(os).cloned().unwrap_or_default();
-        let _ = more;
+        only.extend(more.iter().cloned());
         let part = HostTests {
             only: BTreeMap::from([(os.clone(), only)]),
             full_run: None,
