@@ -64,7 +64,9 @@ impl DumpImporter for RemoteDocumentImporter {
         let cap = options.limits.max_encoded_bytes;
         let options_json = serde_json::to_value(options).map_err(|e| DumpError::invalid(e.to_string()))?;
         let source = Ranges(file.as_ref());
+        let cancelled = || file.cancelled();
         let lent = Lent {
+            cancelled: Some(&cancelled),
             ranges: vec![&source as &dyn RangeSource],
             ..Lent::default()
         };

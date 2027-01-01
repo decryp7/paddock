@@ -332,6 +332,8 @@ pub trait RangeSource: Send + Sync {
 pub(crate) struct Lent<'a> {
     /// The import that the call is for, if it is for one: its Cancel ends the call.
     pub import: Option<Importing<'a>>,
+    /// Whether a call that is for no import was cancelled: that ends it too.
+    pub cancelled: Option<&'a dyn Fn() -> bool>,
     pub files: Vec<&'a [u8]>,
     pub ranges: Vec<&'a dyn RangeSource>,
     pub view: Option<&'a dyn AnnotationView>,
@@ -705,7 +707,7 @@ impl PluginProcess {
     }
 
     /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
-    /// still works, and listens for the Cancel of the import. A plugin that is asked to stop and does not within [`CANCEL_GRACE`] is
+    /// still works, and listens for a Cancel. A plugin that is asked to stop and does not within [`CANCEL_GRACE`] is
     /// taken out of use: its process ends with the last call on it, so an import of somebody else goes on.
     fn answer<Rep: serde::de::DeserializeOwned>(
         &self,
@@ -726,24 +728,27 @@ impl PluginProcess {
                 working.something_came();
                 let _ = p.reply.send(serve_pumped(&p, lent, file_ids));
             }
+            let asked_to_stop = lent.import.as_ref().is_some_and(|i| i.progress.is_cancelled_flag()) || lent.cancelled.is_some_and(|c| c());
+            if cancelled.is_none() && asked_to_stop {
+                cancelled = Some(Instant::now());
+                stream.cancel();
+            }
             if let Some(import) = &lent.import {
-                if cancelled.is_none() && import.progress.is_cancelled_flag() {
-                    cancelled = Some(Instant::now());
-                    stream.cancel();
-                }
                 let waits = cancelled.is_none() && working.quiet() >= self.spec.patience.tell;
                 if waits != shown.is_some() {
                     shown = waits.then(|| import.progress.waits_for(&self.manifest.name, &import.file));
                 }
             }
             if let Some(since) = cancelled {
-                let gone = match stream.next(Some(PUMP_POLL)) {
+                let out_of_use = match stream.next(Some(PUMP_POLL)) {
                     Ok(StreamEvent::Done(_)) | Err(IpcError::Remote(_)) => return Err(IpcError::Cancelled),
-                    Ok(StreamEvent::Idle | StreamEvent::Item(_)) => since.elapsed() >= CANCEL_GRACE,
-                    Err(_) => true,
+                    Ok(StreamEvent::Idle | StreamEvent::Item(_)) => {
+                        (since.elapsed() >= CANCEL_GRACE).then_some("did not stop after a cancel")
+                    }
+                    Err(_) => Some("ended after a cancel"),
                 };
-                if gone {
-                    log::info!(Plugin = self.id(); "A plugin did not stop when its import was cancelled, so the next call gets a fresh process");
+                if let Some(why) = out_of_use {
+                    log::info!(Plugin = self.id(); "The process of a plugin {why}, so the next call gets a fresh one");
                     self.sup.retire(lease);
                     return Err(IpcError::Cancelled);
                 }

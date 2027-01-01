@@ -146,8 +146,12 @@ impl ReadAt for FileAt {
         self.len
     }
 
+    fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn read_at(&self, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
-        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.cancelled() {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
         let want = usize::try_from(self.len.saturating_sub(offset)).unwrap_or(usize::MAX).min(len);

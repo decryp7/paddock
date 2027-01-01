@@ -265,6 +265,44 @@ fn a_cancelled_import_does_not_wait_for_its_plugin() {
     }
 }
 
+/// A dump is read by a plugin that asks for no byte of it and stands still: its Cancel ends that too.
+#[test]
+fn a_cancelled_dump_does_not_wait_for_its_plugin() {
+    use debrief_dump::{DumpImporter, ImportOptions, ReadAt, IMPORTERS_POINT};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[derive(Default)]
+    struct Unread(AtomicBool);
+    impl ReadAt for Unread {
+        fn len(&self) -> u64 {
+            1
+        }
+        fn read_at(&self, _: u64, _: usize) -> std::io::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let b = endless();
+    let registry = registry(&b);
+    let process = ProcessId::of(pid(&registry) as u32).expect("the plugin's process runs");
+    let used = || paddock_proc::tree_progress(process).expect("the process runs").cpu_micros;
+    let reader = registry.contributions::<dyn DumpImporter>(IMPORTERS_POINT).pop().unwrap();
+    let (before, file) = (used(), Arc::new(Unread::default()));
+    let (tx, ended) = std::sync::mpsc::channel();
+    let lent = file.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(reader.call(|r| r.import("a.dmp", lent, &ImportOptions::default()).map(drop)));
+    });
+    paddock_testkit::wait_until("the plugin has the dump", || used() > before + 50_000);
+    file.0.store(true, Ordering::SeqCst);
+    let read = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends after its Cancel");
+    assert!(read.expect("no failure of the plugin").is_err());
+    assert_eq!(process.presence(), Presence::Gone, "the process that went on has ended");
+}
+
 /// Two windows import with the same plugin, and one of them cancels.
 #[test]
 fn a_cancel_leaves_the_plugin_to_the_import_of_somebody_else() {

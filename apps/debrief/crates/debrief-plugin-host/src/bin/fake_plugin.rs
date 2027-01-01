@@ -15,7 +15,7 @@ use debrief_plugin_api::model::Record;
 use debrief_plugin_api::problems::{ProblemKind, Problems};
 use debrief_plugin_api::settings::{Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
-use debrief_plugin_api::{Contributions, Plugin};
+use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, RangeRead};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -45,15 +45,7 @@ impl TextImporter for Fake {
         let body: Vec<&str> = content.lines().skip(1).collect();
         match body.first().copied().unwrap_or("") {
             "crash" => std::process::exit(9),
-            "hang" => {
-                // It computes a moment first, so a test can see that the import has begun.
-                for _ in 0..10_000_000 {
-                    std::hint::spin_loop();
-                }
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(3600));
-                }
-            }
+            "hang" => hang(),
             "spin" => loop {
                 std::hint::spin_loop();
             },
@@ -101,6 +93,37 @@ impl TextImporter for Fake {
                 })
             }
         }
+    }
+}
+
+/// Reads no file: it computes a moment and never answers.
+struct FakeDumps;
+
+impl DocumentImporter for FakeDumps {
+    fn id(&self) -> &str {
+        "fake.dumps"
+    }
+
+    fn produces(&self) -> &str {
+        "dump"
+    }
+
+    fn sniff(&self, _: &str, _: &[u8]) -> u8 {
+        0
+    }
+
+    fn import_encoded(&self, _: &str, _: &dyn RangeRead, _: &Value) -> Vec<u8> {
+        hang()
+    }
+}
+
+/// Computes a moment first, so a test can see that the call has begun.
+fn hang() -> ! {
+    for _ in 0..10_000_000 {
+        std::hint::spin_loop();
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
     }
 }
 
@@ -273,6 +296,7 @@ impl Plugin for FakePlugin {
 
     fn register(&self, c: &mut Contributions) -> Result<()> {
         c.add_importer(Fake)
+            .add_document_importer(FakeDumps)
             .add_tool(Arc::new(FakeTool))
             .add_annotator(Notes)
             .set_settings(Arc::new(FakeSettings));
