@@ -278,15 +278,6 @@ impl Query for WorkspaceStore {
 }
 
 impl Positions for WorkspaceStore {
-    fn ids_at(&self, _from: u64, _len: usize) -> StoreResult<Vec<EventId>> {
-        Err(unsupported("positions"))
-    }
-    fn position_of(&self, _id: EventId) -> StoreResult<Option<u64>> {
-        Err(unsupported("positions"))
-    }
-    fn positioned(&self) -> StoreResult<u64> {
-        Err(unsupported("positions"))
-    }
     fn order_complete(&self) -> StoreResult<bool> {
         Err(unsupported("positions"))
     }

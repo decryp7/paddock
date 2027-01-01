@@ -1002,7 +1002,7 @@ impl DuckStore {
             log::warn!("the id blocks of older segments could not be filled in: {e}");
         }
         // Positions a failed ordering left stale (pos::STALE) or that are missing are not rebuilt here, inside the
-        // open call: the app sees `positioned() < total` and runs MaintenanceAction::OrderEvents as a job.
+        // open call: the app asks `order_complete()` and runs MaintenanceAction::OrderEvents as a job.
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }

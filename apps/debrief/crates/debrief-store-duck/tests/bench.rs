@@ -12,7 +12,7 @@ use common::rss::{current, Sampler};
 use common::TempDir;
 use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
-use debrief_core::ports::{Ingest, PageQuery, Positions, Query, Search, SearchRequest};
+use debrief_core::ports::{Ingest, PageQuery, Query, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::PathBuf;

@@ -15,8 +15,8 @@ use debrief_core::ql::QueryControl;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_ipc::CancelProbe;
 use debrief_store_client::protocol::{
-    self, ExportProject, Handle, IdsAt, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp,
-    StoreRequest, StoreTuning, ThirdPartyPlugin, WorkerStatus,
+    self, ExportProject, Handle, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    StoreTuning, ThirdPartyPlugin, WorkerStatus,
 };
 use debrief_store_duck::{DuckStore, StoreOptions};
 use serde::de::DeserializeOwned;

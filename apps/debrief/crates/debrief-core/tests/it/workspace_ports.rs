@@ -351,9 +351,7 @@ fn exports_go_through_the_port() {
 fn what_the_workspace_cannot_do_is_unsupported() {
     let store = opened(&[samples().join("serilog-clef")]);
     let unsupported = |r: Result<(), StoreError>| assert!(matches!(r, Err(StoreError::Unsupported { .. })), "{r:?}");
-    unsupported(store.ids_at(0, 1).map(|_| ()));
-    unsupported(store.position_of(EventId(0)).map(|_| ()));
-    unsupported(store.positioned().map(|_| ()));
+    unsupported(store.order_complete().map(|_| ()));
     unsupported(store.scan(&Default::default(), &mut |_| std::ops::ControlFlow::Continue(())));
     unsupported(store.propose_span_rule(&req(json!({"field": "x"}))).map(|_| ()));
     unsupported(store.export_project(&Default::default(), Path::new("x.debriefz")).map(|_| ()));

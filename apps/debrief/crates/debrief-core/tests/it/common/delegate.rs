@@ -183,15 +183,6 @@ impl<S: Query> Query for Delegating<'_, S> {
 }
 
 impl<S: Positions> Positions for Delegating<'_, S> {
-    fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
-        self.inner.ids_at(from, len)
-    }
-    fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
-        self.inner.position_of(id)
-    }
-    fn positioned(&self) -> StoreResult<u64> {
-        self.inner.positioned()
-    }
     fn order_complete(&self) -> StoreResult<bool> {
         self.inner.order_complete()
     }

@@ -10,7 +10,7 @@
 
 use debrief_core::api::{FacetRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::batch::SourceId;
-use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Query, Search, SearchRequest, StoreError};
+use debrief_core::ports::{Analysis, Ingest, PageQuery, Projects, Query, Search, SearchRequest, StoreError};
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
 use std::path::{Path, PathBuf};
@@ -329,7 +329,6 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         })
         .unwrap();
     assert_eq!(page.rows.len(), 200);
-    assert_eq!(store.ids_at(0, 200).unwrap(), page.rows.iter().map(|r| r.id).collect::<Vec<_>>());
     let t = store
         .timeline(&TimelineRequest {
             query: Default::default(),
