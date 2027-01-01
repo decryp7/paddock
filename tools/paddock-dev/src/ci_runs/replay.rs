@@ -1070,6 +1070,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_COUNTS_SHAPE,
                 RUN_TEST_NEW_STRESS20_SHAPE,
                 RUN_TEST_MASKED_SHAPE,
+                RUN_TEST_PAGE_SHAPE,
                 RUN_TEST_RED_SHAPE,
                 RUN_TEST_BLIND_SHAPE,
                 GREEN_BLIND_SHAPE,
@@ -1343,6 +1344,39 @@ fn a_recorded_run_whose_log_masks_the_names_of_its_tests_is_green() {
     assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
     assert_eq!(r.stress.tests.len(), 2, "{}", r.text());
     assert!(r.stress.tests.keys().all(|(_, test)| !test.contains("***")), "{}", r.text());
+}
+
+/// A run whose tests have ended while the job `run page` still works (run 15297, caught live on 1 January 2027, red): the test job's log and
+/// its files are there, the run has no answer of its own yet. The server left `conclusion` out of the run and of the page's job.
+const RUN_TEST_PAGE_SHAPE: &str = "run-test-page-to-come";
+
+#[test]
+fn a_recorded_run_whose_page_is_still_made_gives_the_answer_of_its_tests() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_PAGE_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 15297, 1).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Red, "{}", r.text());
+    assert_eq!(
+        r.job.as_deref(),
+        Some("run-test (ubuntu-latest)"),
+        "the tests' job, not the page's, which stands first"
+    );
+    assert!(r.page_to_come, "{}", r.text());
+    assert!(matches!(r.counts, super::run_test::Counts::Results), "{:?}", r.counts);
+    assert_eq!(r.stress.tests.len(), 1, "{}", r.text());
+    let ((binary, test), runs) = r.stress.tests.first_key_value().unwrap();
+    assert_eq!(
+        (binary.as_str(), test.as_str()),
+        (
+            "paddock-service",
+            "resume_tests::a_launchctl_that_gives_no_answer_is_not_known_and_never_no"
+        )
+    );
+    assert_eq!((runs.passed, runs.failures.len()), (0, 1));
+    assert!(
+        r.text().contains("https://gitea.invalid/example/paddock/actions/runs/15297"),
+        "{}",
+        r.text()
+    );
 }
 
 /// The live shape of `ci run-test --new --stress 20` (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
