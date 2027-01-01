@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const SOON: Delay = Delay::After(Duration::from_millis(50));
 const HOUR: i64 = 3_600_000_000;
+/// A reason of a store that is far longer than the window is wide.
+const LONG_REASON: &str = "The file /srv/a-folder-with-a-long-name/another-folder-with-a-long-name/and-one-more/worker.log of 27 December 2026 could not be read from its third part on: another program holds it, and it was still held after five tries. Close that program and try again, or leave this file out.";
 /// The window, and the plot in it: the names take 200 points.
 const WIDE: f32 = 1_200.0;
 const HIGH: f32 = 600.0;
@@ -353,6 +355,51 @@ fn a_failure_hides_no_lane_and_no_other_words(cx: &mut TestAppContext) {
     let before = s.seen();
     s.page.drag("timeline-failure", -100.0, 0.0);
     assert_eq!(s.seen(), before);
+}
+
+#[gpui::test]
+fn the_strip_stays_when_it_lies_over_the_lane_that_it_speaks_of(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    // The last lane in view: the strip takes the place of this one.
+    let last = s.frame().lanes as u32 - 1;
+    s.store.damaged.set(Some(last));
+    s.wait(400);
+    let lanes: Vec<(usize, usize)> = (0..5)
+        .map(|_| {
+            s.cx.update(|cx| s.line.update(cx, |_, cx| cx.notify()));
+            s.cx.run_until_parked();
+            (s.frame().lanes, s.frame().unknown)
+        })
+        .collect();
+    assert_eq!(
+        lanes,
+        [(last as usize - 1, 0); 5],
+        "the strip is there in every frame, and the list doesn't jump"
+    );
+    assert!(s.page.shows("timeline-failure"));
+    // Scrolled away from it, the strip goes.
+    s.scroll(40_000.0);
+    s.wait(300);
+    assert!(!s.page.shows("timeline-failure"));
+}
+
+#[gpui::test]
+fn a_long_reason_takes_one_line_and_is_read_whole_under_the_pointer(cx: &mut TestAppContext) {
+    let s = shown(cx, SOON);
+    let whole = || {
+        s.page.point_at("timeline-failure", -200.0, 0.0);
+        s.cx.executor().advance_clock(Duration::from_secs(2));
+        s.cx.run_until_parked();
+        s.page.shows("whole-text")
+    };
+    s.store.fails.set(Some(LONG_REASON));
+    s.wait(400);
+    let (strip, button) = (s.page.bounds("timeline-failure").unwrap(), s.page.bounds("timeline-retry").unwrap());
+    assert_eq!((strip.size.width, strip.size.height), (px(WIDE), px(40.0)));
+    assert!(button.right() < strip.right() && button.top() > strip.top(), "{button:?}");
+    let words = s.page.bounds(&format!("Not up to date. {LONG_REASON}")).unwrap();
+    assert!(words.size.height < px(24.0) && words.right() < button.left(), "one line: {words:?}");
+    assert!(whole());
 }
 
 #[gpui::test]

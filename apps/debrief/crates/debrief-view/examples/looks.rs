@@ -16,6 +16,8 @@ use stage::Stage;
 use std::path::PathBuf;
 
 const HOUR: i64 = 3_600_000_000;
+/// A reason that is longer than the window is wide.
+const LONG_REASON: &str = "The file /srv/a-folder-with-a-long-name/another-folder-with-a-long-name/and-one-more/worker.log of 27 December 2026 could not be read from its third part on: another program holds it, and it was still held after five tries. Close that program and try again.";
 
 /// Errors only in one hour in the middle of the week: each so-many-th event there.
 fn one_hour(store: &Prepared, every: u64) {
@@ -41,7 +43,7 @@ fn look_at(stage: &mut Stage, from: i64, hours: i64) {
 /// A name, what the store is like before the first question, and what happens when all is there.
 type State = (&'static str, fn(&Prepared), fn(&mut Stage));
 
-const STATES: [State; 13] = [
+const STATES: [State; 14] = [
     ("the whole week", |_| {}, |_| {}),
     ("six usual hours", |_| {}, closer),
     ("one lane is damaged", |store| store.damaged.set(Some(0)), |_| {}),
@@ -49,6 +51,11 @@ const STATES: [State; 13] = [
     ("the first moment", |store| store.delay.set(Delay::Never), |_| {}),
     ("the list failed", |store| store.list_fails.set(Some("The disk is full.")), |_| {}),
     ("the bars failed", |store| store.fails.set(Some("The disk is full.")), |_| {}),
+    (
+        "the bars failed for a long reason",
+        |store| store.fails.set(Some(LONG_REASON)),
+        |_| {},
+    ),
     (
         "rough, and details are on their way",
         |_| {},

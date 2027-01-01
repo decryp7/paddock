@@ -38,6 +38,8 @@ const NAMES: f32 = 200.0;
 /// The heights of the minimap and of the words of the time.
 const MAP: f32 = 30.0;
 const TIMES: f32 = 20.0;
+/// The height of the strip below the lanes that says what failed.
+const STRIP: f32 = 40.0;
 /// The room for a word of the time.
 const APART: f32 = 96.0;
 /// So near to an edge of the minimap's window a hand holds the edge.
@@ -114,6 +116,8 @@ pub struct Timeline {
     heard: UnboundedSender<Heard>,
     _listening: Task<()>,
     scroll: Scroll,
+    /// Whether the last frame had the strip that says what failed.
+    strip: bool,
     places: Places,
     drag: Option<Drag>,
     focus: FocusHandle,
@@ -142,6 +146,7 @@ impl Timeline {
             heard,
             _listening: listening,
             scroll: Scroll::new(f64::from(ROW)),
+            strip: false,
             places: Places::default(),
             drag: None,
             focus: cx.focus_handle(),
@@ -459,7 +464,7 @@ impl Timeline {
     }
 
     /// What stands above the names, and the strip below the lanes when something failed.
-    fn news(&self, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<impl IntoElement + use<>>) {
+    fn news(&mut self, cx: &mut Context<Self>) -> (impl IntoElement + use<>, Option<impl IntoElement + use<>>) {
         let t = Theme::get(cx);
         let lanes: Vec<Lane> = self.places().0.into_iter().filter_map(|(_, lane)| lane).collect();
         let shown = Shown {
@@ -468,6 +473,13 @@ impl Timeline {
             lanes: &lanes,
             near: &[],
         };
+        // The strip takes room from the lanes. So it is asked for with the lanes that are there without it: otherwise it would hide the lane that
+        // it speaks of, go, show that lane, and come again, with each frame.
+        let mut without = self.scroll;
+        without.view += if self.strip { f64::from(STRIP) } else { 0.0 };
+        let all: Vec<Lane> = without.visible().filter_map(|place| self.known.lanes().at(place)).collect();
+        let failure = self.known.failure(&Shown { lanes: &all, ..shown });
+        self.strip = failure.is_some();
         let region = Region::get(cx);
         let words = |says: &Says<'_>| -> SharedString { says.words(|n| region.number(n as f64, 0)).into() };
         let line = |words: SharedString| {
@@ -490,16 +502,16 @@ impl Timeline {
             .text_color(t.colors.text)
             .children(self.known.head(&shown).iter().map(|says| line(words(says))));
         let again = cx.listener(|this: &mut Self, _, _, cx| this.tell(Event::Retry, cx));
-        let strip = self.known.failure(&shown).map(|says| {
+        let strip = failure.map(|says| {
             let why = words(&says);
             div()
                 .debug_selector(|| "timeline-failure".into())
                 .flex()
                 .flex_none()
+                .h(px(STRIP))
                 .items_center()
                 .gap(t.space.s2)
                 .px(t.space.s2)
-                .py(t.space.s1)
                 .bg(t.colors.surface_2)
                 .text_size(t.text.label.size)
                 .line_height(t.text.label.line)
