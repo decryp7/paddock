@@ -863,8 +863,17 @@ impl Ports for Real {
         if !is_lands_merge_message(&message, branch, other, &answers) {
             return Ok(false);
         }
-        let merged = crate::git::Git::new(&root).merge_probe(cleared_parent, other)?;
-        Ok(merged.clean && merged.tree == self.tree(head)?)
+        let ran = self.git(
+            "merge-tree",
+            &root,
+            &["merge-tree", "--write-tree", cleared_parent, other],
+            build_limits(),
+        )?;
+        if ran.code != Some(0) {
+            return Ok(false);
+        }
+        let merged = ran.whole()?.lines().next().unwrap_or("").trim().to_string();
+        Ok(merged == self.tree(head)?)
     }
 
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
