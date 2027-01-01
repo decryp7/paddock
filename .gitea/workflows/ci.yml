@@ -954,12 +954,13 @@ jobs:
           must=(--must-look); if [ "$RUNNER_OS" = Windows ]; then must=(); fi
           ../dev ci failed-first --workspace kit --first "$FIRST" --filter "$LEG_FILTER" ${must[@]+"${must[@]}"} -- --locked
 
-      # Twice: a program of ours is built without the feature `test-support`, the tests with it. The first beside the look by type, as in paddock-dev.
+      # Twice: a program of ours is built without the feature `test-support`, the tests with it. The first beside the look by type, but on Windows only: the
+      # step "Dropped errors, by type" below says why.
       - name: Clippy, every feature
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: |
-          beside=(--beside "Dropped errors, by type=bash ../dev check dropped-errors --kit"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
+          beside=(--beside "Dropped errors, by type=bash ../dev check dropped-errors --kit"); if [ "$RUNNER_OS" != Windows ]; then beside=(); fi
           ../dev ci step --name "Clippy, every feature" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Clippy, the default features
@@ -990,12 +991,18 @@ jobs:
           export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
           ../dev ci step --name "Clippy for Windows, the default features" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
 
-      # The same look as in the job `crate`, over the code of the kit (C202, tools/paddock-dev/src/check/c202/types.rs). On Linux and Windows it runs
+      # The same look as in the job `crate`, over the code of the kit (C202, tools/paddock-dev/src/check/c202/types.rs). On Windows it runs
       # beside Clippy, above.
+      # On Linux the build folder is new each time, so a look with a folder of its own builds nearly all foreign crates again. It took 88 to 234 s
+      # after Clippy (runs 15384, 15409, 15425), and beside it both took 424 and 452 s (15569, 15559). So it takes Clippy's folder, which has 684
+      # of the 685 packages that it needs. It can't run beside Clippy then: cargo locks the folder, and a look that waits 5 minutes counts as hung.
+      # On the Mac the folder is kept, and another clippy.toml in it would make both read our crates again at each run.
       - name: Dropped errors, by type
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && !matrix.filter }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Windows' && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
-        run: ../dev check dropped-errors --kit
+        run: |
+          folder=(); if [ "$RUNNER_OS" = Linux ]; then folder=(--target-dir "${PADDOCK_BUILD_FOLDER:?}"); fi
+          ../dev check dropped-errors --kit ${folder[@]+"${folder[@]}"}
 
       # On Linux the step below runs them where coverage runs, so they never run twice (conformance/test/coverage-placement.test.mjs).
       - name: Tests

@@ -866,6 +866,18 @@ describe('the checks for Windows on Linux', () => {
   });
 });
 
+// Roadmap 1924: on Linux the kit's build folder is new each time, so the look by type takes Clippy's, after it. Beside it, in a folder of its own, both
+// built nearly all foreign crates.
+test('kit: the look by type runs once on each system, on Linux after Clippy and in its folder', () => {
+  const steps = stepsOf(workflowJob(loadWorkflow('ci.yml'), 'kit'));
+  const at = (name) => steps.findIndex((s) => s.name === name);
+  const [clippy, second, look] = ['Clippy, every feature', 'Clippy, the default features', 'Dropped errors, by type'].map(at);
+  assert.ok(clippy > 0 && clippy < second && second < look, 'cargo locks the folder, so the look never waits for Clippy');
+  assert.ok(steps[clippy].run.includes('if [ "$RUNNER_OS" != Windows ]; then beside=(); fi'), steps[clippy].run);
+  assert.ok(conjuncts(steps[look].if).includes("runner.os != 'Windows'"), steps[look].if);
+  assert.ok(steps[look].run.includes('if [ "$RUNNER_OS" = Linux ]; then folder=(--target-dir "${PADDOCK_BUILD_FOLDER:?}"); fi'), steps[look].run);
+});
+
 // The kit apps: what their old workflow asserted, now asserted on the contract.
 test('a kit app lists the OS legs its old workflow had, keeps its build folder out of the checkout, and has no workflow of its own', () => {
   for (const app of KIT_APPS) {
