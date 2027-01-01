@@ -380,7 +380,7 @@ impl NameBook {
     pub fn limit(&self) -> Option<String> {
         (self.facts.len() >= MANY_FACTS).then(|| {
             format!(
-                "You have made {} corrections of names, and Debrief keeps at most {MAX_FACTS}. Undo one that you don't need to make room.",
+                "You have made {} corrections of names, and Debrief keeps at most {MAX_FACTS}. At that number it takes no more until you undo the latest one.",
                 self.facts.len()
             )
         })
