@@ -89,7 +89,7 @@ jobs:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
           workflow: ${{ inputs.app }}-release.yml
           # Full when the gates run too: the scope of the plan action's verdict line, which `./dev ci verdict` reads before a tag.
-          full: ${{ startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || inputs.gates }}
+          full: ${{ startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || (inputs.gates == true || inputs.gates == 'true') }}
 
       # The packages carry the version of Cargo.toml, so a tag that says another one is refused before anything is built.
       - name: The version, the same in the tag
@@ -166,7 +166,7 @@ jobs:
   gates:
     name: gates
     needs: [plan]
-    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || inputs.gates) }}
+    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || (inputs.gates == true || inputs.gates == 'true')) }}
     permissions:
       contents: read
       actions: read
@@ -181,7 +181,7 @@ jobs:
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [plan]
-    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || inputs.gates) }}
+    if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, format('refs/tags/{0}-v', inputs.app)) || (inputs.gates == true || inputs.gates == 'true')) }}
     permissions:
       contents: read
       actions: read
