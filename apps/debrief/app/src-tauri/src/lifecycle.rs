@@ -944,7 +944,7 @@ impl SessionStore {
         for label in previous {
             match self.make_room(&label, pid) {
                 Ok(Some(bytes)) => {
-                    restored.extend((ended_well && of_that_run(&label)).then(|| label.clone()));
+                    restored.extend(ended_well.then(|| label.clone()));
                     copies.push((label, bytes));
                 }
                 Ok(None) => {}
