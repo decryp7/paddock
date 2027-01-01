@@ -3,7 +3,7 @@
 //! stable before the first moved record, live tail and rotation, reload,
 //! clear and the project round trip.
 
-use debrief_core::api::{ChartRequest, FacetRequest, PageRequest, QueryRequest, TimelineRequest};
+use debrief_core::api::{ChartRequest, FacetRequest, PageRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest, MAX_OFFSET_MS};
@@ -149,6 +149,7 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
             query: Query::default(),
             buckets: 10,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(tl.to, BASE + 29_000 + 2_350);

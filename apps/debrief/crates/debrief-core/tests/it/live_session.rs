@@ -8,7 +8,7 @@ use debrief_core::api::Severity;
 use debrief_core::live::LiveSession;
 use debrief_core::model::Level;
 use debrief_core::ports::{Ingest, Query, Tail, TailAppend};
-use debrief_core::workspace::{AlertTarget, TailFileState, TailOptions, TailReport, WatchMode, WorkspaceStore};
+use debrief_core::workspace::{AlertTarget, LiveAlert, TailFileState, TailOptions, TailReport, WatchMode, WorkspaceStore};
 use debrief_core::{Profile, Workspace};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -238,6 +238,49 @@ fn a_silent_instance_raises_one_silence_alert_while_time_moves_on() {
     // The cooldown keeps it from being raised again on the next refresh; unmuting nothing changes that.
     append(&path, &line(50, "INF", "WEB01", "tick"));
     assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
+}
+
+/// The silence alerts of a store where `instances` instances fall silent in the same refresh, the one named `late` being
+/// the newest of them, while one more goes on logging.
+fn silences_of(tag: &str, instances: usize) -> Vec<LiveAlert> {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nsilence_after = \"20s\"\ncooldown = \"1h\"\n";
+    let dir = Dir::new(tag);
+    let mut base = line(0, "INF", "alive", "tick");
+    for i in 1..instances {
+        base += &line(1, "INF", &format!("M{i:04}"), "tick").repeat(3);
+    }
+    base += &line(5, "INF", "late", "tick").repeat(3);
+    let (store, path) = open_store(toml, &dir, &base);
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(&path, &line(10, "INF", "alive", "tick"));
+    assert!(refresh(&store, &mut session, &path).alerts.iter().all(|a| a.kind != "silence"));
+    append(&path, &line(30, "INF", "alive", "tick"));
+    let mut alerts = refresh(&store, &mut session, &path).alerts;
+    alerts.retain(|a| a.kind == "silence");
+    alerts
+}
+
+#[test]
+fn the_501st_instance_that_falls_silent_raises_its_alert() {
+    // With `alive` that is 501 lanes: the newest one was cut off by the timeline's limit of 500, and nobody said so.
+    let alerts = silences_of("silence-501", 500);
+    assert!(
+        alerts.iter().any(|a| a.instance.as_deref() == Some("late")),
+        "{} silence alerts, none of `late`",
+        alerts.len()
+    );
+    assert_eq!(alerts.len(), 500);
+}
+
+#[test]
+fn above_its_limit_the_silence_alarm_says_how_many_instances_it_does_not_watch() {
+    // With `alive` that is 2,002 lanes, two more than one timeline answers with; `alive` is among the 2,000.
+    let alerts = silences_of("silence-2002", 2_001);
+    let (named, unnamed): (Vec<_>, Vec<_>) = alerts.iter().partition(|a| a.instance.is_some());
+    assert_eq!(named.len(), 1_999);
+    let messages: Vec<&str> = unnamed.iter().map(|a| a.message.as_str()).collect();
+    assert_eq!(messages, ["Too many instances to watch for silence: 2000 are watched, 2 are not"]);
 }
 
 #[test]

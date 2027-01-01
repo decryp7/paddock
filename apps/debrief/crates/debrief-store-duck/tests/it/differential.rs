@@ -6,7 +6,7 @@
 use crate::common;
 
 use common::{pair, ranged, sample_profile, store_with, Pair, TempDir};
-use debrief_core::api::{FacetRequest, PageRequest, TimelineRequest};
+use debrief_core::api::{FacetRequest, PageRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::model::Level;
 use debrief_core::ports::{Diagnostics, Filter, Ingest, PageQuery, Profiles, Query, StoreError};
 use debrief_core::query::FieldFilter;
@@ -297,6 +297,13 @@ fn assert_named_queries(p: &Pair, names: &[&str]) {
 
 fn check_timelines(p: &Pair) {
     assert_named_queries(p, &COARSE_TIMELINE_QUERIES);
+    check_lane_limit(p, "in SQL", Filter::default());
+    let every_text = Filter {
+        text: ".".into(),
+        regex: true,
+        ..Filter::default()
+    };
+    check_lane_limit(p, "by a scan", every_text);
     for (name, q) in queries(p) {
         let coarse = COARSE_TIMELINE_QUERIES.contains(&name).then_some(COARSE_TIMELINE_BUCKETS);
         for buckets in std::iter::once(TIMELINE_BUCKETS).chain(coarse) {
@@ -304,6 +311,7 @@ fn check_timelines(p: &Pair) {
                 query: q.clone(),
                 buckets,
                 always_show_lifecycle: true,
+                lanes: DEFAULT_LANES,
             };
             let w = p.ws.timeline(&req).unwrap();
             let d = p.duck.timeline(&req).unwrap();
@@ -337,10 +345,28 @@ fn check_timelines(p: &Pair) {
     }
 }
 
+/// The caller's limit on the lanes holds, and the rest is counted.
+fn check_lane_limit(p: &Pair, name: &str, query: Filter) {
+    let ask = |lanes| TimelineRequest {
+        query: query.clone(),
+        buckets: 10,
+        always_show_lifecycle: true,
+        lanes,
+    };
+    let all = p.duck.timeline(&ask(DEFAULT_LANES)).unwrap();
+    assert!(all.lanes.len() > 2 && all.truncated_lanes == 0, "{name}: {} lanes", all.lanes.len());
+    let keys = |t: &debrief_core::api::Timeline| t.lanes.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
+    for store in [p.duck.timeline(&ask(2)).unwrap(), p.ws.timeline(&ask(2)).unwrap()] {
+        assert_eq!(keys(&store), keys(&all)[..2], "{name}");
+        assert_eq!(store.truncated_lanes, all.lanes.len() - 2, "{name}");
+    }
+}
+
 /// Large stores answer timelines from the minute histogram: the same lanes, totals and markers; counts
 /// per bucket may move to a neighbouring bucket (a minute is counted whole) and lane bounds are minutes.
 fn check_histogram_timelines(p: &Pair) {
     p.duck.set_preaggregate_above(0);
+    check_lane_limit(p, "from the minute histogram", Filter::default());
     // One lane per source (the minute histogram), and instance lanes (several in some sources: the per-lane
     // minute counts, materialised on first use).
     let by_source = Filter {
@@ -359,6 +385,7 @@ fn check_histogram_timelines(p: &Pair) {
         query: Filter::default(),
         buckets: 10,
         always_show_lifecycle: true,
+        lanes: DEFAULT_LANES,
     });
     let shared = {
         let mut seen = std::collections::HashMap::new();
@@ -380,6 +407,7 @@ fn check_histogram_timelines(p: &Pair) {
             query: q,
             buckets: 10,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         };
         let w = p.ws.timeline(&req).unwrap();
         let d = p.duck.timeline(&req).unwrap();

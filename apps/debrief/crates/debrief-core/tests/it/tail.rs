@@ -5,7 +5,9 @@
 //! derived state, live windows and live alerts. Refreshes are driven
 //! directly (no OS watcher timing) so every test is deterministic.
 
-use debrief_core::api::{FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest};
+use debrief_core::api::{
+    FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest, DEFAULT_LANES,
+};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer, Importers};
 use debrief_core::model::{Level, Record};
 use debrief_core::query::Query;
@@ -700,6 +702,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     query: q.clone(),
                     buckets: 50,
                     always_show_lifecycle: true,
+                    lanes: DEFAULT_LANES,
                 })
                 .unwrap(),
             ),
@@ -825,6 +828,7 @@ fn incremental_derived_state_equals_a_full_recompute() {
             query: Query::default(),
             buckets: 50,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap(),
     );
@@ -887,6 +891,7 @@ fn live_windows_slide_with_new_records() {
             query: q.clone(),
             buckets: 10,
             always_show_lifecycle: false,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(json(&tl)["from"], json(ws.records()[29].ts));

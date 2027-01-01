@@ -187,6 +187,7 @@ fn queries(c: &mut Criterion) {
             query,
             buckets: 400,
             always_show_lifecycle: true,
+            lanes: debrief_core::api::DEFAULT_LANES,
         };
         group.bench_function(name, |b| {
             b.iter(|| black_box(ws.timeline(black_box(&req)).expect("timeline").lanes.len()))

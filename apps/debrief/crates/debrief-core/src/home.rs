@@ -4,7 +4,7 @@
 //! from the store calls), so any store adapter gives the same summary. A query: no side effects.
 
 use crate::analysis::Anomaly;
-use crate::api::{QueryRequest, Timeline, TimelineRequest};
+use crate::api::{QueryRequest, Timeline, TimelineRequest, DEFAULT_LANES};
 use crate::model::Level;
 use crate::ports::{Analysis, Analyzed, Coverage, Query as QueryPort, StoreResult};
 use crate::query::Query;
@@ -134,6 +134,7 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
             query: req.query.clone(),
             buckets: req.buckets.clamp(MIN_HOME_BUCKETS, MAX_HOME_BUCKETS),
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })?)
     } else {
         None

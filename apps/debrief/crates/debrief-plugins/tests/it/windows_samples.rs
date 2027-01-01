@@ -11,7 +11,7 @@ use crate::common;
 
 use crate::synth_minidump;
 
-use debrief_core::api::{SourceInfo, TimelineRequest};
+use debrief_core::api::{SourceInfo, TimelineRequest, DEFAULT_LANES};
 use debrief_core::config::{snapshot, CompareOptions, ConfigParsers, Limits};
 use debrief_core::model::{Level, Record};
 use debrief_core::plugin::annotate::AnnotationsRequest;
@@ -129,6 +129,7 @@ fn the_web02_crash_is_in_both_event_logs() {
             query: Query::default(),
             buckets: 200,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
     let kinds: Vec<&str> = tl.lanes.iter().flat_map(|l| l.markers.iter().map(|m| m.kind.as_str())).collect();
