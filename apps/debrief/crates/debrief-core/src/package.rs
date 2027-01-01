@@ -314,8 +314,9 @@ impl ProjectDir {
                     }
                 })?;
             }
-            let mut w = zip.finish()?;
-            w.flush()?;
+            let file = zip.finish()?.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+            // On the disk before it replaces the project that is there: a power cut leaves the old one or the new one.
+            file.sync_all()?;
             Ok(total)
         })();
         match result {
@@ -641,16 +642,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_export_leaves_no_partial_archive() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
         let root = temp("failed-export");
         let dir = root.join("p.debrief");
         let p = ProjectDir::create(&dir, "p").unwrap();
         // A file that cannot be read fails the export midway.
         std::fs::write(dir.join("broken.dat"), b"x").unwrap();
         std::fs::set_permissions(dir.join("broken.dat"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        if std::fs::File::open(dir.join("broken.dat")).is_ok() {
-            // Running as root (a CI container): permissions are not enforced, so the file cannot be made unreadable.
-            return;
-        }
         let out = root.join("p.debriefz");
         let err = p.export(&out).unwrap_err().to_string();
         assert!(err.contains("cannot read broken.dat"), "{err}");
