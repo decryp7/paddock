@@ -2899,3 +2899,44 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod guard_tests {
+    /// Every door through which a program is ended or asked to end asks the guard for tests before it acts.
+    #[test]
+    fn what_ends_a_program_asks_the_guard_first() {
+        let source = include_str!("tree.rs");
+        for signature in [
+            "pub fn kill_tree(",
+            "pub fn ask_outcome(",
+            "pub fn pass_on(",
+            "pub fn end(",
+        ] {
+            assert!(
+                paddock_testkit::only_on_ci::asks_first(source, signature, "before_ending(", 1),
+                "{signature}"
+            );
+        }
+        let question = "test_guard::before_ending(&id, since)";
+        assert!(paddock_testkit::only_on_ci::asks_first(
+            source,
+            "fn before_ending(",
+            question,
+            3
+        ));
+        for removal in [
+            "paddock_env::remove_tree(path)",
+            "paddock_env::remove_file(path)",
+        ] {
+            assert!(
+                paddock_testkit::only_on_ci::asks_first(
+                    crate::cleanup::SOURCE,
+                    "fn try_remove(",
+                    removal,
+                    4
+                ),
+                "{removal}"
+            );
+        }
+    }
+}

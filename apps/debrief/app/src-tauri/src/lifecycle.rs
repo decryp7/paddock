@@ -464,7 +464,7 @@ impl Lifecycle {
                     return;
                 }
                 if MarkerFile::read(&d.join(MARKER)) == MarkerFile::Found(self.own) {
-                    let _ = std::fs::remove_file(d.join(MARKER));
+                    let _ = paddock_env::remove_file(d.join(MARKER));
                 }
             }
         }

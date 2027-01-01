@@ -906,6 +906,7 @@ impl DuckStore {
 
     /// [`DuckStore::create`] with chosen limits.
     pub fn create_with(dir: &Path, profile: Profile, registry: PluginRegistry, opts: StoreOptions) -> StoreResult<DuckStore> {
+        paddock_env::test_guard::before_removing(dir);
         registry.resolve();
         let parsers = registry.compile_parsers(&profile, &ParserSetup::builtins()).map_err(invalid)?;
         let compiled = parsers.base().clone();
@@ -917,7 +918,7 @@ impl DuckStore {
             )));
         };
         for f in [DB_FILE.to_string(), format!("{DB_FILE}.wal")] {
-            match std::fs::remove_file(dir.join(f)) {
+            match paddock_env::remove_file(dir.join(f)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }

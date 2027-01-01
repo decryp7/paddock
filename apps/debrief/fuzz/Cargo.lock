@@ -733,6 +733,7 @@ dependencies = [
  "debrief-etw",
  "debrief-plugin-profiling",
  "debrief-profile",
+ "paddock-env",
  "serde",
  "thiserror 2.0.21",
  "windows",

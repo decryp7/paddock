@@ -5,8 +5,9 @@
 //! it runs. [`watch_parts`] reads the notes at the next start: a note whose lock is free has lost its write, and the one file that it
 //! names is removed. No folder of a person is searched, and nothing is removed because of how it is called.
 
+use crate::held_lock::{HeldLock, Mode};
 use crate::{There, there};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -56,17 +57,15 @@ fn remove_left_parts(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 /// The part file that `note` names, when the write that made the note is over. The note is gone then.
 fn left_by(note: &Path) -> std::io::Result<Option<PathBuf>> {
-    let mut file = OpenOptions::new().read(true).write(true).open(note)?;
-    match file.try_lock() {
-        Ok(()) => {}
+    let file = OpenOptions::new().read(true).write(true).open(note)?;
+    let Some(held) = HeldLock::try_lock(file, Mode::Exclusive)? else {
         // Its write still runs.
-        Err(TryLockError::WouldBlock) => return Ok(None),
-        Err(TryLockError::Error(e)) => return Err(e),
-    }
+        return Ok(None);
+    };
     let mut path = String::new();
-    (&mut file).take(MAX_NOTE_BYTES).read_to_string(&mut path)?;
+    held.file().take(MAX_NOTE_BYTES).read_to_string(&mut path)?;
     let part = PathBuf::from(path);
-    drop(file);
+    drop(held);
     if matches!(there(part.symlink_metadata()), There::NotKnown(_)) {
         // A drive that isn't connected now may be there at the next start.
         return Ok(None);
@@ -88,8 +87,7 @@ fn remove_part(part: &Path) -> bool {
 /// The note of one running write; it goes when the write is over.
 #[derive(Debug)]
 pub(crate) struct Note {
-    /// Holds the lock.
-    file: Option<File>,
+    held: Option<HeldLock>,
     path: PathBuf,
 }
 
@@ -103,8 +101,8 @@ impl Note {
         let name = part.file_name()?.to_string_lossy().into_owned();
         let path = dir.join(format!("{name}.note"));
         match Note::write(&path, part) {
-            Ok(file) => Some(Note {
-                file: Some(file),
+            Ok(held) => Some(Note {
+                held: Some(held),
                 path,
             }),
             Err(e) => {
@@ -114,18 +112,18 @@ impl Note {
         }
     }
 
-    fn write(path: &Path, part: &Path) -> std::io::Result<File> {
+    fn write(path: &Path, part: &Path) -> std::io::Result<HeldLock> {
         let text = part.to_str().ok_or(std::io::ErrorKind::InvalidFilename)?;
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        file.lock()?;
-        file.write_all(text.as_bytes())?;
-        Ok(file)
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let held = HeldLock::lock(file, Mode::Exclusive)?;
+        held.file().write_all(text.as_bytes())?;
+        Ok(held)
     }
 }
 
 impl Drop for Note {
     fn drop(&mut self) {
-        drop(self.file.take());
+        drop(self.held.take());
         crate::atomic::remove_left(&self.path);
     }
 }

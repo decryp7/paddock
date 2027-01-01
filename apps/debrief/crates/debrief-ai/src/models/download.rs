@@ -177,21 +177,21 @@ impl Downloader<'_> {
             if sha256_file(&dest, progress)? == remote.sha256 {
                 return Ok(dest);
             }
-            std::fs::remove_file(&dest)?;
+            paddock_env::remove_file(&dest)?;
         }
         let sidecar = segmented::sidecar_path(&part);
         let part_len = file_len(&part)?.unwrap_or(0);
         // An interrupted segmented download left its finished ranges in the sidecar.
         let saved = segmented::load_sidecar(&sidecar, remote, part_len)?;
         if saved.is_none() {
-            let _ = std::fs::remove_file(&sidecar);
+            let _ = paddock_env::remove_file(&sidecar);
         }
         let mut have = match &saved {
             Some(c) => c.prefix(),
             None => part_len,
         };
         if have > remote.size {
-            std::fs::remove_file(&part)?;
+            paddock_env::remove_file(&part)?;
             have = 0;
         }
         let covered = saved.as_ref().map_or(have, Coverage::covered);
@@ -222,13 +222,13 @@ impl Downloader<'_> {
         } else {
             // One stream. A leftover sidecar means the file was preallocated: only its first run is real data.
             if saved.is_some() {
-                let _ = std::fs::remove_file(&sidecar);
+                let _ = paddock_env::remove_file(&sidecar);
             }
             self.single_stream(remote, &part, have, progress)?
         };
         if got != remote.sha256 {
-            let _ = std::fs::remove_file(&part);
-            let _ = std::fs::remove_file(&sidecar);
+            let _ = paddock_env::remove_file(&part);
+            let _ = paddock_env::remove_file(&sidecar);
             return Err(AiError::Integrity(format!(
                 "the checksum does not match (expected {}…, got {}…); the file was deleted, please try again",
                 &remote.sha256[..12],
@@ -236,7 +236,7 @@ impl Downloader<'_> {
             )));
         }
         std::fs::rename(&part, &dest).map_err(io_err)?;
-        let _ = std::fs::remove_file(&sidecar);
+        let _ = paddock_env::remove_file(&sidecar);
         Ok(dest)
     }
 
@@ -256,7 +256,7 @@ impl Downloader<'_> {
             let result = self.fetch_into(remote, part, have, progress, hasher.as_mut());
             have = file_len(part)?.unwrap_or(0);
             if have > remote.size {
-                let _ = std::fs::remove_file(part);
+                let _ = paddock_env::remove_file(part);
                 return Err(AiError::Integrity("the host sent more data than the file size".into()));
             }
             if have > before {

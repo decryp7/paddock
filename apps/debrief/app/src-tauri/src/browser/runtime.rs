@@ -140,7 +140,7 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
         chromium_driver::install::self_test(&exe.path).map_err(|e| e.to_string())?;
         paddock_env::write_atomic(&root.join("current.txt"), PINNED_VERSION.as_bytes(), false).map_err(|e| e.to_string())
     })();
-    let _ = std::fs::remove_file(&zip);
+    let _ = paddock_env::remove_file(&zip);
     match result {
         Ok(()) => {
             if let Some(o) = old.filter(|o| o != PINNED_VERSION) {

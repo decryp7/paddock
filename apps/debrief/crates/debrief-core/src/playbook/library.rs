@@ -66,7 +66,7 @@ pub fn save_to_library(dir: &Path, playbook: &Playbook) -> Result<()> {
 /// Removes a playbook from the library; `false` when there was none.
 pub fn remove_from_library(dir: &Path, id: &str) -> Result<bool> {
     let p = file_of(dir, id)?;
-    match std::fs::remove_file(&p) {
+    match paddock_env::remove_file(&p) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e).context("the playbook cannot be removed"),
@@ -152,6 +152,7 @@ mod tests {
         export_to(&f, p).unwrap();
         assert_eq!(&import_from(&f).unwrap(), p);
         let older = d.join("older.json");
+        // conformance: not-a-program — a data file of a test, never run
         std::fs::hard_link(&f, &older).unwrap();
         export_to(&f, &templates()[1]).unwrap();
         assert_eq!(&import_from(&older).unwrap(), p, "the older file is replaced, never written over");

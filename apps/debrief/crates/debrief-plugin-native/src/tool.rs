@@ -202,7 +202,7 @@ impl NativeTool {
         ctx.task_finished(&id);
         self.conversions.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         let notes = result.inspect_err(|_| {
-            let _ = std::fs::remove_file(&out);
+            let _ = paddock_env::remove_file(&out);
         })?;
         let out = out.to_string_lossy().into_owned();
         Ok(json!({ "path": out, "notes": notes, "outputs": [out] }))
@@ -241,7 +241,7 @@ fn run_sampling(
             Ok((f.metadata()?.len(), stats))
         });
         let (bytes, stats) = written.inspect_err(|_| {
-            let _ = std::fs::remove_file(out);
+            let _ = paddock_env::remove_file(out);
         })?;
         if stats.samples + stats.waits == 0 {
             notes.push("No samples were taken (the process had no threads Debrief could sample)".into());

@@ -379,7 +379,7 @@ impl PluginsDir {
     /// it was installed.
     pub fn remove(&self, id: &str) -> Result<bool, PackageError> {
         let path = self.plugin_dir(id)?.join(RECORD_FILE);
-        match std::fs::remove_file(&path) {
+        match paddock_env::remove_file(&path) {
             Ok(()) => {
                 // Without its record it is no longer installed, so what stays is the next cleanup's.
                 if let Err(stays) = remove_folder(&self.plugin_dir(id)?) {

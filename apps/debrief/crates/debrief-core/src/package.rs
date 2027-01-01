@@ -325,7 +325,7 @@ impl ProjectDir {
                 Ok(n)
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&part);
+                let _ = paddock_env::remove_file(&part);
                 Err(e)
             }
         }

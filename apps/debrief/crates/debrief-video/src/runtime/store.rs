@@ -371,7 +371,7 @@ impl FfmpegStore {
                 return Err(e);
             }
         };
-        let _ = std::fs::remove_file(&archive);
+        let _ = paddock_env::remove_file(&archive);
         let mut s = self.state();
         let before = s.active.clone().filter(|t| t != tag);
         s.previous = before.or(s.previous.filter(|p| p != tag));

@@ -150,7 +150,7 @@ pub fn sweep_old_at(
         let done = if meta.is_dir() {
             paddock_env::remove_tree(&path)
         } else {
-            std::fs::remove_file(&path)
+            paddock_env::remove_file(&path)
         };
         match done {
             Ok(()) => removed += 1,

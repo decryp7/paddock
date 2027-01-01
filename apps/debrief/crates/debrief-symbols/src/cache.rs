@@ -53,7 +53,7 @@ pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
                     .is_some_and(|d| d.as_secs() > 3600);
                 if partial {
                     // A download in progress is younger than an hour (its timeout is far shorter).
-                    if stale && std::fs::remove_file(&file).is_ok() {
+                    if stale && paddock_env::remove_file(&file).is_ok() {
                         out.removed += 1;
                     }
                     continue;
@@ -67,7 +67,7 @@ pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
     for (_, len, path) in files {
         if kept.saturating_add(len) <= max_bytes {
             kept += len;
-        } else if std::fs::remove_file(&path).is_ok() {
+        } else if paddock_env::remove_file(&path).is_ok() {
             out.removed += 1;
             for dir in path.ancestors().skip(1).take(2) {
                 // Only empty folders go; a folder with files stays.

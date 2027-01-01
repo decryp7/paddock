@@ -290,6 +290,7 @@ impl VideoFolder {
     /// Returns the frames source's path.
     pub fn save(&self, r: &VideoRecord) -> Result<PathBuf> {
         let dir = self.dir(&r.key)?;
+        paddock_env::test_guard::before_removing(&dir);
         if key_of(&r.sha256) != r.key {
             return Err(VideoError::Invalid("the video record does not match its video".into()));
         }
@@ -308,7 +309,7 @@ impl VideoFolder {
             for e in entries.flatten() {
                 let p = e.path();
                 if p.extension().is_some_and(|x| x == FRAMES_EXTENSION) && p != source {
-                    let _ = std::fs::remove_file(p);
+                    let _ = paddock_env::remove_file(p);
                 }
             }
         }
@@ -318,7 +319,7 @@ impl VideoFolder {
             for e in entries.flatten() {
                 let rel = format!("{FRAMES_DIR}/{}", e.file_name().to_string_lossy());
                 if !r.frames.iter().any(|f| f.image == rel) {
-                    let _ = std::fs::remove_file(e.path());
+                    let _ = paddock_env::remove_file(e.path());
                 }
             }
         }

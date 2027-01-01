@@ -150,7 +150,7 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
             .ok()
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age > max_age);
-        if old && std::fs::remove_file(entry.path()).is_ok() {
+        if old && paddock_env::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }

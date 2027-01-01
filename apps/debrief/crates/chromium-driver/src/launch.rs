@@ -302,7 +302,7 @@ fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
 /// judges no process: `dir` is a throwaway folder this launch just made, or the kept profile, which the caller holds for the
 /// whole launch and for as long as a browser on it may still run (`KeptHold`: one browser per profile, so no live browser owns the file).
 fn clear_port_file(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+    let _ = paddock_env::remove_file(dir.join("DevToolsActivePort"));
 }
 
 impl Chromium {

@@ -34,7 +34,7 @@ pub struct HitsFile {
 
 impl Drop for HitsFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = paddock_env::remove_file(&self.path);
     }
 }
 

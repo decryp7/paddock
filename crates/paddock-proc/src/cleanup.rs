@@ -46,7 +46,7 @@ fn try_remove(path: &Path, folder: bool) -> Option<std::io::Error> {
     let result = if folder {
         paddock_env::remove_tree(path)
     } else {
-        std::fs::remove_file(path)
+        paddock_env::remove_file(path)
     };
     result
         .err()

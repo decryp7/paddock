@@ -71,6 +71,7 @@ impl ProfileFiles {
     /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]).
     fn archive(&self, active: &Path) -> std::io::Result<()> {
         let Some(dir) = self.history_dir() else { return Ok(()) };
+        paddock_env::test_guard::before_removing(&dir);
         let before = match std::fs::read(active) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -96,7 +97,7 @@ impl ProfileFiles {
             .unwrap_or_default();
         files.sort();
         for old in files.iter().rev().skip(PROFILE_HISTORY) {
-            if let Err(e) = std::fs::remove_file(old) {
+            if let Err(e) = paddock_env::remove_file(old) {
                 log::warn!("an old version of the profile could not be removed ({e}); the next save tries again");
             }
         }

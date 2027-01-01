@@ -127,6 +127,7 @@ pub(crate) mod test_support {
     impl Older {
         pub fn of(path: &std::path::Path) -> Older {
             let beside = path.with_extension("older");
+            // conformance: not-a-program — a data file of a test, never run
             std::fs::hard_link(path, &beside).unwrap();
             Older {
                 held: std::fs::read(path).unwrap(),

@@ -70,6 +70,7 @@ pub mod lifeline;
 mod new_folder;
 mod nobody_waits;
 pub mod not_measured;
+mod own_start;
 mod parts;
 pub mod patience;
 pub mod private;
@@ -113,7 +114,7 @@ pub use private::{
 pub use process_vars::{var, vars, vars_skipping};
 pub use repeated::RepeatedFailure;
 pub use tauri_folders::{FolderNotKnown, TauriFolders, tauri_folders};
-pub use test_guard::remove_tree;
+pub use test_guard::{remove_file, remove_tree};
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

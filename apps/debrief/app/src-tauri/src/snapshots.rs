@@ -335,7 +335,7 @@ impl SnapshotStore {
         paddock_env::write_atomic(&image_path, image, false).map_err(std::io::Error::from)?;
         let json = serde_json::to_vec_pretty(&sidecar).map_err(|e| SnapshotError::Io(e.to_string()))?;
         if let Err(e) = paddock_env::write_atomic(&self.sidecar_path(&id), &json, false) {
-            let _ = std::fs::remove_file(&image_path);
+            let _ = paddock_env::remove_file(&image_path);
             return Err(std::io::Error::from(e).into());
         }
         self.prune();
@@ -369,8 +369,8 @@ impl SnapshotStore {
     /// Deletes one snapshot. The id must be in the listing.
     pub fn delete(&self, id: &str) -> Result<(), SnapshotError> {
         let (sidecar, format) = self.find(id)?;
-        std::fs::remove_file(self.image_path(&sidecar.id, format))?;
-        let _ = std::fs::remove_file(self.sidecar_path(&sidecar.id));
+        paddock_env::remove_file(self.image_path(&sidecar.id, format))?;
+        let _ = paddock_env::remove_file(self.sidecar_path(&sidecar.id));
         Ok(())
     }
 

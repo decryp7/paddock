@@ -87,7 +87,7 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
 /// The file that `path` leads to when it is a link, else `path`.
 fn behind_a_link(path: &Path) -> std::io::Result<PathBuf> {
     match there(path.symlink_metadata()) {
-        There::Yes(found) if found.is_symlink() => path.canonicalize().map_err(|e| {
+        There::Yes(found) if found.is_symlink() => crate::winpath::real(path).map_err(|e| {
             let why = format!(
                 "{} is a link, and the file behind it can't be reached: {e}",
                 path.display()
@@ -553,10 +553,7 @@ mod tests {
             let settings = settings.clone();
             // Not joined: with the turn held it would never end.
             std::thread::spawn(move || done.send(write_atomic(&settings, b"x", false).is_ok()));
-            assert_eq!(
-                wait.recv_timeout(std::time::Duration::from_secs(60)),
-                Ok(true)
-            );
+            assert_eq!(wait.recv_timeout(crate::hang_guard::HANG_GUARD), Ok(true));
             new.write_all(b"x")
         });
         r.unwrap();

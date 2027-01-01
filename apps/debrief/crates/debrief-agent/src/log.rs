@@ -102,7 +102,7 @@ pub fn prune_old(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
             continue;
         }
         let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff);
-        if old && std::fs::remove_file(e.path()).is_ok() {
+        if old && paddock_env::remove_file(e.path()).is_ok() {
             removed += 1;
         }
     }
