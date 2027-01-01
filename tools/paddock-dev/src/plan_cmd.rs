@@ -20,7 +20,7 @@
 //! shows both streams.
 
 use crate::git::Git;
-use crate::host_tests::HostTests;
+use crate::host_tests::{HostTests, PartOnHost};
 use crate::http::Http;
 use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
@@ -610,7 +610,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
     outputs.extend(ws.outputs);
-    let (emitted_legs, workspace_oses, cache_reused) = (ws.emitted, ws.oses, ws.reused);
+    let (emitted_legs, workspace_oses, cache_reused, parts) = (ws.emitted, ws.oses, ws.reused, ws.parts);
     // Whether this run is OS-scoped: some leg tests only the packages with OS-specific code (declared in its scope line, `os_full`).
     let os_scoped = ws.host_scoped
         || legs
@@ -647,7 +647,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
-    ran.os_full = !os_scoped;
+    ran.os_full = !os_scoped && parts.is_empty();
     if !reused {
         let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
         ran.smoke = smoke;
@@ -715,6 +715,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
+        // A run that is OS-scoped for another reason too isn't "full but for these".
+        .with_parts(if os_scoped { Vec::new() } else { parts })
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -754,6 +756,66 @@ struct WorkspaceLegs {
     host_scoped: bool,
     /// The packages the test cache left out, by job.
     reused: BTreeMap<String, Vec<String>>,
+    /// The host legs of a full run that test only a part (`hostTests.fullRun`).
+    parts: Vec<PartOnHost>,
+}
+
+/// Each host leg that tests only a part in a full run by day, as the commit `rev` of the checkout at `root` says it: from its contracts and its
+/// code. What can't be read is an error, never "none".
+pub fn parts_at(root: &Path, rev: &str) -> Result<Vec<PartOnHost>, String> {
+    use paddock_repo_graph::model::extract::BulkRead;
+    let bulk = crate::repo_model::GitBulk::new(root, Some(rev));
+    let files = bulk.tracked_at(rev)?;
+    let contracts: Vec<String> = WORKSPACE_JOBS
+        .iter()
+        .map(|w| format!("{}/{}", w.dir, crate::ci_run::contract::FILE))
+        .collect();
+    let mut out = Vec::new();
+    for ((w, path), text) in WORKSPACE_JOBS.iter().zip(&contracts).zip(bulk.read_all(&contracts)) {
+        let Some(text) = text? else { continue };
+        let contract = crate::ci_run::contract::parse(path, &text)?;
+        // Only a workspace with the field is worth reading its code.
+        if contract["hostTests"]["fullRun"].is_null() {
+            continue;
+        }
+        let derived = crate::os_placement::derive(w.dir, &files, &bulk)?.derived;
+        let host = crate::host_tests::read(&contract, path, &derived)?;
+        if let Some((os, part)) = host.as_ref().and_then(HostTests::in_full_run) {
+            out.push(PartOnHost {
+                job: w.job.into(),
+                os: os.into(),
+                tested: part.scope(os).filter,
+                left_out: part.left_out(os, &derived),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// What a full run that is not the scheduled nightly tests on one host of this workspace (`hostTests.fullRun`), with a line that says what
+/// stays out, and that list. `None`: the run is no full run, it is the nightly, or the workspace has no such entry.
+fn part_in_full_run(
+    env: &dyn Fn(&str) -> Option<String>,
+    host: Option<&HostTests>,
+    derived: &crate::host_tests::Derived,
+    dir: &str,
+    log: &dyn Fn(&str),
+) -> Option<(String, HostTests, Vec<String>)> {
+    // A called workflow keeps the event of its caller, so the jobs of the scheduled nightly see `schedule`. Anything else, and no answer too,
+    // is a run by day.
+    let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
+    let (os, part) = host?.in_full_run()?;
+    if event == "schedule" {
+        return None;
+    }
+    let out = part.left_out(os, derived);
+    log(&format!(
+        "{dir} on {os}: {} groups of tests stay out of this full run ({} is not the scheduled nightly); the next nightly tests them: {}",
+        out.len(),
+        if event.is_empty() { "an event that is not known" } else { &event },
+        out.join(" ")
+    ));
+    Some((os.to_string(), part, out))
 }
 
 /// The legs of the jobs of [`WORKSPACE_JOBS`] with what each runner tests (`hostTests` of their contracts), for `plan`.
@@ -766,6 +828,7 @@ fn workspace_legs_of(
 ) -> Result<WorkspaceLegs, CliError> {
     let mut outputs: Vec<(String, String)> = Vec::new();
     let mut host_scoped = false;
+    let mut parts: Vec<PartOnHost> = Vec::new();
     let os_runners = crate::plan_ci::os_legs();
     let mut workspace_oses: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     // The test-result cache's plan (ADR 0116 §5): the packages each runner class skips, from the file `ci test-cache plan` wrote. No file,
@@ -790,10 +853,12 @@ fn workspace_legs_of(
     for w in &WORKSPACE_JOBS {
         let (key, workspace_dir) = (w.key(), w.dir);
         let contract = format!("{workspace_dir}/{}", crate::ci_run::contract::FILE);
-        let host = if full_os(env) {
-            None
-        } else {
-            read_host_tests(root, &contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
+        let derived = graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?;
+        let declared = read_host_tests(root, &contract, &derived).map_err(fail)?;
+        let (host, part) = match full_os(env) {
+            true if plan[key] == true => (None, part_in_full_run(env, declared.as_ref(), &derived, workspace_dir, log)),
+            true => (None, None),
+            false => (declared, None),
         };
         host_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
@@ -805,6 +870,18 @@ fn workspace_legs_of(
         });
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
+        if let Some((os, part, left_out)) = &part {
+            let own = workspace_legs(std::slice::from_ref(os), Some(part), member, reached.as_deref());
+            for (leg, own) in legs_of.iter_mut().filter(|l| l["os"] == os.as_str()).zip(own) {
+                parts.push(PartOnHost {
+                    job: w.job.into(),
+                    os: os.clone(),
+                    tested: own["test_filter"].as_str().unwrap_or("").into(),
+                    left_out: left_out.clone(),
+                });
+                *leg = own;
+            }
+        }
         legs_of =
             crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, w.project, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
@@ -837,6 +914,7 @@ fn workspace_legs_of(
         oses: workspace_oses,
         host_scoped,
         reused: cache_reused,
+        parts,
     })
 }
 

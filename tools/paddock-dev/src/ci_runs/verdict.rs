@@ -304,8 +304,8 @@ pub(super) struct ModeRead {
     pub scope_view: Mode,
     /// The run's jobs (empty when they could not be listed).
     pub jobs: Vec<super::client::TimedJob>,
-    /// Why a tag cannot rest on the run although a landing may (its declared scope was OS-scoped); `None`: no such reason was read.
-    pub tag_refusal: Option<String>,
+    /// What a tag asks: the scope the run declared, or why its line can't be read. `None`: there was no line.
+    declared: Option<Result<run_scope::Declared, String>>,
     /// `Some(base)` when the run is not complete but a landing may rest on it: it ran exactly its own diff's narrowed selection and
     /// every job it declared ran (`Declared::lands`, review round 2 P1-A); `base` is the commit its need was diffed from.
     pub landing: Option<Option<String>>,
@@ -319,24 +319,42 @@ pub(super) struct ModeRead {
 /// [`read_mode`] with the run's jobs it read for it (the failed ones are graded by [`super::green`]), and the tag rule: for a tag
 /// (`tag`) a run counts only when it tested every package on every OS, so an OS-scoped one (hostTests, `os_full` false in its
 /// declared scope) is partial whichever basis decided (ER-15, ADR 0113).
+///
+/// What a full run may leave out on a host is read from the run's own commit, in the checkout of the current folder.
 pub(super) fn read_mode_jobs_for(client: &mut Client, run: &RunInfo, tag: bool) -> ModeRead {
+    read_mode_with(client, run, tag, &|| {
+        let root = std::env::current_dir().map_err(|e| format!("the current folder is not known: {e}"))?;
+        crate::plan_cmd::parts_at(&root, &run.head_sha)
+    })
+}
+
+/// [`read_mode_jobs_for`] with what the commit allows given (tests).
+fn read_mode_with(
+    client: &mut Client,
+    run: &RunInfo,
+    tag: bool,
+    allowed: &dyn Fn() -> Result<Vec<crate::host_tests::PartOnHost>, String>,
+) -> ModeRead {
     let mut read = read_mode_plain(client, run);
-    if tag
-        && matches!(read.mode, Mode::Full)
-        && let Some(why) = read.tag_refusal.take()
-    {
+    let refusal = match &read.declared {
+        _ if !tag || !matches!(read.mode, Mode::Full) => None,
+        Some(Ok(d)) => d.complete_for_tag(allowed).err(),
+        Some(Err(e)) => Some(format!("its plan job's scope line cannot be read ({e})")),
+        None => None,
+    };
+    if let Some(why) = refusal {
         read.mode = Mode::Partial(format!("not a run a tag can rest on: {why}"));
     }
     read
 }
 
-/// [`read_mode_jobs_for`] without the tag rule; it notes why a tag cannot rest on the run (`tag_refusal`).
+/// [`read_mode_jobs_for`] without the tag rule; it keeps what the tag rule asks (`declared`).
 fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let same = |m: Mode, jobs| ModeRead {
         scope_view: m.clone(),
         mode: m,
         jobs,
-        tag_refusal: None,
+        declared: None,
         landing: None,
         base: None,
         expected: run_scope::ExpectedMap::new(),
@@ -364,19 +382,16 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let scope = scope_mode(run, &jobs, &log);
     // A scope line that cannot be read refuses a tag on either basis (final review P2-2): a tag rests only on a run whose declared
     // scope was read and covers every OS (ER-15).
-    let (tag_refusal, declared) = match run_scope::read(&log) {
-        Some(Ok(d)) => (d.complete_for_tag().err(), Some(d)),
-        Some(Err(e)) => {
-            eprintln!(
-                "::warning::run {}: its plan job's scope line cannot be read ({e}): a tag cannot rest on it",
-                run.id
-            );
-            (Some(format!("its plan job's scope line cannot be read ({e})")), None)
-        }
-        None => (None, None),
-    };
+    let read = run_scope::read(&log);
+    if let Some(Err(e)) = &read {
+        eprintln!(
+            "::warning::run {}: its plan job's scope line cannot be read ({e}): a tag cannot rest on it",
+            run.id
+        );
+    }
+    let declared = read.as_ref().and_then(|r| r.as_ref().ok());
     // The active apps (crate::active_apps): a run that left apps out says which, so its verdict never reads as theirs.
-    if let Some(d) = &declared
+    if let Some(d) = declared
         && !d.inactive.is_empty()
     {
         eprintln!(
@@ -386,14 +401,11 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
             crate::active_apps::FILE
         );
     }
-    let landing = declared.as_ref().and_then(|d| landing_of(run, &jobs, d));
-    let base = declared
-        .as_ref()
-        .filter(|d| d.workflow == run.workflow())
-        .and_then(|d| d.base.clone());
-    let expected = declared.map(|d| d.expected).unwrap_or_default();
+    let landing = declared.and_then(|d| landing_of(run, &jobs, d));
+    let base = declared.filter(|d| d.workflow == run.workflow()).and_then(|d| d.base.clone());
+    let expected = declared.map(|d| d.expected.clone()).unwrap_or_default();
     ModeRead {
-        tag_refusal,
+        declared: read,
         landing,
         base,
         expected,
@@ -1488,6 +1500,48 @@ mod tests {
         // Positive control: the same run with a full every-OS scope is accepted for a tag.
         let mut full = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
         assert_eq!(ask_tag(&mut full), Verdict::Green { run: 5 });
+    }
+
+    /// The commit of the run is asked only for a tag, and only when the run left something out (roadmap 2074).
+    #[test]
+    fn a_tag_asks_the_commit_what_a_full_run_may_leave_out_and_a_landing_does_not() {
+        let part = |tested: &str| crate::host_tests::PartOnHost {
+            job: "paddock-dev".into(),
+            os: "windows-latest".into(),
+            tested: tested.into(),
+            left_out: vec!["pure::".into()],
+        };
+        let mut left_out = run_scope::read(run_scope::TEST_COMPLETE)
+            .unwrap()
+            .unwrap()
+            .with_parts(vec![part("a")]);
+        left_out.ran.os_full = false;
+        let left_out = left_out.line();
+        let ask = |line: &str, tag: bool, allowed: Result<Vec<crate::host_tests::PartOnHost>, String>| {
+            let asked = std::cell::Cell::new(0);
+            let run = main_push(5, "success");
+            let mut f = server(vec![run.clone()], &[(5, 50, Some(line))]);
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
+            let read = read_mode_with(&mut c, &RunInfo::from_json(&run), tag, &|| {
+                asked.set(asked.get() + 1);
+                allowed.clone()
+            });
+            (matches!(read.mode, Mode::Full), asked.get())
+        };
+        assert_eq!(ask(&left_out, true, Ok(vec![part("a")])), (true, 1));
+        assert_eq!(
+            ask(&left_out, true, Ok(vec![part("a | b")])),
+            (false, 1),
+            "one group more was left out"
+        );
+        assert_eq!(ask(&left_out, true, Err("no such commit here".into())), (false, 1));
+        assert_eq!(ask(&left_out, false, Err("nobody asks".into())), (true, 0), "a landing");
+        assert_eq!(ask(run_scope::TEST_COMPLETE, true, Err("nobody asks".into())), (true, 0));
+        assert_eq!(
+            ask(&scoped_line(), true, Ok(vec![part("a")])),
+            (false, 0),
+            "a run that doesn't say what it left out"
+        );
     }
 
     #[test]
