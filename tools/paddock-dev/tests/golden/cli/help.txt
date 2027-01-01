@@ -42,6 +42,7 @@ Commands:
   gen                Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
   setup              Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
   hooks              Put git's pre-push hook, the tool it asks and the script launcher in place
+  completion         Tab completion for your own shell: commands, options, roadmap numbers with their titles, branches and CI runs
   runs               Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
@@ -3050,6 +3051,27 @@ Options:
 Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
 
 Usage: dev hooks main-tool [OPTIONS]
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== completion
+Tab completion for your own shell: commands, options, roadmap numbers with their titles, branches and CI runs
+
+Usage: dev completion [OPTIONS] <COMMAND>
+
+Commands:
+  zsh  Print the completion for zsh. It changes no file of yours: try it with `eval "$(./dev completion zsh)"`, and keep it by writing it into a file that your .zshrc reads after `compinit`
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== completion zsh
+Print the completion for zsh. It changes no file of yours: try it with `eval "$(./dev completion zsh)"`, and keep it by writing it into a file that your .zshrc reads after `compinit`
+
+Usage: dev completion zsh [OPTIONS]
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
