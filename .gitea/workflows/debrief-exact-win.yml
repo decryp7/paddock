@@ -191,7 +191,9 @@ jobs:
         env:
           LOOK: ''
           NEXTEST: --no-tests=pass
-        run: bash -c "$COUNT"
+        run: |
+          # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
+          bash -c "$COUNT"
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
@@ -301,7 +303,9 @@ jobs:
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
           LOOK: --must-look
           NEXTEST: --release
-        run: bash -c "$COUNT"
+        run: |
+          # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
+          bash -c "$COUNT"
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
