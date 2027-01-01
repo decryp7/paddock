@@ -126,9 +126,13 @@ pub fn is_sign_in_header(name: &str) -> bool {
 /// In a structured line (JSON, also as a text inside another, or a program's debug output) the line goes from its first brace to its end, and a
 /// mark says how many characters that were. Name and value are not paired there: what stands beside them is lost, and no secret stays.
 ///
-/// Only one line is looked at, and only names. Not seen: a value on another line than its name (`"name": "Cookie",` and below it
-/// `"value": "a=1"`), a value in front of the first brace of the line, and a name in a list without a brace before it where no comma and quoted
-/// value follow (`["a=1", "Cookie"]`). Whether a value is a string, a number or a list doesn't matter behind a brace.
+/// Only one line is looked at, and only names. Not seen:
+/// - a value on another line than its name (`"name": "Cookie",` and below it `"value": "a=1"`), or in front of the line's first brace
+/// - a name in a list without a brace before it, where no comma and quoted value follow (`["a=1", "Cookie"]`)
+/// - a name without quotation marks as a field's value (`Header { name: Cookie, value: "a=1" }`)
+/// - attributes without a brace before them (`<h name="Cookie" value="a=1"/>`)
+///
+/// Whether a value is a string, a number or a list doesn't matter behind a brace.
 pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
     let (mut out, mut count) = (String::with_capacity(text.len()), 0);
     for whole in text.split_inclusive('\n') {
@@ -159,16 +163,23 @@ pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
 fn structure_with_a_name(line: &str) -> Option<usize> {
     let brace = line.find('{');
     line.match_indices(['"', '\'']).find_map(|(at, _)| {
-        let word = &line[at + 1..];
-        let end = word.find(|c| !in_a_name(c)).unwrap_or(word.len());
-        looked_at(end + 1);
-        if !word[end..].starts_with(['"', '\'', '\\']) || !is_sign_in_header(&word[..end]) {
+        // The last word in front of the mark that closes: a longer name counts by its end (`http.request.header.cookie`).
+        let before = line[..at].trim_end_matches('\\');
+        let begins = last_word(before);
+        looked_at(at + 1 - begins);
+        if !is_sign_in_header(&before[begins..]) {
             return None;
         }
+        let opens = line[..begins].rfind(['"', '\'']).unwrap_or(0);
         brace
-            .filter(|&brace| brace < at)
-            .or_else(|| is_a_fields_value(&line[..at]).then_some(0))
+            .filter(|&brace| brace < begins)
+            .or_else(|| is_a_fields_value(&line[..opens]).then_some(0))
     })
+}
+
+/// Where the word that `text` ends with begins.
+fn last_word(text: &str) -> usize {
+    text.trim_end_matches(in_a_name).len()
 }
 
 fn in_a_name(c: char) -> bool {
@@ -188,9 +199,7 @@ fn next_value(line: &str) -> Option<(usize, usize)> {
     line.match_indices([':', '=', ',']).find_map(|(at, mark)| {
         let before = line[..at].trim_end();
         let name = before.trim_end_matches(['"', '\'', '\\']);
-        let begins = name.rfind(|c| !in_a_name(c)).map_or(0, |i| {
-            i + name[i..].chars().next().map_or(1, char::len_utf8)
-        });
+        let begins = last_word(name);
         // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
         if mark == "," && name.len() == before.len() {
             return None;
@@ -287,6 +296,9 @@ mod tests {
             ),
             ("", r#"{"names": ["a", "Cookie"], "values": [1, 2]}"#),
             ("\u{e4} ", "{\"\u{f6}\": \"COOKIE\"}"),
+            ("", r#"{"name":"http.request.header.cookie","value":"a=1"}"#),
+            ("", r#"{"value":"a=1","key":"HTTP Cookie"}"#),
+            ("", r#""key": "HTTP Cookie", "value": "a=1""#),
         ] {
             let text = format!("{before}{hidden}\r\nnext");
             let characters = hidden.chars().count();
