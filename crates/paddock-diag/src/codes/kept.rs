@@ -181,7 +181,7 @@ pub(crate) fn forget(app: &AppInfo, dirs: &AppDirs) {
     if !logs.iter().all(is_gone_or_newer) {
         return;
     }
-    match there(std::fs::remove_file(&path)) {
+    match there(paddock_env::remove_file(&path)) {
         There::NotKnown(why) => log::warn!("an old list of names stays: {why}"),
         There::Yes(()) | There::No => {
             log::info!("the list of names was older than every log and is removed")

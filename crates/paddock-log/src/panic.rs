@@ -75,7 +75,7 @@ impl CrashMarker {
 
     /// Removes the marker (missing is fine).
     pub fn clear(path: &Path) -> std::io::Result<()> {
-        match std::fs::remove_file(path) {
+        match paddock_env::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }

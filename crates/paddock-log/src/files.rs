@@ -212,7 +212,7 @@ impl Failures {
     }
 
     fn remove(&mut self, path: &Path) {
-        if let There::NotKnown(why) = there(std::fs::remove_file(path)) {
+        if let There::NotKnown(why) = there(paddock_env::remove_file(path)) {
             self.add_file(path, &why);
         }
     }
