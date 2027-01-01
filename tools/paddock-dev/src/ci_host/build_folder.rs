@@ -471,23 +471,26 @@ mod tests {
     #[test]
     fn a_release_does_not_build_in_a_folder_that_holds_something() {
         for (os, folder) in [("macOS", "build-dyno"), ("Linux", "ws/target")] {
-            let (d, ws) = fixture(true);
-            let temp = d.path().display().to_string();
-            let go = || go_with(d.path(), &ws, os, "dyno", "s1", &[RELEASES[0], ("RUNNER_TEMP", &temp)]);
-            let folder = d.path().join(folder);
-            std::fs::create_dir(&folder).unwrap();
-            assert_eq!(go().0, 0, "{os}: an empty folder is as good as a new one");
-            std::fs::write(folder.join("planted"), "x").unwrap();
-            let (code, out, env, _) = go();
-            assert_eq!((code, env.as_str()), (1, ""), "{os}: {out}");
+            let started = |prepare: &dyn Fn(&Path)| {
+                let (d, ws) = fixture(true);
+                prepare(&d.path().join(folder));
+                let temp = d.path().display().to_string();
+                let (code, out, env, _) = go_with(d.path(), &ws, os, "dyno", "s1", &[RELEASES[0], ("RUNNER_TEMP", &temp)]);
+                (code, env, format!("{os}: {out}"))
+            };
+            let (code, _, out) = started(&|folder| std::fs::create_dir(folder).unwrap());
+            assert_eq!(code, 0, "an empty folder is as good as a new one: {out}");
+            let (code, env, out) = started(&|folder| {
+                std::fs::create_dir(folder).unwrap();
+                std::fs::write(folder.join("planted"), "x").unwrap();
+            });
+            assert_eq!((code, env.as_str()), (1, ""), "{out}");
             assert!(
                 out.contains("is not empty (1 in it, one is planted)") && out.contains("Next step:"),
-                "{os}: {out}"
+                "{out}"
             );
-            std::fs::remove_dir_all(&folder).unwrap();
-            std::fs::write(&folder, "").unwrap();
-            let (code, out, ..) = go();
-            assert!(code == 1 && out.contains("is no folder"), "{os}: {out}");
+            let (code, _, out) = started(&|folder| std::fs::write(folder, "").unwrap());
+            assert!(code == 1 && out.contains("is no folder"), "{out}");
         }
     }
 
