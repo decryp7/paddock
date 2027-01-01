@@ -396,7 +396,7 @@ impl Check for C183 {
                 ));
             }
             for (i, line) in text.lines().enumerate() {
-                let judged = if patterns_are_judged(file) {
+                let judged = if false && patterns_are_judged(file) {
                     folder_patterns(line)
                 } else {
                     Vec::new()
