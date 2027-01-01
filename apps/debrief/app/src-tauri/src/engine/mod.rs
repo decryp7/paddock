@@ -483,7 +483,7 @@ impl Engine {
             // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
             // swept at the next start.
             Ok(free) => {
-                if let Err(e) = free.remove(|dir| std::fs::remove_dir_all(dir)) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
                     log::debug!("scratch store not removed yet ({e}); swept at the next start");
                 }
             }
@@ -528,7 +528,7 @@ pub(crate) fn sweep_scratch(root: &Path, life: &Lifecycle, may_run: &dyn Fn(u32)
         };
         match life.free_store(root, &path, &Asks::CleanUp(may_run)) {
             Ok(free) => {
-                if let Err(e) = free.remove(|dir| std::fs::remove_dir_all(dir)) {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| std::fs::remove_dir_all(dir))) {
                     // The next start tries again.
                     log::debug!("a scratch store is still in use ({e})");
                 }
@@ -931,12 +931,15 @@ mod tests {
         std::fs::create_dir_all(root.join("stale")).unwrap();
         let dead = root.join("w-2-4294967294-1");
         let mine = root.join(format!("main-{}-9", std::process::id()));
+        // What a removal left that was interrupted.
+        let rest = root.join("w-7-4294967290-2.going");
+        std::fs::create_dir_all(rest.join("segments")).unwrap();
         std::fs::create_dir_all(&dead).unwrap();
         std::fs::create_dir_all(&mine).unwrap();
         sweep_scratch(&root, &knows(&[], std::slice::from_ref(&kept)).life, &|pid| {
             pid == std::process::id()
         });
-        assert!(!root.join("stale").exists() && !dead.exists());
+        assert!(!root.join("stale").exists() && !dead.exists() && !rest.exists());
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));
         assert_eq!(scratch_pid(Path::new("stale")), None);

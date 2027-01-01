@@ -75,6 +75,16 @@ pub struct Whole {
     pub size: Size,
 }
 
+impl Whole {
+    /// The same, after it was renamed to `path`.
+    pub fn moved_to(self, path: &Path) -> Whole {
+        Whole {
+            path: path.to_path_buf(),
+            ..self
+        }
+    }
+}
+
 /// Why something may not be removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stays {

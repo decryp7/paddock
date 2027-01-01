@@ -372,20 +372,42 @@ fn while_another_debrief_may_run_beside_this_one_a_clean_up_keeps_the_stores() {
     }
 }
 
-/// Between the answer "free" and the end of the removal nobody saves a session and no window opens a store.
+/// Between the answer "free" and the store's new name nobody saves a session and no window opens a store. What takes long comes after.
 #[test]
-fn nothing_is_saved_or_opened_while_a_store_goes() {
+fn nothing_is_saved_or_opened_until_the_store_has_another_name() {
     let (d, root, store) = with_store("keep-lock");
     let life = run(&d.0, 1);
-    let free = life
-        .free_store(&root, &store, &Asks::CleanUp(&|_| false))
-        .unwrap_or_else(|why| panic!("{why}"));
-    let locked = free.remove(|dir| {
+    let asks = Asks::CleanUp(&|_| false);
+    let free = life.free_store(&root, &store, &asks).unwrap_or_else(|why| panic!("{why}"));
+    assert!(life.restores.try_lock().is_err(), "a save waits");
+    let aside = free.set_aside().unwrap();
+    assert!(!store.try_exists().unwrap());
+    // It waits no longer: this would stand still for ever.
+    drop(life.hold(&store));
+    aside.remove(|dir| {
+        assert!(dir.join("data.duckdb").is_file(), "all of it is there until it goes");
         std::fs::remove_dir_all(dir).unwrap();
-        life.restores.try_lock().is_err()
     });
-    assert!(locked, "a save waits until the store is gone");
-    assert!(life.restores.try_lock().is_ok(), "and not longer");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+}
+
+/// On Windows a file in it that is open does the same as the folder in the way here.
+#[test]
+fn a_store_that_cannot_be_renamed_stays_whole() {
+    let (d, root, store) = with_store("keep-in-the-way");
+    let rest = root.join("w-2-4294967290-1.going");
+    std::fs::create_dir_all(rest.join("segments")).unwrap();
+    let life = run(&d.0, 1);
+    let free = life
+        .free_store(&root, &store, &Asks::Window("w-2"))
+        .unwrap_or_else(|why| panic!("{why}"));
+    free.set_aside().unwrap_err();
+    assert!(store.join("data.duckdb").is_file());
+    // The rest of an earlier removal has its name already.
+    let free = life
+        .free_store(&root, &rest, &Asks::CleanUp(&|_| false))
+        .unwrap_or_else(|why| panic!("{why}"));
+    free.set_aside().unwrap().remove(|dir| assert_eq!(dir, rest));
 }
 
 /// A folder that Debrief did not make among its stores is none of them, whoever names it.

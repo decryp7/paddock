@@ -1,5 +1,5 @@
 //! What still needs a saved session and a store. This is the one place that answers it: whoever offers, lists or removes one asks here,
-//! and the answer for a removal is given under the lock that every save takes, which is held until the removal is done.
+//! and the answer for a removal is given under the lock that every save takes, which is held until the store has another name.
 //!
 //! - **A session** waits, belongs to a window of this run, or needs no answer any more ([`SessionIs`]).
 //! - **A store** goes only when no window has it open and no session needs it ([`may_go`]). What cannot be found out is not "nobody":
@@ -100,15 +100,38 @@ fn may_go(asks: &Asks, scope: InstanceScope, facts: &Facts) -> Result<(), Kept> 
 }
 
 /// A store that nothing needs: only [`Lifecycle::free_store`] makes one. While it exists, no session is saved and no window opens a
-/// store.
+/// store: so it can only be renamed, which is one step however large it is, and what then goes by [`SetAside`] holds up nobody.
 pub(crate) struct FreeStore<'a> {
     dir: PathBuf,
     _no_saves: MutexGuard<'a, Restores>,
 }
 
 impl FreeStore<'_> {
+    /// Gives the store a name that no window and no session has. An error when that fails, on Windows because a file in it is open: then
+    /// it is as it was. What an earlier removal left has such a name already.
+    pub(crate) fn set_aside(self) -> std::io::Result<SetAside> {
+        let mut name = self.dir.file_name().unwrap_or_default().to_os_string();
+        if Path::new(&name).extension().is_some_and(|e| e == GOING) {
+            return Ok(SetAside(self.dir));
+        }
+        name.push(".");
+        name.push(GOING);
+        let to = self.dir.with_file_name(name);
+        std::fs::rename(&self.dir, &to)?;
+        Ok(SetAside(to))
+    }
+}
+
+/// How the name of a store ends while it is removed. What a removal leaves is a store that nothing needs: the next start removes it.
+const GOING: &str = "going";
+
+/// A store on its way out. Its folder is the only thing that may be removed without a question.
+#[derive(Debug)]
+pub(crate) struct SetAside(PathBuf);
+
+impl SetAside {
     pub(crate) fn remove<R>(self, how: impl FnOnce(&Path) -> R) -> R {
-        how(&self.dir)
+        how(&self.0)
     }
 }
 

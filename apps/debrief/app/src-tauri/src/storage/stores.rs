@@ -260,21 +260,27 @@ fn clear_if(
             }
         };
         let free = match needs.life.free_store(needs.root, &dir, &Asks::CleanUp(needs.may_run)) {
-            Ok(free) => free,
-            Err(kept) => {
-                skip(&mut result, id, kept.to_string());
+            Ok(free) => free.set_aside().map_err(|e| walk::reason(&e)),
+            Err(kept) => Err(kept.to_string()),
+        };
+        let store = match free {
+            Ok(store) => store,
+            Err(stays) => {
+                skip(&mut result, id, stays);
                 continue;
             }
         };
+        let bytes = whole.size.bytes;
         let mut part = CategoryClearResult::new(CategoryId::Stores);
-        if free.remove(|_| walk::remove(&whole, cancel, &mut part)) {
-            result.freed_bytes += whole.size.bytes;
+        if store.remove(|dir| walk::remove(&whole.moved_to(dir), cancel, &mut part)) {
+            result.freed_bytes += bytes;
             result.removed.push(id.clone());
         } else {
             let reason = part
                 .skipped
                 .first()
-                .map_or_else(|| "could not be removed".to_string(), |s| s.reason.clone());
+                .map_or_else(|| "the clean-up was cancelled".to_string(), |s| s.reason.clone());
+            let reason = format!("{reason}; a later start removes the rest of it");
             result.cancelled |= part.cut_short;
             skip(&mut result, id, reason);
         }
@@ -481,10 +487,12 @@ mod tests {
                 &mut |_| {},
             );
             // (Root may have deleted the folder already: then there is nothing to unlock.)
-            let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700));
+            for name in [locked.clone(), d.0.join("w-3-1.going")] {
+                let _ = std::fs::set_permissions(name, std::fs::Permissions::from_mode(0o700));
+            }
             // Root may delete anyway (CI containers): the contract is that nothing panics and the free one goes.
             assert!(r.removed.contains(&"w-3-2".to_string()));
-            if locked.exists() {
+            if locked.exists() || d.0.join("w-3-1.going").exists() {
                 assert_eq!(r.skipped.len(), 1);
                 assert!(!r.skipped[0].reason.is_empty());
             }
