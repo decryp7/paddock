@@ -161,6 +161,12 @@ fn whoever_waits_is_told_what_to_do() {
         second,
         format!("{begin}The server works again. End it: `./dev ci cancel 15278 --force`. It then counts as cancelled, not as passed.")
     );
+    // The newest runs can't be read: whether the server works is not known, and the reason is said.
+    let mut f = served(&[GREEN]);
+    f.json(&format!("{API}/runs?limit=50&page=1"), json!("no list"));
+    let said = told_at(&mut f, late).unwrap();
+    assert!(said.starts_with(&first), "{said}");
+    assert!(said.contains(" The newest runs could not be read: "), "{said}");
     // A list that is cut says "not known", and a young run costs no question.
     let mut f = served(&[GREEN]);
     f.cut_jobs(15278);

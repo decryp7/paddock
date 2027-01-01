@@ -91,9 +91,14 @@ pub fn told(client: &mut Client<'_>, run: &RunInfo, now: i64) -> Option<String> 
         Standing::No => None,
         Standing::Unknown(why) => Some(format!("Whether run {} stands still is not known: {why}.", run.id)),
         Standing::Still { since, waits } => {
-            // Runs that can't be read show no run that ended, and "not known yet" is what the sentence then says.
-            let works = client.runs_page(1).is_ok_and(|page| works_since(&page.runs, since));
-            Some(sentence(run.id, since, &waits, works))
+            Some(match client.runs_page(1) {
+                Ok(page) => sentence(run.id, since, &waits, works_since(&page.runs, since)),
+                // No run that ended is seen, so the sentence says "not known yet"; the reason stands behind it.
+                Err(why) => format!(
+                    "{} The newest runs could not be read: {why}",
+                    sentence(run.id, since, &waits, false)
+                ),
+            })
         }
     }
 }
