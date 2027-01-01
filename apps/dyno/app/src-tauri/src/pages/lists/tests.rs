@@ -564,6 +564,24 @@ mod in_a_window {
         assert!(!status(&stage).geo.switches.location_databases);
     }
 
+    /// Planted for the trial of the gate: it forgets to wait for the page, so it has to be red at every run.
+    #[gpui::test]
+    fn planted_the_wait_is_forgotten(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        main.click("online-databases");
+        stage.until("the agent has it", || !status(&stage).geo.switches.location_databases);
+        assert!(main.is_on("add-list"), "PLANTED: the page doesn't know it yet");
+    }
+
+    /// The same with its wait: it has to be green.
+    #[gpui::test]
+    fn planted_the_wait_is_there(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        main.click("online-databases");
+        stage.until("the agent has it", || !status(&stage).geo.switches.location_databases);
+        stage.until("the page knows it", || main.is_on("add-list"));
+    }
+
     /// An update can end while the page waits for an answer that the agent gave before. Without a second question the page would show the
     /// list as it was, for up to a minute.
     #[gpui::test]

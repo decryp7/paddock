@@ -166,10 +166,15 @@ pub(crate) fn start(bridge: Arc<Bridge>, mut called: UnboundedReceiver<()>, star
     .detach();
     cx.spawn(async move |cx| {
         while called.next().await.is_some() {
-            let heard = link.update(cx, |link, cx| {
-                let waiting = link.bridge.take();
-                link.hears(waiting, cx);
-            });
+            // Taken before the gate: what comes while this stands there isn't let in with it.
+            let Ok(waiting) = link.update(cx, |link, _| link.bridge.take()) else {
+                return;
+            };
+            #[cfg(test)]
+            if let Some(coming) = cx.update(|cx| gpui::test_support::news::comes(cx)) {
+                coming.passes().await;
+            }
+            let heard = link.update(cx, |link, cx| link.hears(waiting, cx));
             if heard.is_err() {
                 return;
             }
@@ -602,6 +607,8 @@ pub fn beside<T: Send + 'static>(
 ) -> Task<Result<T, CommandError>> {
     let (tell, told) = oneshot::channel();
     #[cfg(test)]
+    let coming = gpui::test_support::news::comes(cx);
+    #[cfg(test)]
     let under_way = background::in_test::UnderWay::begins();
     let runs = background::run("dyno-ask", move || {
         // Nobody listens when the page was closed meanwhile.
@@ -610,7 +617,12 @@ pub fn beside<T: Send + 'static>(
         drop(under_way);
     });
     cx.foreground_executor().spawn(async move {
-        told.await.unwrap_or_else(|_| {
+        let told = told.await;
+        #[cfg(test)]
+        if let Some(coming) = coming {
+            coming.passes().await;
+        }
+        told.unwrap_or_else(|_| {
             Err(CommandError::internal(if runs {
                 "Dyno stopped before the answer came."
             } else {

@@ -10,7 +10,7 @@ use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
-use gpui::test_support::{self, only_looks, Page};
+use gpui::test_support::{self, news, only_looks, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
@@ -217,7 +217,7 @@ impl Stage {
             login.runs(agent.clone());
         }
         let toaster = Arc::new(FakeToaster::default());
-        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
+        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| cx.set_global(news::Gate::default()));
         // The agent, the link and the questions run on threads of their own.
         cx.executor().allow_parking();
         let newest: Arc<Mutex<Option<Timestamp>>> = Arc::default();
@@ -364,7 +364,13 @@ impl Stage {
         let _tells = Tells(&self.agent);
         wait_until(what, || {
             self.cx.run_until_parked();
-            only_looks(&holds)
+            // Only what lay there before this look goes in after it: what the look sees at the agent may be older than its answer.
+            let lay_there = news::at_the_gate(&self.cx);
+            let is_so = only_looks(&holds);
+            if !is_so {
+                news::lets_in(lay_there, &self.cx);
+            }
+            is_so
         });
     }
 
@@ -423,6 +429,7 @@ impl Drop for Stage {
             let same = self.cx.update(gpui::press::twins);
             assert_eq!(same, Vec::<String>::new(), "things to click with one id");
             // An answer that comes when the program is gone would end the test. The end closes what a thread may still wait for.
+            news::opens(&self.cx);
             self.cx.quit();
             wait_for_seen("the end of what the test began on other threads", || {
                 let runs = under_way();
