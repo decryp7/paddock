@@ -1,6 +1,8 @@
 //! Chart definitions and time-bucketed aggregation.
 
+use crate::limits::{highest, CHART_SERIES};
 use anyhow::{anyhow, Result};
+use paddock_limits::{Bounded, Cut, FieldPath};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,7 +172,7 @@ pub fn chart_defs(profile: &crate::profile::Profile) -> Vec<ChartDef> {
 }
 
 /// Series kept per chart; the rest fold into "Other".
-pub const MAX_SERIES: usize = 8;
+pub const MAX_SERIES: usize = CHART_SERIES.limit() as usize;
 
 /// The time buckets of a chart over `from..=to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +239,7 @@ impl SeriesBuilder {
     }
 
     /// The biggest series (levels in severity order when split by `@level`), the rest as "Other".
-    pub fn finish(mut self, def: &ChartDef, agg: Agg) -> Vec<crate::api::ChartSeries> {
+    pub fn finish(mut self, def: &ChartDef, agg: Agg) -> Bounded<Vec<crate::api::ChartSeries>> {
         let n = self.buckets.n;
         let mut keys: Vec<String> = self.series.keys().cloned().collect();
         if def.split_by.len() == 1 && def.split_by[0] == "@level" {
@@ -264,11 +266,13 @@ impl SeriesBuilder {
                 }
             }
         }
+        let shown = out.len() as u64;
         if let Some(o) = other {
             out.push(("Other".into(), o));
         }
         let Buckets { start, bucket_ms, .. } = self.buckets;
-        out.into_iter()
+        let series = out
+            .into_iter()
             .map(|(key, accs)| crate::api::ChartSeries {
                 key,
                 points: accs
@@ -282,7 +286,12 @@ impl SeriesBuilder {
                     })
                     .collect(),
             })
-            .collect()
+            .collect();
+        let of = FieldPath::lit("series");
+        Bounded::with(
+            series,
+            Cut::counted_top(&CHART_SERIES, of, shown, total_series as u64, highest("count"), 0),
+        )
     }
 }
 
@@ -325,7 +334,7 @@ mod tests {
         b.add_acc(usize::MAX, "db".into(), &acc);
         b.add(1_500, 1.0, "web".into());
         b.add(9_999, 1.0, "web".into()); // outside the buckets: ignored
-        let series = b.finish(&def, Agg::Sum);
+        let series = b.finish(&def, Agg::Sum).into_result();
         assert_eq!(series.len(), 1, "series that only had out-of-range values do not exist: {series:?}");
         assert_eq!(series[0].key, "web");
         assert_eq!(series[0].points.iter().map(|p| p.1).collect::<Vec<_>>(), [None, Some(13.0), None]);
@@ -350,7 +359,7 @@ mod tests {
             for k in names.iter().rev().cloned().chain(["Error".to_string(), "Information".to_string()]) {
                 b.add(0, 1.0, k);
             }
-            let keys: Vec<String> = b.finish(&def, Agg::Count).into_iter().map(|s| s.key).collect();
+            let keys: Vec<String> = b.finish(&def, Agg::Count).into_result().into_iter().map(|s| s.key).collect();
             assert_eq!(keys[..2], ["Information".to_string(), "Error".to_string()]);
             let mut rest = keys[2..].to_vec();
             rest.sort();

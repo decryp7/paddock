@@ -51,7 +51,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     let dir = TempDir::new("diag");
     let logs = logs(&dir);
     let store = import(&dir.0.join("p.debrief"), &logs);
-    let problems = store.problems().unwrap();
+    let problems = store.problems().unwrap().into_result();
     let ts = problems
         .iter()
         .find(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv"))
@@ -104,7 +104,7 @@ fn problems_come_with_fixes_the_engine_checks() {
             p.user = true;
         }
     }
-    let stale = store.set_parsers(&setup).unwrap();
+    let stale = store.set_parsers(&setup).unwrap().into_result();
     assert!(stale.contains(&ts.source.unwrap()), "{stale:?}");
     store.reread_parsers().unwrap().wait().unwrap();
     let after = store.summary().unwrap();
@@ -112,6 +112,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     assert!(!store
         .problems()
         .unwrap()
+        .result()
         .iter()
         .any(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv")));
     // A presentation change does no data work.

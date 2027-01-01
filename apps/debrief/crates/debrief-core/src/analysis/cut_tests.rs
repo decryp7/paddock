@@ -7,7 +7,8 @@ use super::trace::{rank_requests, RequestSpan, Span};
 use super::{last_words_of, AnomalyConfig};
 use crate::api::{AnalysisCoverage, MomentSummary};
 use crate::batch::EventId;
-use crate::limits::{EVENTS, REQUESTS, TRACES};
+use crate::chart::{Agg, Buckets, ChartDef, SeriesBuilder};
+use crate::limits::{CHART_SERIES, EVENTS, FIELD_DISTINCT, FIELD_VALUES, OFFSET_IDS, REQUESTS, TRACES};
 use crate::model::{Level, Record};
 use crate::profile::ActivityCfg;
 use crate::row::RecordRow;
@@ -205,6 +206,65 @@ fn the_instances_of_an_exception() {
         101,
         "a finding says how many there are, not how many are listed"
     );
+}
+
+#[test]
+fn the_values_of_a_field() {
+    // Each value twice, so that the last ones are counted again after the limit.
+    let stats = |n: u64| {
+        let value = |i: u64| event(i as u32, Level::Information, &[("F", json!(format!("v{i:05}")))]);
+        let all: Vec<Record> = (0..n).chain(0..n).map(value).collect();
+        let rows = all.iter().map(|rec| RecordRow { rec, source: "a.log" });
+        super::field_stats(rows, "F", 10).top
+    };
+    assert!(stats(FIELD_VALUES.limit()).is_complete());
+    assert_eq!(said(&stats(FIELD_VALUES.limit() + 1)), ["top: 20 of 21"]);
+    assert_eq!(said(&stats(FIELD_DISTINCT.limit())), ["top: 20 of 10000"]);
+    assert_eq!(
+        said(&stats(FIELD_DISTINCT.limit() + 1)),
+        ["top: 20 of ?"],
+        "nobody counted the last one"
+    );
+}
+
+#[test]
+fn the_lines_of_a_chart() {
+    let def = ChartDef {
+        id: "c".into(),
+        title: "c".into(),
+        y: "count()".into(),
+        bucket: "1s".into(),
+        split_by: vec!["Host".into()],
+        kind: "line".into(),
+        unit: String::new(),
+    };
+    let lines = |n: u64| {
+        let mut b = SeriesBuilder::new(Buckets::of(&def, 0, 1_000, 10).unwrap());
+        (0..n).for_each(|i| b.add(0, 1.0, format!("host{i}")));
+        b.finish(&def, Agg::Count)
+    };
+    assert!(lines(CHART_SERIES.limit()).is_complete());
+    let cut = lines(CHART_SERIES.limit() + 1);
+    assert_eq!(said(&cut), ["series: 7 of 9"]);
+    assert_eq!(cut.result().last().unwrap().key, "Other", "the other two are added up");
+}
+
+#[test]
+fn the_ids_that_offsets_are_suggested_from() {
+    let suggested = |n: u64| {
+        let ids: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        let events: Vec<crate::skew::IdEvent<'_>> = ids
+            .iter()
+            .map(|id| crate::skew::IdEvent {
+                source: 0,
+                id,
+                original_ts: 0,
+            })
+            .collect();
+        crate::skew::suggest(&events, &Default::default(), &Default::default())
+    };
+    assert!(suggested(OFFSET_IDS.limit()).is_complete());
+    assert_eq!(said(&suggested(OFFSET_IDS.limit() + 1)), ["ids: 500000 of ?"]);
 }
 
 #[test]

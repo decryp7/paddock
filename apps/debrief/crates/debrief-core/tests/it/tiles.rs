@@ -125,9 +125,9 @@ fn chart_top_and_alert_tiles_answer_from_the_store() {
     .unwrap()
     {
         TileData::Chart { data } => {
-            let points: f64 = data.series.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).sum();
+            let points: f64 = data.series.result().iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).sum();
             assert_eq!(points, total() as f64, "the bars add up to the events");
-            assert!(data.series.len() > 1, "split by level");
+            assert!(data.series.result().len() > 1, "split by level");
         }
         other => panic!("{other:?}"),
     }
@@ -226,7 +226,7 @@ fn a_chart_tile_can_point_at_a_profile_chart_or_carry_a_title() {
                 data.def.title, "Events per interval by level",
                 "the profile chart's own definition is used"
             );
-            assert!(!data.series.is_empty());
+            assert!(!data.series.result().is_empty());
         }
         other => panic!("{other:?}"),
     }

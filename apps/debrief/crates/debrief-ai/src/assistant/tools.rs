@@ -8,7 +8,7 @@ use crate::access::StoreRef;
 use crate::llm::ToolSpec;
 use debrief_core::api::{ContextRequest, FieldStatsRequest, MomentRequest, QueryRequest};
 use debrief_core::batch::EventId;
-use debrief_core::ports::{Bounded, EventsRequest, Store, StoreError};
+use debrief_core::ports::{Bounded, Cut, EventsRequest, Store, StoreError};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::time_span::TimeSpan;
@@ -240,6 +240,11 @@ struct NeighbourArg {
     before: Option<usize>,
     #[serde(default)]
     after: Option<usize>,
+}
+
+/// What the store left out of a list, in words: the model must not take a part for everything.
+fn left_out<T>(list: &Bounded<T>) -> Vec<String> {
+    list.cuts().iter().map(Cut::describe).collect()
 }
 
 fn query_of(ql: &str) -> Query {
@@ -597,12 +602,13 @@ impl EngineTools<'_> {
             }
             "patterns" => {
                 let a = parse!(OptQl);
-                match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result.into_result()) {
+                match s.patterns(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(p) => {
-                        let n = p.len();
-                        let top: Vec<_> = p.into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
+                        let n = p.result().len();
+                        let left_out = left_out(&p);
+                        let top: Vec<_> = p.into_result().into_iter().take(a.limit.unwrap_or(15).clamp(1, 30)).collect();
                         self.finish(
-                            json!({"total": n, "patterns": top}),
+                            json!({"total": n, "patterns": top, "leftOut": left_out}),
                             format!("{n} patterns"),
                             vec![a.ql].into_iter().filter(|q| !q.is_empty()).collect(),
                         )
@@ -612,36 +618,38 @@ impl EngineTools<'_> {
             }
             "exception_groups" => {
                 let a = parse!(OptQl);
-                match s
-                    .exception_groups(&QueryRequest { query: query_of(&a.ql) })
-                    .map(|a| a.result.into_result())
-                {
+                match s.exception_groups(&QueryRequest { query: query_of(&a.ql) }).map(|a| a.result) {
                     Ok(g) => {
-                        let n = g.len();
-                        self.finish(json!({"total": n, "groups": g}), format!("{n} exception groups"), vec![])
+                        let n = g.result().len();
+                        self.finish(
+                            json!({"total": n, "groups": g.result(), "leftOut": left_out(&g)}),
+                            format!("{n} exception groups"),
+                            vec![],
+                        )
                     }
                     Err(e) => ToolOutcome::err(format!("{e:#}")),
                 }
             }
-            "overview" => match s.overview(&QueryRequest { query: Query::default() }).map(Bounded::into_result) {
+            "overview" => match s.overview(&QueryRequest { query: Query::default() }) {
                 Ok(f) => {
-                    let n = f.len();
-                    self.finish(json!({"findings": f}), format!("{n} findings"), vec![])
+                    let n = f.result().len();
+                    self.finish(
+                        json!({"findings": f.result(), "leftOut": left_out(&f)}),
+                        format!("{n} findings"),
+                        vec![],
+                    )
                 }
                 Err(e) => ToolOutcome::err(format!("{e:#}")),
             },
             "moment" => {
                 let a = parse!(MomentArg);
-                match s
-                    .moment(&MomentRequest {
-                        query: Query::default(),
-                        // The model names two times; both belong to the range.
-                        span: TimeSpan::holding(a.from, a.to),
-                    })
-                    .map(Bounded::into_result)
-                {
+                match s.moment(&MomentRequest {
+                    query: Query::default(),
+                    // The model names two times; both belong to the range.
+                    span: TimeSpan::holding(a.from, a.to),
+                }) {
                     Ok(m) => {
-                        let total = m.total;
+                        let total = m.result().total;
                         self.finish(
                             serde_json::to_value(&m).unwrap_or(Value::Null),
                             format!("{total} events in the window"),

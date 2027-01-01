@@ -45,7 +45,7 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => GroupsReply, TracesReply, LanesReply;
+    Tells::Cuts => ChartData, GroupsReply, LanesReply, ParsePreview, ParserChange, SpanProposal, TracesReply;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
@@ -54,10 +54,8 @@ answers! {
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
         ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, ImportReport, PageReply, ParsePreview, ParserChange,
-        PartialMatches, QlResult, RedactionSummary, RunsReply, SearchReply, SegmentsPage, SourceContext, SpanPreview, SpanProposal,
-        SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SuggestResult, SummaryReply, TailAppend, Timeline,
-        Vec<Completion>, Vec<DiagnosticRow>, Vec<EventView>, Vec<ParserUse>, Vec<SourceId>, Vec<TailFile>;
+    Tells::NotYet => CatalogueReply, Facet, ImportReport, PageReply, PartialMatches, QlResult, RunsReply, SearchReply, SegmentsPage,
+        SourceContext, SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SummaryReply, TailAppend, Timeline, Vec<EventView>, Vec<TailFile>;
 }
 
 /// One row of the port table and what its answer tells.
@@ -144,21 +142,10 @@ mod tests {
             "Events",
             "Timeline",
             "Facet",
-            "Chart",
-            "FieldStats",
             "SourceContext",
-            "CompleteQuery",
             "Catalogue",
             "RunQuery",
             "Runs",
-            "PreviewParse",
-            "PreviewExtractor",
-            "Parsers",
-            "ClassifyParser",
-            "PreviewSpans",
-            "ProposeSpanRule",
-            "SetParsers",
-            "Problems",
             "Search",
             "PartialMatches",
             "StoreSegments",
@@ -167,8 +154,6 @@ mod tests {
             "SqlRun",
             "SqlPage",
             "SqlIds",
-            "RedactionSummary",
-            "SuggestOffsets",
             "TailFiles",
             "SessionWait",
         ];

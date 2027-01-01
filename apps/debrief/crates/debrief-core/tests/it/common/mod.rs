@@ -11,7 +11,7 @@ use debrief_core::api::{
 use debrief_core::batch::{
     ColumnType, EventBatch, EventBatchBuilder, EventId, EventSchema, EventTime, FieldValue, LevelCode, NewEvent, SourceId,
 };
-use debrief_core::ports::{EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::{Profile, Workspace};
 use serde_json::Map;
@@ -168,7 +168,7 @@ impl Query for Fake {
     fn chart(&self, _: &ChartRequest) -> StoreResult<ChartData> {
         unsupported()
     }
-    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
         unsupported()
     }
     fn source_context(&self, _: &ContextRequest) -> StoreResult<SourceContext> {
@@ -180,7 +180,7 @@ impl Query for Fake {
     fn check_query(&self, _: &str) -> StoreResult<Option<QlError>> {
         unsupported()
     }
-    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         unsupported()
     }
     fn export(&self, _: &ExportRequest) -> StoreResult<ExportResult> {

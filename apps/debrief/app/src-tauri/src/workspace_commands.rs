@@ -417,7 +417,7 @@ pub async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResu
     with_store(&state, move |s| s.chart(&request)).await
 }
 
-pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
+pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<Bounded<ExtractPreview>> {
     with_store(&state, move |s| s.preview_extractor(&request)).await
 }
 
@@ -463,15 +463,15 @@ pub async fn query_runs(state: CurrentWindow, request: debrief_core::spans::Runs
 pub async fn preview_spans(
     state: CurrentWindow,
     request: debrief_core::spans::SpanPreviewRequest,
-) -> CmdResult<debrief_core::spans::SpanPreview> {
+) -> CmdResult<Bounded<debrief_core::spans::SpanPreview>> {
     with_store(&state, move |s| s.preview_spans(&request)).await
 }
 
 /// Import problems of the window's sources (ADR 0014 §5): unreadable timestamps, lines too long, files no
 /// importer reads... counted per source and kind, with sample lines and a checked fix where there is one.
-pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
+pub async fn import_problems(state: CurrentWindow) -> CmdResult<Bounded<Vec<debrief_core::ports::DiagnosticRow>>> {
     if state.engine.opened().is_none() {
-        return Ok(Vec::new());
+        return Ok(Bounded::complete(Vec::new()));
     }
     with_store(&state, |s| s.problems()).await
 }
@@ -1108,9 +1108,9 @@ mod tests {
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
         assert_eq!(block(query_facet(st(), facet)).unwrap().json()["distinct"], 2);
         let chart: ChartRequest = serde_json::from_value(json!({"chartId": "events-by-level"})).unwrap();
-        assert!(block(query_chart(st(), chart)).unwrap().json()["series"].is_array());
+        assert!(block(query_chart(st(), chart)).unwrap().json()["series"]["result"].is_array());
         let preview: ExtractPreviewRequest = serde_json::from_value(json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
-        assert!(block(preview_extractor(st(), preview)).unwrap().json()["error"].is_string());
+        assert!(block(preview_extractor(st(), preview)).unwrap().json()["result"]["error"].is_string());
 
         let id = summary["sources"][0]["id"].as_u64().unwrap() as u32;
         let summary = block(remove_source(st(), id)).unwrap().json();
@@ -1168,7 +1168,7 @@ mod tests {
         .unwrap();
         let app = test_app(None);
         // Nothing opened: nothing to report, without starting the store.
-        assert!(block(import_problems(main_window(&app))).unwrap().is_empty());
+        assert!(block(import_problems(main_window(&app))).unwrap().result().is_empty());
         assert!(block(index_status(main_window(&app))).unwrap().ready);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         crate::test_support::finished(
@@ -1181,7 +1181,7 @@ mod tests {
         )
         .unwrap();
         let problems = block(import_problems(main_window(&app))).unwrap();
-        assert!(!problems.is_empty(), "the unreadable timestamps are a problem");
+        assert!(!problems.result().is_empty(), "the unreadable timestamps are a problem");
         let fix: debrief_core::ports::QuickFix =
             serde_json::from_value(json!({"parserOverride": "[format]\ntimestamp_formats = ['%d.%m.%Y %H:%M:%S']\n"})).unwrap();
         let e = block(evaluate_fix(main_window(&app), fix)).unwrap();

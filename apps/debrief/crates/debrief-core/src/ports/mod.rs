@@ -196,7 +196,7 @@ pub trait Query: Send + Sync {
     /// wide `raw` column empty (re-deriving from `raw` is the store's own job, see [`Profiles`]).
     fn scan(&self, filter: &Filter, visit: &mut dyn FnMut(&EventBatch) -> ControlFlow<()>) -> StoreResult<()>;
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData>;
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats>;
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>>;
     /// The original lines around an event.
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext>;
     fn run_query(&self, req: &QueryRequest) -> StoreResult<QlResult> {
@@ -205,7 +205,7 @@ pub trait Query: Send + Sync {
     /// [`run_query`](Self::run_query), stopped (with [`StoreError::Cancelled`]) when `control` is cancelled.
     fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult>;
     fn check_query(&self, text: &str) -> StoreResult<Option<QlError>>;
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>>;
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>>;
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult>;
     /// Names the store knows that look like `req.text` (field values and entities found in event text), from its
     /// catalogue; `built: false` until every source is catalogued. A store without a catalogue says so.
@@ -263,10 +263,10 @@ pub trait Profiles: Send + Sync {
     /// changed).
     fn set_profile(&self, profile: Profile) -> StoreResult<ImportSession>;
     /// Which parser each source was read with (ADR 0026).
-    fn parsers(&self) -> StoreResult<Vec<ParserUse>>;
+    fn parsers(&self) -> StoreResult<Bounded<Vec<ParserUse>>>;
     /// Replaces the parser library (the store keeps its per-source choices); nothing is read again. Returns
     /// the sources read with a parser that is no longer the one the library reads them with.
-    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Vec<SourceId>>;
+    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>>;
     /// Reads again the sources [`Profiles::set_parsers`] called stale and retries the files no parser read.
     fn reread_parsers(&self) -> StoreResult<ImportSession>;
     /// What changing the library's parser `parser.id` to `parser` would do: the sources it read again.
@@ -274,18 +274,18 @@ pub trait Profiles: Send + Sync {
     /// "Parse with…": reads one source with the library's parser `parser` (`None`: the automatic choice).
     fn assign_parser(&self, source: SourceId, parser: Option<&str>) -> StoreResult<ImportSession>;
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview>;
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview>;
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>>;
     /// Proposes `[[span]]` rules that pair the example start/end events, each evaluated on the data.
     fn propose_span_rule(&self, req: &crate::spans::infer::SpanRuleRequest) -> StoreResult<crate::spans::infer::SpanProposal>;
     /// The Runs editor's preview of a draft rule: checked against the profile and paired over the events.
-    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<crate::spans::SpanPreview>;
+    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<Bounded<crate::spans::SpanPreview>>;
     /// What a rule (a profile override adding a `[[span]]`) does on the data; verifies AI-proposed rules.
     fn evaluate_span_rule(&self, req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Bounded<crate::spans::infer::SpanEvaluation>>;
 }
 
 /// Import problems and engine-verified quick fixes (ADR 0014 §5).
 pub trait Diagnostics: Send + Sync {
-    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>>;
+    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>>;
     /// How many affected events a proposed fix would repair, checked on the stored samples.
     fn evaluate_fix(&self, fix: &QuickFix) -> StoreResult<FixEvaluation>;
 }
@@ -383,7 +383,7 @@ pub trait Redaction: Send + Sync {
     ) -> StoreResult<crate::redact::copy::RedactedExport> {
         Err(StoreError::unsupported("the redacted project copy", "ADR 0041"))
     }
-    fn redaction_summary(&self, _req: &crate::redact::RedactionSummaryRequest) -> StoreResult<crate::redact::RedactionSummary> {
+    fn redaction_summary(&self, _req: &crate::redact::RedactionSummaryRequest) -> StoreResult<Bounded<crate::redact::RedactionSummary>> {
         Err(StoreError::unsupported("the redaction summary", "ADR 0014 6c"))
     }
 }
@@ -408,7 +408,7 @@ pub trait Skew: Send + Sync {
     }
     /// Offsets that would align each source with a reference, from events sharing a correlation id (at most
     /// [`crate::skew::MAX_IDS`] ids).
-    fn suggest_offsets(&self, _req: &crate::skew::SuggestRequest) -> StoreResult<crate::skew::SuggestResult> {
+    fn suggest_offsets(&self, _req: &crate::skew::SuggestRequest) -> StoreResult<Bounded<crate::skew::SuggestResult>> {
         Err(StoreError::unsupported("clock-skew correction", "6c"))
     }
 }

@@ -54,46 +54,50 @@ impl Inner {
         }
         let profile = self.profile();
         let candidates = propose(&pairs, &req.hints, &profile.profile).map_err(invalid)?;
-        let mut out = SpanProposal::default();
-        for candidate in candidates {
+        let mut evaluated = Vec::new();
+        for candidate in candidates.result() {
             let check = SpanRuleCheck {
                 profile_override: candidate.profile_override.clone(),
                 kind: candidate.kind.clone(),
             };
-            let evaluated = self.evaluate_span_rule(&check)?;
-            out.notes.extend(evaluated.cuts().iter().map(debrief_core::ports::Cut::describe));
-            out.candidates.push(EvaluatedCandidate {
-                candidate,
-                evaluation: evaluated.into_result(),
+            evaluated.push(EvaluatedCandidate {
+                candidate: candidate.clone(),
+                evaluation: self.evaluate_span_rule(&check)?,
             });
         }
         // The rule that pairs the most events cleanly first.
-        out.candidates.sort_by_key(|c| {
-            let e = &c.evaluation;
+        evaluated.sort_by_key(|c| {
+            let e = c.evaluation.result();
             std::cmp::Reverse(e.spans as i64 - (e.unmatched_starts + e.unmatched_ends) as i64)
         });
-        Ok(out)
+        Ok(SpanProposal {
+            candidates: candidates.map(|_| evaluated),
+        })
     }
 
     /// The Runs editor's preview: the draft paired over the timed events in time order (at most
     /// [`crate::analysis::MAX_ANALYSED`]).
-    pub(crate) fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
+    pub(crate) fn preview_spans(
+        &self,
+        req: &debrief_core::spans::SpanPreviewRequest,
+    ) -> StoreResult<Bounded<debrief_core::spans::SpanPreview>> {
         let profile = self.profile();
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let mut p = debrief_core::spans::preview::SpanPreviewer::new(req, &profile, ctx.default_group_by.clone());
         drop(conn);
+        let mut unread = None;
         if p.wants_events() {
             let (group_by, scopes) = (ctx.default_group_by.clone(), ctx.key_scopes.clone());
-            // The preview can't say yet that it stopped early: its form is still the old one (`PreviewSpans`, 6b).
-            let _ = self.stream_rows(&Filter::default(), self.analysed_at_most(), &mut |r| {
+            let looked_at = self.stream_rows(&Filter::default(), self.analysed_at_most(), &mut |r| {
                 if r.rec.ts.is_some() {
                     let lane = group_key_in(&group_by, &scopes, &r.rec, &r.source);
                     p.add(&r.rec, &r.source, &lane);
                 }
             })?;
+            unread = looked_at.cut(&EVENTS, FieldPath::lit("events"));
         }
-        Ok(p.finish())
+        Ok(Bounded::with(p.finish(), unread))
     }
 
     pub(crate) fn evaluate_span_rule(&self, req: &SpanRuleCheck) -> StoreResult<Bounded<SpanEvaluation>> {

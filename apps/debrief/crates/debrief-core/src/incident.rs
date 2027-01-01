@@ -8,7 +8,7 @@ use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
 use crate::batch::EventId;
 use crate::known_issues::IssueMatch;
-use crate::ports::{Store, StoreResult};
+use crate::ports::{Bounded, Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
 use crate::query::Times;
@@ -315,6 +315,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     // Import problems: what could not be read, so the reader knows what the data lacks.
     let blocks: Vec<Block> = store
         .problems()
+        .map(Bounded::into_result)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.count > 0)

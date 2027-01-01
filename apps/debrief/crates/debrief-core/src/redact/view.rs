@@ -10,18 +10,20 @@ use super::{hits_of, Counts, RedactCfg, Redactor, RuleHits, Salt};
 use crate::api::{Facet, FacetValue, SourceContext};
 use crate::batch::EventId;
 use crate::dashboard::TileData;
+use crate::limits::{REDACTED_EVENTS, REDACTION_SAMPLES};
 use crate::model::Record;
-use crate::ports::{EventView, Filter, PageReply, Query, StoreError, StoreResult};
+use crate::ports::{Bounded, Cut, EventView, Filter, PageReply, Query, StoreError, StoreResult};
 use crate::ql::QlResult;
+use paddock_limits::FieldPath;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 /// Most events a redaction summary scans.
-pub const MAX_SCANNED: usize = 200_000;
+pub const MAX_SCANNED: usize = REDACTED_EVENTS.limit() as usize;
 /// Most before/after samples in a summary.
-pub const MAX_SAMPLES: usize = 20;
+pub const MAX_SAMPLES: usize = REDACTION_SAMPLES.limit() as usize;
 
 /// Why the view cannot be switched on.
 pub const NO_RULES: &str = "the profile has no redaction rules: add detectors or [[redact.rule]] to its [redact] section";
@@ -66,10 +68,30 @@ pub struct RedactionSummary {
     pub scanned: usize,
     /// Of those, events with at least one match.
     pub changed: usize,
-    /// More events matched the query than were scanned.
-    pub truncated: bool,
-    pub hits: Vec<RuleHits>,
-    pub samples: Vec<RedactionSample>,
+    /// One entry for each rule that matched.
+    pub hits: Bounded<Vec<RuleHits>>,
+    /// The first changed events.
+    pub samples: Bounded<Vec<RedactionSample>>,
+}
+
+impl RedactionSummary {
+    /// What was counted in the first `scanned` events; `more`: others matched the query too and were not looked at.
+    pub(crate) fn of(
+        scanned: usize,
+        more: bool,
+        changed: usize,
+        hits: Vec<RuleHits>,
+        samples: Vec<RedactionSample>,
+    ) -> Bounded<RedactionSummary> {
+        let (n, all) = (scanned as u64, scanned as u64 + u64::from(more));
+        let summary = RedactionSummary {
+            scanned,
+            changed,
+            hits: Bounded::complete(hits),
+            samples: Bounded::counted(samples, changed as u64, &REDACTION_SAMPLES, FieldPath::lit("samples")),
+        };
+        Bounded::with(summary, Cut::at_least(&REDACTED_EVENTS, FieldPath::lit("events"), n, all))
+    }
 }
 
 /// The redactor of a redacted view: the profile's rules with a fresh salt (hashes are stable while the view is on
@@ -200,7 +222,7 @@ impl Redactor {
 /// What the rules of `cfg` would change in the events matching `req.query`: hits per rule over at most
 /// [`MAX_SCANNED`] of them (scanned in time order), with up to `req.samples` (at most [`MAX_SAMPLES`]) before/after
 /// samples. A redaction configuration that does not compile is [`StoreError::Invalid`].
-pub fn summary<S: Query + ?Sized>(store: &S, cfg: &RedactCfg, req: &RedactionSummaryRequest) -> StoreResult<RedactionSummary> {
+pub fn summary<S: Query + ?Sized>(store: &S, cfg: &RedactCfg, req: &RedactionSummaryRequest) -> StoreResult<Bounded<RedactionSummary>> {
     summary_within(store, cfg, req, MAX_SCANNED)
 }
 
@@ -210,17 +232,17 @@ pub fn summary_within<S: Query + ?Sized>(
     cfg: &RedactCfg,
     req: &RedactionSummaryRequest,
     max_scanned: usize,
-) -> StoreResult<RedactionSummary> {
+) -> StoreResult<Bounded<RedactionSummary>> {
     let max_scanned = max_scanned.min(MAX_SCANNED);
     let redactor = Redactor::from_config(cfg, Salt::random()).map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
     let wanted = req.samples.min(MAX_SAMPLES);
     let mut counts = Counts::new();
-    let (mut scanned, mut changed, mut truncated) = (0usize, 0usize, false);
+    let (mut scanned, mut changed, mut more) = (0usize, 0usize, false);
     let mut samples = Vec::new();
     store.scan(&req.query, &mut |batch| {
         for row in batch.rows() {
             if scanned == max_scanned {
-                truncated = true;
+                more = true;
                 return ControlFlow::Break(());
             }
             scanned += 1;
@@ -234,13 +256,7 @@ pub fn summary_within<S: Query + ?Sized>(
         }
         ControlFlow::Continue(())
     })?;
-    Ok(RedactionSummary {
-        scanned,
-        changed,
-        truncated,
-        hits: hits_of(&redactor, &counts),
-        samples,
-    })
+    Ok(RedactionSummary::of(scanned, more, changed, hits_of(&redactor, &counts), samples))
 }
 
 /// The message, or the properties when only they changed.

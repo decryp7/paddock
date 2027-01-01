@@ -86,9 +86,9 @@ macro_rules! store_port_table {
                     call Timeline: fn timeline(req: &TimelineRequest) -> Timeline;
                     call Facet: fn facet(req: &FacetRequest) -> Facet;
                     analysis Chart: fn chart(req: &ChartRequest) -> ChartData;
-                    analysis FieldStats: fn field_stats(req: &FieldStatsRequest) -> FieldStats;
+                    analysis FieldStats: fn field_stats(req: &FieldStatsRequest) -> Bounded<FieldStats>;
                     call SourceContext: fn source_context(req: &ContextRequest) -> SourceContext;
-                    call CompleteQuery: fn complete_query(req: &CompletionRequest) -> Vec<Completion>;
+                    call CompleteQuery: fn complete_query(req: &CompletionRequest) -> Bounded<Vec<Completion>>;
                     analysis Export: fn export(req: &ExportRequest) -> ExportResult;
                     call Catalogue: fn catalogue(req: &CatalogueRequest) -> CatalogueReply;
                     call CatalogueStatus: fn catalogue_status(req: &CatalogueStatusRequest) -> CatalogueStatus;
@@ -126,16 +126,16 @@ macro_rules! store_port_table {
                     call ActiveProfile: fn active_profile() -> Profile;
                     call ValidateProfile: fn validate_profile(profile: &Profile) -> ();
                     analysis PreviewParse: fn preview_parse(req: &ParsePreviewRequest) -> ParsePreview;
-                    analysis PreviewExtractor: fn preview_extractor(req: &ExtractPreviewRequest) -> ExtractPreview;
-                    call Parsers: fn parsers() -> Vec<ParserUse>;
+                    analysis PreviewExtractor: fn preview_extractor(req: &ExtractPreviewRequest) -> Bounded<ExtractPreview>;
+                    call Parsers: fn parsers() -> Bounded<Vec<ParserUse>>;
                     call ClassifyParser: fn classify_parser(parser: &ParserDef) -> ParserChange;
-                    analysis PreviewSpans: fn preview_spans(req: &SpanPreviewRequest) -> SpanPreview;
+                    analysis PreviewSpans: fn preview_spans(req: &SpanPreviewRequest) -> Bounded<SpanPreview>;
                     analysis ProposeSpanRule: fn propose_span_rule(req: &SpanRuleRequest) -> SpanProposal;
                     analysis EvaluateSpanRule: fn evaluate_span_rule(req: &SpanRuleCheck) -> Bounded<SpanEvaluation>;
                 }
                 custom {
                     SetProfile: fn set_profile(profile: Profile) -> ImportSession = client remote_set_profile, server serve_set_profile;
-                    SetParsers: fn set_parsers(setup: &ParserSetup) -> Vec<SourceId> = client remote_set_parsers, server serve_set_parsers;
+                    SetParsers: fn set_parsers(setup: &ParserSetup) -> Bounded<Vec<SourceId>> = client remote_set_parsers, server serve_set_parsers;
                     RereadParsers: fn reread_parsers() -> ImportSession = client remote_reread_parsers, server serve_reread_parsers;
                     AssignParser: fn assign_parser(source: SourceId, parser: Option<&str>) -> ImportSession
                         = client remote_assign_parser, server serve_assign_parser;
@@ -143,7 +143,7 @@ macro_rules! store_port_table {
             }
             Diagnostics {
                 plain {
-                    call Problems: fn problems() -> Vec<DiagnosticRow>;
+                    call Problems: fn problems() -> Bounded<Vec<DiagnosticRow>>;
                     analysis EvaluateFix: fn evaluate_fix(fix: &QuickFix) -> FixEvaluation;
                 }
                 custom {}
@@ -195,7 +195,7 @@ macro_rules! store_port_table {
             }
             Redaction {
                 plain {
-                    analysis RedactionSummary: fn redaction_summary(req: &RedactionSummaryRequest) -> RedactionSummary;
+                    analysis RedactionSummary: fn redaction_summary(req: &RedactionSummaryRequest) -> Bounded<RedactionSummary>;
                     long ExportRedactedProject: fn export_redacted_project(req: &RedactedExportRequest) -> RedactedExport;
                 }
                 custom {}
@@ -205,7 +205,7 @@ macro_rules! store_port_table {
                     call ClockOffsets: fn clock_offsets() -> ClockOffsets;
                     long SetClockOffsets: fn set_clock_offsets(offsets: &ClockOffsets) -> ();
                     long SetSourceOffset: fn set_source_offset(req: &SetOffsetRequest) -> OffsetChange;
-                    analysis SuggestOffsets: fn suggest_offsets(req: &SuggestRequest) -> SuggestResult;
+                    analysis SuggestOffsets: fn suggest_offsets(req: &SuggestRequest) -> Bounded<SuggestResult>;
                 }
                 custom {}
             }

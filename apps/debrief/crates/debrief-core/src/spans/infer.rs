@@ -13,7 +13,7 @@ use super::pairing::{Edge, Pairer, RunStatus};
 use super::{SpanCfg, SpanRule};
 use crate::batch::EventId;
 use crate::condition::{CondValue, ConditionCfg};
-use crate::limits::SPAN_SAMPLES;
+use crate::limits::{SPAN_PROPOSALS, SPAN_SAMPLES};
 use crate::model::Record;
 use crate::profile::{CompiledProfile, ExtractCfg, FieldSpec, FieldType, MarkerCfg, Profile};
 use crate::row::RowRef;
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Most example pairs looked at.
 pub const MAX_EXAMPLES: usize = 20;
 /// Most key candidates proposed.
-pub const MAX_CANDIDATES: usize = 3;
+pub const MAX_CANDIDATES: usize = SPAN_PROPOSALS.limit() as usize;
 /// Characters of an example message looked at.
 const MAX_MESSAGE: usize = 2000;
 /// The class of characters a key consists of (bounded by the regex size limits of `user_regex`).
@@ -145,15 +145,14 @@ pub struct SpanRuleCheck {
 pub struct EvaluatedCandidate {
     #[serde(flatten)]
     pub candidate: SpanCandidate,
-    pub evaluation: SpanEvaluation,
+    pub evaluation: Bounded<SpanEvaluation>,
 }
 
 /// The proposal: candidates, best first, each evaluated on the data.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanProposal {
-    pub candidates: Vec<EvaluatedCandidate>,
-    pub notes: Vec<String>,
+    pub candidates: Bounded<Vec<EvaluatedCandidate>>,
 }
 
 /// A token of a message: its text and byte span.
@@ -409,7 +408,7 @@ fn override_toml(profile: &Profile, kind: &str, key: &KeySource, start: &Conditi
 }
 
 /// Proposes rules that pair the example (start, end) events, best first (not yet evaluated).
-pub fn propose(pairs: &[(&dyn RowRef, &dyn RowRef)], hints: &SpanHints, profile: &Profile) -> Result<Vec<SpanCandidate>> {
+pub fn propose(pairs: &[(&dyn RowRef, &dyn RowRef)], hints: &SpanHints, profile: &Profile) -> Result<Bounded<Vec<SpanCandidate>>> {
     if pairs.is_empty() {
         bail!("pick at least one start event and the end event that belongs to it");
     }
@@ -519,6 +518,7 @@ pub fn propose(pairs: &[(&dyn RowRef, &dyn RowRef)], hints: &SpanHints, profile:
         bail!("no word or field is shared by each start and its end; name the field that pairs them, or pick other examples");
     }
     keys.sort_by_key(|(_, _, rank)| *rank);
+    let found = keys.len() as u64;
     let mut out = Vec::new();
     for (key, example_keys, _) in keys.into_iter().take(MAX_CANDIDATES) {
         let by = match &key {
@@ -535,7 +535,7 @@ pub fn propose(pairs: &[(&dyn RowRef, &dyn RowRef)], hints: &SpanHints, profile:
             kind: kind.clone(),
         });
     }
-    Ok(out)
+    Ok(Bounded::counted(out, found, &SPAN_PROPOSALS, FieldPath::lit("candidates")))
 }
 
 /// Evaluates the `[[span]]` rule `kind` of a compiled profile over events in time order: the profile's

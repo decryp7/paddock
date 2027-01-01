@@ -340,7 +340,7 @@ impl Engine {
     fn hand_parsers(&self, store: &dyn Store) {
         let setup = crate::sync::lock(&self.parsers).clone();
         match store.set_parsers(&setup) {
-            Ok(stale) => *crate::sync::lock(&self.stale_parsers) = stale.len(),
+            Ok(stale) => *crate::sync::lock(&self.stale_parsers) = stale.result().len(),
             Err(e) => log::warn!("the parser library could not be handed to the store: {e}"),
         }
     }

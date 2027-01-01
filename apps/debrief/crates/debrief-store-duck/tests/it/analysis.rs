@@ -170,7 +170,7 @@ fn check_analyses(p: &Pair) {
             same(
                 &format!("field stats {field} {name}"),
                 to(p.ws.field_stats(&fr).unwrap()),
-                to(p.duck.field_stats(&fr).unwrap()),
+                to(p.duck.field_stats(&fr).unwrap().into_result()),
                 &ids,
             );
         }

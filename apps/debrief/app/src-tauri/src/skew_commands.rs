@@ -6,6 +6,7 @@ use crate::activity::OpId;
 use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
+use debrief_core::ports::Bounded;
 use debrief_core::skew::{OffsetChange, SetOffsetRequest, SuggestRequest, SuggestResult};
 
 /// Sets a source's clock offset and moves its events.
@@ -27,7 +28,7 @@ pub async fn set_source_offset(app: App, state: CurrentWindow, _op: OpId, reques
 }
 
 /// Offsets that would align each source with a reference, from events sharing a correlation id.
-pub async fn suggest_offsets(state: CurrentWindow, request: Option<SuggestRequest>) -> CmdResult<SuggestResult> {
+pub async fn suggest_offsets(state: CurrentWindow, request: Option<SuggestRequest>) -> CmdResult<Bounded<SuggestResult>> {
     let request = request.unwrap_or_default();
     crate::engine::with_store(&state, move |s| s.suggest_offsets(&request)).await
 }
@@ -65,19 +66,17 @@ mod tests {
         )
         .unwrap();
         let st = || main_window(&app);
-        let suggested = block(suggest_offsets(st(), None)).unwrap();
-        assert_eq!(suggested.suggestions.len(), 1);
-        assert_eq!(suggested.suggestions[0].suggested_ms.abs(), 2_500);
-        let target = suggested.suggestions[0].source;
-        let req: SetOffsetRequest = serde_json::from_value(
-            serde_json::json!({"kind": "manual", "source": target, "offsetMs": suggested.suggestions[0].suggested_ms}),
-        )
-        .unwrap();
+        let suggested = block(suggest_offsets(st(), None)).unwrap().into_result().suggestions.into_result();
+        assert_eq!(suggested.len(), 1);
+        assert_eq!(suggested[0].suggested_ms.abs(), 2_500);
+        let target = suggested[0].source;
+        let req: SetOffsetRequest =
+            serde_json::from_value(serde_json::json!({"kind": "manual", "source": target, "offsetMs": suggested[0].suggested_ms})).unwrap();
         let change = block(set_source_offset(app.handle().clone(), st(), OpId::default(), req)).unwrap();
         assert_eq!((change.source, change.ids_changed_from), (target, None));
         // The corrected source now agrees with the reference: nothing left to suggest for it.
         let after = block(suggest_offsets(st(), None)).unwrap();
-        assert_eq!(after.suggestions[0].current_ms, suggested.suggestions[0].suggested_ms);
+        assert_eq!(after.result().suggestions.result()[0].current_ms, suggested[0].suggested_ms);
         // Refused: too large.
         let big: SetOffsetRequest =
             serde_json::from_value(serde_json::json!({"kind": "manual", "source": target, "offsetMs": 9_999_999_999i64})).unwrap();

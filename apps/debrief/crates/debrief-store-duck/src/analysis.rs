@@ -15,7 +15,7 @@ use debrief_core::api::{
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
 use debrief_core::chart::{chart_defs, chart_value, parse_y, Agg, Buckets, SeriesBuilder};
 use debrief_core::exceptions::{self, ExceptionGroup};
-use debrief_core::limits::{self, FieldPath, Selection as Kept, CORRELATED, EVENTS, PATTERNS};
+use debrief_core::limits::{self, FieldPath, Selection as Kept, CHART_MARKS, CORRELATED, EVENTS, PATTERNS};
 use debrief_core::patterns::{self, MinerConfig, Pattern, PatternMiner};
 use debrief_core::ports::{page::DataVersion, Analysis, AnalysisRun, Bounded, Cut, Filter, StoreError, StoreResult, TracesReply};
 use debrief_core::profile::compile_conditions;
@@ -75,9 +75,6 @@ impl Read<'_> {
 
 /// Most events a correlation lists.
 const MAX_CORRELATED: u64 = CORRELATED.limit();
-
-/// Lifecycle markers drawn on a chart.
-const MAX_LIFECYCLE: usize = 500;
 
 /// Events read in time order a window of time at a time (see [`EventStream::ordered`]).
 struct Chunks<'c> {
@@ -1104,7 +1101,7 @@ impl Inner {
         Ok(book::runs_reply(&profile, &rules, &pairers, &anns, req))
     }
 
-    pub(crate) fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+    pub(crate) fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
         let buckets = req.buckets.clamp(1, 200);
         {
             let conn = self.conn()?;
@@ -1112,16 +1109,12 @@ impl Inner {
             let (sf, _) = self.compile(&ctx, &req.query)?;
             let exprs = (text_expr(&req.field, &ctx.fields), number_expr(&req.field, &ctx.fields));
             if let (true, (Some(t), Some(n))) = (sf.exact, exprs) {
-                return self.field_stats_sql(&conn, &sf, &t, &n, buckets);
+                return self.field_stats_sql(&conn, &sf, &t, &n, buckets).map(Bounded::complete);
             }
         }
-        Ok(self
-            .analyse(
-                &req.query,
-                Read::unordered(Columns::only(req.field == "@message", [req.field.clone()])),
-                |rows, _| analysis::field_stats(rows, &req.field, req.buckets.clamp(1, 200)),
-            )?
-            .0)
+        let read = Read::unordered(Columns::only(req.field == "@message", [req.field.clone()]));
+        let (stats, looked_at) = self.analyse(&req.query, read, |rows, _| analysis::field_stats(rows, &req.field, buckets))?;
+        Ok(Bounded::with(stats, looked_at.cut(&EVENTS, FieldPath::lit("events"))))
     }
 
     /// Field statistics as SQL aggregates (no row leaves the database): counts, the numeric summary with the
@@ -1160,7 +1153,7 @@ impl Inner {
             .map_err(engine)?;
         let (total, count, numbers, min, max, mean, stddev, q) = row;
         let mut top = Vec::new();
-        let mut distinct = 0usize;
+        let mut distinct = 0;
         {
             let mut stmt = conn
                 .prepare(&format!(
@@ -1173,7 +1166,7 @@ impl Inner {
                 .map_err(engine)?;
             for row in rows {
                 let (value, c, d) = row.map_err(engine)?;
-                distinct = (d as usize).min(debrief_core::analysis::field_stats::MAX_DISTINCT);
+                distinct = d;
                 top.push(ValueCount { value, count: c });
             }
         }
@@ -1232,9 +1225,8 @@ impl Inner {
         Ok(FieldStats {
             count,
             missing: total - count,
-            distinct,
             numeric,
-            top,
+            top: FieldStats::top(top, distinct),
         })
     }
 
@@ -1390,7 +1382,7 @@ impl Inner {
             .filter(|(_, k)| *k == "fatal")
             .fold(0u64, |m, (i, _)| m | (1 << i));
         let mask = (profile.lifecycle_mask | fatal) & ctx.visible;
-        let mut lifecycle = Vec::new();
+        let mut lifecycle = Bounded::complete(Vec::new());
         if mask != 0 {
             let sql = format!(
                 "SELECT {} FROM {FROM} WHERE {} AND (e.markers & {mask}::UBIGINT) <> 0 AND e.ts >= {from} AND e.ts <= {to} {}",
@@ -1400,22 +1392,17 @@ impl Inner {
             );
             // Only the structural criteria apply to lifecycle markers.
             let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
-            for r in stream.by_ref() {
-                if !cq.structural_row(&r, None) {
-                    continue;
-                }
-                let m = r.markers() & mask;
-                lifecycle.push(LifecycleEvent {
-                    kind: ctx.marker_kinds[m.trailing_zeros() as usize].clone(),
-                    ts: r.ts().unwrap_or_default(),
-                    group: cq.group_key_of(&r),
-                    id: r.id,
-                });
-                if lifecycle.len() >= MAX_LIFECYCLE {
-                    break;
-                }
+            let marks = stream.by_ref().filter(|r| cq.structural_row(r, None)).map(|r| LifecycleEvent {
+                kind: ctx.marker_kinds[(r.markers() & mask).trailing_zeros() as usize].clone(),
+                ts: r.ts().unwrap_or_default(),
+                group: cq.group_key_of(&r),
+                id: r.id,
+            });
+            lifecycle = Bounded::first(marks, &CHART_MARKS, FieldPath::lit("lifecycle"));
+            // The rest isn't read, but what went wrong on the way is told.
+            if let Some(e) = stream.error.take() {
+                return Err(e);
             }
-            drop(stream);
         }
         Ok(ChartData {
             def,

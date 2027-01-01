@@ -73,6 +73,32 @@ rows! {
     OUTLIERS: TopBy = "outliers.shown", 200;
     /// Runs that show what a proposed rule pairs.
     SPAN_SAMPLES: First = "spans.samples", 20;
+    /// Runs, and runs that need a look, that the preview of a rule shows.
+    SPAN_PREVIEW: First = "spans.preview", 20;
+    /// Rules proposed from examples, the likeliest first.
+    SPAN_PROPOSALS: First = "spans.proposals", 3;
+    /// Lines of a chart; the smaller ones are added up in the last one.
+    CHART_SERIES: TopBy = "chart.series", 8;
+    /// Starts, stops and failures marked in a chart.
+    CHART_MARKS: First = "chart.marks", 500;
+    /// Values of a field that its statistics list, the most frequent ones.
+    FIELD_VALUES: TopBy = "fields.values", 20;
+    /// Different values of a field that are counted.
+    FIELD_DISTINCT: Maybe = "fields.distinct", 10_000;
+    /// Events that the preview of an extractor reads.
+    EXTRACTED_EVENTS: First = "extract.events", 200_000;
+    /// Matches that the preview of an extractor shows; a question can ask for fewer.
+    EXTRACT_SAMPLES: First = "extract.samples", 1_000;
+    /// Events that the preview of a parser shows; a question can ask for fewer.
+    PARSED_EVENTS: First = "parse.events", 5_000;
+    /// Events that the preview of a redaction reads.
+    REDACTED_EVENTS: First = "redaction.events", 200_000;
+    /// Events that the preview of a redaction shows before and after; a question can ask for fewer.
+    REDACTION_SAMPLES: First = "redaction.samples", 20;
+    /// Events that are read to suggest clock offsets.
+    OFFSET_EVENTS: First = "offsets.events", 5_000_000;
+    /// Ids that are compared to suggest clock offsets.
+    OFFSET_IDS: Maybe = "offsets.ids", 500_000;
 }
 
 /// Makes every row known to what reads answers from another process: then an unknown name in such an answer can't keep out one of

@@ -290,10 +290,12 @@ fn parse_preview_uses_the_real_engine() {
         limit: 1,
     });
     assert_eq!(p.error, None);
-    assert_eq!((p.importer.as_deref(), p.total, p.records.len()), (Some("text"), 2, 1));
-    assert_eq!(p.records[0].fields["MachineName"], "WEB09");
-    assert_eq!(p.records[0].fields["Team"], "ops");
-    assert_eq!(p.records[0].level, debrief_core::model::Level::Warning);
+    assert_eq!((p.importer.as_deref(), p.total, p.records.result().len()), (Some("text"), 2, 1));
+    let [cut] = p.records.cuts() else { panic!("{p:?}") };
+    assert_eq!((cut.of().as_str(), cut.shown()), ("records", 1), "one of two events");
+    assert_eq!(p.records.result()[0].fields["MachineName"], "WEB09");
+    assert_eq!(p.records.result()[0].fields["Team"], "ops");
+    assert_eq!(p.records.result()[0].level, debrief_core::model::Level::Warning);
 
     let nothing = s.preview_parse(&ParsePreviewRequest {
         toml: String::new(),
@@ -318,7 +320,7 @@ fn parse_preview_uses_the_real_engine() {
         file_name: String::new(),
         limit: 5,
     });
-    assert_eq!(start.records[0].markers, ["start"]);
+    assert_eq!(start.records.result()[0].markers, ["start"]);
 }
 
 #[test]

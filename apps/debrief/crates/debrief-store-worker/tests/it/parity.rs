@@ -337,7 +337,7 @@ fn the_redaction_summary_over_the_worker_answers_like_the_store() {
     local.open(&[samples().join("serilog-clef")]).unwrap().wait().unwrap();
     let request: debrief_core::redact::RedactionSummaryRequest = req(json!({"query": {}, "samples": 4}));
     let expected = local.redaction_summary(&request).unwrap();
-    assert!(expected.changed > 0, "the samples hold something to redact");
+    assert!(expected.result().changed > 0, "the samples hold something to redact");
     drop(local);
 
     let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
@@ -371,7 +371,9 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
     out.push((
         "suggest".into(),
         j(suggest
+            .result()
             .suggestions
+            .result()
             .iter()
             .map(|x| (x.suggested_ms, x.pairs, x.agreeing))
             .collect::<Vec<_>>()),

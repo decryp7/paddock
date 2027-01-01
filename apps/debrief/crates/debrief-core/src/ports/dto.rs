@@ -7,6 +7,7 @@ use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
+use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -69,10 +70,9 @@ pub struct ParserDef {
 #[serde(rename_all = "camelCase")]
 pub struct ParserUse {
     pub parser: ParserRef,
-    pub sources: Vec<SourceId>,
+    pub sources: Bounded<Vec<SourceId>>,
     /// Those of `sources` the user chose this parser for ("Parse with…"); the others were matched automatically.
-    #[serde(default)]
-    pub chosen: Vec<SourceId>,
+    pub chosen: Bounded<Vec<SourceId>>,
 }
 
 /// What changing a parser would cost: the class of the change and the sources it touches.
@@ -83,7 +83,7 @@ pub struct ParserChange {
     /// Changed sections, e.g. `parse`, `extract`.
     pub sections: Vec<String>,
     /// The sources that would be re-derived or re-read.
-    pub sources: Vec<SourceId>,
+    pub sources: Bounded<Vec<SourceId>>,
 }
 
 /// Which files a store holds, so that one that is opened again finds new files and leaves the removed ones out. The store

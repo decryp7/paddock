@@ -5,14 +5,13 @@ use super::config::SpanIssue;
 use super::pairing::{RunEvent, RunStatus};
 use crate::plugin::annotate::{AnnotationDto, FieldMatch};
 use crate::time_span::TimeSpan;
+use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// Most runs one [`RunsReply`] page holds.
 pub const MAX_RUNS_PAGE: usize = 1_000;
 /// Most lanes a [`RunsRequest`] may name.
 pub const MAX_REQUEST_INSTANCES: usize = 10_000;
-/// Runs (and anomalies, separately) a preview lists.
-pub const PREVIEW_RUNS: usize = 20;
 
 /// What a run annotation adds to [`AnnotationDto`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -196,7 +195,7 @@ pub struct SpanPlan {
 }
 
 /// The guided editor's live preview of a draft over the loaded data.
-#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanPreview {
     /// Problems that prevent saving, by form field.
@@ -206,9 +205,9 @@ pub struct SpanPreview {
     /// Over the loaded data (absent while there are errors).
     pub summary: Option<SpanSummary>,
     /// The first runs by start time.
-    pub runs: Vec<AnnotationDto>,
+    pub runs: Bounded<Vec<AnnotationDto>>,
     /// The first anomalies (no start, no stop, too long) by start time.
-    pub anomalies: Vec<AnnotationDto>,
+    pub anomalies: Bounded<Vec<AnnotationDto>>,
     /// What saving writes (absent while there are errors).
     pub plan: Option<SpanPlan>,
 }

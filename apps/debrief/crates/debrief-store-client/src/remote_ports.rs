@@ -130,7 +130,7 @@ impl RemoteStore {
         self.remember_profile(&profile);
         self.session(s)
     }
-    fn remote_set_parsers(&self, setup: &ParserSetup) -> StoreResult<Vec<SourceId>> {
+    fn remote_set_parsers(&self, setup: &ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
         let stale = self.call(StoreOp::SetParsers, setup)?;
         self.remember_parsers(setup);
         Ok(stale)

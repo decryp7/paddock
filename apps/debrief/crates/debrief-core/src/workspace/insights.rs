@@ -10,7 +10,7 @@ use crate::api::{
 };
 use crate::batch::EventId;
 use crate::exceptions::{self, ExceptionGroup};
-use crate::limits::CORRELATED;
+use crate::limits::{CORRELATED, PARSED_EVENTS};
 use crate::model::Record;
 use crate::patterns::Pattern;
 use crate::ports::{Bounded, TracesReply};
@@ -278,35 +278,34 @@ pub fn preview_parse(
         let (records, stats) = compiled.ingest(imported.records, name);
         let dropped = stats.first().map_or(0, |s| s.input) - stats.last().map_or(0, |s| s.output);
         let kinds: Vec<&str> = compiled.markers.iter().map(|m| m.kind.as_str()).collect();
+        let total = records.len();
+        let shown = records
+            .into_iter()
+            .take(req.limit.clamp(1, PARSED_EVENTS.limit() as usize))
+            .map(|r| ParsedPreview {
+                markers: (0..kinds.len())
+                    .filter(|i| r.markers & (1 << i) != 0)
+                    .map(|i| kinds[i].to_string())
+                    .collect(),
+                line: r.line,
+                ts: r.ts,
+                level: r.level,
+                message: r.message,
+                exception: r.exception,
+                fields: r.fields,
+            })
+            .collect();
         Ok(ParsePreview {
             importer: Some(importer.id().to_string()),
             parser: Some(compiled.parser.id.clone()),
-            total: records.len(),
+            total,
             skipped: imported.skipped,
             dropped,
-            records: records
-                .into_iter()
-                .take(req.limit.clamp(1, crate::parser::verify::MAX_PREVIEW_RECORDS))
-                .map(|r| ParsedPreview {
-                    markers: (0..kinds.len())
-                        .filter(|i| r.markers & (1 << i) != 0)
-                        .map(|i| kinds[i].to_string())
-                        .collect(),
-                    line: r.line,
-                    ts: r.ts,
-                    level: r.level,
-                    message: r.message,
-                    exception: r.exception,
-                    fields: r.fields,
-                })
-                .collect(),
+            records: Bounded::counted(shown, total as u64, &PARSED_EVENTS, FieldPath::lit("records")),
             error: None,
         })
     };
-    run().unwrap_or_else(|e| ParsePreview {
-        error: Some(format!("{e:#}")),
-        ..Default::default()
-    })
+    run().unwrap_or_else(|e| ParsePreview::failed(format!("{e:#}")))
 }
 
 impl Workspace {

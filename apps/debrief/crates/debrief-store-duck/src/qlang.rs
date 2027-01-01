@@ -7,7 +7,7 @@ use crate::analysis::{EventStream, MAX_ANALYSED};
 use crate::sql::{Columns, FROM};
 use crate::Inner;
 use debrief_core::api::{CompletionRequest, QueryRequest};
-use debrief_core::ports::{StoreError, StoreResult};
+use debrief_core::ports::{Bounded, StoreError, StoreResult};
 use debrief_core::ql::{self, Completion, QlError, QlResult, QueryControl, RunError};
 
 impl Inner {
@@ -153,8 +153,8 @@ impl Inner {
         })
     }
 
-    pub(crate) fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
-        Ok(ql::completions(&req.text, req.cursor, &self.field_names()?))
+    pub(crate) fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
+        Ok(Bounded::complete(ql::completions(&req.text, req.cursor, &self.field_names()?)))
     }
 }
 

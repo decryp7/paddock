@@ -325,8 +325,8 @@ fn preview_of_a_draft_with_patterns() {
     let s = p.summary.unwrap();
     // 2208: batch, batch (restart → no stop), …; 2210: batch → stop, batch (open).
     assert_eq!((s.runs, s.closed, s.no_stop, s.open), (4, 1, 1, 2), "{s:?}");
-    assert_eq!(p.runs.len(), 4);
-    assert_eq!(p.anomalies.len(), 1);
+    assert_eq!(p.runs.result().len(), 4);
+    assert_eq!(p.anomalies.result().len(), 1);
     assert_eq!(p.plan.unwrap().markers.len(), 2);
     // Errors come back by field, without a summary.
     let bad: SpanPreviewRequest = serde_json::from_value(serde_json::json!({

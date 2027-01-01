@@ -55,7 +55,7 @@ fn coverage_runs_and_span_previews_come_through_the_trait() {
     }))
     .unwrap();
     let preview = ws.preview_spans(&SpanPreviewRequest { draft }).unwrap();
-    assert!(preview.errors.is_empty() && !preview.runs.is_empty(), "{preview:?}");
+    assert!(preview.errors.is_empty() && !preview.runs.result().is_empty(), "{preview:?}");
 
     // The configuration parsers include the built-in formats.
     assert!(ws

@@ -21,7 +21,7 @@ use std::path::PathBuf;
 /// import problems a test decides (the real stores report them only for files that really fail to read).
 pub struct Delegating<'a, S> {
     pub inner: &'a S,
-    pub problems: Option<StoreResult<Vec<DiagnosticRow>>>,
+    pub problems: Option<StoreResult<Bounded<Vec<DiagnosticRow>>>>,
     /// Makes `remove_source` fail with this error instead of removing anything.
     pub remove_source_error: Option<StoreError>,
     /// Makes every `page` call from this call number on (0-based) fail with `Busy`.
@@ -91,7 +91,7 @@ impl<'a, S> Delegating<'a, S> {
     pub fn with_problems(inner: &'a S, problems: StoreResult<Vec<DiagnosticRow>>) -> Self {
         Delegating {
             inner,
-            problems: Some(problems),
+            problems: Some(problems.map(Bounded::complete)),
             ..Self::new(inner)
         }
     }
@@ -162,7 +162,7 @@ impl<S: Query> Query for Delegating<'_, S> {
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData> {
         self.inner.chart(req)
     }
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
         self.inner.field_stats(req)
     }
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext> {
@@ -183,7 +183,7 @@ impl<S: Query> Query for Delegating<'_, S> {
             None => self.inner.check_query(text),
         }
     }
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         self.inner.complete_query(req)
     }
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult> {
@@ -249,10 +249,10 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     fn set_profile(&self, profile: Profile) -> StoreResult<ImportSession> {
         self.inner.set_profile(profile)
     }
-    fn parsers(&self) -> StoreResult<Vec<ParserUse>> {
+    fn parsers(&self) -> StoreResult<Bounded<Vec<ParserUse>>> {
         self.inner.parsers()
     }
-    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Vec<SourceId>> {
+    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
         self.inner.set_parsers(setup)
     }
     fn reread_parsers(&self) -> StoreResult<ImportSession> {
@@ -267,7 +267,7 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {
         self.inner.preview_parse(req)
     }
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview> {
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>> {
         self.inner.preview_extractor(req)
     }
     fn propose_span_rule(
@@ -276,7 +276,7 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     ) -> StoreResult<debrief_core::spans::infer::SpanProposal> {
         self.inner.propose_span_rule(req)
     }
-    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
+    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<Bounded<debrief_core::spans::SpanPreview>> {
         self.inner.preview_spans(req)
     }
     fn evaluate_span_rule(
@@ -288,7 +288,7 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
 }
 
 impl<S: Diagnostics> Diagnostics for Delegating<'_, S> {
-    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>> {
+    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
         match &self.problems {
             Some(rows) => rows.clone(),
             None => self.inner.problems(),
@@ -381,7 +381,7 @@ impl<S: Redaction> Redaction for Delegating<'_, S> {
     fn redaction_summary(
         &self,
         req: &debrief_core::redact::RedactionSummaryRequest,
-    ) -> StoreResult<debrief_core::redact::RedactionSummary> {
+    ) -> StoreResult<Bounded<debrief_core::redact::RedactionSummary>> {
         self.inner.redaction_summary(req)
     }
 }
@@ -396,7 +396,7 @@ impl<S: Skew> Skew for Delegating<'_, S> {
     fn set_source_offset(&self, req: &debrief_core::skew::SetOffsetRequest) -> StoreResult<debrief_core::skew::OffsetChange> {
         self.inner.set_source_offset(req)
     }
-    fn suggest_offsets(&self, req: &debrief_core::skew::SuggestRequest) -> StoreResult<debrief_core::skew::SuggestResult> {
+    fn suggest_offsets(&self, req: &debrief_core::skew::SuggestRequest) -> StoreResult<Bounded<debrief_core::skew::SuggestResult>> {
         self.inner.suggest_offsets(req)
     }
 }

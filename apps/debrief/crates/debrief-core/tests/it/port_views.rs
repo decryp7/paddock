@@ -8,7 +8,7 @@ use debrief_core::api::{
 };
 use debrief_core::batch::EventBatch;
 use debrief_core::plugin::annotate::{AnnotationView, PortView, ViewFilter, MAX_VIEW_INSTANCES, MAX_VIEW_RECORDS};
-use debrief_core::ports::{EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventView, EventsRequest, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::query::Times;
 use debrief_core::skew::{suggest_over, SuggestRequest, MAX_SCAN};
@@ -192,7 +192,7 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn chart(&self, r: &ChartRequest) -> StoreResult<ChartData> {
             self.0.chart(r)
         }
-        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
             self.0.field_stats(r)
         }
         fn source_context(&self, r: &ContextRequest) -> StoreResult<SourceContext> {
@@ -204,7 +204,7 @@ fn a_store_that_cannot_summarize_cannot_make_a_view() {
         fn check_query(&self, t: &str) -> StoreResult<Option<QlError>> {
             self.0.check_query(t)
         }
-        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
             self.0.complete_query(r)
         }
         fn export(&self, r: &ExportRequest) -> StoreResult<ExportResult> {
@@ -263,14 +263,17 @@ fn skewed(offset_ms_of_b: i64) -> Fake {
 fn suggestions_come_from_ids_shared_between_sources() {
     let store = skewed(0);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
-    assert_eq!(r.fields, ["CorrelationId", "TraceId", "RequestId"]);
+    assert!(r.is_complete());
+    assert_eq!(r.result().fields, ["CorrelationId", "TraceId", "RequestId"]);
     let s = r
+        .result()
         .suggestions
+        .result()
         .iter()
         .find(|s| s.source == 1)
         .expect("a suggestion for the lagging source");
     assert_eq!((s.suggested_ms, s.current_ms), (2_500, 0));
-    assert!(r.insufficient.is_empty());
+    assert!(r.result().insufficient.result().is_empty());
 }
 
 #[test]
@@ -278,7 +281,7 @@ fn suggestions_are_relative_to_the_original_times_not_the_shown_ones() {
     // Source 1 was already shifted by +1 s: the stored times include it and are corrected for it.
     let store = skewed(1_000);
     let r = suggest_over(&store, &SuggestRequest::default()).unwrap();
-    let s = r.suggestions.iter().find(|s| s.source == 1).unwrap();
+    let s = r.result().suggestions.result().iter().find(|s| s.source == 1).unwrap();
     assert_eq!(
         (s.suggested_ms, s.current_ms),
         (2_500, 1_000),
@@ -294,8 +297,8 @@ fn only_the_named_fields_are_read_and_blank_names_ignored() {
         ..SuggestRequest::default()
     };
     let r = suggest_over(&store, &req).unwrap();
-    assert_eq!(r.fields, ["NoSuchField"]);
-    assert!(r.suggestions.is_empty());
+    assert_eq!(r.result().fields, ["NoSuchField"]);
+    assert!(r.result().suggestions.result().is_empty());
 }
 
 #[test]
@@ -340,7 +343,7 @@ fn the_scan_stops_at_the_cap() {
         fn chart(&self, r: &ChartRequest) -> StoreResult<ChartData> {
             self.0.chart(r)
         }
-        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+        fn field_stats(&self, r: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
             self.0.field_stats(r)
         }
         fn source_context(&self, r: &ContextRequest) -> StoreResult<SourceContext> {
@@ -352,7 +355,7 @@ fn the_scan_stops_at_the_cap() {
         fn check_query(&self, t: &str) -> StoreResult<Option<QlError>> {
             self.0.check_query(t)
         }
-        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+        fn complete_query(&self, r: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
             self.0.complete_query(r)
         }
         fn export(&self, r: &ExportRequest) -> StoreResult<ExportResult> {
@@ -360,5 +363,5 @@ fn the_scan_stops_at_the_cap() {
         }
     }
     let r = suggest_over(&Endless(five()), &SuggestRequest::default()).unwrap();
-    assert!(r.suggestions.is_empty());
+    assert!(r.result().suggestions.result().is_empty());
 }

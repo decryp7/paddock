@@ -84,7 +84,7 @@ pub async fn classify_search(text: String, fields: Vec<String>) -> InputKind {
     classify_input(&text, &fields)
 }
 
-pub async fn complete_query(state: CurrentWindow, request: CompletionRequest) -> CmdResult<Vec<Completion>> {
+pub async fn complete_query(state: CurrentWindow, request: CompletionRequest) -> CmdResult<Bounded<Vec<Completion>>> {
     with_store(&state, move |s| s.complete_query(&request)).await
 }
 
@@ -126,7 +126,7 @@ pub async fn compare_windows(app: App, state: CurrentWindow, request: CompareReq
     .await
 }
 
-pub async fn field_stats(state: CurrentWindow, request: FieldStatsRequest) -> CmdResult<FieldStats> {
+pub async fn field_stats(state: CurrentWindow, request: FieldStatsRequest) -> CmdResult<Bounded<FieldStats>> {
     with_store(&state, move |s| s.field_stats(&request)).await
 }
 

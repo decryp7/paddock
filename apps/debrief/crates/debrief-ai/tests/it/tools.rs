@@ -62,7 +62,7 @@ fn patterns_exceptions_overview_and_moment() {
     let o = call("overview", json!({}));
     assert!(!parsed(&o)["findings"].as_array().unwrap().is_empty() && o.summary.contains("findings"));
     let m = call("moment", json!({"from": ms(10, 30, 0), "to": ms(10, 50, 0)}));
-    assert!(parsed(&m)["total"].as_u64().unwrap() > 0 && m.summary.contains("events in the window"));
+    assert!(parsed(&m)["result"]["total"].as_u64().unwrap() > 0 && m.summary.contains("events in the window"));
     assert!(call("moment", json!({"from": "x"})).is_error);
 }
 
@@ -92,7 +92,7 @@ fn events_stats_and_neighbours() {
     assert!(call("get_events", json!({"ids": "no"})).is_error);
 
     let s = call("field_stats", json!({"field": "MachineName", "ql": "level >= error"}));
-    assert!(parsed(&s)["top"][0]["value"].is_string() || parsed(&s)["top"][0].is_object());
+    assert!(parsed(&s)["result"]["top"]["result"][0]["value"].is_string());
     assert!(s.summary.contains("MachineName"));
     assert!(call("field_stats", json!({"field": "x", "ql": "(("})).is_error);
 

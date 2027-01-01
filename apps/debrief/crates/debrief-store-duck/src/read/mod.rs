@@ -17,7 +17,7 @@ use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use debrief_core::ingest::SourceReport;
 use debrief_core::instance::KeyScopes;
 use debrief_core::model::Level;
-use debrief_core::ports::{EventView, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventView, Filter, PageQuery, PageReply, Query, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots};
@@ -664,7 +664,7 @@ impl Query for DuckStore {
         self.inner.chart(&ChartRequest { query, ..req.clone() })
     }
 
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
         self.inner.field_stats(req)
     }
 
@@ -680,7 +680,7 @@ impl Query for DuckStore {
         self.inner.check_query(text)
     }
 
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         self.inner.complete_query(req)
     }
 

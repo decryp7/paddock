@@ -261,8 +261,9 @@ impl Query for WorkspaceStore {
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData> {
         self.read().chart(req).map_err(invalid)
     }
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
-        self.read().field_stats(req).map_err(invalid)
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
+        let found = self.read().field_stats(req).map_err(invalid)?;
+        Ok(Bounded::with(found, self.unread(&req.query, "events")?))
     }
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext> {
         self.read().source_context(req).map_err(invalid)
@@ -276,8 +277,8 @@ impl Query for WorkspaceStore {
     fn check_query(&self, text: &str) -> StoreResult<Option<QlError>> {
         Ok(self.read().check_query(text))
     }
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
-        Ok(self.read().complete_query(req))
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
+        Ok(Bounded::complete(self.read().complete_query(req)))
     }
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult> {
         self.read().export(req).map_err(invalid)
@@ -360,35 +361,37 @@ impl Profiles for WorkspaceStore {
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {
         Ok(LogStore::preview_parse(&*self.read(), req))
     }
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview> {
-        Ok(LogStore::preview_extractor(&*self.read(), req))
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>> {
+        Ok(Bounded::complete(LogStore::preview_extractor(&*self.read(), req)))
     }
-    fn parsers(&self) -> StoreResult<Vec<crate::ports::ParserUse>> {
+    fn parsers(&self) -> StoreResult<Bounded<Vec<crate::ports::ParserUse>>> {
         let ws = self.read();
-        let mut uses: Vec<crate::ports::ParserUse> = Vec::new();
+        let mut uses: Vec<(crate::ports::ParserRef, Vec<SourceId>)> = Vec::new();
         for s in ws.sources() {
             let Some(r) = ws.parser_of(s.id) else { continue };
-            match uses.iter_mut().find(|u| u.parser == *r) {
-                Some(u) => u.sources.push(SourceId(s.id)),
-                // The in-memory store has no "Parse with…": every source is matched automatically.
-                None => uses.push(crate::ports::ParserUse {
-                    parser: r.clone(),
-                    sources: vec![SourceId(s.id)],
-                    chosen: Vec::new(),
-                }),
+            match uses.iter_mut().find(|(parser, _)| parser == r) {
+                Some((_, sources)) => sources.push(SourceId(s.id)),
+                None => uses.push((r.clone(), vec![SourceId(s.id)])),
             }
         }
-        for u in &mut uses {
-            u.sources.sort_by_key(|s| s.0);
-        }
-        uses.sort_by(|a, b| (&a.parser.id, &a.parser.hash).cmp(&(&b.parser.id, &b.parser.hash)));
-        Ok(uses)
+        uses.sort_by(|(a, _), (b, _)| (&a.id, &a.hash).cmp(&(&b.id, &b.hash)));
+        let uses = uses.into_iter().map(|(parser, mut sources)| {
+            sources.sort_by_key(|s| s.0);
+            crate::ports::ParserUse {
+                parser,
+                sources: Bounded::complete(sources),
+                // The in-memory store has no "Parse with…": every source is matched automatically.
+                chosen: Bounded::complete(Vec::new()),
+            }
+        });
+        Ok(Bounded::complete(uses.collect()))
     }
-    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Vec<SourceId>> {
+    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
         let mut ws = self.write();
         let mut setup = setup.clone();
         setup.overrides = ws.parsers().setup().overrides.clone();
-        Ok(ws.set_parsers(&setup).map_err(invalid)?.into_iter().map(SourceId).collect())
+        let stale = ws.set_parsers(&setup).map_err(invalid)?;
+        Ok(Bounded::complete(stale.into_iter().map(SourceId).collect()))
     }
     fn reread_parsers(&self) -> StoreResult<ImportSession> {
         self.done(|ws| {
@@ -413,7 +416,7 @@ impl Profiles for WorkspaceStore {
                 crate::profile_change::ChangeClass::Parsing
             },
             sections: if sources.is_empty() { Vec::new() } else { vec!["format".into()] },
-            sources,
+            sources: Bounded::complete(sources),
         })
     }
     fn assign_parser(&self, source: SourceId, parser: Option<&str>) -> StoreResult<ImportSession> {
@@ -439,8 +442,8 @@ impl Profiles for WorkspaceStore {
             ws.reread(&[source.0])
         })
     }
-    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<crate::spans::SpanPreview> {
-        Ok(self.read().preview_spans(req))
+    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<Bounded<crate::spans::SpanPreview>> {
+        Ok(Bounded::complete(self.read().preview_spans(req)))
     }
     fn propose_span_rule(&self, _req: &crate::spans::infer::SpanRuleRequest) -> StoreResult<crate::spans::infer::SpanProposal> {
         Err(unsupported("span rule inference"))
@@ -451,8 +454,8 @@ impl Profiles for WorkspaceStore {
 }
 
 impl Diagnostics for WorkspaceStore {
-    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>> {
-        Ok(Vec::new())
+    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
+        Ok(Bounded::complete(Vec::new()))
     }
     fn evaluate_fix(&self, _fix: &QuickFix) -> StoreResult<FixEvaluation> {
         Err(unsupported("quick-fix evaluation"))
@@ -531,7 +534,7 @@ impl crate::ports::Console for WorkspaceStore {}
 
 /// The reference the store's redaction summary is checked against.
 impl crate::ports::Redaction for WorkspaceStore {
-    fn redaction_summary(&self, req: &crate::redact::RedactionSummaryRequest) -> StoreResult<crate::redact::RedactionSummary> {
+    fn redaction_summary(&self, req: &crate::redact::RedactionSummaryRequest) -> StoreResult<Bounded<crate::redact::RedactionSummary>> {
         self.read().redaction_summary(req).map_err(invalid)
     }
 }
@@ -551,7 +554,7 @@ impl crate::ports::Skew for WorkspaceStore {
     fn set_source_offset(&self, req: &crate::skew::SetOffsetRequest) -> StoreResult<crate::skew::OffsetChange> {
         self.write().set_source_offset(req).map_err(|e| StoreError::Invalid(e.to_string()))
     }
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> StoreResult<crate::skew::SuggestResult> {
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> StoreResult<Bounded<crate::skew::SuggestResult>> {
         Ok(self.read().suggest_offsets(req))
     }
 }

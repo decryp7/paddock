@@ -137,10 +137,10 @@ impl<P: LlmProvider> Assistant<P> {
             marker.append(&mut cand.marker);
             cand.marker = marker;
             let (profile_toml, pv) = preview(store, &cand, sample, "sample.log")?;
-            let sampled = pv.records.len();
+            let sampled = pv.records.result().len();
             let mut reports = Vec::new();
             for m in &ms {
-                let n = pv.records.iter().filter(|r| r.markers.contains(&m.kind)).count();
+                let n = pv.records.result().iter().filter(|r| r.markers.contains(&m.kind)).count();
                 if n == 0 {
                     return Err(format!(
                         "marker '{}' matches none of the {sampled} sample events; use wording that really occurs in the sample.{}",
@@ -240,6 +240,7 @@ impl<P: LlmProvider> Assistant<P> {
                 };
                 let hits: Vec<&debrief_core::api::ParsedPreview> = pv
                     .records
+                    .result()
                     .iter()
                     .filter(|r| fields.iter().any(|f| r.fields.contains_key(f)))
                     .collect();
@@ -247,7 +248,7 @@ impl<P: LlmProvider> Assistant<P> {
                     return Err(format!(
                         "extractor '{}' extracted nothing from the {} sample events; the regex must match the message text exactly.{}",
                         e.name,
-                        pv.records.len(),
+                        pv.records.result().len(),
                         related_messages(&goal_text, &base_preview, 3)
                     ));
                 }
@@ -277,7 +278,7 @@ impl<P: LlmProvider> Assistant<P> {
                 toml,
                 profile_toml,
                 extractors: reports,
-                sampled: pv.records.len(),
+                sampled: pv.records.result().len(),
                 rationale: a.rationale.trim().to_string(),
             })
         })?;

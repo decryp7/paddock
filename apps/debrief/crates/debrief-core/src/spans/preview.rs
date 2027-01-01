@@ -4,8 +4,11 @@
 
 use super::draft::{self, Checked};
 use super::{book, summarize, to_annotation, Pairer, RunStatus, RunStyle, SpanIssue, SpanPreview, SpanPreviewRequest};
+use crate::limits::SPAN_PREVIEW;
 use crate::model::Record;
+use crate::plugin::annotate::AnnotationDto;
 use crate::profile::CompiledProfile;
+use paddock_limits::{Bounded, FieldPath};
 
 /// Pairs a draft's runs over the events it is fed.
 pub struct SpanPreviewer {
@@ -48,30 +51,36 @@ impl SpanPreviewer {
             return SpanPreview {
                 errors: self.errors,
                 warnings: self.warnings,
-                ..Default::default()
+                summary: None,
+                runs: Bounded::complete(Vec::new()),
+                anomalies: Bounded::complete(Vec::new()),
+                plan: None,
             };
         };
         let style = RunStyle::of(&checked.rule);
         let mut all: Vec<_> = pairer.runs().iter().map(|run| to_annotation(&style, run, &self.group_by)).collect();
         all.sort_by_key(|a| a.span.from());
         let summary = summarize(&checked.rule, &all, pairer.dropped_runs + pairer.ignored_events);
-        let anomalies = all
+        let first = |list: Vec<AnnotationDto>, name: &'static str| {
+            let total = list.len() as u64;
+            let shown = list.into_iter().take(SPAN_PREVIEW.limit() as usize).collect();
+            Bounded::counted(shown, total, &SPAN_PREVIEW, FieldPath::lit(name))
+        };
+        let anomalies: Vec<AnnotationDto> = all
             .iter()
             .filter(|a| {
                 a.run
                     .as_ref()
                     .is_some_and(|r| r.too_long || matches!(r.status, RunStatus::NoStop | RunStatus::NoStart))
             })
-            .take(super::dto::PREVIEW_RUNS)
             .cloned()
             .collect();
-        all.truncate(super::dto::PREVIEW_RUNS);
         SpanPreview {
             errors: self.errors,
             warnings: self.warnings,
             summary: Some(summary),
-            runs: all,
-            anomalies,
+            runs: first(all, "runs"),
+            anomalies: first(anomalies, "anomalies"),
             plan: Some(checked.plan),
         }
     }

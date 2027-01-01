@@ -6,6 +6,7 @@ use debrief_core::analysis::{
 };
 use debrief_core::batch::EventId;
 use debrief_core::model::{Level, Record};
+use debrief_core::ports::Total;
 use debrief_core::query::group_key;
 use debrief_core::row::OwnedRow;
 use debrief_core::{Profile, Workspace};
@@ -541,7 +542,8 @@ fn numeric_field_stats() {
     let mut all = recs.clone();
     all.push(rec(500, Some(T0), Level::Information));
     let s = field_stats(all.iter(), "ms", 10);
-    assert_eq!((s.count, s.missing, s.distinct), (100, 1, 100));
+    assert_eq!((s.count, s.missing), (100, 1));
+    assert_eq!(s.top.cuts()[0].total(), Total::Exact { n: 100 }, "different values");
     let n = s.numeric.expect("numeric");
     assert_eq!((n.min, n.max, n.mean), (1.0, 100.0, 50.5));
     assert!((n.stddev - 28.866).abs() < 0.01);
@@ -550,9 +552,8 @@ fn numeric_field_stats() {
     assert!(n.histogram.len() <= 10 && n.histogram.iter().map(|b| b.count).sum::<u64>() == 100);
     assert_eq!(n.histogram[0].from, 0.0);
     assert!(n.histogram.windows(2).all(|w| w[0].to == w[1].from));
-    assert_eq!(s.top.len(), 20);
-    assert_eq!(s.top[0].count, 1);
-    assert_eq!(s.top[0].value, "1");
+    let top = s.top.result();
+    assert_eq!((top.len(), top[0].count, top[0].value.as_str()), (20, 1, "1"));
 
     // Value on an exact bin edge lands in the last bin; one bucket forces a coarser step.
     let two: Vec<Record> = [0.5, 1.5].iter().map(|v| with(rec(1, None, Level::Debug), "v", json!(v))).collect();
@@ -576,8 +577,8 @@ fn numeric_field_stats() {
 #[test]
 fn field_stats_edge_cases() {
     let s = field_stats(std::iter::empty::<&Record>(), "x", 10);
-    assert_eq!((s.count, s.missing, s.distinct), (0, 0, 0));
-    assert!(s.numeric.is_none() && s.top.is_empty());
+    assert_eq!((s.count, s.missing), (0, 0));
+    assert!(s.numeric.is_none() && s.top.result().is_empty() && s.top.is_complete());
 
     // All-equal numeric field: one degenerate bin, zero deviation.
     let same: Vec<Record> = (0..5).map(|i| with(rec(i, None, Level::Information), "v", json!(7))).collect();
@@ -594,22 +595,22 @@ fn field_stats_edge_cases() {
     ];
     let s = field_stats(mixed.iter(), "v", 5);
     assert!(s.numeric.is_none());
-    assert_eq!(s.top.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(), ["1", "a", "b"]);
+    assert_eq!(s.top.result().iter().map(|t| t.value.as_str()).collect::<Vec<_>>(), ["1", "a", "b"]);
 
     // Pseudo fields work; distinct values are capped.
     let s = field_stats(mixed.iter(), "@level", 5);
-    assert_eq!(s.top[0].value, "Debug");
-    assert_eq!(s.top[0].count, 3);
+    assert_eq!((s.top.result()[0].value.as_str(), s.top.result()[0].count), ("Debug", 3));
     let many: Vec<Record> = (0..10_100)
         .map(|i| with(rec(i, None, Level::Debug), "id", json!(format!("v{i}"))))
         .collect();
     let s = field_stats(many.iter(), "id", 5);
-    assert_eq!((s.count, s.distinct), (10_100, 10_000));
+    assert_eq!(s.count, 10_100);
+    assert_eq!(s.top.cuts()[0].total(), Total::Unknown, "only 10,000 different ones are counted");
     assert!(s.numeric.is_none());
     let s = field_stats(many.iter(), "@line", 5);
     assert!(s.numeric.is_some());
     let v = serde_json::to_value(&s).unwrap();
-    assert!(v["top"][0]["value"].is_string() && v["numeric"]["histogram"][0]["from"].is_number());
+    assert!(v["top"]["result"][0]["value"].is_string() && v["numeric"]["histogram"][0]["from"].is_number());
 }
 
 // ---------------------------------------------------------------------------

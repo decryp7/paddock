@@ -431,18 +431,34 @@ pub struct ParsedPreview {
     pub markers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsePreview {
     pub importer: Option<String>,
     /// Id of the parser that read the sample (ADR 0026).
     #[serde(default)]
     pub parser: Option<String>,
-    pub records: Vec<ParsedPreview>,
+    pub records: Bounded<Vec<ParsedPreview>>,
     pub total: usize,
     pub skipped: usize,
     pub dropped: usize,
+    /// Why the sample could not be read; the other fields say nothing then.
     pub error: Option<String>,
+}
+
+impl ParsePreview {
+    /// The sample could not be read.
+    pub fn failed(error: String) -> ParsePreview {
+        ParsePreview {
+            importer: None,
+            parser: None,
+            records: Bounded::complete(Vec::new()),
+            total: 0,
+            skipped: 0,
+            dropped: 0,
+            error: Some(error),
+        }
+    }
 }
 
 /// How urgent a finding of the health check is (shared with import problems, `debrief_plugin_api::problems`).
@@ -735,8 +751,10 @@ pub struct ChartData {
     pub from: i64,
     pub to: i64,
     pub bucket_ms: i64,
-    pub series: Vec<ChartSeries>,
-    pub lifecycle: Vec<LifecycleEvent>,
+    /// The biggest ones; the others are added up in the last one, "Other".
+    pub series: Bounded<Vec<ChartSeries>>,
+    /// The first starts, stops and failures between `from` and `to`.
+    pub lifecycle: Bounded<Vec<LifecycleEvent>>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -770,11 +788,26 @@ pub struct ExtractSample {
     pub values: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct ExtractPreview {
     pub candidates: usize,
     pub matches: usize,
     pub failed: usize,
-    pub samples: Vec<ExtractSample>,
+    /// The first matches.
+    pub samples: Bounded<Vec<ExtractSample>>,
+    /// Why the extractor could not be tried; the other fields say nothing then.
     pub error: Option<String>,
+}
+
+impl ExtractPreview {
+    /// The extractor could not be tried.
+    pub fn failed(error: String) -> ExtractPreview {
+        ExtractPreview {
+            candidates: 0,
+            matches: 0,
+            failed: 0,
+            samples: Bounded::complete(Vec::new()),
+            error: Some(error),
+        }
+    }
 }

@@ -7,7 +7,7 @@ use debrief_core::api::TimestampSuggestion;
 use debrief_core::batch::{SourceId, TsState};
 use debrief_core::importers::ImportCtx;
 use debrief_core::ingest::{Problem, ProblemKind, MAX_SAMPLES};
-use debrief_core::ports::{DiagnosticFix, DiagnosticRow, Diagnostics, FixEvaluation, QuickFix, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, DiagnosticFix, DiagnosticRow, Diagnostics, FixEvaluation, QuickFix, StoreError, StoreResult};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::timestamp_issue::suggest;
 use duckdb::params;
@@ -281,8 +281,8 @@ impl Inner {
 }
 
 impl Diagnostics for DuckStore {
-    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>> {
-        self.inner.problems()
+    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
+        self.inner.problems().map(Bounded::complete)
     }
 
     fn evaluate_fix(&self, fix: &QuickFix) -> StoreResult<FixEvaluation> {

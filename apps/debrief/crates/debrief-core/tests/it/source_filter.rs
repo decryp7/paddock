@@ -107,7 +107,11 @@ fn every_query_honours_the_source_selection() {
     let chart_points = |q: &Query| {
         let req: ChartRequest = serde_json::from_value(json!({ "query": q, "chartId": "events-by-level", "buckets": 10 })).unwrap();
         let c = ws.chart(&req).unwrap();
-        c.series.iter().flat_map(|s| s.points.iter().filter_map(|p| p.1)).sum::<f64>()
+        c.series
+            .result()
+            .iter()
+            .flat_map(|s| s.points.iter().filter_map(|p| p.1))
+            .sum::<f64>()
     };
     assert_eq!(chart_points(&run1), 3.0);
     assert_eq!(chart_points(&run2), 5.0);

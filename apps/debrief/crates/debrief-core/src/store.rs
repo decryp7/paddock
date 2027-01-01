@@ -247,7 +247,7 @@ pub trait LogStore: Send + Sync {
     }
 
     /// What redaction would change in the events of a query (before an export).
-    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<crate::workspace::RedactionSummary> {
+    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         let _ = req;
         anyhow::bail!("this store cannot preview redaction")
     }
@@ -301,9 +301,13 @@ pub trait LogStore: Send + Sync {
     }
 
     /// Suggests clock offsets from correlation ids shared across sources.
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> crate::skew::SuggestResult {
-        let _ = req;
-        crate::skew::SuggestResult::default()
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> Bounded<crate::skew::SuggestResult> {
+        Bounded::complete(crate::skew::SuggestResult {
+            reference: None,
+            fields: req.id_fields(),
+            suggestions: Bounded::complete(Vec::new()),
+            insufficient: Bounded::complete(Vec::new()),
+        })
     }
 }
 
@@ -508,7 +512,7 @@ impl LogStore for Workspace {
         Workspace::set_view_redaction(self, on)
     }
 
-    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<crate::workspace::RedactionSummary> {
+    fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         Workspace::redaction_summary(self, req)
     }
 
@@ -545,7 +549,7 @@ impl LogStore for Workspace {
         Ok(Workspace::set_source_offset(self, req)?)
     }
 
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> crate::skew::SuggestResult {
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> Bounded<crate::skew::SuggestResult> {
         Workspace::suggest_offsets(self, req)
     }
 }

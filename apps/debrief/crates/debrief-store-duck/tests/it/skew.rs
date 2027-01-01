@@ -389,19 +389,23 @@ fn aligning_two_events_and_suggesting_offsets_match_the_reference_store() {
     let p = pair_of(Profile::default_profile(), std::slice::from_ref(&logs.0));
     let req = SuggestRequest::default();
     let (w, d) = (p.ws.suggest_offsets(&req), Skew::suggest_offsets(&p.duck, &req).unwrap());
+    assert!(w.is_complete() && d.is_complete());
+    let (w, d) = (w.into_result(), d.into_result());
     assert_eq!(d.fields, w.fields);
-    assert_eq!(d.suggestions.len(), 1);
+    assert_eq!(d.suggestions.result().len(), 1);
     assert_eq!(
         d.suggestions
+            .result()
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>(),
         w.suggestions
+            .result()
             .iter()
             .map(|s| (s.suggested_ms, s.pairs, s.agreeing))
             .collect::<Vec<_>>()
     );
-    assert_eq!(d.suggestions[0].suggested_ms.abs(), 2_500);
+    assert_eq!(d.suggestions.result()[0].suggested_ms.abs(), 2_500);
 
     // Aligning the first event of web02 on the first event of web01 gives the same offset in both.
     let by_path = |paths: &std::collections::HashMap<u32, String>, host: &str| *paths.iter().find(|(_, p)| p.contains(host)).unwrap().0;

@@ -272,7 +272,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
         .unwrap_err()
         .to_string()
         .contains("cannot correct clock skew"));
-    assert!(store.suggest_offsets(&Default::default()).suggestions.is_empty());
+    assert!(store.suggest_offsets(&Default::default()).result().suggestions.result().is_empty());
     assert!(store.tool_host().is_none());
     store.shutdown_plugins();
     // Tail options are accepted; nothing is evicted.

@@ -135,6 +135,7 @@ fn calculated_fields_work_in_queries_facets_and_charts() {
         .unwrap();
     let peak = chart
         .series
+        .result()
         .iter()
         .flat_map(|s| s.points.iter().filter_map(|p| p.1))
         .fold(0.0, f64::max);
