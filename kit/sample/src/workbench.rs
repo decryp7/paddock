@@ -28,7 +28,7 @@ const LINES: [&str; 4] = [
 const ADVICE: [&str; 3] = [
     "Drag a tab to another place.",
     "The menu at the end of the tabs has more places.",
-    "Close a window of its own, and its panel comes back.",
+    "Close a panel, and \"Reset panels\" brings it back with what was in it.",
 ];
 const FIRST: &str = "Prices go up on 4 January. Write to the suppliers before that.";
 

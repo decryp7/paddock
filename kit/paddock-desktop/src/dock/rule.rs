@@ -3,12 +3,13 @@
 
 use super::panel::NAME;
 use super::tree::Anchor;
-use super::{Away, MOST_CLOSED, VERSION};
+use super::{Away, MOST_CLOSED, MOST_IN_CLOSED, VERSION};
 use gpui::Axis;
 use gpui::component::dock::{DockAreaState, DockState, PanelInfo, PanelState};
+use paddock_panels::Panel as Id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A panel outside the dock, in a file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,7 +27,7 @@ impl SavedAway {
     }
 }
 
-/// Where a panel was when it closed. It opens there again.
+/// Where a panel was when it closed, and what was in it. It opens there again, with that.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Closed {
     pub(super) id: String,
@@ -35,6 +36,8 @@ pub(super) struct Closed {
     pub(super) away: Option<Away>,
     #[serde(default)]
     pub(super) anchor: Anchor,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub(super) state: Value,
 }
 
 /// The saved arrangement: GPUI Kit's own, and what is outside its dock.
@@ -86,13 +89,32 @@ pub(super) fn read(saved: &Value) -> Result<Saved, Unread> {
     Saved::deserialize(saved).map_err(Unread::Shape)
 }
 
-/// How many panels of a file were not taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The panels of a file that were not taken. Written out it has their kinds and never their keys: a key can be the name of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct LeftOut {
-    /// The program doesn't have them, or the file doesn't say which they are.
-    pub(super) foreign: usize,
-    /// They stood there already.
+    /// The program doesn't have them: how many there are of each kind.
+    pub(super) foreign: BTreeMap<String, usize>,
+    /// How many stood there already.
     pub(super) twice: usize,
+}
+
+/// The kind of what has no id that can be one.
+const NAMELESS: &str = "(without an id)";
+/// So many kinds are written out.
+const NAMED: usize = 10;
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let all: usize = self.foreign.values().sum();
+        write!(f, "{all} that this program doesn't have")?;
+        for (n, (kind, many)) in self.foreign.iter().take(NAMED).enumerate() {
+            write!(f, "{}{many} x {kind}", if n == 0 { ": " } else { ", " })?;
+        }
+        if self.foreign.len() > NAMED {
+            f.write_str(" and more kinds")?;
+        }
+        write!(f, "; {} that stood there twice", self.twice)
+    }
 }
 
 /// Takes the panels one after the other: each once, and only those that the program has.
@@ -105,7 +127,11 @@ struct Taker<'a> {
 impl Taker<'_> {
     fn take(&mut self, id: Option<&str>) -> bool {
         let Some(id) = id.filter(|id| (self.known)(id)) else {
-            self.out.foreign += 1;
+            // conformance: dropped-error — an id that is none has no kind
+            let kind = id
+                .and_then(|id| Id::parse(id).ok())
+                .map_or(NAMELESS.to_owned(), |id| id.view().to_owned());
+            *self.out.foreign.entry(kind).or_default() += 1;
             return false;
         };
         let is_new = self.taken.insert(id.to_owned());
@@ -191,16 +217,25 @@ pub(super) fn keep(saved: &mut Saved, known: &dyn Fn(&str) -> bool) -> LeftOut {
         taker.edge(edge);
     }
     saved.away.retain(|away| taker.take(id_of(&away.panel)));
-    let out = taker.out;
-    // The places of closed panels are only a help: nothing is lost with one.
     saved.closed.retain(|closed| taker.take(Some(&closed.id)));
     forget_oldest(&mut saved.closed);
-    out
+    taker.out
 }
 
-/// The places of closed panels don't grow without end: each document that was ever open would leave one.
-pub(super) fn forget_oldest(closed: &mut Vec<Closed>) {
-    closed.drain(..closed.len().saturating_sub(MOST_CLOSED));
+/// What is known of closed panels doesn't grow without end: each document that was ever open would leave something. The last one stays in any
+/// case. Says how many went.
+pub(super) fn forget_oldest(closed: &mut Vec<Closed>) -> usize {
+    let mut room = MOST_IN_CLOSED;
+    let newest = closed.iter().rev().take(MOST_CLOSED).enumerate();
+    let stay = newest.take_while(|(n, one)| {
+        let takes = one.state.to_string().len();
+        let fits = *n == 0 || takes <= room;
+        room = room.saturating_sub(takes);
+        fits
+    });
+    let goes = closed.len() - stay.count();
+    closed.drain(..goes);
+    goes
 }
 
 #[cfg(test)]
@@ -242,6 +277,13 @@ mod tests {
         (saved, out)
     }
 
+    fn left_out(foreign: &[(&str, usize)], twice: usize) -> LeftOut {
+        LeftOut {
+            foreign: foreign.iter().map(|(kind, many)| ((*kind).to_owned(), *many)).collect(),
+            twice,
+        }
+    }
+
     #[test]
     fn what_the_program_has_stays_as_it_is() {
         let whole = saved(
@@ -258,16 +300,36 @@ mod tests {
     fn a_foreign_panel_goes_and_the_rest_stays() {
         let (now, out) = kept(saved(
             split(
-                &[tabs(&["a.a", "old.a", "a.b"], 2), tabs(&["old.b"], 0), tabs(&["a.c"], 0)],
+                &[tabs(&["a.a", "old.a#letter.md", "a.b"], 2), tabs(&["old.b"], 0), tabs(&["a.c"], 0)],
                 &[300.0, 90.0, 200.0],
             ),
             edge(tabs(&["old.c"], 0)),
-            &["old.d", "a.e"],
+            &["old.b#two", "a.e"],
             &["old.e", "a.f"],
         ));
         let center = split(&[tabs(&["a.a", "a.b"], 1), tabs(&["a.c"], 0)], &[300.0, 200.0]);
         assert_eq!(now, saved(center, Value::Null, &["a.e"], &["a.f"]));
-        assert_eq!(out, LeftOut { foreign: 4, twice: 0 });
+        assert_eq!(out, left_out(&[("old.a", 1), ("old.b", 2), ("old.c", 1), ("old.e", 1)], 0));
+    }
+
+    /// The log says what went, and no name of a file.
+    #[test]
+    fn what_was_left_out_is_named_by_its_kind() {
+        let (_, out) = kept(saved(
+            split(&[tabs(&["old.text#letter.md", "old.text#prices.csv", "no id"], 0)], &[1.0]),
+            Value::Null,
+            &["old.tree"],
+            &[],
+        ));
+        let said = "4 that this program doesn't have: 1 x (without an id), 2 x old.text, 1 x old.tree; 0 that stood there twice";
+        assert_eq!(out.to_string(), said);
+        let many: Vec<_> = (0..NAMED + 1).map(|n| (format!("old.k{n}"), 1)).collect();
+        let many: Vec<_> = many.iter().map(|(kind, many)| (kind.as_str(), *many)).collect();
+        let said = left_out(&many, 1).to_string();
+        assert!(
+            said.contains(", 1 x old.k8 and more kinds; 1 that") && !said.contains("old.k9"),
+            "{said}"
+        );
     }
 
     /// Which tab shows after one of them went: the same as before, or the next, or the last.
@@ -294,7 +356,7 @@ mod tests {
             &["a.a", "a.c", "a.c"],
         ));
         assert_eq!(now, saved(split(&[tabs(&["a.a"], 0)], &[1.0]), Value::Null, &["a.b"], &["a.c"]));
-        assert_eq!(out, LeftOut { foreign: 0, twice: 4 });
+        assert_eq!(out, left_out(&[], 6));
     }
 
     /// A file may hold anything that JSON can say.
@@ -309,7 +371,7 @@ mod tests {
         let (now, out) = kept(saved(split(&[stack_in_tabs, another, nameless], &[1.0]), Value::Null, &[], &[]));
         // `a.a` stood where nothing can be drawn.
         assert_eq!(now, saved(split(&[tabs(&["a.b"], 0)], &[1.0]), Value::Null, &[], &[]));
-        assert_eq!(out.foreign, 2);
+        assert_eq!(out, left_out(&[(NAMELESS, 2)], 0));
     }
 
     /// Also one that stands alone in the middle, without a group around it.
@@ -318,7 +380,7 @@ mod tests {
         for center in [panel("old.a"), tabs(&["old.a"], 0), split(&[tabs(&["old.a"], 0)], &[1.0])] {
             let (now, out) = kept(saved(center, Value::Null, &[], &[]));
             assert_eq!(now, saved(split(&[], &[]), Value::Null, &[], &[]));
-            assert_eq!(out.foreign, 1);
+            assert_eq!(out, left_out(&[("old.a", 1)], 0));
         }
     }
 
@@ -345,5 +407,29 @@ mod tests {
         let ids: Vec<_> = ids.iter().map(String::as_str).collect();
         let (now, _) = kept(saved(split(&[], &[]), Value::Null, &[], &ids));
         assert_eq!((now.closed.len(), now.closed[0].id.as_str()), (MOST_CLOSED, "a.text#3"));
+    }
+
+    /// By the room that they take too. The newest stands at the end, and it stays however large it is.
+    #[test]
+    fn closed_panels_take_only_so_much_room() {
+        let third = MOST_IN_CLOSED / 3;
+        for (sizes, stay) in [
+            (vec![third, third, third - 10], 3),
+            (vec![10, third, third, third, third], 2),
+            (vec![10, MOST_IN_CLOSED * 2], 1),
+            (vec![MOST_IN_CLOSED * 2, 10, 10], 2),
+            (vec![], 0),
+        ] {
+            let one = |(n, size): (usize, &usize)| Closed {
+                id: format!("a.text#{n}"),
+                away: None,
+                anchor: Anchor::default(),
+                state: "x".repeat(*size).into(),
+            };
+            let mut closed: Vec<_> = sizes.iter().enumerate().map(one).collect();
+            let goes = forget_oldest(&mut closed);
+            assert_eq!((closed.len(), goes), (stay, sizes.len() - stay), "{sizes:?}");
+            assert!(closed.last().is_none_or(|last| last.id == format!("a.text#{}", sizes.len() - 1)));
+        }
     }
 }

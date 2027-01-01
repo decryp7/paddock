@@ -16,10 +16,13 @@ const DISCARD: &str = "discard-panels";
 /// So many names stand in the question. The others are counted.
 const NAMED: usize = 5;
 
-/// Whether these panels may close. `None`: at once, for nothing in them is unsaved. Else the person is asked once for all of them, over the
-/// window `over`. With "no", when nobody could be asked, and when one of them couldn't be saved, all stay.
-pub(super) fn may_close(panels: Vec<Entity<DockPanel>>, over: AnyWindowHandle, cx: &mut App) -> Option<Task<bool>> {
-    let unsaved: Vec<_> = panels.into_iter().filter(|p| p.read(cx).is_unsaved(cx)).collect();
+/// One question about everything in these panels that isn't saved. `None`: nothing is, and they may close in this very step. Else the answer
+/// holds for what was unsaved when it was asked, and for that alone: **whoever closes them looks again after it**, for the person can go on
+/// typing in another window, and while it is being saved.
+///
+/// It stands over the window `over`. With "no", when nobody could be asked, and when one of them couldn't be saved, all stay.
+pub(super) fn may_close(panels: &[Entity<DockPanel>], over: AnyWindowHandle, cx: &mut App) -> Option<Task<bool>> {
+    let unsaved: Vec<_> = panels.iter().filter(|p| p.read(cx).is_unsaved(cx)).cloned().collect();
     if unsaved.is_empty() {
         return None;
     }
@@ -40,7 +43,7 @@ pub(super) fn may_close(panels: Vec<Entity<DockPanel>>, over: AnyWindowHandle, c
         });
         match answer {
             Some(SAVE) => {}
-            Some(DISCARD) => return true,
+            Some(DISCARD) => return cx.update(|cx| unsaved.iter().all(|panel| gives_up(panel, cx))),
             _ => return false,
         }
         for panel in unsaved {
@@ -49,11 +52,26 @@ pub(super) fn may_close(panels: Vec<Entity<DockPanel>>, over: AnyWindowHandle, c
                 body.write(cx)
             });
             if !written.await {
+                cx.update(|cx| super::bring(&panel, cx));
                 return false;
             }
         }
         true
     }))
+}
+
+/// False: it still has something unsaved. That is a fault of the panel, and it stays: a question without an end would be worse.
+fn gives_up(panel: &Entity<DockPanel>, cx: &mut App) -> bool {
+    let body = panel.read(cx).body();
+    body.discard(cx);
+    let has_left = panel.read(cx).is_unsaved(cx);
+    if has_left {
+        log::error!(
+            "a panel of the kind {} has something unsaved after it gave that up, and stays open",
+            panel.read(cx).kind.id
+        );
+    }
+    !has_left
 }
 
 fn list(names: &[SharedString]) -> String {

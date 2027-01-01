@@ -159,6 +159,34 @@ fn what_is_typed_in_the_notes_is_stored_soon(cx: &mut TestAppContext) {
     assert!(std::fs::read_to_string(&file).unwrap().contains("Tested "));
 }
 
+/// The sample shows it: a panel that closes asks nothing and loses nothing.
+#[gpui::test]
+fn what_is_typed_in_the_notes_is_there_after_closing_them(cx: &mut TestAppContext) {
+    started(cx).vanish();
+    let folder = paddock_testkit::tempdir();
+    let file = folder.path().join("layout.json");
+    cx.executor().allow_parking();
+    cx.update(|cx| layout::start_with(Some(file.clone()), cx));
+    drop(cx.update(|cx| {
+        windows::show("notes", WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(window, cx))
+        })
+    }));
+    let page = named("notes", cx);
+    page.click("panel-sample.notes").type_text("Tested ");
+    page.click("menu-sample.notes").press("up enter");
+    cx.run_until_parked();
+    assert!(!page.shows("panel-sample.notes"));
+    page.click("reset-panels");
+    cx.run_until_parked();
+    assert!(page.shows("panel-sample.notes"));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let dock = all.pointer("/values/panels:main/dock").unwrap().to_string();
+    assert!(dock.contains("Tested "), "{dock}");
+}
+
 #[gpui::test(iterations = 20)]
 fn the_popover_brings_the_main_window_back(cx: &mut TestAppContext) {
     let (main, icon) = started_with(cx);

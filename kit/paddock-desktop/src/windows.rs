@@ -78,9 +78,20 @@ pub(crate) struct Windows {
 
 struct Ask {
     serial: u64,
-    /// Also when the program ends, and not only when the window closes.
-    at_end: bool,
+    whose: Whose,
     may: MayClose,
+}
+
+/// Whose word it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// The program's own ([`before_close`]). It is asked once.
+    Program,
+    /// All panels of a dock. They are asked again in the step that closes the window, for something may have changed since. They have nothing to
+    /// say when nothing is unsaved, so that ends.
+    Dock,
+    /// The window of one panel. It isn't asked when the program ends: its dock speaks for it.
+    PopOut,
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
@@ -183,19 +194,18 @@ pub fn close(name: &str, cx: &mut App) {
 /// Lets the window finish before it closes: with its button, through [`ask_to_close`], or when the program ends ([`end`]). `None` closes it
 /// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program. When the system ends
 /// the program, nobody waits for the task: whatever must not be lost is stored before `may` returns, or on its way. Once the program's last work
-/// has begun ([`before_end`]) nobody asks again, though the window still works.
+/// has begun ([`before_end`]) nobody asks again, though the window still works. `may` is asked once for each try to close.
 ///
 /// Each part of a window can say so for itself, as its panels do ([`crate::dock`]). They are asked one after the other, and the first "no" ends
 /// that.
 pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static) {
-    ask_before_close(window, true, cx, may);
+    ask_before_close(window, Whose::Program, cx, may);
 }
 
-/// As [`before_close`], for a part that can go before its window does: with the number it gets, [`asks_no_more`] forgets it. Without `at_end` it
-/// isn't asked when the program ends.
+/// As [`before_close`], for a part that can go before its window does: with the number it gets, [`asks_no_more`] forgets it.
 pub(crate) fn ask_before_close(
     window: &Window,
-    at_end: bool,
+    whose: Whose,
     cx: &mut App,
     may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static,
 ) -> u64 {
@@ -205,7 +215,7 @@ pub(crate) fn ask_before_close(
     let serial = windows.next;
     let may = Rc::new(may);
     let asks = windows.asks.entry(window.window_handle().window_id()).or_default();
-    asks.push(Ask { serial, at_end, may });
+    asks.push(Ask { serial, whose, may });
     serial
 }
 
@@ -218,15 +228,35 @@ pub(crate) fn asks_no_more(window: AnyWindowHandle, serial: u64, cx: &mut App) {
 
 /// Whether the window closes at once. If not, it does so by itself as soon as it may.
 fn closes_now(window: &mut Window, cx: &mut App) -> bool {
-    let Some(asked) = asked(window, cx) else { return true };
+    let Some(mut asked) = asked(window, cx) else { return true };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        if asked.await {
-            cx.update(|cx| close_window(handle, cx));
+        while asked.await {
+            // The last look and the closing are one step: nobody can type in between.
+            let again = cx.update(|cx| {
+                let again = ask_again(handle, cx);
+                if again.is_none() {
+                    close_window(handle, cx);
+                }
+                again
+            });
+            let Some(again) = again else { break };
+            asked = again;
         }
     })
     .detach();
     false
+}
+
+/// Asks the docks of this window whether something is unsaved now. `None`: nothing is.
+fn ask_again(window: AnyWindowHandle, cx: &mut App) -> Option<Task<bool>> {
+    let asks = cx.default_global::<Windows>().asks.get(&window.window_id())?;
+    let docks: Vec<_> = asks
+        .iter()
+        .filter(|ask| ask.whose == Whose::Dock)
+        .map(|ask| ask.may.clone())
+        .collect();
+    docks.iter().find_map(|may| ask_one(window, may, cx))
 }
 
 /// Asks one part of the window after the other. `None`: all of them let it close at once.
@@ -268,7 +298,12 @@ fn asks(cx: &mut App) -> Vec<(AnyWindowHandle, MayClose)> {
     forget_gone(cx);
     let windows = cx.windows();
     let asks = &cx.default_global::<Windows>().asks;
-    let of = |w: &AnyWindowHandle| asks.get(&w.window_id()).into_iter().flatten().filter(|ask| ask.at_end);
+    let of = |w: &AnyWindowHandle| {
+        asks.get(&w.window_id())
+            .into_iter()
+            .flatten()
+            .filter(|ask| ask.whose != Whose::PopOut)
+    };
     let all = windows.iter().flat_map(|w| of(w).map(move |ask| (*w, ask.may.clone())));
     all.collect()
 }
@@ -285,7 +320,8 @@ pub(crate) fn finish_now(cx: &mut App) {
     }
 }
 
-/// Asks every window whether it may close. False: one stays.
+/// Asks every window whether it may close, and then the docks again until nothing in them is unsaved: while one window asked, the person could
+/// type in another. False: one stays. What is typed after this is stored with the layout ([`crate::dock::Content::save`]).
 pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> bool {
     for (window, may) in cx.update(asks) {
         let asked = cx.update(|cx| ask_one(window, &may, cx));
@@ -295,7 +331,13 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> bool {
             return false;
         }
     }
-    true
+    loop {
+        let again = cx.update(|cx| cx.windows().into_iter().find_map(|window| ask_again(window, cx)));
+        let Some(again) = again else { return true };
+        if !again.await {
+            return false;
+        }
+    }
 }
 
 /// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.
