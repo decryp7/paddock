@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn only_dyno_timers_are_listed_soonest_first_and_junk_is_ignored() {
         let json = r#"[{"next":1793851200000000,"unit":"dyno-wake-b.timer"},{"next":1793847600000000,"unit":"dyno-wake-a.timer"},
-{"next":1793847600000000,"unit":"apt-daily.timer"},{"next":1793847600000000,"unit":"dyno-wake-old.timer"},{"next":0,"unit":"dyno-wake-idle.timer"},{"unit":"dyno-wake-none.timer"},
+{"next":1793847600000000,"unit":"apt-daily.timer"},{"next":1793847600000000,"unit":"other-dyno-wake-old.timer"},{"next":0,"unit":"dyno-wake-idle.timer"},{"unit":"dyno-wake-none.timer"},
 {"next":1793847600000000,"unit":"dyno-wake-Bad Tag.timer"},{"next":1793847600000000,"unit":"dyno-wake-x.service"}]"#;
         let got = parse_list_timers(json).unwrap();
         assert_eq!(

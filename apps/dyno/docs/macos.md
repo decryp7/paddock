@@ -40,20 +40,18 @@ Dyno's log).
 ## Check that it runs
 
 ```sh
-dyno-agent status                                   # running: pid …, version …, protocol …
+dyno agent status                                   # running: pid …, version …, protocol …
 launchctl print gui/$(id -u)/net.decryptology.dyno.agent | head -30   # state = running
-dyno-agent once | head -30                          # one measurement as JSON (changes nothing)
-dyno-agent bench 25 summary                         # Dyno's own CPU (share of ONE core) and memory
+dyno agent once | head -30                          # one measurement as JSON (changes nothing)
+dyno agent bench 25 summary                         # Dyno's own CPU (share of ONE core) and memory
 ls ~/Library/Logs/"Dyno"/agent                       # the agent's logs, one file a day
 ```
 
-`dyno-agent` is `Dyno.app/Contents/MacOS/dyno-agent`. Take overhead numbers only on a quiet machine
+`dyno` is `Dyno.app/Contents/MacOS/dyno`; [cli.md](cli.md#installing-and-putting-it-on-your-path) says how a terminal finds it. Take overhead numbers only on a quiet machine
 (`sysctl -n vm.loadavg`) and write the load average next to them.
 
-The agent's own `service` commands refuse inside the app: there the login item is macOS's (`SMAppService`). In a development build outside a
-bundle, `dyno-agent service install` writes `~/Library/LaunchAgents/net.decryptology.dyno.agent.plist`
-and bootstraps it (`launchctl bootout` first, so a stale definition never survives); `uninstall` removes both. Do not mix the two
-routes on one machine.
+The agent's own `service` commands refuse inside the app: there the login item is macOS's (`SMAppService`). A development build
+refuses them too, because its service would have the installed Dyno's name.
 
 ## Permissions and what Dyno can see
 

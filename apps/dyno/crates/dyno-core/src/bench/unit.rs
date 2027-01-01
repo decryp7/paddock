@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(parse_invocation_id("0123"), None);
         assert_eq!(parse_invocation_id(&"g".repeat(32)), None);
         assert_eq!(parse_invocation_id(""), None);
-        let list = "dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\ndyno-bench-.service x\ndyno-bench-8.service loaded active running X\ndyno-bench-9.service not-found inactive dead\n";
+        let list = "dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\ndyno-bench-.service x\nother-dyno-bench-8.service loaded active running X\ndyno-bench-9.service not-found inactive dead\n";
         let names = |list: &str| parse_unit_list(list);
         assert_eq!(names(list), Ok(vec!["dyno-bench-7".into(), "dyno-bench-9".into()]));
         assert_eq!(

@@ -109,7 +109,7 @@ Uninstall Dyno 1.1.0 first, then install this version. Both have the same name a
 keys. Write down first what you want to set up again.
 
 Keep the order of the steps. The helper, the start at login and the background program can only be switched off while Dyno 1.1.0 is still
-there. The last step of each list deletes its files for good.
+there. Each list also deletes its files for good.
 
 **macOS**
 
@@ -118,12 +118,14 @@ there. The last step of each list deletes its files for good.
 3. In the menu of its icon choose **Quit and stop measuring**, not the plain Quit.
 4. Move `Dyno.app` to the Bin.
 5. Delete its files. In Terminal: `rm -rf ~/Library/"Application Support"/Dyno ~/Library/Logs/Dyno ~/Library/Caches/Dyno`
+6. In **System Settings > Privacy & Security > Full Disk Access**, remove Dyno if it stands there. That permission belongs to the old app.
 
-If the app was in the Bin before you did steps 2 and 3, type this in Terminal instead. "No such process" and "Could not find service" are fine.
+If the app was in the Bin before you did steps 2 and 3, type this in Terminal instead and go on with step 5. "No such process" and "Could not find service" are fine.
 
 ```sh
 sudo launchctl bootout system/net.decryptology.dyno.helper
 sudo rm -f /Library/LaunchDaemons/net.decryptology.dyno.helper.plist /Library/PrivilegedHelperTools/net.decryptology.dyno.helper
+sudo rm -rf "/Library/Application Support/Dyno" /var/run/dyno-helper
 launchctl bootout gui/$(id -u)/net.decryptology.dyno.agent
 launchctl bootout gui/$(id -u)/net.decryptology.dyno.agent.ondemand
 ```

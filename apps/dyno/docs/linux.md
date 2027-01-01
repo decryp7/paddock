@@ -30,7 +30,7 @@ Administrator readings.
 It is off until you turn it on: settings, **Start at login**, **Open Dyno when you log in**. No administrator is needed.
 
 **The AppImage** sets up no systemd unit, because its programs are only there while it is open. With the switch on, Dyno itself opens when
-you log in. It measures only while it is open. `dyno-agent service install` refuses there and says why. After you moved or renamed
+you log in. It measures only while it is open. `dyno agent service install` refuses there and says why. After you moved or renamed
 the file, open Dyno once: then the start at login knows the new place. An entry that you removed or switched off yourself stays as it is.
 
 **The `.deb`** also installs a systemd **user** unit and enables it:
