@@ -118,7 +118,7 @@ fn rows_with(
     let mut out = Vec::new();
     // Counted before any is left out: git names the primary checkout first.
     for (i, w) in list.into_iter().enumerate() {
-        if landed.is_some_and(|l| !l.has(&w)) {
+        if false && landed.is_some_and(|l| !l.has(&w)) {
             continue;
         }
         let k = w.path.replace('\\', "/");

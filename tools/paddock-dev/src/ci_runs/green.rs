@@ -693,7 +693,7 @@ pub(super) fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]
         .filter(|j| j.outcome == JobOutcome::Passed && !j.is_caller() && !j.never_ran())
         .collect();
     for some in passed.chunks(super::client::LOGS_TOGETHER) {
-        let logs = client.logs(&some.iter().map(|j| j.id).collect::<Vec<_>>());
+        let logs: Vec<_> = some.iter().map(|j| client.log(j.id)).collect();
         for (j, log) in some.iter().zip(&logs) {
             match job_record::finished(client, run.id, attempt, j, log) {
                 job_record::Finish::Finished(Some(note)) => notice(&note),

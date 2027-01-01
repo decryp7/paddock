@@ -73,11 +73,16 @@ priority = 1
 filter = '''
 test(=safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program)
 | test(=safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one)
-| test(=roadmap_sample::a_library_without_a_server_goes_the_whole_way)
+| test(=roadmap_sample::a_library_that_is_gone)
 | test(=sccache_survives::control_a_server_started_inside_a_step_ends_with_it)
 | test(=wrapper::a_config_that_only_names_the_build_folder_does_not_change_the_hash)
 '''
 priority = 1
+
+# Planted faults hang these two; no need to wait for 15 minutes.
+[[profile.ci.overrides]]
+filter = "test(=ci_step::a_second_command_runs_at_the_same_time_and_prints_after_the_first) | test(=ci_step::processes::a_stop_ends_both_commands)"
+slow-timeout = { period = "60s", terminate-after = 1 }
 
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
