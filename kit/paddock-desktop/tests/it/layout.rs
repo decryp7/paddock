@@ -105,10 +105,21 @@ impl Run {
 
     /// The main window of a program that runs.
     fn shown(cx: TestAppContext) -> Self {
+        Self::named(cx, "main")
+    }
+
+    /// Another window of the same kind in the same program.
+    fn another(&self, name: &str) -> Self {
+        Self::named(self.cx.clone(), name)
+    }
+
+    fn named(cx: TestAppContext, name: &str) -> Self {
+        let named = layout::Name::new(name).unwrap();
+        let panels = named.clone();
         let made = Rc::new(Cell::new(None));
         let dock = made.clone();
         drop(cx.update(|cx| {
-            layout::show_window("main", SIZES, cx, move |window, cx| {
+            layout::show_window(named, SIZES, cx, move |window, cx| {
                 let part = |area, panel| Start {
                     area,
                     size: 200.0,
@@ -116,15 +127,15 @@ impl Run {
                     hidden: false,
                 };
                 let parts = vec![part(Area::Left, "sample.one"), part(Area::Center, "sample.two")];
-                let dock = cx.new(|cx| Dock::kept("main", parts, window, cx));
+                let dock = cx.new(|cx| Dock::kept(panels, parts, window, cx));
                 made.set(Some(dock.downgrade()));
                 dock
             })
         }));
         cx.run_until_parked();
-        let window = cx.read(|cx| windows::get("main", cx)).expect("the main window is open");
+        let window = cx.read(|cx| windows::get(name, cx)).expect("the window is open");
         Self {
-            page: Page::new("main window", window, &cx),
+            page: Page::new(name, window, &cx),
             dock: dock.take().unwrap(),
             cx,
         }
@@ -268,6 +279,37 @@ fn a_window_opens_where_it_was_and_always_in_reach(cx: &mut TestAppContext) {
     let first = open_at(json!("nonsense"), true);
     assert_eq!(first.get_bounds().size, gpui::size(px(900.0), px(600.0)));
     assert_eq!(open_at(saved(300.0), false), first);
+}
+
+/// Two windows of one kind are remembered apart: where they were, and how their panels stood.
+#[gpui::test]
+fn two_windows_of_one_kind_keep_their_places_apart(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    let second = run.another("main-2");
+    for (run, width) in [(&run, 700.0), (&second, 800.0)] {
+        run.page.resize(width, 500.0);
+    }
+    second.hide();
+    run.quit();
+    let first = Run::new(cx, &file);
+    let second = first.another("main-2");
+    let widths = [&first, &second].map(|run| f32::from(run.page.frame().size.width));
+    assert_eq!(widths, [700.0, 800.0]);
+    assert_eq!([first.is_hidden(), second.is_hidden()], [false, true]);
+}
+
+/// Nothing is made to fit: two windows could get one name then.
+#[test]
+fn a_name_that_the_file_cant_hold_is_refused_with_words() {
+    let long = "n".repeat(41);
+    for wrong in ["", "Main", "my notes", "panels:main", "a/b", "b\u{fc}ro", &long] {
+        let why = layout::Name::new(wrong).expect_err(wrong).to_string();
+        assert!(why.contains(&format!("{wrong:?}")) && why.contains("a-z"), "{why}");
+    }
+    for right in ["main", "main-2", "a.b_c", &long[1..]] {
+        assert_eq!(layout::Name::new(right).expect(right).as_str(), right);
+    }
 }
 
 #[gpui::test]

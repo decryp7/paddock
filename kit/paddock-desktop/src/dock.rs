@@ -119,8 +119,8 @@ impl Dock {
     /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]). An
     /// arrangement that can't be used, or that has a panel which this program doesn't have, stays in that file as it was: as the part `unread:`
     /// and its name, and a number when there is another one already.
-    pub fn kept(name: &'static str, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = format!("panels:{name}");
+    pub fn kept(name: impl Into<layout::Name>, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let key = format!("panels:{}", name.into().as_str());
         let saved = layout::get(&key, cx);
         let (mut dock, is_whole) = Self::build(start, saved.as_ref(), window, cx);
         dock.is_kept = true;
