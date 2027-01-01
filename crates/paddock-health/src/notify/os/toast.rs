@@ -90,7 +90,7 @@ impl Tag {
     pub fn from_text(text: &str) -> Option<Tag> {
         let (id, cause) = text.split_once(':')?;
         Some(Tag {
-            // conformance: dropped-error — a text without a number is no tag, and the OS's payload is not trusted
+            // A text without a number is no tag, and what the OS gives back is not trusted.
             notice: NoticeId(id.parse().ok()?),
             cause: ToastCause(cause.to_string()),
         })

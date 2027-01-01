@@ -156,7 +156,7 @@ impl Kept {
         });
         cx.spawn(async move |_| {
             if let Some(last) = last {
-                // conformance: dropped-error — the log has it, and the file is to go
+                // A failure stands in the log already, and the file is to go.
                 drop(last.await);
             }
         })

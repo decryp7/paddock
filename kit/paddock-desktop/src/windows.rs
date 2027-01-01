@@ -73,7 +73,7 @@ impl Opening {
 
     /// The opening with this [`Self::key`].
     pub(crate) fn of_key(key: &str) -> Option<Self> {
-        // conformance: dropped-error — a text that is no number names no opening
+        // A text that is no number names no opening.
         key.parse().ok().map(Self)
     }
 }
