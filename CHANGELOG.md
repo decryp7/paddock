@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A system service on the Mac can run as a person's account (roadmap 2033)
+
+- `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
+  service; systemd and Windows ignore it.
+
 ### A handler can ask who is calling (roadmap 2033)
 
 - `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never

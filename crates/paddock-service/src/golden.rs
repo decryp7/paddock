@@ -150,6 +150,21 @@ fn golden_launchd_files() {
     plist::Value::from_reader_xml(text.as_bytes()).unwrap();
     check("debrief-agent.daemon.plist", &text);
     let text = launchd_plist(
+        &ServiceSpec::builder("net.example.pool", "Pool", "pool-service")
+            .args(["run"])
+            .kind(Kind::SystemService)
+            .launchd_user("ana")
+            .build()
+            .unwrap(),
+        LaunchdProgram::File {
+            exe: "/Applications/Pool.app/Contents/MacOS/pool-service",
+            working_dir: None,
+            log: None,
+        },
+    );
+    plist::Value::from_reader_xml(text.as_bytes()).unwrap();
+    check("user-account.daemon.plist", &text);
+    let text = launchd_plist(
         &pitcrew(),
         LaunchdProgram::File {
             exe: "/Users/ana/dev/pitcrew/target/debug/pitcrew-service",
