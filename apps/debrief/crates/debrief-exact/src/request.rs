@@ -25,6 +25,8 @@ pub struct Request {
 pub enum RequestError {
     /// The last line is missing: whoever writes it isn't done. Look again later.
     Unfinished,
+    /// It is no text.
+    NotText,
     /// More types than [`limits::WANTED`].
     TooMany(usize),
 }
@@ -33,6 +35,7 @@ impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RequestError::Unfinished => write!(f, "the request for a picture has no last line yet"),
+            RequestError::NotText => write!(f, "the request for a picture is no text (UTF-8)"),
             RequestError::TooMany(n) => write!(f, "{n} types in one request; {} are possible", limits::WANTED),
         }
     }
@@ -58,12 +61,13 @@ fn one_line(text: &str) -> String {
 }
 
 /// Reads it.
-pub fn read(text: &str) -> Result<Request, RequestError> {
+pub fn read(text: &[u8]) -> Result<Request, RequestError> {
     let body = text
-        .strip_suffix('\n')
-        .and_then(|t| t.strip_suffix(END))
+        .strip_suffix(b"\n")
+        .and_then(|t| t.strip_suffix(END.as_bytes()))
+        .and_then(|t| t.strip_suffix(b"\n"))
         .ok_or(RequestError::Unfinished)?;
-    let mut lines = body.strip_suffix('\n').ok_or(RequestError::Unfinished)?.split('\n');
+    let mut lines = std::str::from_utf8(body).map_err(|_| RequestError::NotText)?.split('\n');
     let label = crate::names::clean(lines.next().unwrap_or_default());
     let types: Vec<String> = lines.filter(|l| !l.is_empty()).map(crate::names::clean).collect();
     if types.len() > limits::WANTED {
@@ -84,9 +88,9 @@ mod tests {
                 types,
             };
             let text = write(&request);
-            assert_eq!(read(&text), Ok(request));
+            assert_eq!(read(text.as_bytes()), Ok(request));
             for n in 0..text.len() {
-                assert_eq!(read(&text[..n]), Err(RequestError::Unfinished), "the first {n} letters");
+                assert_eq!(read(&text.as_bytes()[..n]), Err(RequestError::Unfinished), "the first {n} bytes");
             }
         }
         assert_eq!(
@@ -101,7 +105,14 @@ mod tests {
     #[test]
     fn too_many_types() {
         let text = format!("x\n{}end\n", "T\n".repeat(limits::WANTED + 1));
-        assert_eq!(read(&text), Err(RequestError::TooMany(33)));
-        assert!(read(&text.replacen("T\n", "", 1)).is_ok());
+        assert_eq!(read(text.as_bytes()), Err(RequestError::TooMany(33)));
+        assert!(read(text.replacen("T\n", "", 1).as_bytes()).is_ok());
+    }
+
+    /// Whoever asked gets an answer that says so, and doesn't wait for nothing.
+    #[test]
+    fn what_is_no_text_is_refused() {
+        assert_eq!(read(b"a\xff\nend\n"), Err(RequestError::NotText));
+        assert_eq!(read(b"a\xff"), Err(RequestError::Unfinished));
     }
 }
