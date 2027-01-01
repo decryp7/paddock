@@ -195,10 +195,12 @@ fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
         // One look at the button draws it at most three times.
         drawn.iter().take(4).count();
         answers.send(()).unwrap();
+        // The window may be drawn once more before the answer has arrived.
+        drawn
     });
     page.click("save");
     assert_eq!((saved(), page.is_on("save")), (1, true));
-    thread.join().unwrap();
+    drop(thread.join().unwrap());
 }
 
 #[gpui::test]

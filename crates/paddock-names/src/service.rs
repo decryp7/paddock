@@ -10,13 +10,14 @@
 //! and rebuilds the catalogue in a job when its data changes, then calls [`NamesService::replace`]. The palette and the assistant
 //! only ever call the command.
 
-use crate::catalogue::{
-    Catalogue, Clarification, Entry, MAX_MATCHES, MAX_TEXT_CHARS, Match, NamesError,
-};
+use crate::catalogue::{Catalogue, Clarification, Entry, MAX_TEXT_CHARS, Match, NamesError};
 use crate::normalise::Style;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
+
+/// Most matches one request gets.
+pub const MAX_MATCHES: usize = 50;
 
 /// The command name.
 pub const NAMES_SEARCH: &str = "names_search";

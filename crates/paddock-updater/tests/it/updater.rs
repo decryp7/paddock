@@ -28,9 +28,7 @@ fn channels() -> Vec<Channel> {
 }
 
 fn config(dir: &Path, key: Option<UpdateKey>, version: &str) -> UpdaterConfig {
-    let mut c = UpdaterConfig::new(product(), version, key, channels(), dir.join("downloads"));
-    c.releases_page = Some("https://updates.test/releases".into());
-    c
+    UpdaterConfig::new(product(), version, key, channels(), dir.join("downloads"))
 }
 
 fn rig_with(
@@ -233,10 +231,6 @@ fn a_check_finds_a_newer_release_for_this_system() {
     assert_eq!(
         s.channels.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
         ["stable", "beta"]
-    );
-    assert_eq!(
-        s.releases_page.as_deref(),
-        Some("https://updates.test/releases")
     );
     r.check().unwrap();
     let UpdatePhase::Available { info } = r.phase() else {

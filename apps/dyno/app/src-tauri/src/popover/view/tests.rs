@@ -39,7 +39,7 @@ impl<'a> Shown<'a> {
             *shut
         });
         // From now on only the test gives values: nothing is on its way, and the last answer is drawn.
-        stage.cx.run_until_parked();
+        stage.rests();
         let this = Self { stage, popup, page };
         this.is_high(720.0);
         this

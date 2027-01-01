@@ -1,4 +1,4 @@
-//! The page with the tables: a tree of folders, and 50 million rows of a log. Nothing of it is stored; a row is made from its number.
+//! The page with the tables: a tree of folders, and 50 million rows of a log that scrolls sideways. Nothing of it is stored; a row is made from its number.
 
 use crate::card::{column, text};
 use gpui::menu::Entry;
@@ -13,6 +13,7 @@ use jiff::civil::{DateTime, date};
 
 /// The rows of the log.
 pub const EVENTS: u64 = 50_000_000;
+const PROGRAMS: [&str; 3] = ["orders", "payments", "search"];
 const LAST: DateTime = date(2026, 12, 30).at(15, 4, 0, 0);
 
 /// The page with the tables.
@@ -45,7 +46,10 @@ impl Tables {
                 .sorts(Order::Up),
             Column::new("time", "Time").width(Width::Fixed(170.0)),
             Column::new("level", "Level").width(Width::Fixed(70.0)).about("How serious it is"),
-            Column::new("message", "Message").width(share(1.0)),
+            Column::new("program", "Program").width(Width::Fixed(120.0)),
+            Column::new("computer", "Computer").width(Width::Fixed(120.0)),
+            Column::new("message", "Message").width(Width::Fixed(420.0)),
+            Column::new("trace", "Trace").width(Width::Fixed(280.0)),
         ];
         let by = Sort {
             column: "number",
@@ -53,7 +57,7 @@ impl Tables {
         };
         Self {
             folders: cx.new(|cx| Table::new(folders, columns, cx)),
-            events: cx.new(|cx| Table::new(Events { down: false }, events, cx).ranges().sorted(by)),
+            events: cx.new(|cx| Table::new(Events { down: false }, events, cx).ranges().sideways().sorted(by)),
         }
     }
 
@@ -202,6 +206,13 @@ impl Rows for Events {
                 .date_time(LAST.saturating_sub((((EVENTS - number) * 24) as i64).milliseconds()))
                 .into(),
             "level" => level(number).0.into(),
+            "program" => PROGRAMS[(number % 3) as usize].into(),
+            "computer" => format!("studio-{}", 1 + number % 7).into(),
+            "trace" => format!(
+                "{:032x}",
+                u128::from(number + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835)
+            )
+            .into(),
             _ => format!(
                 "GET /api/orders/{} answered in {} ms",
                 80_000 + number % 19_997,

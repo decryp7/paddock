@@ -176,28 +176,23 @@ impl UpdateError {
 
     /// What helps, and what of it the window can do.
     pub fn next(&self) -> Next {
-        const LATER: &[Step] = &[Step::Again, Step::Releases];
-        const LOOK: &[Step] = &[Step::Releases];
+        const LATER: &[Step] = &[Step::Again, Step::Page];
+        const LOOK: &[Step] = &[Step::Page];
         match self {
-            UpdateError::NotAvailable => Next::new(
-                LOOK,
-                "This build was made without an update signing key, so it cannot verify updates. Download new versions from the releases page.",
+            UpdateError::NotAvailable => only(
+                "This build was made without an update signing key, so it cannot verify updates. Install new versions by hand.",
             ),
             UpdateError::Offline => {
                 again("Check your internet connection or proxy, then click {again}.")
             }
             UpdateError::Unreachable { .. } => Next::new(
                 LATER,
-                "Click {again} later. If it keeps failing, download the new version from the releases page.",
+                "Click {again} later. If it keeps failing, download the new version by hand.",
             ),
-            UpdateError::NoRelease => Next::new(
-                LATER,
-                "There may be no published release yet. Click {again} later, or look at the releases page.",
-            ),
-            UpdateError::NoPlatform { .. } => Next::new(
-                LOOK,
-                "Download the installer for your system from the releases page.",
-            ),
+            UpdateError::NoRelease => {
+                again("There may be no published release yet. Click {again} later.")
+            }
+            UpdateError::NoPlatform { .. } => only("Look again when there is a newer one."),
             UpdateError::InvalidManifest { .. } => {
                 again("Click {again} later. If this happens again, report it to the maintainers.")
             }
@@ -205,9 +200,7 @@ impl UpdateError {
                 &[Step::Check],
                 "The download was deleted. Don't install it by hand. Click {check}, and report this to the maintainers if it happens again.",
             ),
-            UpdateError::TooLarge { .. } => {
-                Next::new(LOOK, "Download the installer from the releases page.")
-            }
+            UpdateError::TooLarge { .. } => Next::new(LOOK, "Download the installer by hand."),
             UpdateError::DiskFull { .. } => FREE_SPACE,
             UpdateError::Storage { .. } => {
                 again("Check that the app's data folder can be written, then click {again}.")

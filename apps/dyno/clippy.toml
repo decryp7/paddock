@@ -5,6 +5,7 @@ disallowed-methods = [
     { path = "gpui::App::show_system_notification", allow-invalid = true, reason = "a message is posted with paddock_desktop::notices, which knows the quiet hours, the limits and the level" },
     { path = "gpui::App::open_url", allow-invalid = true, reason = "it cannot say that nothing opened: paddock_desktop::browser::open does, and gives the person the address" },
     { path = "gpui::TestAppContext::opened_url", allow-invalid = true, reason = "it never sees anything, because no address goes through GPUI: paddock_desktop::browser::pretend gives what was opened" },
+    { path = "gpui::BackgroundExecutor::advance_clock", allow-invalid = true, reason = "it moves the clock while an answer may still be on its way: use stage.later or stage.until_later (without a stage gpui::test_support::news::later)" },
     { path = "gpui::App::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
     { path = "gpui::AsyncApp::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
     { path = "gpui_kit::open_window", allow-invalid = true, reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },

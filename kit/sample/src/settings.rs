@@ -31,6 +31,7 @@ fn measuring() -> SettingsSection {
     let every = FieldKind::Duration {
         min_ms: 1000,
         max_ms: 60_000,
+        zero: None,
     };
     let limit = FieldKind::Float {
         min: 40.0,

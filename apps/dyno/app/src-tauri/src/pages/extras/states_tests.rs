@@ -288,7 +288,7 @@ fn the_line_about_the_helper_leads_to_its_settings_or_reads_again(cx: &mut TestA
         answers::<Awake>(&stage, report(via));
         let before = real();
         main.click(label);
-        stage.cx.run_until_parked();
+        stage.rests();
         let settings = stage.window("settings");
         stage.until("its settings are there", || settings.shows("Not available here"));
         assert_eq!(real(), before, "{label} reads nothing");
@@ -342,7 +342,7 @@ fn the_report_is_saved_as_json_or_says_why_not(cx: &mut TestAppContext) {
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
         main.click_off("export");
         assert!(!main.shows("JSON (for other tools)"), "one is being saved");
-        stage.cx.simulate_new_path_selection(|_| Some(to));
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(to)));
     };
     saves(tmp.path().join("no-such-folder").join("software.json"));
     stage.until("it is said why not", || main.shows("file-refused"));
@@ -396,7 +396,7 @@ fn the_same_choice_searches_nothing_again(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     main.click("tab-files").click("choose-folder");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_path_buf()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_path_buf()])));
     stage.until("it looked", || main.shows("no-files"));
     let is_asking = || stage.cx.update(|cx| Asked::<Find>::kept(cx).read(cx).is_asking());
     for same in ["Both", "100 MB"] {

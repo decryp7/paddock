@@ -1,6 +1,6 @@
 use crate::open;
 use gpui::menu;
-use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
+use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::tip::tip;
@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TestAppContext, Window, WindowOptions, div, px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 const MANY: u64 = 50_000_000;
@@ -99,6 +99,31 @@ fn columns_fit_the_room() {
         assert!((sum - room as f32).abs() < 0.01, "{sum} in {room}");
     }
     assert_eq!(PAD, 6.0);
+}
+
+/// A table that scrolls sideways keeps every column, and each one its width.
+#[test]
+fn no_column_goes_away_in_a_table_that_scrolls_sideways() {
+    let share = |share, least| Width::Share { share, least };
+    let columns = [
+        Column::new("name", "Name").always().width(share(2.0, 100.0)),
+        Column::new("user", "User").width(share(1.0, 80.0)),
+        Column::new("size", "Size").width(Width::Fixed(60.0)),
+        Column::new("path", "Path").from_width(700.0).width(Width::Fixed(100.0)),
+        Column::new("rare", "Rare").off(),
+    ];
+    let shown = |room| {
+        side_by_side(&columns, |c| c.id != "rare", room)
+            .into_iter()
+            .map(|(i, width)| (columns[i].id, width.round()))
+            .collect::<Vec<_>>()
+    };
+    let own = [("name", 140.0), ("user", 92.0), ("size", 72.0), ("path", 112.0)];
+    for room in [1.0, 150.0, 415.0] {
+        assert_eq!(shown(room), own, "in {room}");
+    }
+    assert_eq!(shown(500.0), [("name", 211.0), ("user", 105.0), ("size", 72.0), ("path", 112.0)]);
+    assert_eq!(shown(900.0), [("name", 477.0), ("user", 239.0), ("size", 72.0), ("path", 112.0)]);
 }
 
 /// Made-up rows: a row is its number, and nothing is stored.
@@ -512,6 +537,28 @@ fn a_view_that_does_not_hold_keeps_its_distance_from_the_top(cx: &mut TestAppCon
     assert_eq!((log.y(149), log.y(50)), (Some(-5.0), None));
 }
 
+/// Whether the newest rows come last, and the view follows them, or first, and it stands at the top.
+#[gpui::test]
+fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {
+    for first in [false, true] {
+        let s = show(cx, 100, move |t| if first { t } else { t.follow() });
+        s.update(|t, cx| t.change(cx, |r| r.down = first));
+        let place = |newest: u64| if first { 0 } else { newest };
+        let is_in_view = |newest: u64| {
+            let rows = s.page.bounds("table-rows").unwrap();
+            let row = s.page.bounds(&format!("row-{}", place(newest)));
+            row.is_some_and(|row| row.top() >= rows.top() && row.bottom() <= rows.bottom())
+        };
+        assert!(is_in_view(99), "newest first: {first}");
+        let before = s.page.bounds("table-rows").unwrap();
+        s.page.resize(f32::from(before.size.width), 200.0);
+        assert!(s.page.bounds("table-rows").unwrap().size.height < before.size.height);
+        assert!(is_in_view(99), "newest first: {first}");
+        s.update(|t, cx| t.change(cx, |r| r.count = 200));
+        assert!(is_in_view(199), "newest first: {first}");
+    }
+}
+
 #[gpui::test]
 fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
     let s = show(cx, 100, |t| t);
@@ -849,4 +896,219 @@ fn each_sign_of_a_row_says_its_own_reason(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(!page.shows("tip"), "{sign}: it stays");
     }
+}
+
+/// A hundred rows with six columns of 212 pixels each.
+struct Wide {
+    /// Whether the rows are branches of a tree, and how often one was folded.
+    tree: Option<usize>,
+}
+
+impl Rows for Wide {
+    type Key = u64;
+
+    fn count(&self) -> u64 {
+        100
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        (place < 100).then_some(place)
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        Some(*key)
+    }
+    fn text(&self, place: u64, column: &'static str, _: &App) -> SharedString {
+        format!("{column} {place}").into()
+    }
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+        let mark = div().debug_selector(move || format!("{column}-{place}"));
+        Some(mark.w_full().h(px(10.0)).into_any_element())
+    }
+    fn branch(&self, _: u64) -> Option<Branch> {
+        self.tree.map(|_| Branch {
+            open: Some(false),
+            ..Branch::default()
+        })
+    }
+    fn toggle(&mut self, _: u64, _: &mut App) {
+        self.tree = self.tree.map(|times| times + 1);
+    }
+}
+
+const WIDE: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+/// What each column takes.
+const EACH: f32 = 200.0 + 2.0 * PAD;
+/// What the scroll bar at the side and the button for the columns take from the room of the columns.
+const BESIDE: f32 = 12.0 + 28.0;
+
+/// A window of 600 pixels; `sideways`: the switch of the table.
+fn wide(cx: &mut TestAppContext, sideways: bool, tree: Option<usize>) -> (Page, Entity<Table<Wide>>, TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let columns = WIDE.map(|id| Column::new(id, id).width(Width::Fixed(200.0)).sorts(Order::Up));
+    let window = open(&cx, move |cx| {
+        let table = Table::new(Wide { tree }, columns.to_vec(), cx);
+        if sideways { table.sideways() } else { table }
+    });
+    let table = cx.update(|cx| window.entity(cx)).unwrap();
+    let page = Page::new("table", window.into(), &cx);
+    page.resize(600.0, 348.0);
+    (page, table, cx)
+}
+
+/// Where the titles in view begin, by their column.
+fn titles(page: &Page) -> Vec<(&'static str, f32)> {
+    let at = |id| Some((id, f32::from(page.bounds(&format!("title-{id}"))?.left())));
+    WIDE.into_iter().filter_map(at).collect()
+}
+
+#[gpui::test]
+fn the_titles_and_the_rows_move_sideways_together(cx: &mut TestAppContext) {
+    let (page, table, cx) = wide(cx, true, None);
+    assert_eq!(titles(&page), [("a", PAD), ("b", PAD + EACH), ("c", PAD + 2.0 * EACH)]);
+    page.scroll("table-rows", -300.0, -1.0);
+    let now = titles(&page);
+    assert_eq!(
+        now,
+        [
+            ("b", PAD + EACH - 300.0),
+            ("c", PAD + 2.0 * EACH - 300.0),
+            ("d", PAD + 3.0 * EACH - 300.0),
+            ("e", PAD + 4.0 * EACH - 300.0)
+        ]
+    );
+    for (id, left) in now {
+        let cell = page.bounds(&format!("{id}-0")).unwrap();
+        assert_eq!(f32::from(cell.left()), left + PAD, "{id}");
+    }
+    assert!(
+        page.shows("row-0") && !page.shows("a-0"),
+        "nothing moved down, and what is out of view is not made"
+    );
+    // Where a cell stands now is the title of its column.
+    let (cell, head) = (page.bounds("d-0").unwrap(), page.bounds("table-head").unwrap());
+    page.click_at(gpui::point(cell.center().x, head.center().y));
+    let sorted = cx.read(|cx| table.read(cx).selected().copied());
+    assert!(page.shows("sorted-d") && sorted.is_none());
+}
+
+#[gpui::test]
+fn a_key_shows_the_next_column_whole(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, true, None);
+    page.click("row-1");
+    let right = 600.0 - BESIDE;
+    let whole = |id: &str| {
+        let at = page.bounds(&format!("title-{id}")).unwrap();
+        (f32::from(at.left()), f32::from(at.right()))
+    };
+    for id in ["c", "d", "e", "f", "f"] {
+        page.press("right");
+        assert_eq!(whole(id), (right - EACH, right), "{id}");
+    }
+    for id in ["d", "c", "b", "a", "a"] {
+        page.press("left");
+        assert_eq!(whole(id), (PAD, PAD + EACH), "{id}");
+    }
+}
+
+/// In a window without room for a column, moved to where a later one begins.
+#[gpui::test]
+fn a_table_without_any_room_shows_the_column_at_its_edge(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, true, None);
+    page.click("row-1").press("end");
+    while !page.shows("title-f") {
+        page.press("right");
+    }
+    page.press("left");
+    let first = titles(&page)[0].0;
+    assert_ne!(first, "a");
+    page.resize(46.0, 348.0);
+    assert_eq!(titles(&page), [(first, PAD)]);
+}
+
+/// A page that scrolls itself, with all of the table in it. It notes how high it makes the table.
+struct Whole(Entity<Table<Wide>>, Rc<Cell<gpui::Pixels>>);
+
+impl gpui::Render for Whole {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let high = self.0.read(cx).whole_height(cx);
+        self.1.set(high);
+        div().child(div().h(high).child(self.0.clone()))
+    }
+}
+
+/// Whether there is a scroll bar below is known only once the table was drawn, and then the page makes room for it by itself.
+#[gpui::test]
+fn the_whole_height_has_room_for_the_bar_below(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let (high, seen) = (Rc::new(Cell::new(px(0.0))), Rc::new(OnceCell::new()));
+    let (given, made) = (high.clone(), seen.clone());
+    let window = open(&cx, move |cx| {
+        let columns = WIDE.map(|id| Column::new(id, id).width(Width::Fixed(200.0)));
+        let table = cx.new(|cx| Table::new(Wide { tree: None }, columns.to_vec(), cx).sideways());
+        drop(made.set(table.downgrade()));
+        Whole(table, given)
+    });
+    let wants = || cx.read(|cx| seen.get().unwrap().upgrade().unwrap().read(cx).whole_height(cx));
+    let hand = gpui::VisualTestContext::from_window(window.into(), &cx);
+    hand.simulate_resize(gpui::size(px(2000.0), px(600.0)));
+    cx.run_until_parked();
+    let without = high.get();
+    assert_eq!(without, wants());
+    hand.simulate_resize(gpui::size(px(600.0), px(600.0)));
+    cx.run_until_parked();
+    assert_eq!(high.get(), wants());
+    assert!(high.get() > without);
+}
+
+/// In a tree the arrows fold, and with Shift they move to the columns.
+#[gpui::test]
+fn the_arrows_fold_a_tree_and_with_shift_move_it_sideways(cx: &mut TestAppContext) {
+    let (page, table, cx) = wide(cx, true, Some(0));
+    let folded = || cx.read(|cx| table.read(cx).rows().tree);
+    page.click("row-1").press("right");
+    assert_eq!((folded(), titles(&page)[0]), (Some(1), ("a", PAD)));
+    page.press("shift-right");
+    assert_eq!((folded(), titles(&page)[2]), (Some(1), ("c", 600.0 - BESIDE - EACH)));
+}
+
+#[gpui::test]
+fn a_wider_view_never_stands_beyond_the_last_column(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, true, None);
+    page.scroll("table-rows", -5000.0, 0.0);
+    for width in [600.0, 900.0] {
+        page.resize(width, 348.0);
+        assert_eq!(f32::from(page.bounds("title-f").unwrap().right()), width - BESIDE, "{width}");
+    }
+    // Here there is room for all of them.
+    page.resize(1400.0, 348.0);
+    assert_eq!(titles(&page).first(), Some(&("a", PAD)));
+    assert!(!page.shows("table-bar-below"));
+}
+
+#[gpui::test]
+fn the_bar_below_moves_the_columns_and_covers_no_row(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, true, None);
+    page.click("row-1").press("end");
+    let (row, bar) = (page.bounds("row-99").unwrap(), page.bounds("table-bar-below").unwrap());
+    assert_eq!((row.bottom(), bar.bottom()), (bar.top(), px(348.0)));
+    page.hold("table-thumb-below", 5000.0, 0.0).release();
+    assert_eq!(f32::from(page.bounds("title-f").unwrap().right()), 600.0 - BESIDE);
+    assert!(page.shows("row-99"), "the rows stay where they are");
+    // The wheel of a mouse goes sideways with Shift, and up and down without it.
+    page.point_at("table-rows", 0.0, 0.0);
+    page.scroll_here(0.0, 5000.0, Modifiers::shift());
+    assert!(page.shows("row-99") && titles(&page)[0] == ("a", PAD));
+    page.scroll_here(0.0, 5000.0, Modifiers::default());
+    assert!(page.shows("row-0") && titles(&page)[0] == ("a", PAD));
+}
+
+/// Without the switch a column goes away where there is no room for it, and nothing moves sideways.
+#[gpui::test]
+fn a_table_without_the_switch_never_moves_sideways(cx: &mut TestAppContext) {
+    let (page, ..) = wide(cx, false, None);
+    let all = titles(&page);
+    assert_eq!(all, [("a", PAD), ("b", PAD + EACH)]);
+    assert!(!page.shows("table-bar-below"));
+    page.click("row-1").press("right shift-right");
+    page.scroll("table-rows", -300.0, 0.0);
+    assert_eq!(titles(&page), all);
 }

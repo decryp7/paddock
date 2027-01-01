@@ -1,7 +1,7 @@
 //! The parts of the program and the long work, in every state.
 
 use crate::{is_as_stored, looks};
-use gpui::test_support::pictures::{NotMeasured, Studio};
+use gpui::test_support::pictures::{Meant, NotMeasured, Studio};
 use gpui::theme::{Contrast, Scheme};
 use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div, px, size};
 use jiff::tz::TimeZone;
@@ -185,25 +185,25 @@ pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
     for (end, look) in looks() {
         let mut studio = Studio::new(look, gpui::assets::Assets);
         let window = studio.open(1100.0, 820.0, |_, cx| place(Ok(parts()), Fixed(Ok(work())), cx));
-        is_as_stored(&format!("health{end}"), &studio.picture(window)?)?;
+        is_as_stored(&mut studio, window, &format!("health{end}"), Meant::Part("stop-agent"))?;
         if look.contrast == Contrast::More {
             continue;
         }
         // The jobs in the status bar, open.
-        studio.click(window, 1000.0, 806.0);
-        is_as_stored(&format!("health-jobs{end}"), &studio.picture(window)?)?;
+        studio.click(window, "jobs-status");
+        is_as_stored(&mut studio, window, &format!("health-jobs{end}"), Meant::Part("jobs-status-panel"))?;
         if look.scheme == Scheme::Dark {
             studio
                 .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(820.0)))))
                 .unwrap();
-            is_as_stored("health-narrow", &studio.picture(window)?)?;
+            is_as_stored(&mut studio, window, "health-narrow", Meant::Part("stop-agent"))?;
         }
         studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
         let window = studio.open(900.0, 420.0, |_, cx| {
             let why = SharedString::from("The agent does not answer.");
             place(Err(why.clone()), Fixed(Err(why)), cx)
         });
-        is_as_stored(&format!("health-missing{end}"), &studio.picture(window)?)?;
+        is_as_stored(&mut studio, window, &format!("health-missing{end}"), Meant::Part("health-missing"))?;
         studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
         let jobs = Rc::<RefCell<Option<Entity<Jobs>>>>::default();
         let kept = jobs.clone();
@@ -215,7 +215,7 @@ pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
         studio.picture(window)?;
         let jobs = jobs.take().expect("the window has its jobs");
         studio.update(|cx| jobs.update(cx, Jobs::ask));
-        is_as_stored(&format!("health-forgotten{end}"), &studio.picture(window)?)?;
+        is_as_stored(&mut studio, window, &format!("health-forgotten{end}"), Meant::Part("jobs-status"))?;
     }
     Ok(())
 }

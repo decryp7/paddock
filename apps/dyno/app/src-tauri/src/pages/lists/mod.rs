@@ -6,6 +6,8 @@ mod model;
 #[cfg(test)]
 mod tests;
 
+use crate::commands::Commands;
+use crate::data::changing;
 use crate::data::{self, Asked, Counts, From, How, Question};
 use crate::dto::CommandError;
 use crate::pages::lines::{answered, hears};
@@ -69,6 +71,10 @@ fn edited(reply: Reply) -> Option<EditOutcome> {
     }
 }
 
+/// What a change is of, when it is not of one list: then it is the id of the list.
+const ALLOW: &str = "allow";
+const ONLINE: &str = "online";
+
 /// What the two switches are about.
 #[derive(Debug, Clone, Copy)]
 enum Online {
@@ -92,8 +98,6 @@ pub struct Lists {
     read: Entity<Asked<Status>>,
     /// The lists that this page has the agent fetch.
     updating: HashSet<String>,
-    /// The change that is on its way.
-    edits: Option<Task<()>>,
     says: Option<SharedString>,
     _asks: Task<()>,
     _news: Subscription,
@@ -121,7 +125,6 @@ impl Lists {
             _hears: hears(&read, |_, cx| cx.notify(), cx),
             read,
             updating: HashSet::new(),
-            edits: None,
             says: None,
         }
     }
@@ -146,19 +149,19 @@ impl Lists {
         }
     }
 
-    /// Sends a change. The page shows it when the agent says so.
+    /// A change was sent. The page shows it when the agent says so, and says what went wrong.
     fn waits_for<T: 'static>(&mut self, change: Task<data::Outcome<T>>, cx: &mut Context<Self>) {
         self.says = None;
-        self.edits = Some(cx.spawn(async move |page, cx| {
-            // at once: the page says what went wrong, or shows the lists as they are after it.
-            let done = change.await.into_result();
+        cx.spawn(async move |page, cx| {
+            let done = change.await;
             gpui::if_there(page.update(cx, |page, cx| {
-                page.edits = None;
-                page.says = done.err().map(|e| trouble::said(&e).into());
-                page.read.update(cx, Asked::after_change);
+                if let Some(why) = done.problem() {
+                    page.says = Some(trouble::said(why).into());
+                }
                 cx.notify();
             }));
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -167,17 +170,23 @@ impl Lists {
             id: id.to_owned(),
             enabled: on,
         };
-        self.waits_for(data::act(Request::IntelEdit { edit }, edited, cx), cx);
+        let change = |cx: &App| data::act(Request::IntelEdit { edit }, edited, cx);
+        if let Some(change) = changing::turns(&self.read, id.to_owned(), change, cx) {
+            self.waits_for(change, cx);
+        }
     }
 
     /// Changes one switch in the state that the agent has at that moment.
     fn turns_online(&mut self, which: Online, on: bool, cx: &mut Context<Self>) {
-        let change = data::command(cx, move |commands| {
+        let change = move |commands: &Commands| {
             let status = edit::status(commands)?;
             let switches = turned(status.geo.switches, which, on);
             edit::send(commands, IntelEdit::SetSwitches { switches })
-        });
-        self.waits_for(change, cx);
+        };
+        // Both switches go to the agent together, so the second one waits for the first.
+        if let Some(change) = changing::turns(&self.read, ONLINE, |cx| data::command(cx, change), cx) {
+            self.waits_for(change, cx);
+        }
     }
 
     fn updates(&mut self, id: String, cx: &mut Context<Self>) {
@@ -211,7 +220,7 @@ impl Lists {
 
     /// Asks, and removes the list that the question was about.
     fn removes(&mut self, of: &ListStatus, window: &Window, cx: &mut Context<Self>) {
-        let id = of.id.clone();
+        let (id, name) = (of.id.clone(), SharedString::from(of.id.clone()));
         let Some(list) = self.read.read(cx).of(|s| s.lists.iter().any(|l| l.id == id).then_some(id)) else {
             return;
         };
@@ -229,7 +238,8 @@ impl Lists {
                     let remove = |id| Request::IntelEdit {
                         edit: IntelEdit::RemoveList { id },
                     };
-                    page.waits_for(data::act_on(list, remove, edited, cx), cx);
+                    let change = data::act_on(list, remove, edited, cx);
+                    page.waits_for(changing::sends(&page.read, vec![name], change, cx), cx);
                 }
                 Err(why) => {
                     page.says = Some(why.to_string().into());
@@ -240,13 +250,14 @@ impl Lists {
         .detach();
     }
 
-    fn is_off(&self, cx: &App) -> bool {
-        self.edits.is_some() || self.read.read(cx).settles() || data::standing(cx).away().is_some()
+    /// Whether nobody can change this now: it is being changed, or the agent is away.
+    fn is_off(&self, name: &str, cx: &App) -> bool {
+        !self.read.read(cx).is_at_rest(name) || data::standing(cx).away().is_some()
     }
 
     fn list(&self, of: &ListStatus, by: &Reader, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::get(cx);
-        let off = self.is_off(cx);
+        let off = self.is_off(&of.id, cx);
         let named = |what: &str| SharedString::from(format!("{what}-{}", of.id));
         let button = |what: &str, label: &'static str| Button::new(named(what), Kind::Ordinary, label).off(off);
         let quiet = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
@@ -309,7 +320,7 @@ impl Lists {
         let (lines, more) = model::first_lines(&status.allow, by.region);
         let (read, text) = (self.read.clone(), status.allow.clone());
         let edit = Button::new("edit-allow", Kind::Ordinary, "Edit allow list")
-            .off(self.is_off(cx))
+            .off(self.is_off(ALLOW, cx))
             .on_click(move |_, window, cx| edit::text(edit::What::Allow, text.clone(), read.clone(), window, cx));
         let empty = lines.is_empty().then(|| said(t.text.body, "The allow list is empty."));
         let lines = lines.into_iter().map(|line| said(t.text.body, line).font_family(MONO));
@@ -324,7 +335,7 @@ impl Lists {
 
     fn online(&self, status: &IntelStatus, by: &Reader, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::get(cx);
-        let off = self.is_off(cx);
+        let off = self.is_off(ONLINE, cx);
         let on = status.geo.switches;
         let quiet = |words: String| said(t.text.body, words).text_color(t.colors.text_muted);
         let switch = |id: &'static str, label: &'static str, which: Online, on: bool| {
@@ -393,7 +404,7 @@ impl Render for Lists {
         let terms = known.map(|s| s.terms_notice.clone()).unwrap_or_default();
         let of = self.read.clone();
         let add = Button::new("add-list", Kind::Main, "Add a list")
-            .off(self.is_off(cx) || known.is_none())
+            .off(data::standing(cx).away().is_some() || known.is_none())
             .on_click(move |_, window, cx| add::open(taken.clone(), terms.clone(), of.clone(), window, cx));
         let read = self.read.read(cx);
         let head = row(t.space.s3)
