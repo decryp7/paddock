@@ -6,7 +6,7 @@ use crate::duck_store;
 use crate::scratch::scratch_dir;
 use debrief_ai::browser::leak::check_store;
 use debrief_ai::browser::policy::{judge, AgentAction, AskKind, Grants, Leaks, Verdict};
-use debrief_ai::browser::query::search_for_event;
+use debrief_ai::browser::query::{search_for_event, NoSearch};
 use debrief_ai::browser::{check_store_query, Exit, LeakReport, WebUrl};
 use debrief_ai::web::{names_in, Verdict as Part};
 use debrief_core::batch::EventId;
@@ -255,10 +255,7 @@ fn a_search_text_says_when_the_names_could_not_be_read() {
         ..ready(&ws)
     };
     let why = search_for_event(&silent, EventId::from(0)).unwrap_err();
-    assert!(
-        why.starts_with("event #0 can't be read: ") && why.contains("the disk is gone"),
-        "{why}"
-    );
+    assert_eq!(why, NoSearch::Event(StoreError::Io("the disk is gone".into())));
     let broken = Delegating {
         facet_error: Some(StoreError::Io("the disk is gone".into())),
         ..ready(&ws)

@@ -55,8 +55,7 @@ impl Inner {
         let profile = self.profile();
         let candidates = propose(&pairs, &req.hints, &profile.profile).map_err(invalid)?;
         let mut evaluated = Vec::new();
-        let (proposed, _) = candidates.parts();
-        for candidate in proposed {
+        for candidate in candidates.without_cuts("what was left out goes with the answer below") {
             let check = SpanRuleCheck {
                 profile_override: candidate.profile_override.clone(),
                 kind: candidate.kind.clone(),

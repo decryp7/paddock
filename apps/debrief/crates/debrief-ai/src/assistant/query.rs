@@ -87,7 +87,10 @@ impl<P: LlmProvider> Assistant<P> {
         let estimated_matches = match store.with(|s| s.run_query(&req)) {
             Ok(QlResult::Events { ids, .. }) => Some(ids.len()),
             Ok(QlResult::Table { rows, .. }) => Some(rows.len()),
-            Err(_) => None,
+            Err(why) => {
+                log::warn!("how many events a proposed query finds isn't known: {why}");
+                None
+            }
         };
         Ok(QueryProposal {
             ql: q.0,

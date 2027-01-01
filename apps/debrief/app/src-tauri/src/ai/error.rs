@@ -1,6 +1,7 @@
 //! The typed error every AI command returns: a stable `code` the UI can act on (hide AI, offer set-up,
 //! retry) and a message that tells the user what to do next. Never carries file contents or secrets.
 
+use debrief_ai::browser::query::NoSearch;
 use debrief_ai::net::NetKind;
 use debrief_ai::AiError;
 
@@ -61,6 +62,15 @@ impl From<AiError> for AiCmdError {
         match service {
             Some(s) => err.in_outage_of(s),
             None => err,
+        }
+    }
+}
+
+impl From<NoSearch> for AiCmdError {
+    fn from(e: NoSearch) -> Self {
+        match e {
+            NoSearch::Event(why) => why.into(),
+            NoSearch::Nothing(why) => AiCmdError::not_found(why),
         }
     }
 }

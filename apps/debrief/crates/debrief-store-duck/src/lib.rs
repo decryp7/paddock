@@ -1466,7 +1466,7 @@ impl Search for DuckStore {
     /// punctuation and inside `camelCase`); the first `limit` hits (default 1,000, at most 10,000) in time
     /// order. A quoted phrase must also appear (ignoring case and separators: `"graphic builder"` finds `Graphic.Builder`) in the message, exception or
     /// template; up to 1,000 candidates are checked, beyond that the total is not exact. Only indexed
-    /// segments are searched; while some are not, the answer says so ([`Search::index_status`] tells how far indexing is).
+    /// segments are searched; while some are not or logs are read in, the answer says so ([`Search::index_status`] tells how far indexing is).
     fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         let limit = if req.limit == 0 {
             fts::DEFAULT_HITS
@@ -1475,9 +1475,10 @@ impl Search for DuckStore {
         };
         let index = &self.fts()?.shared.fts;
         // Asked first: what is indexed afterwards can only be missing from the words, never from this note.
-        let indexed = self.index_status()?.ready;
+        // While logs are read in, what is still to come is in no segment yet.
+        let indexed = !self.inner.is_importing() && self.index_status()?.ready;
         let all_indexed = |found: Bounded<Vec<EventId>>| {
-            let shown = found.parts().0.len() as u64;
+            let shown = found.without_cuts("only counted here").len() as u64;
             found.and((!indexed).then(|| Cut::maybe(&SEARCH_INDEXED, FieldPath::root(), shown, Selection::First { from: 0 })))
         };
         let words = debrief_core::words::WordQuery::parse(&req.text);

@@ -6,7 +6,7 @@
 use super::leak::{check_store, Exit, LeakReport};
 use crate::web::{compose_query, QueryIntent, SafeQuery};
 use debrief_core::batch::EventId;
-use debrief_core::ports::Store;
+use debrief_core::ports::{Store, StoreError, StoreResult};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -75,14 +75,13 @@ pub fn event_query(e: &EventText, guard: &dyn Fn(&str) -> LeakReport) -> Result<
 }
 
 /// The text parts of event `id` in the loaded logs, or why there are none: no such event, or the store could not be asked.
-pub fn event_text_of(store: &dyn Store, id: EventId) -> Result<EventText, String> {
+pub fn event_text_of(store: &dyn Store, id: EventId) -> StoreResult<EventText> {
     let req = debrief_core::ports::EventsRequest {
         ids: vec![id],
         group_by: Vec::new(),
     };
-    let found = store.events(&req).map_err(|e| format!("event #{id} can't be read: {e}"))?;
-    let row = found.rows.into_iter().next();
-    let row = row.ok_or_else(|| format!("there is no event #{id} in the loaded logs"))?;
+    let row = store.events(&req)?.rows.into_iter().next();
+    let row = row.ok_or(StoreError::EventGone(id))?;
     Ok(EventText {
         message: row.message,
         template: row.template,
@@ -90,14 +89,25 @@ pub fn event_text_of(store: &dyn Store, id: EventId) -> Result<EventText, String
     })
 }
 
+/// Why an event gives no search text.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum NoSearch {
+    /// The event is gone, or the store could not be asked.
+    #[error("{0}")]
+    Event(#[from] StoreError),
+    /// Nothing of its text may be searched for, in a sentence.
+    #[error("{0}")]
+    Nothing(String),
+}
+
 /// "Search the web for this error" for event `id`: the redacted search text, or why there is none.
-pub fn search_for_event(store: &dyn Store, id: EventId) -> Result<SafeQuery, String> {
+pub fn search_for_event(store: &dyn Store, id: EventId) -> Result<SafeQuery, NoSearch> {
     search_for(store, &event_text_of(store, id)?)
 }
 
 /// [`search_for_event`] for an event that was read already.
-pub fn search_for(store: &dyn Store, e: &EventText) -> Result<SafeQuery, String> {
-    event_query(e, &|text| check_store(store.into(), text, Exit::Text))
+pub fn search_for(store: &dyn Store, e: &EventText) -> Result<SafeQuery, NoSearch> {
+    event_query(e, &|text| check_store(store.into(), text, Exit::Text)).map_err(NoSearch::Nothing)
 }
 
 #[cfg(test)]

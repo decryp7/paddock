@@ -69,7 +69,7 @@ impl Workspace {
             }
             names
         });
-        let shown = candidates.parts().0.len();
+        let shown = candidates.without_cuts("only counted here").len();
         CatalogueReply {
             built: true,
             pending: 0,

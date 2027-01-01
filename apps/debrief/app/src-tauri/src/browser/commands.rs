@@ -96,18 +96,16 @@ pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: EventI
     blocking(move || {
         let engine = || {
             let store = w.engine.store()?;
-            search_for_event(store.as_ref(), record_id)
-                .map(|q| EventQueryDto {
-                    query: q.query,
-                    removed: q.removed,
-                    with_sentences: q.with_sentences,
-                    not_checked: q.not_checked,
-                    source: QuerySource::Engine,
-                })
-                .map_err(|e| crate::CmdError::from(format!("there is no text to search for: {e}")))
+            let q = search_for_event(store.as_ref(), record_id)?;
+            Ok(EventQueryDto {
+                query: q.query,
+                removed: q.removed,
+                with_sentences: q.with_sentences,
+                not_checked: q.not_checked,
+                source: QuerySource::Engine,
+            })
         };
-        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))
-            .map_err(|e| crate::CmdError::from(format!("there is no text to search for: {}", e.message)))?;
+        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))?;
         if drafted.source == QuerySource::Engine {
             return engine();
         }

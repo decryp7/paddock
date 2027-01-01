@@ -537,7 +537,10 @@ fn an_event_becomes_a_redacted_search() {
         assert!(!q.query.contains(private), "{private} in {q:?}");
     }
     let gone = query::search_for_event(store(), EventId::from(u32::MAX)).unwrap_err();
-    assert!(gone.starts_with("there is no event #"), "{gone}");
+    assert_eq!(
+        gone,
+        query::NoSearch::Event(debrief_core::ports::StoreError::EventGone(EventId::from(u32::MAX)))
+    );
 }
 
 /// A researcher that answers from a fixed report and records what it was asked.

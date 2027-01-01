@@ -402,7 +402,7 @@ pub fn compare_windows<R: RowRef, S: RowRef>(
                 top(v, cfg.top_values, &COMPARED_VALUES, "values", "count")
             };
             for (target, values) in [(&mut new_values, only(vb, va)), (&mut gone_values, only(va, vb))] {
-                if !values.parts().0.is_empty() {
+                if !values.without_cuts("only asked whether there are any").is_empty() {
                     target.push(ValueAppearance {
                         field: field.clone(),
                         values,

@@ -74,10 +74,7 @@ pub(crate) fn parser_input(
     sample: Option<String>,
     file_name: Option<String>,
 ) -> Ai<ParserInput> {
-    let sources = store
-        .with(|s| s.summary())
-        .map_err(|e| AiCmdError::not_found(format!("the files of your logs can't be read: {e}")))?
-        .sources;
+    let sources = store.with(|s| s.summary())?.sources;
     let source = match (source_id, record_id) {
         (Some(id), _) => Some(
             sources

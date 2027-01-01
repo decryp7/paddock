@@ -141,6 +141,14 @@ fn the_projects_videos_are_listed_with_where_they_play_from() {
     assert_eq!(v.media, MediaState::Referenced);
     assert_eq!(v.media_url.as_deref(), Some(format!("{MEDIA_BASE}{}", r.key).as_str()));
     assert_eq!(v.source_id, None, "not in the workspace until something publishes it");
+    assert_eq!(v.source_not_known, None);
+    // A store that can't be asked takes nothing of the video away.
+    let silent = view_of(&folder_of(&win).unwrap(), r.clone(), Err(CmdError::failed("the store is busy")));
+    assert_eq!((silent.record, silent.media), (v.record.clone(), v.media));
+    assert_eq!(
+        (silent.source_id, silent.source_not_known.as_deref()),
+        (None, Some("the store is busy"))
+    );
     // The file moved: frames and notes still work, the player has nothing.
     std::fs::remove_file(&file).unwrap();
     let v = &block(video_list(win)).unwrap().videos[0];

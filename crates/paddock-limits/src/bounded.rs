@@ -802,8 +802,8 @@ impl<T> Bounded<T> {
         self
     }
 
-    /// The value, and what was left out of it. There is no way to the value alone but [`Self::without_cuts`]: whoever forgets the
-    /// second half shows a part as if it were everything.
+    /// The value, and what was left out of it. Whoever wants the value alone calls [`Self::without_cuts`] and
+    /// says why: who forgets the second half shows a part as if it were everything.
     #[must_use]
     pub fn parts(&self) -> (&T, &[Cut]) {
         (&self.result, &self.cuts)

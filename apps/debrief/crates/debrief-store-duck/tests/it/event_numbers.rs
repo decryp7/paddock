@@ -3,9 +3,14 @@
 
 use crate::common::{test_options, TempDir};
 use debrief_core::analysis::outliers::{error_outliers, OutlierRequest};
+use debrief_core::api::MomentRequest;
 use debrief_core::batch::EventId;
 use debrief_core::ports::page::ScreenPages;
-use debrief_core::ports::{Analysis, Console, EventsRequest, Filter, Ingest, Profiles, Query, ReadQuery, Redaction, Search, StoreResult};
+use debrief_core::ports::timeline::{BarsOf, LaneOrder};
+use debrief_core::ports::{
+    Analysis, Console, EventsRequest, Filter, Ingest, LanesRequest, Profiles, Query, ReadQuery, Redaction, Search, StoreResult,
+};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use serde::de::DeserializeOwned;
@@ -89,6 +94,8 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
             json!({ "sql": "SELECT id, message FROM events ORDER BY id", "explain": false, "notes": [] }),
         ))
         .unwrap();
+    let lanes = s.timeline_lanes(&LanesRequest::first(all(), LaneOrder::Name, 1).unwrap()).unwrap();
+    let around = TimeSpan::new(rows[6].ts.unwrap(), rows[12].ts.unwrap()).unwrap();
     vec![
         ("read", said(s.read(&ReadQuery::first(all(), 100)))),
         ("read on", said(s.read(&ReadQuery::first(all(), 9).after(rows[4].key())))),
@@ -103,6 +110,15 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
         ("scan", said(spoken(&mut Vec::new()))),
         ("search", said(s.search(&of(json!({ "text": "served", "limit": 50 }))))),
         ("query", said(s.run_query(&question("level = 'Error' | sort by Elapsed desc")))),
+        (
+            "moment",
+            said(s.moment(&MomentRequest {
+                query: Default::default(),
+                span: around,
+            })),
+        ),
+        ("overview", said(s.overview(&any()))),
+        ("bars", said(s.timeline_bars(&lanes.bars(all(), BarsOf::Together, 24).unwrap()))),
         ("patterns", said(s.patterns(&any()))),
         ("exceptions", said(s.exception_groups(&any()))),
         ("anomalies", said(s.anomalies(&any()))),

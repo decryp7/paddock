@@ -92,9 +92,13 @@ pub(crate) fn order_events_if_incomplete(app: &App, state: &CurrentWindow) {
 /// [`order_events_if_incomplete`] with the store given: `Positions::order_complete` (two counts and a flag) decides;
 /// the store does not order inside the open call, which has a time limit.
 pub(crate) fn order_events_if_needed(app: &App, state: &CurrentWindow, store: &dyn debrief_core::ports::Positions) {
-    if matches!(store.order_complete(), Ok(false)) {
-        // A start that fails is logged and left to the user (the state machine's LeftToUser).
-        let _ = ordering_event(app, state, crate::ordering::Event::Incomplete);
+    match store.order_complete() {
+        Ok(true) => {}
+        Ok(false) => {
+            // A start that fails is logged and left to the user (the state machine's LeftToUser).
+            let _ = ordering_event(app, state, crate::ordering::Event::Incomplete);
+        }
+        Err(why) => log::warn!("whether the events are in order isn't known, so no job orders them now: {why}"),
     }
 }
 

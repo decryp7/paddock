@@ -930,6 +930,7 @@ fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use debrief_core::ports::{Search, SearchRequest};
     use std::time::Duration;
 
     #[test]
@@ -1267,16 +1268,17 @@ mod tests {
         }
 
         fn hits(&self) -> Vec<EventId> {
-            use debrief_core::ports::{Search, SearchRequest};
-            let r = self
-                .store
-                .search(&SearchRequest {
-                    text: "alpha".into(),
-                    limit: 0,
-                })
-                .unwrap();
-            assert!(r.is_complete());
-            r.into_parts().0
+            let (ids, cuts) = self.search().into_parts();
+            assert!(cuts.is_empty(), "{cuts:?}");
+            ids
+        }
+
+        fn search(&self) -> debrief_core::ports::Bounded<Vec<EventId>> {
+            let words = SearchRequest {
+                text: "alpha".into(),
+                limit: 0,
+            };
+            self.store.search(&words).unwrap()
         }
 
         fn ids_of(&self, source: u32) -> Vec<EventId> {
@@ -1287,6 +1289,22 @@ mod tests {
                 .map(|r| EventId::new(r.unwrap()).unwrap())
                 .collect()
         }
+    }
+
+    /// The index holds all that was written, and yet a search is not complete: the logs that are read in now are in no segment.
+    #[test]
+    fn a_search_while_logs_are_read_in_says_what_it_did_not_look_at() {
+        let t = Indexed::new("reading-in");
+        assert!(t.search().is_complete());
+        t.store.inner.importing.store(true, Ordering::SeqCst);
+        let found = t.search();
+        t.store.inner.importing.store(false, Ordering::SeqCst);
+        let (ids, cuts) = found.parts();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            cuts.iter().map(|c| c.limit()).collect::<Vec<_>>(),
+            [debrief_core::limits::SEARCH_INDEXED.row().id]
+        );
     }
 
     /// A write that fails after its operations were queued is rolled back: the next commit does not carry them.

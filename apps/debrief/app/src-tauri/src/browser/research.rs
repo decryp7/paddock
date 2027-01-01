@@ -368,11 +368,7 @@ fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<R
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
     let event_query = match args.record_id {
-        Some(id) if args.query.is_none() => Some(
-            store
-                .with(|s| debrief_ai::browser::query::search_for_event(s, id))
-                .map_err(AiCmdError::not_found)?,
-        ),
+        Some(id) if args.query.is_none() => Some(store.with(|s| debrief_ai::browser::query::search_for_event(s, id))?),
         _ => None,
     };
     let (event_query, with_sentences) = match event_query {
@@ -454,11 +450,7 @@ pub(crate) fn draft_search(
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
     let event = match record_id {
-        Some(id) => Some(
-            store
-                .with(|s| debrief_ai::browser::query::event_text_of(s, id))
-                .map_err(AiCmdError::not_found)?,
-        ),
+        Some(id) => Some(store.with(|s| debrief_ai::browser::query::event_text_of(s, id))?),
         None => None,
     };
     let engine = event.as_ref().and_then(|e| {

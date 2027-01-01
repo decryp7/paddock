@@ -311,17 +311,19 @@ fn the_window_is_a_filter_the_subset_narrows_and_the_candidate_fields_are_capped
 /// 2394: a field that the store doesn't list was not examined, and the report says so.
 #[test]
 fn fields_that_the_store_does_not_list_are_a_cut_of_the_report() {
+    paddock_testkit::only_on_ci!("removes the folder with its logs");
     let (store, dir) = store();
     let mut wrapped = Delegating::new(&store);
     let first = Selection::First { from: 0 };
     wrapped.fields_cut = Some(Cut::maybe(&KEPT_FIELDS, FieldPath::lit("fields"), 2, first));
     let report = error_outliers(&wrapped, &OutlierRequest::default()).unwrap();
     assert!(said(&report).contains(&("fields".into(), 2, Total::Unknown)), "{:?}", said(&report));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = paddock_env::remove_tree(dir);
 }
 
 #[test]
 fn an_outlier_whose_evidence_cannot_be_listed_is_still_reported() {
+    paddock_testkit::only_on_ci!("removes the folder with its logs");
     let (store, dir) = store();
     // The two counts of the window and the subset are answered; the pages that list the evidence fail.
     let wrapped = Delegating::failing_pages_from(&store, 2);
@@ -331,5 +333,5 @@ fn an_outlier_whose_evidence_cannot_be_listed_is_still_reported() {
         let why = o.samples_unread.as_deref();
         o.sample_ids.is_empty() && why.is_some_and(|w| w.starts_with("examples could not be read: "))
     }));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = paddock_env::remove_tree(dir);
 }
