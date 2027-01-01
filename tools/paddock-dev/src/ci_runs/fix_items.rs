@@ -46,7 +46,7 @@ pub fn add_to_lessons(text: &str, workflow: &str, run: u64, sha: &str, items: &[
 /// item of the local gates, beside the CI run's [`FixItem`] and filed the same way, as a bullet of the lessons file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalItem {
-    /// The row that saw it (`tests crates`, `overlap-tests apps/dyno/app/src-tauri`).
+    /// The row that saw it (`tests crates`, `overlap-tests apps/dyno/app`).
     pub row: String,
     /// The test as nextest names it: binary and test.
     pub test: String,

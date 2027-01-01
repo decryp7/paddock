@@ -60,9 +60,9 @@ name (checked `b"IMT..."`); the format identifiers above are strings inside the 
 
 ### Icons
 
-Copied from `suite-icons/debrief`: `tauri/*` into `app/src-tauri/icons/`; `tray/macos/debrief-tray-18ptTemplate@2x.png`
+Copied from `suite-icons/debrief`: `tauri/*` into `app/icons/`; `tray/macos/debrief-tray-18ptTemplate@2x.png`
 as `icons/tray-template.png`; `debrief-windows.svg`, `small/debrief-32.svg` and `tray/svg/debrief-tray-template.svg`
-into `app/src-tauri/icons-src/` (replacing the renamed `imt-icon*.svg`, `imt-tray-template.svg`); `debrief-macos.svg`
+into `app/icons-src/` (replacing the renamed `imt-icon*.svg`, `imt-tray-template.svg`); `debrief-macos.svg`
 and `debrief-macos-1024.png` as `assets/icon/debrief-icon.svg` / `debrief-icon-1024.png` (README logo).
 
 ## Deny list (never rewritten) and why

@@ -40,27 +40,27 @@ test('C99 sources: Keychain symbols and security subcommands are found in code o
   assert.deepEqual(lines(sourceFindings('src/k.rs', 'fn f() {\n    Command::new("/usr/bin/security").args(["find-generic-password", "-s", "X"]);\n}\n')), [[2, 'security find-generic-password']]);
   assert.deepEqual(lines(sourceFindings('app/src/k.ts', "run('security dump-keychain');\n")), [[1, 'security dump-keychain']]);
   assert.deepEqual(lines(sourceFindings('src/k.rs', 'let a = ["security", "export", "-k", "x"];\nunsafe { SecKeychainSetUserInteractionAllowed(0) };\n')), [[1, 'security export'], [2, 'SecKeychainSetUserInteractionAllowed']]);
-  assert.deepEqual(lines(sourceFindings('src-tauri/capabilities/main.json', '{"permissions": [{"identifier": "shell:allow-execute", "allow": [{"name": "kc", "cmd": "security", "args": true}]}]}\n')), [[1, 'a shell scope that runs security']]);
+  assert.deepEqual(lines(sourceFindings('app/capabilities/main.json', '{"permissions": [{"identifier": "shell:allow-execute", "allow": [{"name": "kc", "cmd": "security", "args": true}]}]}\n')), [[1, 'a shell scope that runs security']]);
 });
 
 test('C99 sources: ordinary words and TLS trust pass', () => {
   assert.deepEqual(sourceFindings('src/a.rs', '// import the security model\nuse rustls_platform_verifier::Verifier;\nfn export() {}\nlet s = "security";\n'), []);
   assert.deepEqual(sourceFindings('app/src/a.ts', "import { x } from './security';\nexport const y = 1;\n"), []);
-  assert.deepEqual(sourceFindings('src-tauri/capabilities/main.json', '{"permissions": ["core:default"]}\n'), []);
+  assert.deepEqual(sourceFindings('app/capabilities/main.json', '{"permissions": ["core:default"]}\n'), []);
 });
 
 test('C99 through the runner: findings per file, the shared crate passes, and an empty scan is a broken check', async () => {
   const root = makeApp({
-    'Cargo.toml': '[workspace]\nmembers = ["app/src-tauri", "crates/cli"]\n',
-    'app/src-tauri/Cargo.toml': app('[dependencies]\nkeyring = "4.2"\n'),
-    'app/src-tauri/src/lib.rs': 'pub fn f() {}\n',
+    'Cargo.toml': '[workspace]\nmembers = ["app", "crates/cli"]\n',
+    'app/Cargo.toml': app('[dependencies]\nkeyring = "4.2"\n'),
+    'app/src/lib.rs': 'pub fn f() {}\n',
     'crates/cli/Cargo.toml': app('[target.\'cfg(not(target_os = "macos"))\'.dependencies]\npaddock-secrets = { path = "x", features = ["keyring"] }\n'),
     'crates/cli/src/main.rs': 'fn main() {\n    let _ = std::process::Command::new("security").arg("delete-generic-password");\n}\n',
     'fuzz/Cargo.toml': app('[dependencies]\nkeyring = "4.2"\n'),
   });
   const f = await findingsOf('C99', root, OFF);
   assert.deepEqual(f.map((x) => [x.file, x.line, x.severity]), [
-    ['app/src-tauri/Cargo.toml', 6, 'error'],
+    ['app/Cargo.toml', 6, 'error'],
     ['crates/cli/src/main.rs', 2, 'error'],
   ], 'the fuzz manifest is never shipped');
   assert.match(f[0].message, /keyring/);
@@ -93,7 +93,7 @@ test('C99: a file that cannot be read is a broken check, not a pass (ER-33)', as
   assert.ok(w.some((x) => x.file === 'src/gone.rs' && /not measured/.test(x.message)));
 });
 
-// The chat branch's pasted-key store (origin/pitwall/1.1-wp3b, apps/pitwall/app/src-tauri/Cargo.toml): plain
+// The chat branch's pasted-key store (origin/pitwall/1.1-wp3b, apps/pitwall/app/Cargo.toml): plain
 // paddock-secrets for every target, the keyring feature only off macOS. Rule 72 allows it.
 test('C99: the chat branch shape (keyring feature only off macOS) passes', () => {
   const chat = app(`[dependencies]
@@ -108,5 +108,5 @@ paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["ke
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
 `);
-  assert.deepEqual(manifestFindings('apps/pitwall/app/src-tauri/Cargo.toml', chat), []);
+  assert.deepEqual(manifestFindings('apps/pitwall/app/Cargo.toml', chat), []);
 });

@@ -208,7 +208,7 @@ Dropped ([ADR 0021](adr/0021-monitoring-only.md)); see [Dropped](#dropped).
   the editable text is what is used.
 - **Depends on.** Native-feel context menu (ADR 0009).
 - **Touches.** new `crates/dyno-core/src/redact.rs`, `app/src/app/shared/copy-menu.ts` (menu entries), shell command to open the
-  browser (declared in `app/src-tauri/src/commands.rs` by the integrating agent).
+  browser (declared in `app/src/commands.rs` by the integrating agent).
 
 ## WP-10 Watched folders with keep-for times
 
@@ -320,14 +320,14 @@ Removed in 1.1.0 ([ADR 0020](adr/0020-extras-backup-checks-and-taming-proof.md) 
   style) with per-OS rendering notes.
 - **Acceptance.** Layouts are versioned settings that survive damage; unknown kinds are dropped with a note; the tray item count
   is limited to what the OS supports; presets are undoable.
-- **Touches.** `dyno_core::{settings,tray}`, `app/src/app/features/dashboard/**`, `app/src-tauri/src/tray.rs`.
+- **Touches.** `dyno_core::{settings,tray}`, `app/src/app/features/dashboard/**`, `app/src/tray.rs`.
 
 ## WP-22 Native tray popover
 
 - **Scope.** A rounded, material-backed popover opened from the tray (macOS vibrancy, Windows Mica where available, a plain
   themed window on Linux), showing the compact dashboard.
 - **Acceptance.** Looks native on each OS in both themes; closes on blur; honours ADR 0009.
-- **Touches.** `app/src-tauri/src/{tray,window,placement}.rs`, `app/src/app/features/tray/**`.
+- **Touches.** `app/src/{tray,window,placement}.rs`, `app/src/app/features/tray/**`.
 
 ## WP-23 Throttling detector
 
@@ -378,7 +378,7 @@ Removed in 1.1.0 ([ADR 0020](adr/0020-extras-backup-checks-and-taming-proof.md) 
 - **Built.** ADR 0014: `dyno status`, `why-slow`, `top`, `alarms`, `snapshot` and `counters`, over the same protocol and discovery
   file; 1.1.0 adds `awake`, `idle`, `wake`, `wake-schedule` and `mcp` (the former `end`, `cap` and `undo` are dropped, ADR 0021). Refuses a wrong protocol version with a clear message;
   output is stable JSON. The binary is a sidecar of every installer (`bundle.externalBin`).
-- **Touches.** `crates/dyno-cli`, `app/src-tauri/scripts/sidecar.mjs`, docs/cli.md.
+- **Touches.** `crates/dyno-cli`, `app/scripts/sidecar.mjs`, docs/cli.md.
 
 ## WP-28 Flight recorder
 

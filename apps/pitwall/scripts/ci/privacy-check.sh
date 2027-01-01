@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 
 fail=0
 # What is searched. A folder that is missing or can't be opened makes find fail; "not known" is never taken for "nothing there".
-if ! files=$(find crates app/src-tauri -type f \( -name '*.rs' -o -name Cargo.toml \)); then
+if ! files=$(find crates app -type f \( -name '*.rs' -o -name Cargo.toml \)); then
   echo "::error::not known whether only egress.rs uses reqwest: a folder could not be read (its name is above). Run this in the whole checkout."
   exit 1
 fi

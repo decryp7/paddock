@@ -183,34 +183,34 @@ cost = "heavy"
 
 [[generator]]
 id = "notices-debrief"
-what = "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
+what = "apps/debrief/app/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh debrief --check"]
 regenerate = "bash scripts/notices.sh debrief   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
-outputs = ["apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
+paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+outputs = ["apps/debrief/app/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-dyno"
-what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
+what = "apps/dyno/app/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh dyno --check"]
 regenerate = "bash scripts/notices.sh dyno   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
-outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
+paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+outputs = ["apps/dyno/app/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-pitwall"
-what = "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
+what = "apps/pitwall/app/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh pitwall --check"]
 regenerate = "bash scripts/notices.sh pitwall   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
-outputs = ["apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
+paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+outputs = ["apps/pitwall/app/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
 
@@ -220,9 +220,9 @@ needs = ["cargo-about"]
 id = "service-files"
 what = "the per-app service and installer files that paddock-service writes from an app's ServiceSpec (a systemd unit, a launchd plist, an installer hook)"
 manual = "each app's own tests write its files (they run in that app's workspace)"
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app/src-tauri): its tests rewrite every generated file they compare; use this, not a command an older file header names"
-paths = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh", "crates/paddock-service/**"]
-outputs = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh"]
+regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app): its tests rewrite every generated file they compare; use this, not a command an older file header names"
+paths = ["apps/**/app/linux/*.service", "apps/**/app/macos/*.plist", "apps/**/app/windows/installer-hooks.nsh", "crates/paddock-service/**"]
+outputs = ["apps/**/app/linux/*.service", "apps/**/app/macos/*.plist", "apps/**/app/windows/installer-hooks.nsh"]
 cost = "heavy"
 
 [[generator]]
@@ -232,8 +232,8 @@ check = ["cargo", "nextest", "run", "--no-tests=fail", "-p", "paddock-service", 
 build = ["cargo", "nextest", "run", "--no-run", "-p", "paddock-service", "--lib"]
 regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p paddock-service --lib per_machine   # in crates"
 cwd = "crates"
-paths = ["crates/paddock-service/**", "crates/paddock-setup/nsis/**", "apps/*/app/src-tauri/windows/**"]
-outputs = ["apps/*/app/src-tauri/windows/paddock-per-machine*.nsh", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
+paths = ["crates/paddock-service/**", "crates/paddock-setup/nsis/**", "apps/*/app/windows/**"]
+outputs = ["apps/*/app/windows/paddock-per-machine*.nsh", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
 cost = "heavy"
 drift_marker = ["test result: FAILED"]
 

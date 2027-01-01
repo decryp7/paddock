@@ -225,17 +225,17 @@ reason = "subject names two types (docs(wiki), ci); pushed already, history cann
 # their own work package (ADR 0057 §3 waiver table); each waiver goes with that work.
 [[waiver]]
 check = "C99"
-path = "apps/debrief/app/src-tauri/Cargo.toml"
+path = "apps/debrief/app/Cargo.toml"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets"
 
 [[waiver]]
 check = "C99"
-path = "apps/pitcrew/app/src-tauri/Cargo.toml"
+path = "apps/pitcrew/app/Cargo.toml"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets"
 
 [[waiver]]
 check = "C99"
-path = "apps/spotter/app/src-tauri/Cargo.toml"
+path = "apps/spotter/app/Cargo.toml"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets"
 
 [[waiver]]

@@ -1,82 +1,82 @@
 {
   "allow": [
     {
-      "path": "apps/debrief/app/src-tauri/src/browser/approvals.rs",
+      "path": "apps/debrief/app/src/browser/approvals.rs",
       "site": "assert!(start.elapsed() >= Duration::from_millis(30));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/browser/renderer.rs",
+      "path": "apps/debrief/app/src/browser/renderer.rs",
       "site": "assert!(start.elapsed() < Duration::from_secs(10), \"bounded\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/browser/renderer.rs",
+      "path": "apps/debrief/app/src/browser/renderer.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(10), \"no wait for the user's check\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/browser/renderer.rs",
+      "path": "apps/debrief/app/src/browser/renderer.rs",
       "site": "assert!(started.elapsed() < LOAD_TIMEOUT / 3, \"without waiting for the load timeout\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/jobs/service.rs",
+      "path": "apps/debrief/app/src/jobs/service.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(5), \"the caller did not wait for it\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "assert!(",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "assert!(started <= now + START_TOLERANCE_SECS && now - started < 24 * 3600);",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "assert!(started.elapsed() < std::time::Duration::from_secs(2));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "assert!(started.elapsed() < std::time::Duration::from_secs(60));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "let controls = crate::jobs::Controls::cancel(|| std::thread::sleep(std::time::Duration::from_secs(30",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "std::thread::sleep(std::time::Duration::from_millis(300));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+      "path": "apps/debrief/app/src/lifecycle.rs",
       "site": "std::thread::sleep(std::time::Duration::from_secs(30));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/live.rs",
+      "path": "apps/debrief/app/src/live.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(1), \"the tray did not wait\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/opener.rs",
+      "path": "apps/debrief/app/src/opener.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(2), \"must not wait for the helper\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/profiling.rs",
+      "path": "apps/debrief/app/src/profiling.rs",
       "site": "std::thread::sleep(Duration::from_millis(300));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/windows.rs",
+      "path": "apps/debrief/app/src/windows.rs",
       "site": "assert!(started.elapsed() < std::time::Duration::from_secs(1), \"the registry lock was free\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
@@ -571,12 +571,12 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/pitwall/app/src-tauri/src/chat_host/tests.rs",
+      "path": "apps/pitwall/app/src/chat_host/tests.rs",
       "site": "assert!(",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/pitwall/app/src-tauri/src/commands.rs",
+      "path": "apps/pitwall/app/src/commands.rs",
       "site": "std::thread::sleep(Duration::from_millis(5));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },

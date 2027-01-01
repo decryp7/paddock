@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn no_file_answers_for_a_broken_one() {
-        const TAURI: &str = "app/src-tauri/tauri.conf.json";
+        const TAURI: &str = "app/tauri.conf.json";
         const NPM: &str = "app/package.json";
         let (new, old) = ("{\"version\": \"1.2.3\"}", "{\"version\": \"1.2.2\"}");
         for (tauri, npm, want) in [

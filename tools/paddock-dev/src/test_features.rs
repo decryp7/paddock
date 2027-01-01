@@ -126,13 +126,11 @@ pub fn apps(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The folder of an app's own package (`app/src-tauri` or `src-tauri`) that holds `file`, if there is one.
+/// The folder of an app's own package (`app`) that holds `file`, if there is one.
 fn app_folder(app_dir: &Path, file: &str) -> Option<PathBuf> {
-    ["app/src-tauri", "src-tauri"]
-        .iter()
-        .map(|d| app_dir.join(d))
-        // One that cannot be looked at is taken: the read of it says why.
-        .find(|d| !matches!(there(d.join(file).metadata()), There::No))
+    let own = app_dir.join("app");
+    // One that cannot be looked at is taken: the read of it says why.
+    (!matches!(there(own.join(file).metadata()), There::No)).then_some(own)
 }
 
 /// The file names of every `bundle.externalBin` in the `tauri*.conf.json` files of `dir` (the platform and sidecar
@@ -229,7 +227,7 @@ pub fn shipped(root: &Path, apps: &[String], extras: &[(&str, &str, &str)], carg
         let tauri = app_folder(&app_dir, "tauri.conf.json");
         let own = tauri.clone().or_else(|| app_folder(&app_dir, "Cargo.toml")).ok_or_else(|| {
             format!(
-                "apps/{app} has a Cargo workspace but no package in app/src-tauri or src-tauri, so C170 cannot tell what it ships; \
+                "apps/{app} has a Cargo workspace but no package in app, so C170 cannot tell what it ships; \
                  teach `shipped` in tools/paddock-dev/src/test_features.rs where the app's package is"
             )
         })?;
@@ -481,12 +479,12 @@ mod tests {
     fn app_tree(conf: &str) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let app = d.path().join("apps/demo");
-        std::fs::create_dir_all(app.join("app/src-tauri")).unwrap();
+        std::fs::create_dir_all(app.join("app")).unwrap();
         std::fs::write(app.join(contract::FILE), r#"{"cargo": "."}"#).unwrap();
-        std::fs::write(app.join("app/src-tauri/tauri.conf.json"), conf).unwrap();
-        std::fs::write(app.join("app/src-tauri/Cargo.toml"), "").unwrap();
+        std::fs::write(app.join("app/tauri.conf.json"), conf).unwrap();
+        std::fs::write(app.join("app/Cargo.toml"), "").unwrap();
         std::fs::write(
-            app.join("app/src-tauri/tauri.sidecars.conf.json"),
+            app.join("app/tauri.sidecars.conf.json"),
             r#"{"bundle": {"externalBin": ["binaries/demo-worker"]}}"#,
         )
         .unwrap();
@@ -498,7 +496,7 @@ mod tests {
     fn meta(root: &Path) -> String {
         let m = |p: &str| root.join("apps/demo").join(p).join("Cargo.toml").to_string_lossy().into_owned();
         json!({"packages": [
-            {"name": "demo-app", "manifest_path": m("app/src-tauri"), "targets": [{"name": "demo-app", "kind": ["bin"]}, {"name": "demo_app", "kind": ["lib"]}]},
+            {"name": "demo-app", "manifest_path": m("app"), "targets": [{"name": "demo-app", "kind": ["bin"]}, {"name": "demo_app", "kind": ["lib"]}]},
             {"name": "demo-side", "manifest_path": m("crates/side"), "targets": [{"name": "demo-side", "kind": ["bin"]}]},
             {"name": "demo-worker", "manifest_path": m("crates/worker"), "targets": [{"name": "demo-worker", "kind": ["bin"]}]},
             {"name": "demo-lib", "manifest_path": m("crates/lib"), "targets": [{"name": "demo_lib", "kind": ["lib"]}]}
@@ -543,17 +541,17 @@ mod tests {
         };
         let e = shipped(d.path(), &["demo".into()], &[], &fake).unwrap_err();
         assert!(e.contains("externalBin names gone"), "{e}");
-        std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/tauri.conf.json")).unwrap();
-        std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/Cargo.toml")).unwrap();
+        std::fs::remove_file(d.path().join("apps/demo/app/tauri.conf.json")).unwrap();
+        std::fs::remove_file(d.path().join("apps/demo/app/Cargo.toml")).unwrap();
         let e = shipped(d.path(), &["demo".into()], &[], &fake).unwrap_err();
-        assert!(e.contains("no package in app/src-tauri"), "{e}");
+        assert!(e.contains("no package in app"), "{e}");
     }
 
     /// Between the web window and the GPUI version nothing says what an installer carries, so every program counts, never none.
     #[test]
     fn without_a_tauri_configuration_the_app_and_every_program_count() {
         let d = app_tree(r#"{"bundle": {"externalBin": ["binaries/demo-side"]}}"#);
-        std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/tauri.conf.json")).unwrap();
+        std::fs::remove_file(d.path().join("apps/demo/app/tauri.conf.json")).unwrap();
         let fake = Fake {
             meta: meta(d.path()),
             tree: String::new(),

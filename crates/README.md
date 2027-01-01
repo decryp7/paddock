@@ -331,7 +331,7 @@ if !mode.allows(paddock_startup::Feature::Plugins) { /* do not load them */ }
 - **The offer.** `Lifecycle::report_for` says for the main window how the last run ended, what of its session is there and
   whether safe mode is offered; `restore` returns the windows and the asking window's state; `start_fresh` forgets the
   session; `restart_in_safe_mode` runs the app's restart and settles the notice only when it worked.
-- Replaces: Debrief `app/src-tauri/src/lifecycle.rs` (marker, instances, `SessionStore`, `Lifecycle`) and
+- Replaces: Debrief `app/src/lifecycle.rs` (marker, instances, `SessionStore`, `Lifecycle`) and
   `app/src/app/lifecycle/` (`lifecycle-banners.ts`, `lifecycle.service.ts` safe-mode and crash parts, `session.service.ts`
   checkpoint part). Debrief keeps the project-file format of its sessions: its `UiCheckpoint.capture()` returns the content.
 
@@ -1326,8 +1326,8 @@ let spec = ServiceSpec::builder("net.decryptology.pitwall.service", "Pitwall", "
     .bundle_id("net.decryptology.pitwall").display_name("Pitwall local LLM server")
     .supervised_env("PITWALL_SERVICE").process_type(ProcessType::Interactive).build()?;
 // The files the app ships, generated and checked in a test (paddock_commands::testing::sync_generated):
-let plist = render::launchd_plist(&spec, render::LaunchdProgram::Bundled);   // src-tauri/macos/<label>.plist
-let hooks = render::nsis_hooks(&spec);                                        // src-tauri/windows/installer-hooks.nsh
+let plist = render::launchd_plist(&spec, render::LaunchdProgram::Bundled);   // app/macos/<label>.plist
+let hooks = render::nsis_hooks(&spec);                                        // app/windows/installer-hooks.nsh
 // At run time, on a background thread (rule 10):
 let backend = native::host_backend(&spec, &program, Side::App, dirs.data())?;
 let mut service = Manager::new("Pitwall", backend, dirs.data(), spec.label(), env!("CARGO_PKG_VERSION"), ping);
@@ -1684,7 +1684,7 @@ siblings.import("debrief", vec![log_path])?;        // files to import
 
 The receiving app reads the same call back: `Handoff::from_paths(&args.paths, spec, &DiskProbe)` and `Handoff::from_link(&link, spec)` over
 `paddock_window::launch::parse_args`. The contract per app is `FAMILY` (Debrief: any file; Spotter: `.json`; Pitcrew: `machine` items;
-every app can be opened). Replaces Pitcrew's `crates/pitcrew-core/src/debrief_link.rs` and `app/src-tauri/src/handoff.rs` (the
+every app can be opened). Replaces Pitcrew's `crates/pitcrew-core/src/debrief_link.rs` and `app/src/handoff.rs` (the
 log-extract logic stays in Pitcrew; only the finding and starting moves).
 
 ## `paddock_proc::self_test` (plan X34)

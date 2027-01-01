@@ -1,7 +1,7 @@
 # Debrief — engineering rules for coding agents and contributors
 
 Debrief is an IDE for analysing logs and diagnostic files: a Rust engine (`crates/debrief-core`),
-and the app's services (`app/src-tauri`, a library). The web window is gone (roadmap 1706): until the GPUI version there is
+and the app's services (`app`, a library). The web window is gone (roadmap 1706): until the GPUI version there is
 no app to start. See README.md for the architecture and user-facing behaviour.
 
 ## Paddock rules and the monorepo
@@ -91,7 +91,7 @@ The app reads untrusted, possibly huge files and renders their content:
 
 ## Contracts
 
-- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`). Any change there
+- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app`). Any change there
   must be mirrored on the other side, and vice versa, in the same change.
 - The profile schema is `crates/debrief-core/src/default_profile.toml`, which also serves as its
   documentation. Keep new keys optional (merged over defaults) and documented there.

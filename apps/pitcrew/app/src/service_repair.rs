@@ -430,7 +430,7 @@ mod tests {
 
     /// The whole of a real `launchctl print` of a healthy job (macOS 26.6.2, label and ids invented): the canonical
     /// capture of `paddock-service`, with its nested coalition blocks that print their own `state = active`.
-    const REAL_RUNNING: &str = include_str!("../../../../../crates/paddock-service/tests/fixtures/launchctl-print-running.txt");
+    const REAL_RUNNING: &str = include_str!("../../../../crates/paddock-service/tests/fixtures/launchctl-print-running.txt");
 
     #[test]
     fn a_real_running_print_reads_as_running_and_not_stale() {

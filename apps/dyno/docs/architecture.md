@@ -21,7 +21,7 @@ code.
 | IPC | `crates/paddock-ipc` (shared) | library | The one local IPC: length-prefixed postcard frames, token handshake |
 | Agent | `crates/dyno-agent` (`dyno-agent`) | user process, started at login | Sampling, SQLite history, alarms, request handlers |
 | Plugin API and host | `crates/dyno-plugin-api`, `dyno-plugin-host`, `plugins/` | out-of-process | Vendor sensors; guarded (ADR 0007) |
-| App | `app/src-tauri` (`dyno-app`) | user process | The window and its pages (GPUI, on the family's kit in `kit/`), the start, the link to the agent, tray icons, their menu and popup, start at login, quit, commands, AI access (MCP) |
+| App | `app` (`dyno-app`) | user process | The window and its pages (GPUI, on the family's kit in `kit/`), the start, the link to the agent, tray icons, their menu and popup, start at login, quit, commands, AI access (MCP) |
 
 ## The pieces
 

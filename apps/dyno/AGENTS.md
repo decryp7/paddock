@@ -2,7 +2,7 @@
 
 Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR 0021](docs/adr/0021-monitoring-only.md), amended by [ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)): a pure Rust core (`crates/dyno-core`), OS adapters
 (`crates/dyno-platform`), a background agent that samples, keeps history and raises alarms (`crates/dyno-agent`), one IPC (the family's `paddock-ipc`) shared with out-of-process plugins
-(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), and the app (`app/src-tauri`, crate `dyno-app`: the window and its pages, drawn with GPUI on
+(`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), and the app (`app`, crate `dyno-app`: the window and its pages, drawn with GPUI on
 the family's kit in `kit/`, the link to the agent, tray, start at login, quit, commands). It has no web page inside.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
@@ -981,7 +981,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 - Coverage targets: `dyno-core` ≥ 99% lines (`cargo llvm-cov -p dyno-core --summary-only`).
 - Coverage is necessary, not sufficient: assert behaviour, include edge cases and error paths. Platform adapters are
   tested on their OS's CI runner against processes and files the tests create.
-- The window's port has a fake (`app/src-tauri/src/front.rs`): a test of the app says what a window was told, and opens none.
+- The window's port has a fake (`app/src/front.rs`): a test of the app says what a window was told, and opens none.
 - Before committing, all of these must pass:
 
   ```sh

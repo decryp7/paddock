@@ -1,7 +1,7 @@
 # Pitcrew — engineering rules for coding agents and contributors
 
 Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-core`), a background service
-(`crates/pitcrew-service`) and the part of the app that is not its window (`app/src-tauri`: the feed from the service, tray, repair at
+(`crates/pitcrew-service`) and the part of the app that is not its window (`app`: the feed from the service, tray, repair at
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
@@ -947,7 +947,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 
 ## Contracts
 
-- The types that a window gets are in `app/src-tauri/src/dto.rs`. The app ↔ service contract is `pitcrew_core::protocol` (with
+- The types that a window gets are in `app/src/dto.rs`. The app ↔ service contract is `pitcrew_core::protocol` (with
   `PROTOCOL_VERSION`). Change both sides of a contract in the same commit.
 - The configuration schema is `pitcrew_core::config` (with `SCHEMA_VERSION`). New keys are optional with defaults; a
   breaking change bumps the version and adds a migration with a test.

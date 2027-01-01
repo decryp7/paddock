@@ -163,7 +163,7 @@ own sections ("Where logic lives in Pitcrew").
 ## Third-party notices (X42)
 
 ```sh
-paddock-notices --app Pitcrew [--root .] [--manifest app/src-tauri/Cargo.toml ...] [--npm app] [--out app/src-tauri/resources]
+paddock-notices --app Pitcrew [--root .] [--manifest app/Cargo.toml ...] [--npm app] [--out app/resources]
                 [--rust-json cargo-about.json ...] [--about about.toml] [--check]
 ```
 
@@ -174,7 +174,7 @@ a package none of whose licence options is permissive fails both modes. The allo
 `cargo install cargo-about --version 0.9.2 --locked --features cli`, `npm ci --omit=dev --ignore-scripts`.
 
 In the monorepo an app states its facts once, in the `notices` block of `apps/<app>/paddock.ci.json`
-(`{ "name", "manifests": [...], "out": ["app/src-tauri/resources"] }`, paths relative to the app), and runs
+(`{ "name", "manifests": [...], "out": ["app/resources"] }`, paths relative to the app), and runs
 `scripts/notices.sh <app> [--check]` (`paddock-notices --config ...`). An `npm` key names an npm workspace of the root lock, whose
 production packages are listed too; no app has one since the pages are gone. An optional `components` list names markdown files (software that is neither a crate nor an npm package, such as a vendor installer the app carries) that are appended verbatim under "Bundled components". Without an `about.toml` of its own an app uses `templates/repo/about.toml`. CI (`app-gates`) runs
 the `--check` on the Linux leg of every app with the block.

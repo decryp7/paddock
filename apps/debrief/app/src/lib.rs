@@ -119,7 +119,7 @@ pub(crate) mod test_support {
     use std::path::PathBuf;
 
     pub fn samples() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples")
     }
 
     /// A test's folder `debrief-app-test-<tag>-<pid>` in the OS temp folder: removed when dropped, and also when the test

@@ -23,13 +23,13 @@ fn the_plan_names_every_lockfile_that_has_its_manifest_and_the_hack_config() {
         "tools/paddock-dev/tests/golden/fixture/apps/x/Cargo.lock",
         "apps/dyno/tests/Cargo.toml", // a folder named tests is not test data: it is checked
         "apps/dyno/tests/Cargo.lock",
-        "apps/dyno/app/src-tauri/Cargo.toml",
-        "apps/dyno/app/src-tauri/Cargo.lock",
+        "apps/dyno/app/Cargo.toml",
+        "apps/dyno/app/Cargo.lock",
     ]));
     let kinds: Vec<(Kind, String)> = t.iter().map(|t| (t.kind, t.file.clone())).collect();
     assert!(kinds.contains(&(Kind::Npm, "package-lock.json".into())));
     assert!(kinds.contains(&(Kind::Cargo, "crates/Cargo.lock".into())));
-    assert!(kinds.contains(&(Kind::Cargo, "apps/dyno/app/src-tauri/Cargo.lock".into())));
+    assert!(kinds.contains(&(Kind::Cargo, "apps/dyno/app/Cargo.lock".into())));
     assert!(kinds.contains(&(Kind::Hakari, "crates/.config/hakari.toml".into())));
     assert!(!kinds.contains(&(Kind::Cargo, "Cargo.lock".into())), "{kinds:?}");
     assert!(kinds.iter().all(|(_, f)| !f.contains("/fixture/")), "{kinds:?}");

@@ -1,7 +1,7 @@
 //! macOS: the service is the user's launch agent (ADR 0003).
 //!
 //! The app bundle registers the agent with `SMAppService.agent(plistName:)` from
-//! `Contents/Library/LaunchAgents/net.decryptology.pitcrew.service.plist` (see `app/src-tauri/src/service_install.rs`);
+//! `Contents/Library/LaunchAgents/net.decryptology.pitcrew.service.plist` (see `app/src/service_install.rs`);
 //! the user approves it in System Settings ▸ General ▸ Login Items. For development builds outside a bundle,
 //! `pitcrew-service install` writes `~/Library/LaunchAgents/<label>.plist` for this executable and loads it with
 //! `launchctl bootstrap gui/<uid>`; `uninstall` boots it out and deletes the file. No administrator rights are

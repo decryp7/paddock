@@ -56,7 +56,7 @@ mod declared {
     fn run(changed: &[&str], inputs: &Inputs, text: paddock_repo_graph::model::TextOf) -> Reached {
         let mut cargo = Graph::new();
         cargo.insert("crates/paddock-proc", node("paddock-proc", "crates", &[]));
-        cargo.insert("apps/dyno/app/src-tauri", node("dyno", "apps/dyno", &["crates/paddock-proc"]));
+        cargo.insert("apps/dyno/app", node("dyno", "apps/dyno", &["crates/paddock-proc"]));
         let mut npm = Graph::new();
         npm.insert("ui", node("ui", "", &[]));
         npm.insert("apps/dyno/app", node("dyno-app", "", &["ui"]));
@@ -138,12 +138,8 @@ mod declared {
             ("c99-reads", "kit/paddock-desktop/Cargo.toml", "c99"),
             ("c100-reads", "apps/x/AGENTS.md", "conformance"),
             ("conformance-parity", "conformance/src/checks/c1.mjs", "paddock-dev"),
-            (
-                "app-capabilities",
-                "apps/dyno/app/src-tauri/capabilities/default.json",
-                "conformance",
-            ),
-            ("per-machine", "apps/dyno/app/src-tauri/windows/hooks.nsh", "conformance"),
+            ("app-capabilities", "apps/dyno/app/capabilities/default.json", "conformance"),
+            ("per-machine", "apps/dyno/app/windows/hooks.nsh", "conformance"),
             ("notices", "scripts/notices.sh", "app:dyno"),
             ("templates", "templates/brief-template.toml", "paddock-dev"),
         ];

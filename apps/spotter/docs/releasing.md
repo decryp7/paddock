@@ -14,7 +14,7 @@ also runs Spotter's `ci.yml` legs first).
 git tag spotter-v1.0.0 && git push origin spotter-v1.0.0
 ```
 
-The version in the tag must match `app/src-tauri/tauri.conf.json` and the workspace `Cargo.toml`. Pre-releases are
+The version in the tag must match `app/tauri.conf.json` and the workspace `Cargo.toml`. Pre-releases are
 not offered to users: updaters read `latest.json` of the *latest* release.
 
 This is about **Spotter's own** updates, not the releases Spotter watches for.
@@ -58,7 +58,7 @@ Spotter needs its **own** key pair — never reuse another product's updater key
    Also `RELEASE_TOKEN`: a Gitea access token with `write:repository` scope, used to publish the release.
 
    The bundle jobs then build with `createUpdaterArtifacts` and the public key (passed as `tauri build --config`,
-   and as `TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src-tauri/src/updater.rs`). Without the secrets (forks,
+   and as `TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src/updater.rs`). Without the secrets (forks,
    pull requests) the installers are built without update support and the release job publishes no `latest.json`.
 
    The committed `tauri.conf.json` keeps `pubkey` empty and does not set `createUpdaterArtifacts`, so local
@@ -73,7 +73,7 @@ tell users to reinstall from the releases page, and revoke the old secrets.
 
 ## The macOS bundle
 
-The `.app` is sealed ad hoc (`"signingIdentity": "-"` in `app/src-tauri/tauri.macos.conf.json`): a bundle that is only
+The `.app` is sealed ad hoc (`"signingIdentity": "-"` in `app/tauri.macos.conf.json`): a bundle that is only
 linker-signed has no sealed resources and a quarantined download is reported as damaged. While the build is ad hoc the
 **hardened runtime is off** (`"hardenedRuntime": false`, Paddock rule 23): ad-hoc code under the hardened runtime
 enforces library validation and cannot load a library signed by its vendor ("different Team IDs"). When the

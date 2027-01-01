@@ -5,7 +5,7 @@
   "survivesForcedEnd": [
     {
       "image": "pitwall-app.exe",
-      "why": "The app window keeps its own state in app-state.json, written to a .new file and renamed (app/src-tauri/src/app_state.rs, AppState::save); a forced end leaves the old file whole. Its jobs (model load, benchmark, service install) are requests to the server or the service verbs, which finish or fail on their own."
+      "why": "The app window keeps its own state in app-state.json, written to a .new file and renamed (app/src/app_state.rs, AppState::save); a forced end leaves the old file whole. Its jobs (model load, benchmark, service install) are requests to the server or the service verbs, which finish or fail on their own."
     },
     {
       "image": "pitwall-server.exe",

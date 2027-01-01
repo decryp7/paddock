@@ -2,7 +2,7 @@
 //!
 //! Everything here is deterministic and free of I/O, so it is trivially unit-testable: time comes in as
 //! [`time::Timestamp`] values, file contents as strings or byte slices, and decisions go out as typed values that
-//! the service (`pitcrew-service`) and the app (`app/src-tauri`) carry out. See `docs/adr/0001-architecture.md`.
+//! the service (`pitcrew-service`) and the app (`app`) carry out. See `docs/adr/0001-architecture.md`.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod checksum;

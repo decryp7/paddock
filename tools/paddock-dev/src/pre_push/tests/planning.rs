@@ -898,7 +898,7 @@ fn a_push_plans_the_secret_search_and_c99() {
             .clone()
     };
     let skipped = |planned: &[Planned], id: &str| planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id));
-    let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
+    let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/Cargo.toml"]), &facts());
     assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
     let keychain = row(&planned, "keychain");
     assert_eq!(keychain.program, facts().dev_exe.unwrap(), "no node");

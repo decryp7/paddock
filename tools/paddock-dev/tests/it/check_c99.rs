@@ -154,7 +154,7 @@ fn c99_sources_keychain_symbols_and_security_subcommands_are_found_in_code_of_ev
     );
     assert_eq!(
         source_findings(
-            "src-tauri/capabilities/main.json",
+            "app/capabilities/main.json",
             "{\"permissions\": [{\"identifier\": \"shell:allow-execute\", \"allow\": [{\"name\": \"kc\", \"cmd\": \"security\", \"args\": true}]}]}\n"
         ),
         one(1, "a shell scope that runs security")
@@ -171,7 +171,7 @@ fn c99_sources_ordinary_words_and_tls_trust_pass() {
         .is_empty()
     );
     assert!(source_findings("app/src/a.ts", "import { x } from './security';\nexport const y = 1;\n").is_empty());
-    assert!(source_findings("src-tauri/capabilities/main.json", "{\"permissions\": [\"core:default\"]}\n").is_empty());
+    assert!(source_findings("app/capabilities/main.json", "{\"permissions\": [\"core:default\"]}\n").is_empty());
 }
 
 const NO_GRAPH: Told = Told {
@@ -191,9 +191,9 @@ fn c99_through_the_runner_findings_per_file_the_shared_crate_passes_and_an_empty
     hold_off(
         "c99-runner",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"app/src-tauri\", \"crates/cli\"]\n"),
-            ("app/src-tauri/Cargo.toml", &deps),
-            ("app/src-tauri/src/lib.rs", "pub fn f() {}\n"),
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"crates/cli\"]\n"),
+            ("app/Cargo.toml", &deps),
+            ("app/src/lib.rs", "pub fn f() {}\n"),
             ("crates/cli/Cargo.toml", &cli),
             (
                 "crates/cli/src/main.rs",
@@ -608,11 +608,7 @@ fn c99_sources_gpui_s_functions_for_passwords_are_found_in_all_our_code() {
     for name in GPUI_FUNCTIONS {
         let call = format!("fn f(cx: &App) {{\n    cx.{name}(\"url\");\n}}\n");
         assert_eq!(source_findings("src/a.rs", &call), one(2, name));
-        for place in [
-            "kit/paddock-kit/src/a.rs",
-            "crates/paddock-net/src/a.rs",
-            "apps/dyno/app/src-tauri/src/a.rs",
-        ] {
+        for place in ["kit/paddock-kit/src/a.rs", "crates/paddock-net/src/a.rs", "apps/dyno/app/src/a.rs"] {
             let d = fixture(&[(place, &call)]);
             let found = run_with(d.path(), probed(vec![c("app", &["ok"]), c("ok", &[])], ok_source), None);
             assert_eq!(files_of(&found), [place], "{name}");

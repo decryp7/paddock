@@ -19,19 +19,19 @@ fn fixture(root: &Path, app_hooked: &str) {
     write(
         root,
         "apps/demo/Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"app/src-tauri\", \"crates/hooked\", \"crates/side\"]\n",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \"crates/hooked\", \"crates/side\"]\n",
     );
     write(
         root,
-        "apps/demo/app/src-tauri/tauri.conf.json",
+        "apps/demo/app/tauri.conf.json",
         r#"{"bundle": {"externalBin": ["binaries/demo-side"]}}"#,
     );
     write(
         root,
-        "apps/demo/app/src-tauri/Cargo.toml",
+        "apps/demo/app/Cargo.toml",
         &format!("[package]\nname = \"demo-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{app_hooked}\n"),
     );
-    write(root, "apps/demo/app/src-tauri/src/main.rs", "fn main() {}\n");
+    write(root, "apps/demo/app/src/main.rs", "fn main() {}\n");
     write(
         root,
         "apps/demo/crates/hooked/Cargo.toml",

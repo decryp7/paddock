@@ -77,6 +77,6 @@ plist = "1"
 # Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output).
 # None is a repository file outside the globs.
 test-reads = [
-    "apps/*/app/src-tauri/windows/*",
+    "apps/*/app/windows/*",
     "crates/paddock-setup/nsis/paddock-per-machine.nsh",
 ]

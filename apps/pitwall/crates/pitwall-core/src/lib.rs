@@ -1,5 +1,5 @@
 //! Pitwall's pure core (ADR 0002): everything Pitwall decides, with no I/O. The server (`pitwall-server`) and the
-//! app (`app/src-tauri`) carry the decisions out; time, memory readings and file contents come in as values.
+//! app (`app`) carry the decisions out; time, memory readings and file contents come in as values.
 //!
 //! - Wire formats: [`api`] (OpenAI, Anthropic and Ollama compatible requests and responses, ADR 0003), [`llama`]
 //!   (llama-server's protocol), [`sse`] (event streams), [`chat`] (the neutral request every API maps to).

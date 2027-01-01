@@ -228,7 +228,7 @@ fn cargo_tree_finds_no_keychain_adapter_for_macos() {
 #[test]
 fn no_dyno_source_reads_the_keychain_through_the_security_tool() {
     let mut files = Vec::new();
-    for dir in ["apps/dyno/crates", "apps/dyno/app/src-tauri"] {
+    for dir in ["apps/dyno/crates", "apps/dyno/app"] {
         rust_files(&root().join(dir), &mut files);
     }
     let me = Path::new(file!()).file_name().unwrap().to_owned();

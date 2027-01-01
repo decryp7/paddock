@@ -1,14 +1,14 @@
 # Pitcrew architecture
 
 > **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
-> source; what the app decides stays as a library (`app/src-tauri`). Where this page speaks of Tauri, the webview or the Angular UI, it tells how
+> source; what the app decides stays as a library (`app`). Where this page speaks of Tauri, the webview or the Angular UI, it tells how
 > 1.0.x works; core, service and protocol are unchanged.
 
 This page ties together the design diagrams in [`docs/diagrams/`](diagrams/), all of them on one page in
 [design.md](design.md). The decisions behind them are the [ADRs](adr/0001-architecture.md); planned work is in
 [roadmap.md](roadmap.md). In short: a pure Rust core (`crates/pitcrew-core`) that holds every rule, a background
 service (`crates/pitcrew-service`) that supervises the runners and carries out the core's decisions, a thin Tauri 2
-shell (`app/src-tauri`) and an Angular UI (`app/src/app`) that only talk to the service through one local IPC.
+shell (`app`) and an Angular UI (`app/src/app`) that only talk to the service through one local IPC.
 
 The diagrams follow [diagrams/STYLE.md](diagrams/STYLE.md) (the suite spec in Paddock plus Pitcrew's colours): planned work
 (not in the code yet) is drawn with a dashed outline and a "planned" tag.
@@ -24,7 +24,7 @@ reason to change ([ADR 0001](adr/0001-architecture.md)):
 ```mermaid
 flowchart LR
   user["Build-machine owner"] --> ui
-  subgraph app["App process (logged-on user): app/src-tauri + app/src"]
+  subgraph app["App process (logged-on user): app + app/src"]
     ui["Angular UI<br/>(BACKEND token, SignalStores)"] <-- "Tauri IPC<br/>commands, events" --> shell["Rust shell<br/>(commands, tray, events)"]
   end
   shell <-- "local IPC: named pipe / Unix socket<br/>length-prefixed JSON, push events" --> svc
@@ -47,7 +47,7 @@ flowchart LR
 - **Service** (`crates/pitcrew-service`): one supervisor thread owns every runner, workers do the slow steps, an async
   IPC server answers the app. It runs as a Windows service (LocalSystem), as a per-user launch agent on macOS, and
   as a systemd user service on Linux ([ADR 0009](adr/0009-linux-service-and-runner-environment.md)).
-- **App** (`app/src-tauri`, `app/src`): a tray icon and a window for the logged-on user. It holds no runner state of its
+- **App** (`app`, `app/src`): a tray icon and a window for the logged-on user. It holds no runner state of its
   own, so it can be closed, restarted or updated while the runners keep working.
 
 ## The pieces
@@ -108,7 +108,7 @@ The service is deliberately thin around the core (level 3, [service components](
 
 ### App
 
-- **Rust shell** (`app/src-tauri`). Tauri commands are thin edges: each parses the webview's arguments into typed values,
+- **Rust shell** (`app`). Tauri commands are thin edges: each parses the webview's arguments into typed values,
   then asks the service through the `ServiceClient` trait (never a pipe or socket directly) or does an app-side job
   (credential store, Gitea API with the read token, diagnostics bundle, service install, Pitcrew's own updater). One
   subscription thread (`events.rs`) forwards pushed events to the UI and the tray and shows native notifications; it

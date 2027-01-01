@@ -4,7 +4,7 @@
 //!
 //! - [`render`]: the OS files, pure and golden-tested: the launchd plist (the bundled one an app ships for
 //!   `SMAppService`, or a file), the systemd unit, the Windows `Run` value and service (`sc.exe` calls) and the NSIS
-//!   installer hooks. Apps generate their `src-tauri/macos/<label>.plist` and `src-tauri/windows/installer-hooks.nsh`
+//!   installer hooks. Apps generate their `app/macos/<label>.plist` and `app/windows/installer-hooks.nsh`
 //!   from the spec (check them in a test with `paddock_commands::testing::sync_generated`) instead of writing them by
 //!   hand.
 //! - [`backend`]: one [`Backend`] per mechanism (`SMAppService`, plist file + `launchctl`, systemd user or system unit,

@@ -60,7 +60,7 @@ const OFF_MACOS: [&str; 4] = [
 const EXEMPT: [&str; 2] = ["paddock-secrets", "paddock-workspace-hack"];
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| rx(r"\.(rs|c|cc|cpp|m|mm|h|swift)$"));
 static TS: LazyLock<Regex> = LazyLock::new(|| rx(r"^(.*/)?(app/src|ui/projects)/.*\.ts$"));
-static CAPABILITY: LazyLock<Regex> = LazyLock::new(|| rx(r"(^|/)src-tauri/capabilities/[^/]+\.json$"));
+static CAPABILITY: LazyLock<Regex> = LazyLock::new(|| rx(r"(^|/)app/capabilities/[^/]+\.json$"));
 static SUBCOMMANDS: LazyLock<Regex> = LazyLock::new(|| {
     rx(
         r"\b((?:find|add|delete)-(?:generic|internet)-password|find-certificate|find-identity|delete-certificate|delete-identity|add-trusted-cert|create-keychain|unlock-keychain|dump-keychain)\b",

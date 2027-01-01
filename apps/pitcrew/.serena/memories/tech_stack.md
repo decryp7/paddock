@@ -1,6 +1,6 @@
 # Tech stack
 
-- Rust stable (1.88+), workspace: pitcrew-core, pitcrew-service, app/src-tauri (the app without its window).
+- Rust stable (1.88+), workspace: pitcrew-core, pitcrew-service, app (the app without its window).
 - Service: tokio (IPC only), sysinfo (processes, metrics, disks), ureq 3 + rustls with the platform verifier,
   windows-service + windows 0.62 (Windows), nix (Unix signals), chrono (local time).
 - App: keyring 4 (Credential Manager / Keychain);

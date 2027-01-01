@@ -18,7 +18,7 @@ use crate::nextest_log;
 /// What a `tests <workspace>` row needs to grade a FLAKY test: the workspace and the change's reach, or why the reach is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grading {
-    /// The Cargo workspace folder the row runs (`crates`, `tools/paddock-dev`, `apps/dyno/app/src-tauri`).
+    /// The Cargo workspace folder the row runs (`crates`, `tools/paddock-dev`, `apps/dyno/app`).
     pub workspace: String,
     /// The change's reach from the planner's answer, or why it cannot be told.
     pub reach: Result<Touched, String>,

@@ -154,8 +154,8 @@ package.json     the one npm workspace and package-lock.json (conformance)
   file. `env_health::read` is the one reader (ER-22): `./dev load` and `./dev disk` call it, and it reads load, idle share and
   memory through `paddock_run`'s own `SysLoad`.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
-  its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
-  `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,
+  its own features and lockfile. Shared crates are path dependencies (`../../../crates/<crate>` from
+  `apps/<app>/app`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,
   the Windows linker) from the current folder upwards.
 - **Rust version.** The root `rust-toolchain.toml` pins the exact version of the CI image (rustup reads it in every workspace;
   `setup-rust` reads it in CI). Upgrading Rust is one change: bump that file, rebuild the CI image, re-capture the

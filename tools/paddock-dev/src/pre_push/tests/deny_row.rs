@@ -97,7 +97,7 @@ fn a_push_without_a_lockfile_change_skips_advisories_says_so_and_still_fails_on_
 #[test]
 fn a_push_that_changes_a_lockfile_or_manifest_runs_advisories_and_fails_on_one() {
     for file in [
-        "apps/pitwall/app/src-tauri/Cargo.lock",
+        "apps/pitwall/app/Cargo.lock",
         "apps/pitwall/crates/x/Cargo.toml",
         "apps/pitwall/deny.toml",
         "crates/paddock-proc/Cargo.toml",

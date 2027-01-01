@@ -113,14 +113,14 @@ fn the_check_of_the_whole_app_fails_on_a_second_user_and_on_a_folder_it_cannot_r
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let (passed, said) = run();
-    assert!(!passed && said.contains("not known"), "app/src-tauri is missing: {said}");
-    put("app/src-tauri/src/lib.rs", "pub mod tray;\n");
+    assert!(!passed && said.contains("not known"), "app is missing: {said}");
+    put("app/src/lib.rs", "pub mod tray;\n");
     assert_eq!(run(), (true, "reqwest: 3 files searched\n".to_string()));
-    put("app/src-tauri/src/lib.rs", "use reqwest::get;\n");
+    put("app/src/lib.rs", "use reqwest::get;\n");
     let (passed, said) = run();
-    assert!(!passed && said.contains("app/src-tauri/src/lib.rs:1:"), "{said}");
-    put("app/src-tauri/src/lib.rs", "pub mod tray;\n");
-    put("app/src-tauri/Cargo.toml", "reqwest = \"0.13\"\n");
+    assert!(!passed && said.contains("app/src/lib.rs:1:"), "{said}");
+    put("app/src/lib.rs", "pub mod tray;\n");
+    put("app/Cargo.toml", "reqwest = \"0.13\"\n");
     let (passed, said) = run();
     assert!(!passed && said.contains("only pitwall-server may depend on reqwest"), "{said}");
 }

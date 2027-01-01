@@ -26,55 +26,55 @@ default = ["chat"]
 # pitwall-server (the server is a separate process) and never on an HTTP client of its own (ADR 0001).
 [dependencies]
 pitwall-core.workspace = true
-pitwall-loopback = { path = "../../crates/pitwall-loopback" }
+pitwall-loopback = { path = "../crates/pitwall-loopback" }
 # The shared service crate (core only, no tauri feature): the launchctl parser and its stale rule.
 # The shared executor of long operations (ADR 0020, ADR 0024 rule 3): job registry, phases, progress, cancel tokens.
-paddock-jobs = { path = "../../../../crates/paddock-jobs" }
-paddock-service = { path = "../../../../crates/paddock-service" }
+paddock-jobs = { path = "../../../crates/paddock-jobs" }
+paddock-service = { path = "../../../crates/paddock-service" }
 # The assistant's tool loop and its model port (ADR 0023): Pitwall's chat provider over the management API implements the port.
-paddock-assistant = { path = "../../../../crates/paddock-assistant" }
+paddock-assistant = { path = "../../../crates/paddock-assistant" }
 # The log facade, as the other apps use it (Dyno: `log` with `kv`); the app's log setup installs the logger.
 log = { version = "0.4", features = ["kv"] }
 # The clock the assistant's conversation store reads.
-paddock-health = { path = "../../../../crates/paddock-health" }
+paddock-health = { path = "../../../crates/paddock-health" }
 # What Pitwall's service is (the one ServiceSpec the app and the server both build from).
-pitwall-service = { path = "../../crates/pitwall-service" }
+pitwall-service = { path = "../crates/pitwall-service" }
 # Running the server program's install and uninstall verbs bounded (timeout, the tree ended with it): rule 53.
-paddock-proc = { path = "../../../../crates/paddock-proc" }
+paddock-proc = { path = "../../../crates/paddock-proc" }
 # Widget layouts (family ADR 0035): the popup's layout is stored and edited here; its catalogue and values are pitwall-core's.
-paddock-widgets = { path = "../../../../crates/paddock-widgets" }
+paddock-widgets = { path = "../../../crates/paddock-widgets" }
 # The Playground chat's host (ADR 0023 WP-9a): the MCP client to connected apps.
-paddock-mcp = { path = "../../../../crates/paddock-mcp" }
+paddock-mcp = { path = "../../../crates/paddock-mcp" }
 # "Open Dyno" (ADR 0023 Decision 7): the family's hand-off starts the app.
-paddock-siblings = { path = "../../../../crates/paddock-siblings" }
+paddock-siblings = { path = "../../../crates/paddock-siblings" }
 # The pasted MCP keys (ADR 0023 Decision 7): an owner-only file on macOS, the OS store elsewhere (the target section below); the
 # server's admin.key is an owner-only secret file too (ADR 0057 WP-4, rule 72: no Keychain).
-paddock-secrets = { path = "../../../../crates/paddock-secrets" }
+paddock-secrets = { path = "../../../crates/paddock-secrets" }
 # Report a problem (plan B4): Pitwall's sections beside paddock-diag's, the app's folders and the log handle its Logging
 # section drives.
-paddock-diag = { path = "../../../../crates/paddock-diag" }
-paddock-env = { path = "../../../../crates/paddock-env" }
+paddock-diag = { path = "../../../crates/paddock-diag" }
+paddock-env = { path = "../../../crates/paddock-env" }
 # The saved chats' attachments are kept by SHA-256 (ADR 0023 Decision 3).
 sha2.workspace = true
 # Chat images (ADR 0023 Decision 4, WP-5): decoded with limits, downscaled and re-encoded in Rust. Only the four formats the chat accepts;
 # no default features (no rayon, no AVIF, no EXR).
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-paddock-log = { path = "../../../../crates/paddock-log" }
+paddock-log = { path = "../../../crates/paddock-log" }
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 # The shared updater: a check only when the user asks (or the setting says so), the signature, product and version before anything is replaced.
-paddock-updater = { path = "../../../../crates/paddock-updater" }
+paddock-updater = { path = "../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), as `paddock_setup::wiring`; `paddock-updater` cannot depend on it, so the app wires it in.
-paddock-setup = { path = "../../../../crates/paddock-setup" }
-paddock-window = { path = "../../../../crates/paddock-window" }
+paddock-setup = { path = "../../../crates/paddock-setup" }
+paddock-window = { path = "../../../crates/paddock-window" }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["keyring"] }
+paddock-secrets = { path = "../../../crates/paddock-secrets", features = ["keyring"] }
 
 [target.'cfg(windows)'.dependencies]
 # The taskbar's light/dark setting (for the tray icon), read only.
@@ -93,9 +93,9 @@ cpal = { version = "0.18.2", default-features = false }
 workspace = true
 
 [dev-dependencies]
-paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
-paddock-health = { path = "../../../../crates/paddock-health", features = ["test-support"] }
-paddock-commands = { path = "../../../../crates/paddock-commands", features = ["test-support"] }
+paddock-jobs = { path = "../../../crates/paddock-jobs", features = ["test-support"] }
+paddock-health = { path = "../../../crates/paddock-health", features = ["test-support"] }
+paddock-commands = { path = "../../../crates/paddock-commands", features = ["test-support"] }
 # A socket bound but not listening refuses connections on Linux and Windows (not macOS): "nothing listens" with the port held.
 socket2 = { version = "0.6", features = ["all"] }
 # The self dev-dependency that turns `test-support` on for this package's tests (ADR 0073 / rule 73).
@@ -106,11 +106,11 @@ miniz_oxide = "0.8"
 # The time of a report the tests make (paddock-diag takes a jiff time).
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # A held loopback port for "nothing answers there" (C39).
-paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+paddock-testkit = { path = "../../../crates/paddock-testkit" }
 tokio = { workspace = true, features = ["time", "sync", "rt", "rt-multi-thread", "macros", "net", "io-util", "test-util"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
 # repository root. `tests/it/installer_files.rs` reads the launch agent in `macos/` by a name it asks the code for. The other places
 # (`current_exe` in `src/service_install.rs` and `src/start_at_login.rs`) ask where the app itself lies: no repository file.
-test-reads = ["apps/pitwall/app/src-tauri/macos/*"]
+test-reads = ["apps/pitwall/app/macos/*"]

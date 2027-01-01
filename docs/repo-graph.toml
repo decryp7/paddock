@@ -284,7 +284,7 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "c99-reads"
-files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "crates/**/Cargo.lock", "apps/**/*.rs", "crates/**/*.rs", "kit/**/*.rs", "apps/**/*.c", "crates/**/*.c", "kit/**/*.c", "apps/**/*.cc", "crates/**/*.cc", "kit/**/*.cc", "apps/**/*.cpp", "crates/**/*.cpp", "kit/**/*.cpp", "apps/**/*.m", "crates/**/*.m", "kit/**/*.m", "apps/**/*.mm", "crates/**/*.mm", "kit/**/*.mm", "apps/**/*.h", "crates/**/*.h", "kit/**/*.h", "apps/**/*.swift", "crates/**/*.swift", "kit/**/*.swift", "**/app/src/**/*.ts", "**/ui/projects/**/*.ts", "**/src-tauri/capabilities/*.json", "paddock.ci.json", "conformance/src/**", "conformance/bin/**", "tools/paddock-dev/src/check/c99.rs", "tools/paddock-dev/src/check/config.rs", "tools/paddock-dev/src/check/conformance.rs", "tools/paddock-dev/src/check/finding.rs", "tools/paddock-dev/src/check/jsre.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/mod.rs", "tools/paddock-dev/src/check/outcome.rs", "tools/paddock-dev/src/check/record.rs", "tools/paddock-dev/src/check/tree.rs", "tools/paddock-dev/src/check/waivers.rs", "tools/paddock-dev/src/check/util/keychain_graph.rs", "tools/paddock-dev/src/check/util/mod.rs", "tools/paddock-dev/src/check/util/scope.rs", "tools/paddock-dev/src/ci_run/contract.rs", ".cargo/config.toml", "/paddock.waivers.toml"]
+files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "crates/**/Cargo.lock", "apps/**/*.rs", "crates/**/*.rs", "kit/**/*.rs", "apps/**/*.c", "crates/**/*.c", "kit/**/*.c", "apps/**/*.cc", "crates/**/*.cc", "kit/**/*.cc", "apps/**/*.cpp", "crates/**/*.cpp", "kit/**/*.cpp", "apps/**/*.m", "crates/**/*.m", "kit/**/*.m", "apps/**/*.mm", "crates/**/*.mm", "kit/**/*.mm", "apps/**/*.h", "crates/**/*.h", "kit/**/*.h", "apps/**/*.swift", "crates/**/*.swift", "kit/**/*.swift", "**/app/src/**/*.ts", "**/ui/projects/**/*.ts", "**/app/capabilities/*.json", "paddock.ci.json", "conformance/src/**", "conformance/bin/**", "tools/paddock-dev/src/check/c99.rs", "tools/paddock-dev/src/check/config.rs", "tools/paddock-dev/src/check/conformance.rs", "tools/paddock-dev/src/check/finding.rs", "tools/paddock-dev/src/check/jsre.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/mod.rs", "tools/paddock-dev/src/check/outcome.rs", "tools/paddock-dev/src/check/record.rs", "tools/paddock-dev/src/check/tree.rs", "tools/paddock-dev/src/check/waivers.rs", "tools/paddock-dev/src/check/util/keychain_graph.rs", "tools/paddock-dev/src/check/util/mod.rs", "tools/paddock-dev/src/check/util/scope.rs", "tools/paddock-dev/src/ci_run/contract.rs", ".cargo/config.toml", "/paddock.waivers.toml"]
 reaches = ["project:c99"]
 adds = true
 
@@ -321,13 +321,13 @@ adds = true
 
 [[input]]
 name = "app-capabilities"
-files = ["apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/capabilities/**"]
+files = ["apps/*/app/Cargo.toml", "apps/*/app/capabilities/**"]
 reaches = ["project:conformance"]
 adds = true
 
 [[input]]
 name = "per-machine"
-files = ["apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.windows.conf.json", "apps/*/app/src-tauri/windows/**", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
+files = ["apps/*/app/tauri.conf.json", "apps/*/app/tauri.windows.conf.json", "apps/*/app/windows/**", "crates/paddock-setup/nsis/paddock-per-machine.nsh"]
 reaches = ["project:conformance", "project:crates"]
 adds = true
 
@@ -356,7 +356,7 @@ adds = true
 # app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
 # without reaching the app's suite. A change the planner cannot place is everything, which makes every installer due.
 name = "app-installers"
-files = ["apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
+files = ["apps/*/app/tauri.conf.json", "apps/*/app/tauri.*.conf.json", "apps/*/app/Cargo.toml", "apps/*/app/Cargo.lock", "apps/*/app/build.rs", "apps/*/app/icons/**", "apps/*/app/binaries/**", "apps/*/app/windows/**"]
 reaches = ["app:{1}"]
 reach = "release"
 adds = true

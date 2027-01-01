@@ -1,4 +1,4 @@
-# The app's services (app/src-tauri)
+# The app's services (app)
 
 - `start.rs` starts and ends Debrief: `start`, `stops` (arms `lifecycle::arm_exit_watchdog`), `stopped` (runs the bounded `lifecycle::exit_teardown`). `app.rs` holds one named field per service; `desk.rs` is what Debrief asks of whoever shows its windows.
 - Per-window state: `windows.rs` (`WindowState`, `CurrentWindow` extractor, `read`/`write` helpers that run store work in spawn_blocking). The window-level store RwLock goes away with ADR 0014.

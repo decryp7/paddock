@@ -4,7 +4,7 @@ How to build, test and release Debrief, and where things live in the repository.
 contributors are in [AGENTS.md](../AGENTS.md); the design is in [architecture.md](architecture.md).
 
 > **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to start and no installer to build. The engine, the plugins, the workers, the
-> command lines and the app's services (`app/src-tauri`, a library) build and are tested. The page's source is at commit `d4a3f7b985`.
+> command lines and the app's services (`app`, a library) build and are tested. The page's source is at commit `d4a3f7b985`.
 
 Machine setup shared by every Paddock app (tools, build cache, worktrees, test runs): [paddock/docs/dev-setup.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/dev-setup.md). This page adds only what is specific to this app.
 
@@ -97,7 +97,7 @@ rust-analyzer checks into its own target folder, so it never blocks a build in t
 scripts/notices.sh debrief      # from the repo root; needs cargo, node and cargo-about; --check verifies
 ```
 
-It collects the Rust crate licences with `cargo-about` and writes `app/src-tauri/resources/THIRD_PARTY_NOTICES.md`.
+It collects the Rust crate licences with `cargo-about` and writes `app/resources/THIRD_PARTY_NOTICES.md`.
 CI fails if the committed file is out of date.
 
 ### Screenshots
@@ -113,7 +113,7 @@ under `docs/diagrams/png/` are git-ignored. `CHANGELOG.md` is curated by hand.
 
 ### App icon
 
-The icon set is not drawn here. It comes from Paddock's `icons/debrief`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and
+The icon set is not drawn here. It comes from Paddock's `icons/debrief`, the family's isometric icon: `app/icons` (the app's icons and
 the pictures that the tray code embeds) and `docs/images/debrief-icon.svg` for the README header. Never keep a local icon source: it would
 revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
 
@@ -190,7 +190,7 @@ the CI job's packages, and the x86 CI image only to confirm.
 AI research reads the results page of the user's search engine in a real Chromium (ADR 0043). Search engines change
 their pages without notice, so a live test searches once with every built-in engine (Google, DuckDuckGo, Bing) through
 the real page scripts and the real Rust rules (`research::search`, `research::read_results`, `research::open_result`),
-using the same `ChromiumPage` research uses. It is an ignored test of `debrief-app` (`app/src-tauri/src/browser/live.rs`)
+using the same `ChromiumPage` research uses. It is an ignored test of `debrief-app` (`app/src/browser/live.rs`)
 and needs an installed Edge, Chrome or Chromium and the network. An engine passes with at least 3 result links and its
 first result opening; a recognised consent, human-check or redirect page is a warning (the page comes to the front for
 a user in the real app); anything else fails, with the page's host and path (never the query string), title,
@@ -206,7 +206,7 @@ limits the engines (`google,bing`); use neutral text only, never anything from r
 traffic, so keep runs rare.
 
 CI never runs it: tests do not depend on the real network. CI runs the same probe (steps, verdicts, report) over
-recorded engine pages instead (`browser::live::tests`, fixtures in `app/src-tauri/src/browser/live_fixtures/`: what the
+recorded engine pages instead (`browser::live::tests`, fixtures in `app/src/browser/live_fixtures/`: what the
 results-page collector returns on each engine's results page, with invented results) with a fake clock. When a live run
 shows an engine changed its page, record the new shape there (invented results, never a real page's content).
 
@@ -232,7 +232,7 @@ The query budget (300 MB) is measured on a release build, because unoptimised co
 
 ### Error snapshot capture
 
-Whoever shows the windows takes the picture of an error snapshot (ADR 0034). `app/src-tauri/src/window_capture/` bounds and encodes it on
+Whoever shows the windows takes the picture of an error snapshot (ADR 0034). `app/src/window_capture/` bounds and encodes it on
 a blocking worker (`window_capture::bound`, unit-tested on every OS): at most 1600 px wide and 3 MiB. A picture that can't be taken is not an
 error: the snapshot is saved without one and says "No screenshot: …" with the reason. The part that asked the platform's webview went with the
 web window; the GPUI version brings its own.
@@ -262,8 +262,7 @@ scope). Dependencies are updated by Renovate, which also pins CI actions to comm
 ```text
 .
 ├── AGENTS.md                      engineering rules for contributors and coding agents
-├── app/
-│   └── src-tauri/                 the app's services, a library without windows: operations, windows, jobs, tray,
+├── app/                           the app's services, a library without windows: operations, windows, jobs, tray,
 │                                  notifications, lifecycle (safe mode, crash detection, sessions)
 ├── crates/
 │   ├── debrief-core/                  engine: importers, profile, query/ql, ports (the Store traits), workspace (reference

@@ -2,7 +2,7 @@
 
 Pitwall is the local LLM server and manager of the suite (Debrief, Pitcrew, Spotter, Dyno and any OpenAI, Anthropic or
 Ollama compatible tool): a Rust core (`crates/pitwall-core`), the server (`crates/pitwall-server`) and
-the part of the app that is not its window (`app/src-tauri`). The web window is gone (roadmap 1706): until the GPUI version there is no app
+the part of the app that is not its window (`app`). The web window is gone (roadmap 1706): until the GPUI version there is no app
 to start, and `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why
 it is built this way.
 

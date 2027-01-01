@@ -2,7 +2,7 @@
 
 The profiler analysis views (roadmap phase 4b) run on one engine, `crates/debrief-profile`, a pure
 library with no I/O. Importers are in the `crates/debrief-plugin-profiling` plugin. The app exposes
-the engine per window through `app/src-tauri/src/profiling.rs`. The types a window gets are in
+the engine per window through `app/src/profiling.rs`. The types a window gets are in
 `crates/debrief-profile/src/api.rs`.
 
 ```
@@ -186,7 +186,7 @@ Every importer meets these requirements:
 Importers run as guarded contributions. A panic becomes an error that names the importer and
 counts towards quarantining its plugin. Sniffing runs under the ordinary service budget (10 s);
 an import runs on a helper thread under its own budget of 600 s
-(`Service::call_detached_within`, `IMPORT_BUDGET` in `app/src-tauri/src/profiling.rs`). Past it
+(`Service::call_detached_within`, `IMPORT_BUDGET` in `app/src/profiling.rs`). Past it
 the import is abandoned, the plugin is marked hung until the call returns, and the user gets an
 error instead of a frozen window.
 

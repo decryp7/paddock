@@ -125,7 +125,7 @@ fn per_machine(programs: &str) -> String {
 }
 
 fn app(tmp: &Path) -> (PathBuf, PathBuf) {
-    let src = tmp.join("apps/x/app/src-tauri");
+    let src = tmp.join("apps/x/app");
     std::fs::create_dir_all(src.join("windows")).unwrap();
     std::fs::write(
         src.join("windows/installer-hooks.nsh"),
@@ -146,10 +146,10 @@ fn app(tmp: &Path) -> (PathBuf, PathBuf) {
 fn an_adopting_app_is_found_checked_and_regenerated() {
     let tmp = tempfile::tempdir().unwrap();
     let (src, inc) = app(tmp.path());
-    std::fs::create_dir_all(tmp.path().join("apps/other/app/src-tauri/windows")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("apps/other/app/windows")).unwrap();
     std::fs::write(
         tmp.path()
-            .join("apps/other/app/src-tauri/windows/installer-hooks.nsh"),
+            .join("apps/other/app/windows/installer-hooks.nsh"),
         "; own hooks\n",
     )
     .unwrap();

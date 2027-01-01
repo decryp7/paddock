@@ -15,9 +15,9 @@ name = "pitcrew_app_lib"
 
 [dependencies]
 # The one constructor of a program's Command (no console window on Windows; counted for budget tests).
-paddock-env = { path = "../../../../crates/paddock-env" }
+paddock-env = { path = "../../../crates/paddock-env" }
 pitcrew-core.workspace = true
-notify-channels = { path = "../../crates/notify-channels" }
+notify-channels = { path = "../crates/notify-channels" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -25,7 +25,7 @@ thiserror.workspace = true
 # asks, the registration token (ADR 0005).
 # Through paddock-secrets' Vault port (ADR 0077 WP-4): its keyring adapter is the one door to the store, and tests use its
 # MemoryVault. The entries keep the names this app wrote before.
-paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["keyring"] }
+paddock-secrets = { path = "../../../crates/paddock-secrets", features = ["keyring"] }
 # The Gitea API (current job details, job outcomes) with the user's read token: HTTPS, OS certificate store.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 # The diagnostics bundle.
@@ -33,7 +33,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(windows)'.dependencies]
 # Whether a client asks again when the service's pipe is taken or refused (src/service_client.rs).
-paddock-ipc = { path = "../../../../crates/paddock-ipc" }
+paddock-ipc = { path = "../../../crates/paddock-ipc" }
 # Asking the Service Control Manager whether the service is installed and running (no rights needed).
 windows-service = "0.8"
 # The taskbar's light/dark setting (for the tray icon), read only.
@@ -48,7 +48,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
 [dev-dependencies]
-paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+paddock-testkit = { path = "../../../crates/paddock-testkit" }
 
 [lints]
 workspace = true

@@ -165,11 +165,7 @@ fn tree_every_function_that_starts_a_build_charges_the_build_class() {
         findings.join("\n")
     );
     // The precondition (ER-33): the scan saw the places it exists for, in the kit and in the apps that start builds.
-    for needle in [
-        "crates/paddock-plugin-test/src/fixture.rs",
-        "apps/pitcrew/",
-        "apps/debrief/app/src-tauri/",
-    ] {
+    for needle in ["crates/paddock-plugin-test/src/fixture.rs", "apps/pitcrew/", "apps/debrief/app/"] {
         assert!(
             sites.iter().any(|(f, _)| f.contains(needle)),
             "the scan saw no charge in {needle}: {sites:?}"

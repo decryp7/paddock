@@ -66,12 +66,12 @@
   "notices": {
     "name": "Dyno",
     "manifests": [
-      "app/src-tauri/Cargo.toml",
+      "app/Cargo.toml",
       "crates/dyno-agent/Cargo.toml",
       "crates/dyno-cli/Cargo.toml"
     ],
     "out": [
-      "app/src-tauri/resources"
+      "app/resources"
     ]
   },
   "graph": {

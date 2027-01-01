@@ -33,7 +33,7 @@ since = 2026-11-08
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/debrief/app/src-tauri/src/browser/live.rs"
+path = "apps/debrief/app/src/browser/live.rs"
 tests = ["live_search_every_engine_gives_results_or_a_recognised_hand_off"]
 gate = "not-gated"
 reason = "needs a real runtime, network or sample set: live: needs a browser and the network (manual runs only)"
@@ -42,7 +42,7 @@ since = 2026-11-08
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/debrief/app/src-tauri/src/lib.rs"
+path = "apps/debrief/app/src/lib.rs"
 tests = ["a_test_process_stopped_by_sigterm_leaves_no_folders_in_a_lone_process", "a_test_process_that_ends_while_a_plugin_starts_leaves_no_endpoint_folder_in_a_lone_process", "plugin_processes_do_not_outlive_the_test_that_started_them_in_a_lone_process"]
 gate = "not-gated"
 reason = "a child probe: its parent test re-runs the binary with DEBRIEF_TEMP_KILL_PROBE set; it returns at once otherwise"
@@ -314,7 +314,7 @@ approved = "coordinator"
 [[ratchet]]
 id = "C13"
 app = "debrief"
-not_yet = ["app/src-tauri", "crates/cargo-debrief-plugin", "crates/chromium-driver", "crates/debrief-agent", "crates/debrief-ai", "crates/debrief-ai-worker", "crates/debrief-alloc", "crates/debrief-batch", "crates/debrief-cli", "crates/debrief-collect", "crates/debrief-core", "crates/debrief-dump", "crates/debrief-etw", "crates/debrief-ipc", "crates/debrief-monitor", "crates/debrief-notes", "crates/debrief-pdf", "crates/debrief-plugin-api", "crates/debrief-plugin-dotnet", "crates/debrief-plugin-dumps", "crates/debrief-plugin-e2e", "crates/debrief-plugin-formats", "crates/debrief-plugin-host", "crates/debrief-plugin-native", "crates/debrief-plugin-otel", "crates/debrief-plugin-package", "crates/debrief-plugin-profiling", "crates/debrief-plugin-registry", "crates/debrief-plugin-syslog", "crates/debrief-plugin-test", "crates/debrief-plugin-tools", "crates/debrief-plugin-web", "crates/debrief-plugin-windows", "crates/debrief-plugins", "crates/debrief-profile", "crates/debrief-store-client", "crates/debrief-store-duck", "crates/debrief-store-worker", "crates/debrief-symbols", "crates/debrief-video", "examples/plugins/annotator-example", "examples/plugins/collector-example", "examples/plugins/importer-example", "examples/plugins/tool-example", "examples/plugins/transform-example", "xtask"]
+not_yet = ["app", "crates/cargo-debrief-plugin", "crates/chromium-driver", "crates/debrief-agent", "crates/debrief-ai", "crates/debrief-ai-worker", "crates/debrief-alloc", "crates/debrief-batch", "crates/debrief-cli", "crates/debrief-collect", "crates/debrief-core", "crates/debrief-dump", "crates/debrief-etw", "crates/debrief-ipc", "crates/debrief-monitor", "crates/debrief-notes", "crates/debrief-pdf", "crates/debrief-plugin-api", "crates/debrief-plugin-dotnet", "crates/debrief-plugin-dumps", "crates/debrief-plugin-e2e", "crates/debrief-plugin-formats", "crates/debrief-plugin-host", "crates/debrief-plugin-native", "crates/debrief-plugin-otel", "crates/debrief-plugin-package", "crates/debrief-plugin-profiling", "crates/debrief-plugin-registry", "crates/debrief-plugin-syslog", "crates/debrief-plugin-test", "crates/debrief-plugin-tools", "crates/debrief-plugin-web", "crates/debrief-plugin-windows", "crates/debrief-plugins", "crates/debrief-profile", "crates/debrief-store-client", "crates/debrief-store-duck", "crates/debrief-store-worker", "crates/debrief-symbols", "crates/debrief-video", "examples/plugins/annotator-example", "examples/plugins/collector-example", "examples/plugins/importer-example", "examples/plugins/tool-example", "examples/plugins/transform-example", "xtask"]
 clippy_not_yet = ["keyring::Entry", "keyring_core::Entry"]
 owner = "Debrief 1.2 DBR-LINT (docs/plans/debrief-1-2.md)"
 target = "debrief-v1.2.0"

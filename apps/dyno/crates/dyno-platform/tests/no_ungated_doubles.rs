@@ -466,10 +466,7 @@ fn workspace() -> (PathBuf, BTreeMap<String, Package>) {
 /// The package of each program that `bundle.toml` puts into the packages, and every normal path dependency inside `apps/dyno`.
 fn shipped_set() -> BTreeSet<String> {
     let (dyno, packages) = workspace();
-    let manifest: toml::Table = std::fs::read_to_string(dyno.join("app/src-tauri/bundle.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let manifest: toml::Table = std::fs::read_to_string(dyno.join("app/bundle.toml")).unwrap().parse().unwrap();
     let side = manifest["side_programs"].as_array().unwrap();
     let mut todo = Vec::new();
     for program in side.iter().chain([&manifest["program"]]) {

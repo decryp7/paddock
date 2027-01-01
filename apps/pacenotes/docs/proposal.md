@@ -834,7 +834,7 @@ Crates (pure core, thin edges, ports and adapters; names are placeholders for th
 - `pacenotes-check`: log-site/exception/config checks and verdicts (pure, over core + index ports).
 - `pacenotes-mcp`: MCP server, tool schemas, grants, budgets, call log (depends on ports only).
 - `pacenotes-scip` (optional), `pacenotes-lsp` (optional, Later), `pacenotes-gitea` (REST client for PRs/comments; a port `Forge` so other forges can be
-  added), `pacenotes-cli`, `app/src-tauri`, `app/src`.
+  added), `pacenotes-cli`, `app`, `app/src`.
 - Shared Paddock crates and `@decryp7/paddock-ui`. Debrief report engine: check reuse; else a small shared `paddock-report` crate.
 
 Store: SQLite only (as rev 1) with new tables: `findings`, `suppressions`, `reviews`, `requirements`, `req_docs`, `req_links`

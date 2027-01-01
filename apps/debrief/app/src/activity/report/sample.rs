@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The committed sample.
 pub fn sample_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/diagnostics/debrief-diagnostics-sample.zip")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples/diagnostics/debrief-diagnostics-sample.zip")
 }
 
 /// 2026-10-14T13:00:00Z plus `secs` (and `ms`).

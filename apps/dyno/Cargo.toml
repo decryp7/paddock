@@ -11,7 +11,7 @@ members = [
     "crates/dyno-bench",
     "crates/dyno-bench-gpu",
     "plugins/dyno-plugin-example",
-    "app/src-tauri",
+    "app",
 ]
 resolver = "2"
 

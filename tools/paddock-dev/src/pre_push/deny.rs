@@ -104,7 +104,7 @@ mod tests {
         assert_eq!(skip.args().join(" "), "deny --workspace check --warn yanked licenses bans sources");
         assert!(skip.notice(ws).unwrap().contains("nightly"));
         for f in [
-            "apps/pitwall/app/src-tauri/Cargo.lock",
+            "apps/pitwall/app/Cargo.lock",
             "apps/pitwall/Cargo.toml",
             "crates/a/Cargo.toml",
             ".cargo/config.toml",

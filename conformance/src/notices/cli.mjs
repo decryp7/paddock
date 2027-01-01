@@ -1,6 +1,6 @@
 // `paddock-notices`: regenerates (or with --check, verifies) THIRD_PARTY_NOTICES.md.
 //
-//   paddock-notices --app Pitcrew [--root .] [--manifest app/src-tauri/Cargo.toml ...] [--npm app] [--out app/src-tauri/resources ...]
+//   paddock-notices --app Pitcrew [--root .] [--manifest app/Cargo.toml ...] [--npm app] [--out app/resources ...]
 //                   [--rust-json cargo-about.json ...] [--about about.toml] [--check] [--provision]
 //   paddock-notices --config apps/<app>/paddock.ci.json [--root <repo>] [--check]
 //
@@ -120,14 +120,14 @@ export function main(argv, { log = console.log, err = console.error, exec } = {}
       npmRel = o.npm ?? n.npm;
       if (!npmRel && existsSync(join(base, 'app/package.json'))) throw new Error(`${o.config}: app/package.json is there, but notices.npm names no folder. Add "npm": "app", so that its packages are listed`);
       outRel = o.out.length ? o.out : n.out ?? [];
-      manifestRel = o.manifest.length ? o.manifest : n.manifests ?? ['app/src-tauri/Cargo.toml'];
+      manifestRel = o.manifest.length ? o.manifest : n.manifests ?? ['app/Cargo.toml'];
       jsonRel = o['rust-json'].length ? o['rust-json'] : n.rustJson ?? [];
       aboutRel = o.about ?? n.about;
       componentRel = n.components ?? [];
     }
     const npmDir = npmRel && resolve(base, npmRel);
-    const outs = (outRel.length ? outRel : ['app/src-tauri/resources']).map((d) => resolve(base, d));
-    const manifests = manifestRel.length ? manifestRel : existsSync(join(base, 'app/src-tauri/Cargo.toml')) ? ['app/src-tauri/Cargo.toml'] : [];
+    const outs = (outRel.length ? outRel : ['app/resources']).map((d) => resolve(base, d));
+    const manifests = manifestRel.length ? manifestRel : existsSync(join(base, 'app/Cargo.toml')) ? ['app/Cargo.toml'] : [];
     const aboutToml = aboutRel ? resolve(base, aboutRel) : existsSync(join(base, 'about.toml')) ? join(base, 'about.toml') : SHARED_ABOUT;
     let npm = { packages: [], warnings: [] };
     try {

@@ -483,15 +483,15 @@ mod real {
             &argv(),
             &Spec {
                 id: "x",
-                workspace: "apps/dyno/app/src-tauri",
+                workspace: "apps/dyno/app",
             },
         );
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         assert_eq!(logs(&f), 1, "its run log");
         let c = calls(&f);
-        let want = real.target_dir("apps/dyno/app/src-tauri").unwrap();
+        let want = real.target_dir("apps/dyno/app").unwrap();
         assert!(
-            want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
+            want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app"),
             "{want:?}"
         );
         assert!(c.contains("jobs= env_target"), "no job number is set for cargo: {c}");

@@ -4,14 +4,14 @@
 //  3. no shipped package enables `test-support` (the test doubles, ADR 0033) on dyno-platform, dyno-core or paddock-power, by
 //     `cargo tree -e normal -f '{p} {f}'` on every target, with a positive control (ER-33): the same probe with dev edges must see
 //     the feature, or the check reports `check broken` instead of passing.
-// The shipped set is the programs that app/src-tauri/bundle.toml puts into the packages. A program of the workspace
+// The shipped set is the programs that app/bundle.toml puts into the packages. A program of the workspace
 // that is neither there nor in `NOT_SHIPPED` stops the check, so nobody can forget a new one.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 /** What is in the packages, from the folder `apps/dyno`. */
-export const INSTALLED = 'app/src-tauri/bundle.toml';
+export const INSTALLED = 'app/bundle.toml';
 /** The programs that stay in the repository, each with its reason. */
 export const NOT_SHIPPED = {
   'dyno-test-plugin': 'a plugin that the tests of the plugin host start',
@@ -167,7 +167,7 @@ export function startedByAgent(root) {
 }
 
 /** The folders of the shipped crates. */
-export const SHIPPED_DIRS = ['crates/dyno-core', 'crates/dyno-platform', 'crates/dyno-agent', 'crates/dyno-cli', 'crates/dyno-bench', 'crates/dyno-bench-gpu', 'app/src-tauri/src'];
+export const SHIPPED_DIRS = ['crates/dyno-core', 'crates/dyno-platform', 'crates/dyno-agent', 'crates/dyno-cli', 'crates/dyno-bench', 'crates/dyno-bench-gpu', 'app/src'];
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
   const root = new URL('..', import.meta.url).pathname;

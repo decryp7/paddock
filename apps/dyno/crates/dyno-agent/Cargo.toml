@@ -110,5 +110,5 @@ test-reads = [
     "docs/ipc-endpoint-ratchet.toml",
     "apps/dyno/wiring.toml",
     "apps/dyno/docs/user-guide.md",
-    "apps/dyno/app/src-tauri/src/**",
+    "apps/dyno/app/src/**",
 ]

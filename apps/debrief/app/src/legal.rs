@@ -5,8 +5,8 @@
 use crate::{err, CmdResult};
 
 const NOTICES: &str = include_str!("../resources/THIRD_PARTY_NOTICES.md");
-const LICENSE_MIT: &str = include_str!("../../../LICENSE-MIT");
-const LICENSE_APACHE: &str = include_str!("../../../LICENSE-APACHE");
+const LICENSE_MIT: &str = include_str!("../../LICENSE-MIT");
+const LICENSE_APACHE: &str = include_str!("../../LICENSE-APACHE");
 
 /// The text of one legal document: `notices`, `mit` or `apache`.
 pub fn text(doc: &str) -> anyhow::Result<&'static str> {

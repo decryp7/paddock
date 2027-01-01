@@ -326,7 +326,7 @@ How it behaves:
   a log belongs in the profile instead.
 
 App modules (for example the AI assistant, section id `ai`) register the same trait with
-`SettingsService::register` in `app/src-tauri/src/settings.rs`.
+`SettingsService::register` in `app/src/settings.rs`.
 
 ### Manifests and permissions
 

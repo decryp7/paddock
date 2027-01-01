@@ -116,7 +116,7 @@ fn graph_docs_mark_only_the_link_check() {
 
 #[test]
 fn graph_an_apps_rust_source_marks_its_app() {
-    let r = run(&["apps/dyno/app/src-tauri/src/health.rs"]);
+    let r = run(&["apps/dyno/app/src/health.rs"]);
     assert!(list(&r["apps"]).contains(&"dyno") && list(&r["kinds"]["dyno"]).contains(&"rust"));
 }
 
@@ -799,10 +799,7 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
     let r = run(&[&format!("{leaf}/src/lib.rs")]);
     assert_eq!(r["crates"], true);
     for a in list(&r["apps"]) {
-        assert!(
-            r["packages"].get(format!("apps/{a}/src-tauri")).is_some() || !r["packages"][format!("apps/{a}/app/src-tauri")].is_null(),
-            "{a}"
-        );
+        assert!(!r["packages"][format!("apps/{a}/app")].is_null(), "{a}");
     }
     let r = run(&["apps/pitwall/crates/pitwall-cli/src/main.rs"]);
     assert_eq!((r["apps"].clone(), r["crates"].clone()), (json!(["pitwall"]), json!(false)));
@@ -812,9 +809,9 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
 #[test]
 fn graph_a_per_machine_apps_installer_files_run_c91_and_the_shared_crates_sync_test() {
     for f in [
-        "apps/dyno/app/src-tauri/windows/per-machine.json",
-        "apps/dyno/app/src-tauri/windows/installer-hooks.nsh",
-        "apps/dyno/app/src-tauri/windows/paddock-per-machine.generated.nsh",
+        "apps/dyno/app/windows/per-machine.json",
+        "apps/dyno/app/windows/installer-hooks.nsh",
+        "apps/dyno/app/windows/paddock-per-machine.generated.nsh",
     ] {
         let r = run(&[f]);
         assert!(r["conformance"] == true && r["crates"] == true, "{f}");
@@ -831,7 +828,7 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
         narrow: true,
         ..MatrixOpts::default()
     };
-    let lib = leg_rows(&run(&["apps/pitwall/app/src-tauri/src/lib.rs"]), narrow(), "pitwall");
+    let lib = leg_rows(&run(&["apps/pitwall/app/src/lib.rs"]), narrow(), "pitwall");
     assert_eq!(lib[0]["filter"], "package(=pitwall-app)");
     let core = leg_rows(&run(&["apps/pitwall/crates/pitwall-core/src/lib.rs"]), narrow(), "pitwall");
     assert_eq!(
@@ -841,7 +838,7 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     // Every crate of Spotter's workspace uses this one: nothing is left out, so there is no filter.
     let all = leg_rows(&run(&["apps/spotter/crates/spotter-core/src/lib.rs"]), narrow(), "spotter");
     assert_eq!(all[0]["filter"], "");
-    let leg = &legs(&run(&["apps/pitwall/app/src-tauri/src/lib.rs"]), MatrixOpts::default())[0];
+    let leg = &legs(&run(&["apps/pitwall/app/src/lib.rs"]), MatrixOpts::default())[0];
     assert_eq!(leg["cargo"], "apps/pitwall");
 }
 
@@ -882,11 +879,11 @@ fn graph_a_crate_no_app_uses_still_runs_its_own_tests() {
 
 #[test]
 fn graph_an_apps_cargo_toml_and_readme_run_conformance() {
-    let r = run(&["apps/pitwall/app/src-tauri/Cargo.toml"]);
+    let r = run(&["apps/pitwall/app/Cargo.toml"]);
     assert_eq!(r["conformance"], true);
     assert!(list(&r["apps"]).contains(&"pitwall"));
     assert_eq!(
-        run(&["apps/pitwall/app/src-tauri/src/lib.rs"])["conformance"],
+        run(&["apps/pitwall/app/src/lib.rs"])["conformance"],
         true,
         "planned all the same: conformance always runs"
     );

@@ -314,7 +314,7 @@ jobs:
           # A pasted secret often ends with a line break.
           PADDOCK_UPDATE_PUBKEY="$(printf '%s' "$PADDOCK_UPDATE_PUBKEY" | tr -d ' \t\r\n')"; export PADDOCK_UPDATE_PUBKEY
           PADDOCK_BUILD_COMMIT=$(git rev-parse --verify 'HEAD^{commit}'); export PADDOCK_BUILD_COMMIT
-          if ./dev bundle make --release "apps/$APP/app/src-tauri" "$RUNNER_TEMP/unsealed" > "$RUNNER_TEMP/unsealed.log" 2>&1; then
+          if ./dev bundle make --release "apps/$APP/app" "$RUNNER_TEMP/unsealed" > "$RUNNER_TEMP/unsealed.log" 2>&1; then
             echo "::error::A release for macOS was made without our seal."
             exit 1
           fi
@@ -333,7 +333,7 @@ jobs:
           # An app names its commit in the About window and in a problem report. Asked of the checkout that is
           # built: in a run for a tag, the server's own word for it could be the number of the tag.
           PADDOCK_BUILD_COMMIT=$(git rev-parse --verify 'HEAD^{commit}'); export PADDOCK_BUILD_COMMIT
-          ./dev bundle make --release "apps/$APP/app/src-tauri" "$RUNNER_TEMP/packages"
+          ./dev bundle make --release "apps/$APP/app" "$RUNNER_TEMP/packages"
 
       # Also when a step above failed or the job was cancelled. Both are tried, whatever the other one said. When the runner itself was killed,
       # no step runs any more. Then a person types on that Mac:
@@ -576,7 +576,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           ./dev bundle finish --version "$VERSION" --changelog "apps/$APP/CHANGELOG.md" --packages signed --address "$ADDRESS" \
-            "apps/$APP/app/src-tauri" release
+            "apps/$APP/app" release
 
       # The same look at copies with one thing wrong each. It must refuse every one and name the file.
       - name: A damaged release is refused
@@ -591,7 +591,7 @@ jobs:
           refused() {
             local ended=0
             ./dev bundle finish --version "$VERSION" --changelog "apps/$APP/CHANGELOG.md" --packages damaged --address "$ADDRESS" \
-              "apps/$APP/app/src-tauri" "refused-$1" > "refused-$1.log" 2>&1 || ended=$?
+              "apps/$APP/app" "refused-$1" > "refused-$1.log" 2>&1 || ended=$?
             if [ "$ended" != 1 ] || ! grep -qF "$2: " "refused-$1.log"; then
               cat "refused-$1.log"
               echo "::error::check: a release with the fault '$1' ended with $ended, and it has to be refused with the name $2."

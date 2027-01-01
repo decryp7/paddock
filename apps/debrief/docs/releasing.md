@@ -23,7 +23,7 @@ main run has already started and simply runs as before. The nightly runs (`build
 `<workflow>-green-<sha>` that the next scheduled `plan` looks up. Manual runs, tags, pull requests and untagged pushes
 always run; fuzzing runs every night (each run explores new inputs).
 
-The version in the tag must match `app/src-tauri/tauri.conf.json` / `Cargo.toml` (it is what Debrief compares
+The version in the tag must match `app/tauri.conf.json` / `Cargo.toml` (it is what Debrief compares
 against). Pre-releases are not offered to users: updaters read `latest.json` of the *latest* release.
 
 ## What an installer contains
@@ -131,7 +131,7 @@ Debrief builds its installers in `debrief.yml` (not through `app-release.yml`), 
 
 ## macOS bundles must be ad-hoc sealed
 
-Every Tauri app in the suite needs `bundle.macOS.signingIdentity: "-"` (Debrief: `app/src-tauri/tauri.macos.conf.json`)
+Every Tauri app in the suite needs `bundle.macOS.signingIdentity: "-"` (Debrief: `app/tauri.macos.conf.json`)
 and a CI step that verifies the result. Without it the bundle is only linker-signed (`flags=0x20002(adhoc,linker-signed)`,
 `Sealed Resources=none`), and Gatekeeper reports a quarantined download as "Debrief.app is damaged and can't be opened"
 (v1.0.0 shipped like this; fixed in 1.0.1). `scripts/ci/macos-verify-bundle.sh` runs after the macOS bundle step and

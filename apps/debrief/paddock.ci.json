@@ -7,12 +7,12 @@
   "notices": {
     "name": "Debrief",
     "manifests": [
-      "app/src-tauri/Cargo.toml",
+      "app/Cargo.toml",
       "crates/debrief-plugins/Cargo.toml",
       "crates/debrief-store-worker/Cargo.toml"
     ],
     "out": [
-      "app/src-tauri/resources"
+      "app/resources"
     ]
   },
   "hostTests": {}

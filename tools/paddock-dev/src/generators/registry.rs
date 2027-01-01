@@ -394,8 +394,8 @@ id = "icons"
 what = "installed icon sets"
 check = ["node", "icons/tools/install.mjs", "--check"]
 regenerate = "node icons/tools/install.mjs"
-paths = ["icons/**", "apps/*/app/src-tauri/icons/**"]
-outputs = ["apps/*/app/src-tauri/icons/**"]
+paths = ["icons/**", "apps/*/app/icons/**"]
+outputs = ["apps/*/app/icons/**"]
 cost = "fast"
 
 [[generator]]
@@ -417,7 +417,7 @@ requires = ["crates/.config/hakari.toml"]
         assert_eq!(h.cost, Cost::Heavy);
         assert_eq!(h.check_line(), "cd crates && sh -c 'cargo hakari verify'");
         assert_eq!(h.regenerate_line(), "cd crates && cargo hakari generate");
-        assert!(r.get("icons").unwrap().writes("apps/x/app/src-tauri/icons/a.png"));
+        assert!(r.get("icons").unwrap().writes("apps/x/app/icons/a.png"));
         assert!(!r.get("hakari").unwrap().writes("crates/Cargo.lock"), "paths mark, outputs declare");
     }
 

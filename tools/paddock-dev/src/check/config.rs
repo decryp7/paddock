@@ -18,7 +18,7 @@ fn defaults() -> Map<String, Value> {
         "i18n": null,
         "a11y": null,
         "appDir": "app",
-        "tauriDir": "app/src-tauri",
+        "tauriDir": "app",
         "workflowsDir": ".gitea/workflows",
         "parserCrates": [],
         "parserSkip": [],
@@ -123,7 +123,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(FILE), r#"{"app":"x","appDir":"ui","timingLint":true}"#).unwrap();
         let c = Config::load(d.path(), None).unwrap();
-        assert_eq!((c.app(), c.str("appDir"), c.str("tauriDir")), ("x", "ui", "app/src-tauri"));
+        assert_eq!((c.app(), c.str("appDir"), c.str("tauriDir")), ("x", "ui", "app"));
         assert_eq!(c.get("timingLint"), &json!(true));
         assert_eq!(Config::load(d.path(), Some("y")).unwrap().app(), "y");
     }

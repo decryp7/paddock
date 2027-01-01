@@ -1,16 +1,12 @@
 # Rust
 /target/
-/app/src-tauri/target/
+/app/target/
 debug/
 **/*.rs.bk
 *.pdb
 
 # Node / Angular
 node_modules/
-app/dist/
-app/.angular/
-app/coverage/
-app/test-results/
 *.tsbuildinfo
 .npm
 .eslintcache

@@ -15,7 +15,7 @@ manual runs (`workflow_dispatch`, no release; `gates: true` also runs Pitwall's 
 git tag pitwall-v1.1.0 && git push origin pitwall-v1.1.0
 ```
 
-The version in the tag must match `app/src-tauri/tauri.conf.json`, `app/package.json` and the workspace `Cargo.toml`
+The version in the tag must match `app/tauri.conf.json`, `app/package.json` and the workspace `Cargo.toml`
 (the tag request refuses another version). Updaters read the `latest.json` of the `pitwall-latest`
 release; pre-releases are not offered.
 
@@ -45,7 +45,7 @@ Pitwall uses the **family's shared updater key** (one minisign key pair for ever
 
 `pitwall-release.yml` maps the `PADDOCK_TAURI_*` names to the `TAURI_*` names the shared `app-release.yml` expects. The bundle
 jobs then build with `createUpdaterArtifacts` and the public key (passed as `tauri build --config`, and as
-`TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src-tauri/src/updater.rs`), and `conformance/release/latest-json.mjs` writes
+`TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src/updater.rs`), and `conformance/release/latest-json.mjs` writes
 `latest.json` from the signed installers (`node --test conformance/test/latest-json.test.mjs` at the repo root tests it).
 Without the key (forks, pull requests) the installers are built without updater artifacts and without update support; the
 app reports that updates are not available in this build and never checks, and no `latest.json` is published.
@@ -91,7 +91,7 @@ reinstall from the releases page and replace the secrets. Because the key is sha
 1. `main` is green on all three platforms in CI.
 2. When the pinned llama.cpp release changed (`crates/pitwall-core/src/runtimes/llama-runtimes.json`), verify it with the
    manual flow.
-3. Bump the version in `Cargo.toml`, `app/package.json` and `app/src-tauri/tauri.conf.json` (they must agree).
+3. Bump the version in `Cargo.toml`, `app/package.json` and `app/tauri.conf.json` (they must agree).
 4. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the icon
    check, signing secrets stripped of whitespace, and the release notes' "First launch" section.
 5. Run the [testing manual](testing-manual.md) smoke test on every platform you can, including the real-model test and the

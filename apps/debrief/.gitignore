@@ -150,7 +150,7 @@ dist
 !samples/**
 !crates/**/tests/fixtures/**
 # AI inference worker sidecar, built by scripts/build-worker.sh
-app/src-tauri/binaries/
+app/binaries/
 
 # Sample logs that are part of the source tree (the *.log rule above would hide them)
 !crates/debrief-core/templates/samples/*.log

@@ -15,40 +15,40 @@ name = "debrief_app_lib"
 
 [dependencies]
 tempfile.workspace = true
-debrief-alloc = { path = "../../crates/debrief-alloc" }
-debrief-budget = { path = "../../crates/debrief-budget" }
-debrief-core = { path = "../../crates/debrief-core" }
-debrief-pdf = { path = "../../crates/debrief-pdf" }
-debrief-profile = { path = "../../crates/debrief-profile" }
+debrief-alloc = { path = "../crates/debrief-alloc" }
+debrief-budget = { path = "../crates/debrief-budget" }
+debrief-core = { path = "../crates/debrief-core" }
+debrief-pdf = { path = "../crates/debrief-pdf" }
+debrief-profile = { path = "../crates/debrief-profile" }
 # Dumps and UMDH logs (ADR 0023): the engine; the readers run in the dumps plugin's process.
-debrief-dump = { path = "../../crates/debrief-dump" }
+debrief-dump = { path = "../crates/debrief-dump" }
 # PDB identities, the symbol cache and (user-enabled) symbol-server downloads for dumps (ADR 0036).
-debrief-symbols = { path = "../../crates/debrief-symbols", default-features = false, features = ["server"] }
-debrief-notes = { path = "../../crates/debrief-notes" }
+debrief-symbols = { path = "../crates/debrief-symbols", default-features = false, features = ["server"] }
+debrief-notes = { path = "../crates/debrief-notes" }
 # Video sources (ADR 0033): the FFmpeg runtime, the sandboxed analysis and the project's video records.
-debrief-video = { path = "../../crates/debrief-video" }
-chromium-driver = { path = "../../crates/chromium-driver" }
-debrief-agent = { path = "../../crates/debrief-agent" }
+debrief-video = { path = "../crates/debrief-video" }
+chromium-driver = { path = "../crates/chromium-driver" }
+debrief-agent = { path = "../crates/debrief-agent" }
 # Plugins run out of process (ADR 0017): the host side only; no plugin is linked into the app.
-debrief-plugin-host = { path = "../../crates/debrief-plugin-host" }
-debrief-plugin-api = { path = "../../crates/debrief-plugin-api" }
-debrief-plugin-package = { path = "../../crates/debrief-plugin-package" }
-debrief-ai = { path = "../../crates/debrief-ai" }
-debrief-image = { path = "../../crates/debrief-image" }
+debrief-plugin-host = { path = "../crates/debrief-plugin-host" }
+debrief-plugin-api = { path = "../crates/debrief-plugin-api" }
+debrief-plugin-package = { path = "../crates/debrief-plugin-package" }
+debrief-ai = { path = "../crates/debrief-ai" }
+debrief-image = { path = "../crates/debrief-image" }
 # Debrief's Pitwall key in the OS credential store (ADR 0059): macOS Keychain, Windows Credential Manager, Secret Service.
 keyring = "4.2"
-debrief-collect = { path = "../../crates/debrief-collect" }
+debrief-collect = { path = "../crates/debrief-collect" }
 # `DEBRIEF_STORE_WORKER` is honoured in a debug build only, through the shared override (ADR 0073).
-paddock-env = { path = "../../../../crates/paddock-env" }
+paddock-env = { path = "../../../crates/paddock-env" }
 # The shared report redactor (secrets, user names, home folders, e-mail and IP addresses) for problem reports.
-paddock-diag = { path = "../../../../crates/paddock-diag" }
-paddock-proc = { path = "../../../../crates/paddock-proc" }
+paddock-diag = { path = "../../../crates/paddock-diag" }
+paddock-proc = { path = "../../../crates/paddock-proc" }
 # The shared single-flight guard of the live follow-up refresh (Dyno ADR 0034, decision 3).
-paddock-jobs = { path = "../../../../crates/paddock-jobs" }
+paddock-jobs = { path = "../../../crates/paddock-jobs" }
 # Child-process logs (`debrief_ipc::child_log`) for problem reports.
-debrief-ipc = { path = "../../crates/debrief-ipc" }
+debrief-ipc = { path = "../crates/debrief-ipc" }
 # The store worker's client (ADR 0014): every window's store over the worker; links no database.
-debrief-store-client = { path = "../../crates/debrief-store-client" }
+debrief-store-client = { path = "../crates/debrief-store-client" }
 # Debrief's folders for `--export-diagnostics` without starting the app.
 dirs = "7"
 open = "5"
@@ -73,24 +73,24 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }
-debrief-image = { path = "../../crates/debrief-image", features = ["test-support"] }
-debrief-ai = { path = "../../crates/debrief-ai", features = ["test-support"] }
+debrief-store-client = { path = "../crates/debrief-store-client", features = ["test-support"] }
+debrief-image = { path = "../crates/debrief-image", features = ["test-support"] }
+debrief-ai = { path = "../crates/debrief-ai", features = ["test-support"] }
 # A test process stopped by nextest's timeout (SIGTERM) or Ctrl-C removes its temp folders (`test_support::own`).
 ctrlc = { workspace = true, features = ["termination"] }
 # The fake DevTools browser for the research browser's tests (never a real browser).
-chromium-driver = { path = "../../crates/chromium-driver", features = ["test-support"] }
+chromium-driver = { path = "../crates/chromium-driver", features = ["test-support"] }
 # The real-browser tests wait for the browser until it is ready or ends, and set the driver's test form from the kit (ADR 0071).
-paddock-testkit = { path = "../../../../crates/paddock-testkit" }
-paddock-testkit-start = { path = "../../../../crates/paddock-testkit-start" }
+paddock-testkit = { path = "../../../crates/paddock-testkit" }
+paddock-testkit-start = { path = "../../../crates/paddock-testkit-start" }
 # The store in process for the shell's tests (the real adapter on a temp folder).
-debrief-store-duck = { path = "../../crates/debrief-store-duck" }
+debrief-store-duck = { path = "../crates/debrief-store-duck" }
 # The profile importers as a library, for the profiling store's tests (in Debrief they run in the profiling plugin's process).
-debrief-plugin-profiling = { path = "../../crates/debrief-plugin-profiling", default-features = false }
+debrief-plugin-profiling = { path = "../crates/debrief-plugin-profiling", default-features = false }
 # The dump readers as a library, for the dumps store's tests (in Debrief they run in the dumps plugin's process).
-debrief-plugin-dumps = { path = "../../crates/debrief-plugin-dumps", default-features = false }
-debrief-dump = { path = "../../crates/debrief-dump", features = ["test-support"] }
-debrief-core = { path = "../../crates/debrief-core", features = ["test-support"] }
+debrief-plugin-dumps = { path = "../crates/debrief-plugin-dumps", default-features = false }
+debrief-dump = { path = "../crates/debrief-dump", features = ["test-support"] }
+debrief-core = { path = "../crates/debrief-core", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Which mouse button is down (`pointer`).

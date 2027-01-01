@@ -153,7 +153,7 @@ test('cli: a write run with an incomplete npm install refuses and writes nothing
   writeFileSync(join(root, 'about.json'), JSON.stringify(aboutJson([['serde', '1.0.0', 'MIT']])));
   const io = { log() {}, err() {} };
   assert.equal(main(['--app', 'Demo', '--root', root, '--rust-json', 'about.json'], io), 6);
-  assert.equal(existsSync(join(root, 'app/src-tauri/resources/THIRD_PARTY_NOTICES.md')), false);
+  assert.equal(existsSync(join(root, 'app/resources/THIRD_PARTY_NOTICES.md')), false);
 });
 
 /** A lock with optional (os/cpu-gated) packages, one installed and in the lock's version, for the optional-package cases. */
@@ -205,7 +205,7 @@ test('npm packages: an installed package.json that does not parse counts as not 
 /** A repo copy for running scripts/notices.sh: the script, the generator, one app with a lock, and fake `npm` and `cargo` that log their calls. */
 function scriptRepo({ installed, cargoAbout, jsonConfig = false }) {
   const root = makeApp({
-    'apps/x/paddock.ci.json': JSON.stringify({ notices: { name: 'X', npm: 'app', out: ['out'], manifests: ['app/src-tauri/Cargo.toml'], ...(jsonConfig ? { rustJson: ['about.json'] } : {}) } }),
+    'apps/x/paddock.ci.json': JSON.stringify({ notices: { name: 'X', npm: 'app', out: ['out'], manifests: ['app/Cargo.toml'], ...(jsonConfig ? { rustJson: ['about.json'] } : {}) } }),
     'apps/x/about.json': JSON.stringify(aboutJson([['serde', '1.0.0', 'MIT']])),
     'package-lock.json': JSON.stringify({ packages: { '': { workspaces: ['apps/x/app'] }, 'apps/x/app': { dependencies: { 'left-pad': '1' } }, 'node_modules/left-pad': { version: '1.3.0', license: 'MIT' } } }),
     'bin/npm': '#!/bin/sh\necho "npm $*" >> "$LOG"\nif [ "$FAKE_NPM_INSTALLS" = 1 ]; then mkdir -p node_modules/left-pad; echo MIT > node_modules/left-pad/LICENSE; echo \'{"version":"1.3.0"}\' > node_modules/left-pad/package.json; exit 0; fi\nexit 99\n',
@@ -278,7 +278,7 @@ test('cli: writes the file, then --check passes; a changed dependency makes --ch
   const io = { log: (s) => out.push(s), err: (s) => out.push(s) };
   const base = ['--app', 'Demo', '--root', root, '--rust-json', 'about.json'];
   assert.equal(main(base, io), 0);
-  const file = join(root, 'app/src-tauri/resources/THIRD_PARTY_NOTICES.md');
+  const file = join(root, 'app/resources/THIRD_PARTY_NOTICES.md');
   assert.match(readFileSync(file, 'utf8'), /Demo is dual-licensed/);
   assert.equal(main([...base, '--check'], io), 0);
   writeFileSync(join(root, 'about.json'), JSON.stringify(aboutJson([['serde', '1.0.0', 'MIT'], ['tokio', '1.0.0', 'MIT']])));
@@ -412,7 +412,7 @@ test('cli --config: an app without a page names no npm folder and needs no npm i
 test('cli: the shared about.toml is the default when the app has none', () => {
   const calls = [];
   const root = monorepo();
-  writeFileSync(join(root, 'apps/x/paddock.ci.json'), JSON.stringify({ notices: { name: 'X', npm: 'app', manifests: ['app/src-tauri/Cargo.toml'], out: ['app/res'] } }));
+  writeFileSync(join(root, 'apps/x/paddock.ci.json'), JSON.stringify({ notices: { name: 'X', npm: 'app', manifests: ['app/Cargo.toml'], out: ['app/res'] } }));
   main(['--root', root, '--config', 'apps/x/paddock.ci.json'], { log() {}, err() {}, exec: (cmd, args) => { calls.push(args); throw Object.assign(new Error('stop'), { stderr: 'stop' }); } });
   const about = calls[0][calls[0].indexOf('-c') + 1];
   assert.equal(about, join(PADDOCK, 'templates', 'repo', 'about.toml'));

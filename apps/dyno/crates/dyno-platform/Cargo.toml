@@ -123,5 +123,5 @@ test-reads = [
     "apps/dyno/**/Cargo.toml",
     "crates/**/Cargo.toml",
     "apps/dyno/**/*.rs",
-    "apps/dyno/app/src-tauri/bundle.toml",
+    "apps/dyno/app/bundle.toml",
 ]

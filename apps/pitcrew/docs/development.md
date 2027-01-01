@@ -7,7 +7,7 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 ```
 crates/pitcrew-core      pure logic: rules, state machines, config, protocol (no I/O)
 crates/pitcrew-service   the background service: supervision, OS service integration, IPC server
-app/src-tauri            the app without its window: feed from the service, tray, repair at start, hand-off (the web window is gone, roadmap 1706)
+app            the app without its window: feed from the service, tray, repair at start, hand-off (the web window is gone, roadmap 1706)
 docs/adr/                architecture decisions (0001-0012)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 .gitea/workflows/        CI
@@ -72,7 +72,7 @@ Coverage of the core: `cargo llvm-cov -p pitcrew-core --summary-only` (target â‰
 
 ## App icon
 
-The icon set is not drawn here. It comes from Paddock's `icons/pitcrew`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and
+The icon set is not drawn here. It comes from Paddock's `icons/pitcrew`, the family's isometric icon: `app/icons` (the app's icons and
 the pictures that the tray code embeds) and `docs/images/pitcrew-icon.svg` for the README header. Never keep a local icon source: it would
 revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
 Pitcrew ships no mobile or Store packages, so the installed set keeps only the files its bundle uses.
@@ -105,7 +105,7 @@ and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI
 ## Where to add things
 
 - **A protocol message:** `pitcrew_core::protocol` (`Request`/`Response`), the supervisor's `request` handler, the app's
-  DTOs (`app/src-tauri/src/dto.rs`) in the same change; bump `PROTOCOL_VERSION` if the
+  DTOs (`app/src/dto.rs`) in the same change; bump `PROTOCOL_VERSION` if the
   meaning of an existing message changes. Queries must not mutate (`Request::mutates`).
 - **A rule** (stall, restart, update, cleanup, status): a pure function or state machine in `pitcrew-core` with a unit
   test first; the service only feeds it inputs and carries out its actions.
@@ -121,7 +121,7 @@ and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI
 | Core unit tests (rules, state machines, parsing, migration) | `crates/pitcrew-core/src` | `cargo test -p pitcrew-core`; coverage target 99 % lines |
 | Service integration tests against a fake runner and a controllable clock | `crates/pitcrew-service/tests`, `examples/fake_runner.rs` | `cargo test -p pitcrew-service` (Windows, Linux, macOS CI) |
 | Transport tests (the real pipe or socket) | `crates/pitcrew-service/tests/transport.rs` | same |
-| What the app decides, against a fake `ServiceClient` | `app/src-tauri/src` | `cargo test --workspace` |
+| What the app decides, against a fake `ServiceClient` | `app/src` | `cargo test --workspace` |
 | Things that need a real desktop | [testing-manual.md](testing-manual.md) | by hand before a release |
 
 ## CI image and compile cache

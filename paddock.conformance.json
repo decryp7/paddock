@@ -16,7 +16,7 @@
     { "path": "apps/dyno/docs/screenshots/helper/windows-uac-turn-on.png", "reason": "A screenshot of the real Windows UAC prompt; it is an OS window the runner cannot open." }
   ],
   "ownTestBinaries": {
-    "apps/pitwall/app/src-tauri/tests/picture_memory.rs": "a counting global allocator must run alone: it counts every allocation of its process, so no other test may share the binary",
+    "apps/pitwall/app/tests/picture_memory.rs": "a counting global allocator must run alone: it counts every allocation of its process, so no other test may share the binary",
     "crates/paddock-service/tests/service_main_process.rs": "runs itself again as the service (child mode): SIGTERM handling and exit statuses belong to a process of its own",
     "crates/paddock-env/tests/dev_override_log.rs": "installs the process-wide log, once per process, and reads what the ignored override wrote",
     "crates/paddock-diag/tests/trail.rs": "installs the process-wide log, once per process",

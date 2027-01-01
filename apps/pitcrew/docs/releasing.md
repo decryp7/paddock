@@ -14,7 +14,7 @@ are also built by the nightly run (`nightly.yml`) and by manual runs (`workflow_
 git tag pitcrew-v0.2.0 && git push origin pitcrew-v0.2.0
 ```
 
-The version in the tag must match `app/src-tauri/tauri.conf.json` and the workspace `Cargo.toml`. Pre-releases are
+The version in the tag must match `app/tauri.conf.json` and the workspace `Cargo.toml`. Pre-releases are
 not offered to users: updaters read `latest.json` of the *latest* release.
 
 This is about **Pitcrew's own** updates. The runners Pitcrew manages are updated by the service from their
@@ -59,7 +59,7 @@ Pitcrew needs its **own** key pair — never reuse another product's updater key
    Also `RELEASE_TOKEN`: a Gitea access token with `write:repository` scope, used to publish the release.
 
    The bundle jobs then build with `createUpdaterArtifacts` and the public key (passed as `tauri build --config`,
-   and as `TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src-tauri/src/updater.rs`). Without the secrets (forks,
+   and as `TAURI_UPDATER_PUBKEY` for `option_env!` in `app/src/updater.rs`). Without the secrets (forks,
    pull requests) the installers are built without update support and the release job publishes no `latest.json`.
 
    The committed `tauri.conf.json` keeps `pubkey` empty and does not set `createUpdaterArtifacts`, so local

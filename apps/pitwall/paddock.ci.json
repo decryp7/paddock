@@ -4,9 +4,9 @@
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "notices": {
     "name": "Pitwall",
-    "manifests": ["app/src-tauri/Cargo.toml", "crates/pitwall-server/Cargo.toml"],
-    "out": ["app/src-tauri/resources"],
-    "components": ["app/src-tauri/resources/microsoft-vc-redist.md"]
+    "manifests": ["app/Cargo.toml", "crates/pitwall-server/Cargo.toml"],
+    "out": ["app/resources"],
+    "components": ["app/resources/microsoft-vc-redist.md"]
   },
   "windowsClippy": true,
   "processPatterns": ["{build}[/\\\\]debug[/\\\\]pitwall-fake-engine(\\.exe)?( |$)"],

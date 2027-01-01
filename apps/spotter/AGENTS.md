@@ -3,7 +3,7 @@
 Spotter watches for new releases anywhere (folders and shares, HTTP listings, JSON APIs, forges, feeds, web pages
 including JavaScript-rendered ones) and tells you the moment one appears: a Rust core (`crates/spotter-core`), source
 adapters (`crates/spotter-sources`), the engine (`crates/spotter-engine`), the renderer (`crates/spotter-render`) and
-the part of the app that is not its window (`app/src-tauri`: start, tray, notifications, jobs). The web window is gone (roadmap 1706):
+the part of the app that is not its window (`app`: start, tray, notifications, jobs). The web window is gone (roadmap 1706):
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
@@ -925,7 +925,7 @@ All shipped code is Rust. `unsafe` is denied workspace-wide. No Python/C#/C++ in
 
 ## Contracts
 
-The types that a window gets are in `app/src-tauri/src/dto.rs`; change both sides in one commit. Config and state are versioned (`SCHEMA`), with migration and a test.
+The types that a window gets are in `app/src/dto.rs`; change both sides in one commit. Config and state are versioned (`SCHEMA`), with migration and a test.
 
 ## Testing and quality gates
 

@@ -189,7 +189,7 @@ built-in AI as the default and offline fallback. See
 | `crates/pitwall-loopback` | HTTP client that can only talk to `127.0.0.1` (engines, the CLI) |
 | `crates/pitwall-cli` | The `pitwall` command-line tool: status, models, load, unload, pull, keys, presets, chat, bench |
 | `crates/pitwall-server` | The server: engines, library, serving, auth, HTTP APIs, management API |
-| `app/src-tauri` | The part of the app that is not its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706) |
+| `app` | The part of the app that is not its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706) |
 | `docs/` | [Architecture](docs/architecture.md), [design diagrams](docs/design.md), [features](docs/features.md), [user guide](docs/user-guide.md), [development](docs/development.md), [releasing](docs/releasing.md), [roadmap](docs/roadmap.md), [testing manual](docs/testing-manual.md), [ADRs](docs/adr/README.md) |
 
 Engineering rules for contributors and coding agents are in [AGENTS.md](AGENTS.md); lessons from the other suite apps

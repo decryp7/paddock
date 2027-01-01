@@ -502,7 +502,7 @@ fn a_second_uninstall_finds_nothing_to_do_and_is_no_failure() {
 
 // ---- the Linux package files (ADR 0027 section 1, WP-13): shipped as text, checked here against what the spec says ----
 
-const PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/linux");
+const PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/linux");
 
 fn package_file(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(PACKAGE_DIR).join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))

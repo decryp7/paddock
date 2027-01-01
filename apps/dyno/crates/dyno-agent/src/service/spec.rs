@@ -66,7 +66,7 @@ mod tests {
     /// Checked for both plists: the one `dyno-agent install` writes and the one in the bundle that `SMAppService` registers.
     #[test]
     fn the_launch_agent_is_never_a_background_job() {
-        let bundled_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src-tauri/macos/net.decryptology.dyno.agent.plist");
+        let bundled_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/macos/net.decryptology.dyno.agent.plist");
         let bundled = std::fs::read(&bundled_path).unwrap_or_else(|e| panic!("{}: {e}", bundled_path.display()));
         let written = launch_agent_plist(
             // conformance: abs-path — a path of another system as text; nothing here asks this system about it
@@ -87,7 +87,7 @@ mod tests {
     /// Else launchd starts one after another for as long as the app's own agent runs.
     #[test]
     fn launchd_starts_an_agent_that_waits_for_its_turn() {
-        let bundled = include_str!("../../../../app/src-tauri/macos/net.decryptology.dyno.agent.plist");
+        let bundled = include_str!("../../../../app/macos/net.decryptology.dyno.agent.plist");
         // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         let written = launch_agent_plist(Path::new("/Applications/Dyno.app/agent"), Path::new("/tmp/logs"));
         for text in [bundled, &written] {

@@ -24,7 +24,7 @@ concept) is kept for reference in `archive/2026-10-flat/`; the sections below on
 | `tools/iso-family.mjs` | the registry of every frame and tray state of the eight icons, used by build, preview and tests |
 | `tools/small-flat.mjs`, `tools/small-sheet.mjs` | the small sizes approved 2026-11-03 (STYLE.md section 6a): the flat glyph drawn per size for the 16 and 24 pt slots, the container map (`MIX`), the trays; and the review sheets in `docs/design/icons-small/` (family, before and after, zoom, clarity, trays); in the apps since 2026-11-03 |
 | `tools/installed-sheet.mjs` | review sheets of the icons as installed in the apps (.icns slots via iconutil, .ico frames, Linux PNGs, trays) in `docs/design/icons-small/installed/` |
-| `tools/install.mjs` | copies the sets into the apps (`src-tauri/icons`, tray PNGs, in-app copies) and `docs/images/src/icons` |
+| `tools/install.mjs` | copies the sets into the apps (`app/icons`, tray PNGs, in-app copies) and `docs/images/src/icons` |
 
 | App | Status |
 |---|---|
@@ -174,7 +174,7 @@ Then start these programs with `node` in the folder `icons` of the copy, in this
 
 ## How apps consume the icons
 
-Each `<app>/tauri/` folder is a drop-in replacement for the app's `src-tauri/icons`. Tray icons are in `<app>/tray/`; the apps
+Each `<app>/tauri/` folder is a drop-in replacement for the app's `app/icons`. Tray icons are in `<app>/tray/`; the apps
 embed the 18 pt @2x template and the 32 px light and dark PNGs. `tools/install.mjs` copied both into each app in its own layout
 (Pitwall maps its tray states Idle, Busy, Paused, Unavailable to serving, busy, idle, error) and the in-app copies (favicons, brand
 logos). The ecosystem image and the app posters inline the 60 frame (`<app>/<app>-60.svg`).
@@ -242,7 +242,7 @@ Each app has a tile in its own saturated hue, one bold glyph, a faint diagonal "
 <app>/tray/svg/                                 tray sources (template, template-18pt, light, dark)
 <app>/tray/macos/<name>-18ptTemplate@2x.png     the menu-bar template the app loads (36 px; the family ships no 1x tray PNGs)
 <app>/tray/windows/<name>-{light,dark}-32.png   the notification-area images the app loads
-<app>/tauri/                                    drop-in replacement for src-tauri/icons
+<app>/tauri/                                    drop-in replacement for app/icons
 paddock/web/                                    favicon (svg, ico), apple-touch-icon, 512 and avatar PNGs (umbrella only)
 archive/2026-10-flat/                           the flat set and its Carbon concept, for reference
 alternative/                                    design studies (the Paddock candidates)

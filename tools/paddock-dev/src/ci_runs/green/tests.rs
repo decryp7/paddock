@@ -1788,8 +1788,8 @@ fn the_package_level_reads_the_job_test_and_plan() {
     let mut app = Touched {
         apps: ["spotter".to_string()].into(),
         cargo_only: ["app:spotter".to_string()].into(),
-        app_cargo: [("spotter".to_string(), "apps/spotter/app/src-tauri".to_string())].into(),
-        members: [("apps/spotter/app/src-tauri".to_string(), ["spotter-render".to_string()].into())].into(),
+        app_cargo: [("spotter".to_string(), "apps/spotter/app".to_string())].into(),
+        members: [("apps/spotter/app".to_string(), ["spotter-render".to_string()].into())].into(),
         expected: fixture_expected(),
         ..Touched::default()
     };
@@ -1798,7 +1798,7 @@ fn the_package_level_reads_the_job_test_and_plan() {
         Reach::Untouched(_)
     ));
     app.packages
-        .insert("apps/spotter/app/src-tauri".into(), ["spotter-render".to_string()].into());
+        .insert("apps/spotter/app".into(), ["spotter-render".to_string()].into());
     assert!(matches!(app.reaches_test(APP, "spotter-render::real_browser a"), Reach::Touched(_)));
     // The plan's JSON gives the packages and cargoOnly.
     let p = Touched::from_plan(&json!({"crates": true, "apps": [], "packages": {"crates": ["paddock-core"]}, "cargoOnly": ["crates"]}));

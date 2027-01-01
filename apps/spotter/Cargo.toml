@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/spotter-core", "crates/spotter-sources", "crates/spotter-engine", "crates/spotter-render", "app/src-tauri"]
+members = ["crates/spotter-core", "crates/spotter-sources", "crates/spotter-engine", "crates/spotter-render", "app"]
 resolver = "2"
 
 # Shared by every member: `edition.workspace = true` etc.

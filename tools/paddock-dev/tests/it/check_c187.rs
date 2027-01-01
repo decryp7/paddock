@@ -39,7 +39,7 @@ fn found(files: &[(&str, &str)]) -> (Vec<(String, usize)>, usize, usize) {
     (got, r.errors(), r.warnings())
 }
 
-/// E1: Debrief's `sweep_scratch` as of c1951dbba (`apps/debrief/app/src-tauri/src/engine/mod.rs`, before fix/debrief-main-only-sweep).
+/// E1: Debrief's `sweep_scratch` as of c1951dbba (`apps/debrief/app/src/engine/mod.rs`, before fix/debrief-main-only-sweep).
 /// It judges a scratch folder's owner by `sys.process(p).is_some()` and removes the folder with no `Gone` look.
 const UNFIXED_SWEEP_SCRATCH: &str = r##"pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
@@ -131,9 +131,9 @@ fn line_of(text: &str, needle: &str) -> usize {
 /// Positive control, pattern 1 (ER-33): E1's unfixed `sweep_scratch` is flagged at its `remove_dir_all`, as an error (mode gate).
 #[test]
 fn c187_flags_the_unfixed_sweep_scratch_at_its_delete() {
-    let (got, errors, warnings) = found(&[("apps/debrief/app/src-tauri/src/engine/mod.rs", UNFIXED_SWEEP_SCRATCH)]);
+    let (got, errors, warnings) = found(&[("apps/debrief/app/src/engine/mod.rs", UNFIXED_SWEEP_SCRATCH)]);
     let line = line_of(UNFIXED_SWEEP_SCRATCH, "remove_dir_all");
-    assert_eq!(got, vec![("apps/debrief/app/src-tauri/src/engine/mod.rs".to_string(), line)]);
+    assert_eq!(got, vec![("apps/debrief/app/src/engine/mod.rs".to_string(), line)]);
     assert_eq!((errors, warnings), (1, 0));
 }
 

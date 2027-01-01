@@ -191,7 +191,7 @@ fn read(p: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Checks one app's `src-tauri` folder against the canonical include: the hooks file includes the shared include, the
+/// Checks one app's package folder (`app`) against the canonical include: the hooks file includes the shared include, the
 /// generated list equals the configuration's, the include copy equals the canonical file. Returns what is stale,
 /// and a file that cannot be read.
 pub fn check_app(src_tauri: &Path, canonical_include: &Path) -> Vec<String> {
@@ -255,7 +255,7 @@ pub fn write_app(src_tauri: &Path, canonical_include: &Path) -> Result<(), Strin
     std::fs::write(windows.join(INCLUDE_FILE), include).map_err(|e| e.to_string())
 }
 
-/// Every app folder (`apps/<app>/app/src-tauri`) whose Windows hooks file includes the shared include.
+/// Every app folder (`apps/<app>/app`) whose Windows hooks file includes the shared include.
 ///
 /// # Errors
 /// The folder `apps` or a hooks file cannot be read: which apps there are is not known.
@@ -264,7 +264,7 @@ pub fn adopting_apps(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
     let folder = repo_root.join("apps");
     let unread = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
     for app in std::fs::read_dir(&folder).map_err(unread)? {
-        let src = app.map_err(unread)?.path().join("app").join("src-tauri");
+        let src = app.map_err(unread)?.path().join("app");
         let hooks = src.join("windows").join("installer-hooks.nsh");
         if read(&hooks)?.is_some_and(|t| t.contains(INCLUDE_FILE)) {
             out.push(src);

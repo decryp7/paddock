@@ -12,7 +12,7 @@ use paddock_repo_graph::model::nodes::Model;
 use paddock_repo_graph::model::{Alters, NodeReach, Reach};
 
 fn app_contract() -> Value {
-    json!({"dir": "apps/x", "cargo": "app/src-tauri", "os": ["ubuntu-latest", "macos-latest"],
+    json!({"dir": "apps/x", "cargo": "app", "os": ["ubuntu-latest", "macos-latest"],
            "prepare": ["npm run x:prepare"], "checks": ["node scripts/x-check.mjs"], "rustChecks": ["cargo deny check"]})
 }
 
@@ -423,7 +423,7 @@ fn cargo_graph() -> RepoGraph {
     let mut cargo = Graph::new();
     cargo.insert("crates/paddock-a", node("paddock-a", "crates"));
     cargo.insert("crates/paddock-b", node("paddock-b", "crates"));
-    cargo.insert("apps/x/app/src-tauri", node("x-core", "apps/x"));
+    cargo.insert("apps/x/app", node("x-core", "apps/x"));
     RepoGraph { cargo, ..graph() }
 }
 
@@ -442,7 +442,7 @@ fn the_grade_fields_come_from_the_model_alone() {
     r.nodes.insert("tools".into(), reason(None));
     r.nodes.insert("docs".into(), hit(Reach::Docs, false, false));
     r.docs = true;
-    r.grade_crates = ["crates/paddock-b".to_string(), "apps/x/app/src-tauri".to_string()].into();
+    r.grade_crates = ["crates/paddock-b".to_string(), "apps/x/app".to_string()].into();
     let (g, w) = (cargo_graph(), world());
     let p = plan(&r, &w, &g, &root(), &lint());
     // The packages a change can alter the tests of, by workspace; the plan's own `packages` is a different list (what runs).

@@ -1,5 +1,5 @@
 ﻿; paddock-per-machine.nsh: the shared installer include of every per-machine Windows app (family ADR 0053, section 2).
-; Copied into each app's src-tauri/windows/ by paddock-service's `per_machine` test (PADDOCK_WRITE_TS=1); do not edit the copies.
+; Copied into each app's app/windows/ by paddock-service's `per_machine` test (PADDOCK_WRITE_TS=1); do not edit the copies.
 ;
 ; The app's hooks file (bundle.windows.nsis.installerHooks) includes, in this order,
 ;     !include "${__FILEDIR__}\paddock-per-machine.generated.nsh"   ; !define PADDOCK_STOP_IMAGES "a.exe,b.exe" (ADR section 2.1)

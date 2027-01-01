@@ -74,7 +74,7 @@ test('waivers: a waiver with a date fails the build and waives nothing (user dec
 });
 
 const app = {
-  'app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.0.0' }),
+  'app/tauri.conf.json': JSON.stringify({ version: '1.0.0' }),
   'app/src/a.spec.ts': "expect(FLAGGED).toBe('1.0.0');\n",
 };
 const registry = [STAND_IN];
@@ -131,7 +131,7 @@ test('cli: exit status, json, out file, job summary file, only, list, usage', as
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).errors, 1);
   assert.match(readFileSync(summaryEnv, 'utf8'), /Conformance: demo/);
   assert.equal(JSON.parse(lines[0]).app, 'demo');
-  const clean = makeApp({ 'app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.0.0' }) });
+  const clean = makeApp({ 'app/tauri.conf.json': JSON.stringify({ version: '1.0.0' }) });
   assert.equal(await main(['--app', 'demo', '--root', clean, '--only', 'C998'], io), 0);
   assert.equal(await main(['list'], io), 0);
   assert.equal(await main([], io), 2);

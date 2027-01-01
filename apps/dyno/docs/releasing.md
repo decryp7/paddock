@@ -29,7 +29,7 @@ stand in the workflow beside that step.
 - **Linux:** `Dyno_<version>_amd64.deb`, `Dyno_<version>_amd64.AppImage` and the sources of the AppImage's starter, for its licence.
 - A `.sig` file beside each of them.
 
-Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/src-tauri/bundle.toml) says what goes in. The bundler
+Each package holds the window, the agent, the command `dyno`, the two benchmark programs and the helper. [bundle.toml](../app/bundle.toml) says what goes in. The bundler
 (`crates/paddock-bundle`) opens each finished package, compares it with that file and starts the programs in it. The AppImage can't install the helper: Dyno says so and names the .deb.
 
 **A package to try,** made by hand: `./dev bundle make` builds Dyno for the system it runs on, and `./dev bundle tools` fetches what that needs. It needs no key. Its

@@ -10,16 +10,16 @@
 # OS-edge modules (family ADR 0054 sections 2.1 and 2.2): modules that hold an adapter, call an OS API through FFI or run an OS
 # tool. No check reads this list: C93, which was to fail on a discarded result in them, was never built. Paths are relative to this app folder.
 # Not listed yet, each to be added by the package that owns the file (their findings are that package's to fix):
-# `app/src-tauri/src/{tray,shell,login}.rs` (ADR 0054 L-2 and L-3) and
+# `app/src/{tray,shell,login}.rs` (ADR 0054 L-2 and L-3) and
 # `crates/dyno-helper/src/{winsvc,logfile,setup}.rs` (RC-1, E-2 and L-3).
 [edges]
 modules = [
-  "app/src-tauri/src/link/driver.rs",
-  "app/src-tauri/src/link/launchd.rs",
-  "app/src-tauri/src/link/machine.rs",
-  "app/src-tauri/src/link/mod.rs",
-  "app/src-tauri/src/link/ports.rs",
-  "app/src-tauri/src/link/steps.rs",
+  "app/src/link/driver.rs",
+  "app/src/link/launchd.rs",
+  "app/src/link/machine.rs",
+  "app/src/link/mod.rs",
+  "app/src/link/ports.rs",
+  "app/src/link/steps.rs",
   "crates/dyno-agent/src/bench_child.rs",
   "crates/dyno-agent/src/cli.rs",
   "crates/dyno-agent/src/firewall.rs",

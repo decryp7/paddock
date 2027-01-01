@@ -17,9 +17,9 @@ node_modules
 *.profraw
 *.profdata
 
-/apps/dyno/app/src-tauri/windows/paddock-setup.exe
-/apps/pitwall/app/src-tauri/windows/paddock-setup.exe
-/apps/pitwall/app/src-tauri/windows/vc_redist.x64.exe
+/apps/dyno/app/windows/paddock-setup.exe
+/apps/pitwall/app/windows/paddock-setup.exe
+/apps/pitwall/app/windows/vc_redist.x64.exe
 /engineering-playbook/
 /.claude/hooks/__pycache__/
 # A person's own settings of Claude Code, which can hold secrets, and the new ones before they take that place (`./dev next settings`).

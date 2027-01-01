@@ -51,7 +51,7 @@ const EXEMPT = new Set(['paddock-secrets', 'paddock-workspace-hack']);
 
 const SOURCE = /\.(rs|c|cc|cpp|m|mm|h|swift)$/;
 const TS = /^(.*\/)?(app\/src|ui\/projects)\/.*\.ts$/;
-const CAPABILITY = /(^|\/)src-tauri\/capabilities\/[^/]+\.json$/;
+const CAPABILITY = /(^|\/)app\/capabilities\/[^/]+\.json$/;
 
 const SUBCOMMANDS = /\b((?:find|add|delete)-(?:generic|internet)-password|find-certificate|find-identity|delete-certificate|delete-identity|add-trusted-cert|create-keychain|unlock-keychain|dump-keychain)\b/g;
 // `import` and `export` are common words: only right after `security` (as in `security export` or ["security", "export"]).

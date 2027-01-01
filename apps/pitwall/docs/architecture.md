@@ -25,7 +25,7 @@ gives every app one place to use them. It has four parts:
    engine processes through it.
 4. **`pitwall-cli`**, the `pitwall` command-line tool ([ADR 0015](adr/0015-command-line-tool.md)): a client of the management
    and standard APIs through `pitwall-loopback`, for terminals and scripts.
-5. **The app** (`app/src-tauri`): what the tray, its popup, the chat, the long operations and the end of the app do over the
+5. **The app** (`app`): what the tray, its popup, the chat, the long operations and the end of the app do over the
    server's management API. The web window is gone (roadmap 1706); the GPUI window is not built yet.
 
 llama.cpp, the only engine ([ADR 0020](adr/0020-llama-cpp-is-the-only-engine.md)), is a third-party binary that Pitwall
@@ -106,7 +106,7 @@ Rules the core keeps: no `unwrap`/`expect` on user data, `unsafe` denied, `missi
 > source is at commit `d4a3f7b985`. The GPUI version brings the window back; it computes nothing itself: fit verdicts, release countdowns and
 > model selection come from the core through the server.
 
-The app (`app/src-tauri`, a workspace member) holds no model or request state of its own. It talks to the
+The app (`app`, a workspace member) holds no model or request state of its own. It talks to the
 server only through a `ServerClient` trait (loopback HTTP to the management API and its live feed; a fake in tests):
 
 | Module | Responsibility |

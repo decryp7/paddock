@@ -104,5 +104,14 @@ test('no app match on a shared enum has a catch-all arm, except the listed ones 
   assert.deepEqual(fresh, [], 'Next step: list the variants (a new one must break this match at compile time), or if the default is meant, say so in a variant-by-variant arm.');
   const gone = [...left].filter(([, n]) => n > 0).map(([k]) => k);
   // Fixed entries only warn (remove them); entries the merge base's list lacks fail (conformance/src/util/baseline.mjs).
-  enforceShrinkOnly({ root: PADDOCK, path: 'conformance/baselines/shared-enum-matches.json', current: listed, gone, keyOf: (k) => k, entriesOf: (j) => j.sites });
+  enforceShrinkOnly({
+    root: PADDOCK,
+    path: 'conformance/baselines/shared-enum-matches.json',
+    current: listed,
+    gone,
+    keyOf: (k) => k,
+    // An entry is `path:arm`: its path follows the file's rename.
+    rekey: (k, map) => k.replace(/^[^:]+/, (path) => map.get(path) ?? path),
+    entriesOf: (j) => j.sites,
+  });
 });

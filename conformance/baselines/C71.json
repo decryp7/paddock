@@ -2,77 +2,77 @@
  "_comment": "Known timing sites of ADR 0041 / C71, by file and hash of the normalised line (line is for reading only). May only shrink; migrate a site by waiting on the condition and delete its entry.",
  "sites": [
   {
-   "file": "apps/debrief/app/src-tauri/src/activity/report.rs",
+   "file": "apps/debrief/app/src/activity/report.rs",
    "line": 1375,
    "hash": "5b49960b70255439"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/ai/tests/pitwall.rs",
+   "file": "apps/debrief/app/src/ai/tests/pitwall.rs",
    "line": 123,
    "hash": "d6b395f9d534be1a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
+   "file": "apps/debrief/app/src/jobs/tests.rs",
    "line": 367,
    "hash": "d9c419ca60ddbc31"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
+   "file": "apps/debrief/app/src/jobs/tests.rs",
    "line": 391,
    "hash": "cbc4d73b333a2312"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+   "file": "apps/debrief/app/src/lifecycle.rs",
    "line": 1170,
    "hash": "9f38707b0db4ca99"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+   "file": "apps/debrief/app/src/lifecycle.rs",
    "line": 1258,
    "hash": "343b993c41d17c4d"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+   "file": "apps/debrief/app/src/lifecycle.rs",
    "line": 1266,
    "hash": "8f2dc70f955d8e23"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/live.rs",
+   "file": "apps/debrief/app/src/live.rs",
    "line": 693,
    "hash": "1fa9f6f51d67343b"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/live.rs",
+   "file": "apps/debrief/app/src/live.rs",
    "line": 859,
    "hash": "45ddea1acd767c2a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/opener.rs",
+   "file": "apps/debrief/app/src/opener.rs",
    "line": 420,
    "hash": "4a1046787de4599e"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/profiling.rs",
+   "file": "apps/debrief/app/src/profiling.rs",
    "line": 711,
    "hash": "8a7b239b74fa9163"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
+   "file": "apps/debrief/app/src/query_cancel.rs",
    "line": 322,
    "hash": "1884950a19cc8266"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
+   "file": "apps/debrief/app/src/snapshots.rs",
    "line": 945,
    "hash": "df443114a9da3e79"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
+   "file": "apps/debrief/app/src/snapshots.rs",
    "line": 966,
    "hash": "df443114a9da3e79"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/updater/tests.rs",
+   "file": "apps/debrief/app/src/updater/tests.rs",
    "line": 748,
    "hash": "d6b395f9d534be1a"
   },
@@ -672,12 +672,12 @@
    "hash": "c0f7df0977a37afe"
   },
   {
-   "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
+   "file": "apps/dyno/app/src/link/tests.rs",
    "line": 965,
    "hash": "c0f7df0977a37afe"
   },
   {
-   "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
+   "file": "apps/dyno/app/src/link/tests.rs",
    "line": 978,
    "hash": "c0f7df0977a37afe"
   },
@@ -712,7 +712,7 @@
    "hash": "8f2dc70f955d8e23"
   },
   {
-   "file": "apps/pitcrew/app/src-tauri/src/service_client.rs",
+   "file": "apps/pitcrew/app/src/service_client.rs",
    "line": 184,
    "hash": "7098e4c7d92ca660"
   },
@@ -747,17 +747,17 @@
    "hash": "a837550434f7c685"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/commands.rs",
+   "file": "apps/pitwall/app/src/commands.rs",
    "line": 781,
    "hash": "6dd9cc9ffe53f850"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/commands.rs",
+   "file": "apps/pitwall/app/src/commands.rs",
    "line": 824,
    "hash": "ad246e7f5236447e"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/server_client.rs",
+   "file": "apps/pitwall/app/src/server_client.rs",
    "line": 563,
    "hash": "6dd9cc9ffe53f850"
   },
@@ -792,7 +792,7 @@
    "hash": "949c0b5ead5323a5"
   },
   {
-   "file": "apps/spotter/app/src-tauri/src/notifier.rs",
+   "file": "apps/spotter/app/src/notifier.rs",
    "line": 454,
    "hash": "d5ce0e933c64b2e6"
   },

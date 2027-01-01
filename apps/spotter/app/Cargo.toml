@@ -15,7 +15,7 @@ name = "spotter_app_lib"
 
 [dependencies]
 # The one constructor of a program's Command (no console window on Windows; counted for budget tests).
-paddock-env = { path = "../../../../crates/paddock-env" }
+paddock-env = { path = "../../../crates/paddock-env" }
 spotter-core.workspace = true
 spotter-engine.workspace = true
 spotter-render.workspace = true
@@ -30,7 +30,7 @@ tokio = { workspace = true, features = ["process"] }
 # (Secret Service on Linux).
 # Through paddock-secrets' Vault port (ADR 0077 WP-4): its keyring adapter is the one door to the store, and tests use its
 # MemoryVault. The entries keep the names this app wrote before.
-paddock-secrets = { path = "../../../../crates/paddock-secrets", features = ["keyring"] }
+paddock-secrets = { path = "../../../crates/paddock-secrets", features = ["keyring"] }
 
 [target.'cfg(windows)'.dependencies]
 # The taskbar's light/dark setting, to pick the tray icon variant.
@@ -38,7 +38,7 @@ winreg = "0.56"
 
 [dev-dependencies]
 # One way to wait for a condition.
-paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+paddock-testkit = { path = "../../../crates/paddock-testkit" }
 tempfile.workspace = true
 
 [lints]

@@ -1,4 +1,4 @@
-# Cargo settings for every workspace in this repo (crates/, apps/*/src-tauri): Cargo reads this file from any folder below
+# Cargo settings for every workspace in this repo (crates/, apps/*): Cargo reads this file from any folder below
 # the repo root, merged under a workspace's own .cargo/config.toml.
 
 # Windows: link with the toolchain's own lld-link (rust-lld.exe, shipped with every msvc toolchain; rustc finds it in its

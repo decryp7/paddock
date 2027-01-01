@@ -183,7 +183,7 @@ pub const PROBES: &[Probe] = &[
         kind: Kind::RealMachine,
         reads: "what rasterising 32 tray items' text costs per tick, uncached and cached (a measurement that asserts nothing about time; release mode; macOS)",
         workspace: "apps/dyno",
-        file: "apps/dyno/app/src-tauri/src/tray_text.rs",
+        file: "apps/dyno/app/src/tray_text.rs",
         test: "measure_text",
         env: &[],
         caller_env: &[],

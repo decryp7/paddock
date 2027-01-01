@@ -39,7 +39,7 @@ pub const EXCEPTIONS: [(&str, &str); 9] = [
         "app self-scan (decision 785 follow-up): cuts at the first test attribute, hides 2 files",
     ),
     (
-        "apps/dyno/app/src-tauri/src/service_ops.rs",
+        "apps/dyno/app/src/service_ops.rs",
         "app self-scan (decision 785 follow-up): cuts at the first test attribute, hides quit.rs below it",
     ),
     (

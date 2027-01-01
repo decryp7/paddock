@@ -296,7 +296,7 @@ mod tests {
     fn no_static_cancel_or_quit_flag_is_in_the_service_sources() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = vec![root.join("src/login.rs"), root.join("src/quit.rs")];
-        let service = root.join("../../crates/dyno-agent/src/service");
+        let service = root.join("../crates/dyno-agent/src/service");
         let mut dirs = vec![service];
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {

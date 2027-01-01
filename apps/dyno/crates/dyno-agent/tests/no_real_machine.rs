@@ -57,8 +57,8 @@ const ALLOWED: [&str; 10] = [
     "crates/dyno-agent/src/disk/centre.rs",
     "crates/dyno-agent/src/cli.rs",
     "crates/dyno-agent/src/lib.rs",
-    "app/src-tauri/src/login.rs",
-    "app/src-tauri/src/agent_start.rs",
+    "app/src/login.rs",
+    "app/src/agent_start.rs",
     "crates/dyno-agent/src/helper_os.rs",
     // Ignored, and only for the test machines.
     "crates/dyno-agent/tests/helper_vm.rs",
@@ -107,7 +107,7 @@ fn only_the_real_agent_builds_the_real_volume_lister() {
     let dyno = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let mut paths = Vec::new();
     rust_files(&dyno.join("crates/dyno-agent"), &mut paths);
-    rust_files(&dyno.join("app/src-tauri/src"), &mut paths);
+    rust_files(&dyno.join("app/src"), &mut paths);
     rust_files(&dyno.join("crates/dyno-core/src"), &mut paths);
     rust_files(&dyno.join("crates/dyno-cli/src"), &mut paths);
     let files: Vec<(String, String)> = paths
@@ -121,10 +121,7 @@ fn only_the_real_agent_builds_the_real_volume_lister() {
         files.iter().any(|(p, _)| ALLOWED.contains(&p.as_str())),
         "the allow-list names files that exist"
     );
-    assert!(
-        files.iter().any(|(p, _)| p.starts_with("app/src-tauri/src/")),
-        "the app is read too"
-    );
+    assert!(files.iter().any(|(p, _)| p.starts_with("app/src/")), "the app is read too");
     assert!(
         files.iter().any(|(p, _)| p == "crates/dyno-cli/src/lib.rs"),
         "the command is read too"
@@ -141,7 +138,7 @@ fn the_check_catches_what_it_is_meant_to() {
         offenders(&[f("crates/dyno-agent/tests/x.rs", "let v = OsVolumes::default();")]).len(),
         1
     );
-    assert_eq!(offenders(&[f("app/src-tauri/src/link.rs", "Running::start_os(a, b)")]).len(), 1);
+    assert_eq!(offenders(&[f("app/src/link.rs", "Running::start_os(a, b)")]).len(), 1);
     // An allowed file may use them in production code ...
     let prod = "fn real() { OsVolumes::default(); }\n";
     assert!(offenders(&[f(ALLOWED[0], prod)]).is_empty());

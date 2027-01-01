@@ -189,10 +189,10 @@ Needs Edge, Chrome or Chromium (or the download in Settings ▸ Web browser) and
 ## Starting a debug build for a test
 
 Debug-build overrides (read only when `debug_assertions` is on; release builds never look at them; a
-malformed value stops the app with exit code 2 naming the variable), see `app/src-tauri/src/dev_overrides.rs`:
+malformed value stops the app with exit code 2 naming the variable), see `app/src/dev_overrides.rs`:
 
 - `DEBRIEF_DATA_DIR=<absolute root>`: the app's data, config and log folders move under
-  `<root>/data`, `/config`, `/logs` and `/local` (`app/src-tauri/src/app_dirs.rs`).
+  `<root>/data`, `/config`, `/logs` and `/local` (`app/src/app_dirs.rs`).
 - `DEBRIEF_OPEN_PATHS`: absolute paths (separated like `PATH`, at most 16) opened at start-up.
 
 `DEBRIEF_DATA_DIR` doesn't cover the single-instance lock: close any running Debrief first.

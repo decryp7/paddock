@@ -5,7 +5,7 @@ members = [
   "crates/pitwall-loopback",
   "crates/pitwall-server",
   "crates/pitwall-service",
-  "app/src-tauri",
+  "app",
 ]
 resolver = "2"
 

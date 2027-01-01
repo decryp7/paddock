@@ -21,7 +21,7 @@ It needs macOS 13+, the Xcode command line tools, Rust and Node 24. `Pitcrew.app
 
 Apple Silicon builds an arm64 app; on an Intel Mac it is x86_64. Two things in the build matter on macOS:
 
-- **The bundle is sealed with an ad-hoc signature** (`"signingIdentity": "-"` in `app/src-tauri/tauri.macos.conf.json`).
+- **The bundle is sealed with an ad-hoc signature** (`"signingIdentity": "-"` in `app/tauri.macos.conf.json`).
   This is required: with no identity the bundle is only linker-signed (no sealed resources) and `SMAppService`
   refuses the launch agent plist with codesigning error -67056. A release build overrides it with a Developer ID.
   While the build is ad hoc the **hardened runtime is off** (`"hardenedRuntime": false`, Paddock rule 23): ad-hoc code

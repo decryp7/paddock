@@ -2,22 +2,22 @@
  "_comment": "Known raw-pid liveness sites of C53 (ADR 0033, rule 53), by file and hash of the normalised line (line is for reading only). May only shrink; ask a paddock_proc::ProcessId instead and delete the entry.",
  "sites": [
   {
-   "file": "apps/debrief/app/src-tauri/src/browser/renderer.rs",
+   "file": "apps/debrief/app/src/browser/renderer.rs",
    "line": 373,
    "hash": "838846096f9e4c57"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/health/commands/tests.rs",
+   "file": "apps/debrief/app/src/health/commands/tests.rs",
    "line": 198,
    "hash": "47706c5a2530c14a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+   "file": "apps/debrief/app/src/lifecycle.rs",
    "line": 224,
    "hash": "3c3dbe2e4f732c83"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
+   "file": "apps/debrief/app/src/lifecycle.rs",
    "line": 232,
    "hash": "f027b71c43d6f655"
   },

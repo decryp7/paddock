@@ -6,7 +6,7 @@ use paddock_updater::{Installer, Installs};
 use std::sync::Arc;
 
 /// Pitwall's `CHANGELOG.md`, the source of What's New (the notes of the running version).
-pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+pub const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 
 /// The key that the updates are signed with, given to the build.
 pub const PUBLIC_KEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
@@ -20,8 +20,8 @@ pub const LEGAL: [(&str, &str, &str); 3] = [
         "Third-party notices",
         include_str!("../resources/THIRD_PARTY_NOTICES.md"),
     ),
-    ("licence-mit", "MIT licence", include_str!("../../../LICENSE-MIT")),
-    ("licence-apache", "Apache licence 2.0", include_str!("../../../LICENSE-APACHE")),
+    ("licence-mit", "MIT licence", include_str!("../../LICENSE-MIT")),
+    ("licence-apache", "Apache licence 2.0", include_str!("../../LICENSE-APACHE")),
 ];
 
 /// Windows installs per machine (ADR 0053): Install hands the verified download to `paddock-setup.exe apply-update` in the install

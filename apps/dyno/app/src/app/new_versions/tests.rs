@@ -23,7 +23,7 @@ use std::sync::Mutex;
 /// What `paddock-updater` signed with a throw-away key for its own tests.
 fn fixture(name: &str) -> PathBuf {
     let own = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    own.join("../../../../crates/paddock-updater/tests/fixtures").join(name)
+    own.join("../../../crates/paddock-updater/tests/fixtures").join(name)
 }
 
 fn text(name: &str) -> String {

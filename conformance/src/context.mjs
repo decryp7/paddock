@@ -12,7 +12,7 @@ export const DEFAULT_CONFIG = {
   i18n: null,
   a11y: null,
   appDir: 'app',
-  tauriDir: 'app/src-tauri',
+  tauriDir: 'app',
   workflowsDir: '.gitea/workflows',
   parserCrates: [],
   parserSkip: [],

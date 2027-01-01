@@ -12,7 +12,7 @@
 use dyno_core::tray::pixel::{render, Kind, Reading, State, Theme};
 
 #[cfg(target_os = "macos")]
-#[path = "../../../app/src-tauri/src/tray_text.rs"]
+#[path = "../../../app/src/tray_text.rs"]
 mod coretext;
 
 fn blend(bg: [u8; 4], rgba: &[u8], k: usize) -> [u8; 3] {

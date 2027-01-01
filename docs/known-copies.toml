@@ -43,7 +43,7 @@ paths = ["crates/paddock-service/src/parse.rs", "crates/paddock-service/src/plan
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/service_repair.rs"]
+  paths = ["apps/pitcrew/app/src/service_repair.rs"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
   note = "The copy of parse_job and stale() mirrors the canonical logic since fix/pitcrew-launchctl-copy (nested blocks skipped, has LWCR alone is not stale; test over the canonical real capture); it still lacks the JobReport pid, runs and last exit code. Pitcrew 1.1 adopts paddock-service; its parse_extras is in paddock-service (JobReport pid, runs and last exit code); its start_wait.rs moves in as StartWatch/StartWait only after Pitwall 1.1 B1 (the merge with ADR 0056 left it out). Both are deleted by the adoption."
@@ -56,7 +56,7 @@ paths = ["crates/paddock-service/src/backend/**", "crates/paddock-service/src/na
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/service_install.rs"]
+  paths = ["apps/pitcrew/app/src/service_install.rs"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
 
@@ -219,7 +219,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/instance.rs"]
+  paths = ["apps/debrief/app/src/instance.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical launch.rs was ported from this file (openFilesIn, --new-instance, safe mode, RunEvent::Opened)."
@@ -233,7 +233,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/window_manager.rs", "apps/debrief/app/src-tauri/src/windows.rs"]
+  paths = ["apps/debrief/app/src/window_manager.rs", "apps/debrief/app/src/windows.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical manager.rs was ported from these files without Debrief's per-window workspaces; the workspace state in windows.rs stays Debrief's."
@@ -247,7 +247,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/lifecycle.rs"]
+  paths = ["apps/debrief/app/src/lifecycle.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The three canonical files were taken from this file; Debrief's plugin enable/disable state stays Debrief's."
@@ -261,7 +261,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/startup_watchdog.rs"]
+  paths = ["apps/debrief/app/src/startup_watchdog.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical was taken from this file (Debrief ADR 0058)."
@@ -275,14 +275,14 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/tray.rs"]
+  paths = ["apps/debrief/app/src/tray.rs"]
   symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical tray.rs was ported from this file. Debrief's menu content (windows, recent projects, tasks) stays Debrief's."
 
   [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/tray_model.rs"]
+  paths = ["apps/pitwall/app/src/tray_model.rs"]
   symbols = ["item:Entry", "item:TrayView", "item:TrayAction"]
   owner = "pitwall"
   delete_by = "pitwall-v1.2.0"
@@ -297,7 +297,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
+  paths = ["apps/spotter/app/src/tray.rs"]
   symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
@@ -322,7 +322,7 @@ adr = "0026"
 # change except a fix with the rule 55 trailer, and adopts the shared dialogs on this model in 1.2 (docs/plans/debrief-1-2-api-dialogs.md).
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/dialog_contracts.rs", "apps/debrief/app/src-tauri/src/dialog_placement.rs", "apps/debrief/app/src-tauri/src/dialog_windows.rs"]
+  paths = ["apps/debrief/app/src/dialog_contracts.rs", "apps/debrief/app/src/dialog_placement.rs", "apps/debrief/app/src/dialog_windows.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
@@ -335,7 +335,7 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/menu.rs"]
+  paths = ["apps/debrief/app/src/menu.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
@@ -348,7 +348,7 @@ status = "built"
 adr = "0013"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/panel_windows.rs", "apps/debrief/app/src-tauri/src/drag_ghost/**"]
+  paths = ["apps/debrief/app/src/panel_windows.rs", "apps/debrief/app/src/drag_ghost/**"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
@@ -361,7 +361,7 @@ status = "built"
 adr = "0010"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/health/model.rs", "apps/debrief/app/src-tauri/src/health/registry.rs"]
+  paths = ["apps/debrief/app/src/health/model.rs", "apps/debrief/app/src/health/registry.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
@@ -374,7 +374,7 @@ status = "built"
 adr = "0010"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/notification_centre/**"]
+  paths = ["apps/debrief/app/src/notification_centre/**"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
@@ -408,19 +408,19 @@ status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/updater.rs", "apps/debrief/app/src-tauri/src/updater/**", "apps/debrief/app/src-tauri/src/legal.rs"]
+  paths = ["apps/debrief/app/src/updater.rs", "apps/debrief/app/src/updater/**", "apps/debrief/app/src/legal.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
   [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/updater.rs"]
+  paths = ["apps/spotter/app/src/updater.rs"]
   symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
   note = "The key of the build. Spotter's GPUI version takes the shared updater's UpdateKey."
 
   [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]
+  paths = ["apps/pitcrew/app/src/updater.rs"]
   symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
@@ -529,13 +529,13 @@ paths = ["crates/paddock-diag/src/report.rs"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/diagnostics.rs"]
+  paths = ["apps/pitcrew/app/src/diagnostics.rs"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
   note = "Found by the 2026-11-05 bundle audit: Pitcrew writes its own zip of the service's sections with a second redaction pass. It becomes paddock-diag sections (the service's sections are Section implementations)."
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/activity/report/cli.rs"]
+  paths = ["apps/debrief/app/src/activity/report/cli.rs"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "Found by the 2026-11-05 bundle audit: Debrief's headless report export is the model for the shared headless export (paddock-diag), which Dyno uses first; Debrief migrates to it later."
@@ -555,7 +555,7 @@ status = "built"
   note = "The helper's LogTail answers lines over its wire, so it keeps its own reader (root's file, 400 character lines); it should call paddock-diag's try_tail and cut lines after."
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/snapshots.rs"]
+  paths = ["apps/debrief/app/src/snapshots.rs"]
   symbols = ["item:tail_of"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
@@ -582,7 +582,7 @@ paths = ["crates/paddock-jobs/src/queue.rs"]
 status = "planned"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/jobs/queue.rs", "apps/debrief/app/src-tauri/src/jobs/service.rs"]
+  paths = ["apps/debrief/app/src/jobs/queue.rs", "apps/debrief/app/src/jobs/service.rs"]
   symbols = ["item:submit_or_existing", "item:submit_keyed_work"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
@@ -675,7 +675,7 @@ adr = "0041"
     "apps/debrief/crates/debrief-plugin-windows/tests/it/eventlog_live.rs",
     "apps/debrief/crates/debrief-plugin-windows/src/eventlog/follower/tests.rs",
     "apps/debrief/crates/debrief-ai/src/engine/pitwall/tests.rs",
-    "apps/debrief/app/src-tauri/src/ai/tests.rs",
+    "apps/debrief/app/src/ai/tests.rs",
     "apps/debrief/examples/plugins/collector-example/tests/plugin.rs",
   ]
   owner = "debrief"
@@ -683,7 +683,7 @@ adr = "0041"
   note = "Test-only local wait helpers; moved onto paddock_testkit::wait with the Debrief 1.2 timing sweep (ADR 0041 WP-6)."
 
   [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/commands.rs"]
+  paths = ["apps/pitwall/app/src/commands.rs"]
   symbols = ["item:wait_until"]
   owner = "pitwall"
   delete_by = "pitwall-v1.3.0"
@@ -928,14 +928,14 @@ adr = "docs/adr/amendments/0021-windows-verbatim-paths-2026-11-11.md"
   note = "Spells a canonical path with forward slashes and no prefix; moves to winpath::lexical_text or for_tools (WP-P5). Kept as it was in ADR 0099's build: lexical_text also drops the verbatim prefix and respells device paths, which would change the junction call and the slot tool's arguments."
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/paths.rs"]
+  paths = ["apps/debrief/app/src/paths.rs"]
   symbols = ["item:plain"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "Drops the prefix from a canonical path for display and tools; adopts winpath::plain or for_tools."
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/opener.rs"]
+  paths = ["apps/debrief/app/src/opener.rs"]
   symbols = ["item:plain_path"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
@@ -1201,7 +1201,7 @@ paths = ["crates/paddock-watch/src/**"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/live.rs"]
+  paths = ["apps/debrief/app/src/live.rs"]
   symbols = ["text:notify_debouncer_mini"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
@@ -1370,7 +1370,7 @@ status = "built"
   note = "app self-scan: cuts at the first test attribute and hides 12 files (c199::EXCEPTIONS). Moves with the follow-up branch of decision 785."
 
   [[mechanism.copy]]
-  paths = ["apps/dyno/app/src-tauri/src/service_ops.rs"]
+  paths = ["apps/dyno/app/src/service_ops.rs"]
   kind = "copy"
   owner = "dyno"
   delete_by = "dyno-v1.2.0"

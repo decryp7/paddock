@@ -9,7 +9,7 @@ crates/spotter-core      pure logic: versions, filters, soak time, diffing, sche
 crates/spotter-sources   source adapters behind the ReleaseSource port (folders, HTTP, JSON, forges, feeds, pages)
 crates/spotter-engine    the engine: watches, scheduler, SQLite store, notifications
 crates/spotter-render    the supervised Chromium renderer behind the PageRenderer trait (ADR 0002)
-app/src-tauri            the app without its window: start, tray, notifications, jobs (the web window is gone, roadmap 1706)
+app            the app without its window: start, tray, notifications, jobs (the web window is gone, roadmap 1706)
 docs/adr/                architecture decisions
 .gitea/workflows/        CI
 ```

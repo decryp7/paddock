@@ -6443,4 +6443,4 @@ below. You may not modify these files." and names [VisualStudioFolder]\VC\redist
 files there, shipped unmodified. It also says the same package obtained from Microsoft's downloads is "limited to licensed Visual
 Studio users". Pitwall's publisher holds a Visual Studio licence (Community edition, which is free for individuals). The package's
 own licence terms are shown by its installer. The pinned file, its source address and its SHA-256 are in
-apps/pitwall/app/src-tauri/windows/vc-redist.lock.json.
+apps/pitwall/app/windows/vc-redist.lock.json.

@@ -219,7 +219,7 @@ owed_until = "pitwall-v1.2.0"
 [[feature]]
 id = "chat"
 title = "Playground chat with tools from connected apps, attachments, images and saved chats (ships ON, decision D-3)"
-# the chat is behind the `chat` Cargo feature, off by default (app/src-tauri/Cargo.toml); decision D-3 makes it ship ON, so the feature goes before the tag
+# the chat is behind the `chat` Cargo feature, off by default (app/Cargo.toml); decision D-3 makes it ship ON, so the feature goes before the tag
 surfaces = [
   "route:/playground",
   "settings:pw.chats",

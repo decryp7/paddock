@@ -12,7 +12,7 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 crates/pitwall-core      pure logic: API formats, scheduler, memory policy, selection, keys, settings, packs (no I/O)
 crates/pitwall-loopback  HTTP client that can only reach 127.0.0.1 (used to talk to engine processes)
 crates/pitwall-server    the windowless server: engines, library, serving, auth, HTTP APIs, management API
-app/src-tauri            the app without its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706)
+app            the app without its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706)
 scripts/                 verify scripts for an installed copy, ci/ checks (privacy); commit lint, latest.json, publish and bundle verify are the shared kit
 docs/adr/                architecture decisions (index in docs/adr/README.md)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
@@ -124,6 +124,6 @@ changes, change the diagram in the same commit.
 ## Working in parallel
 
 Each task owns an explicit set of files. Shared integration points (the `lib.rs` files, the workspace `Cargo.toml`,
-`pitwall_core::mgmt`, `app/src-tauri/src/commands.rs`) are changed by the integrating agent only, or by
+`pitwall_core::mgmt`, `app/src/commands.rs`) are changed by the integrating agent only, or by
 adding a single declared line. Commit only complete, owned work, with `git add <paths>`; verify the committed tree in
 isolation (`git archive HEAD`, build, test) before pushing larger changes.

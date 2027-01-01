@@ -318,7 +318,7 @@ jobs:
         run: |
           # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
           # into jobs (a since_run rerun reads the job names from it; tools/paddock-dev/tests/it/tree.rs checks it).
-          want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src-tauri/src/browser/runtime.rs)
+          want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src/browser/runtime.rs)
           # probe-quiet: a browser that does not run answers empty, which is not the pinned version: the pin is installed next, with a notice
           have=$("${CHROMIUM_TEST_PATH:-/nonexistent}" --version 2>/dev/null | awk '{ print $NF }' || true)
           if [ -n "$want" ] && [ "$have" = "$want" ]; then
@@ -326,7 +326,7 @@ jobs:
             exit 0
           fi
           echo "::notice::the CI image has Chrome for Testing ${have:-none}, Debrief pins ${want:-?}: installing the pin."
-          out=$(node ../../conformance/ci/install-test-browser.mjs --rust-source app/src-tauri/src/browser/runtime.rs \
+          out=$(node ../../conformance/ci/install-test-browser.mjs --rust-source app/src/browser/runtime.rs \
             --dir "$RUNNER_TEMP/debrief-test-browser" --env-prefix DEBRIEF)
           printf '%s\n' "$out"
           case "$out" in *"CHROMIUM_TEST_PATH="*) ;; *) echo "::error::the test browser installer printed no CHROMIUM_TEST_PATH"; exit 1 ;; esac
@@ -460,7 +460,7 @@ jobs:
       # downloaded once per pin. Sets CHROMIUM_TEST_PATH and DEBRIEF_REQUIRE_TEST_BROWSER=1.
       - uses: ./.gitea/actions/install-test-browser
         with:
-          rust-source: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/src-tauri/src/browser/runtime.rs
+          rust-source: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/src/browser/runtime.rs
           env-prefix: DEBRIEF
           dir: ${{ env.DEBRIEF_TEST_BROWSER_DIR }}
 

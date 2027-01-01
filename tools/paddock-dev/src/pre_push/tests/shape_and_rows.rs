@@ -367,7 +367,7 @@ fn a_documentation_change_in_an_app_plans_no_clippy_or_fmt_row_and_a_rust_change
         "apps/dyno/docs/x.txt",
     ]);
     assert!(docs.is_empty(), "documentation plans a lint row: {docs:?}");
-    let code = lint(&["apps/dyno/app/src-tauri/src/lib.rs"]);
+    let code = lint(&["apps/dyno/app/src/lib.rs"]);
     for row in ["clippy apps/dyno", "clippy-windows apps/dyno", "fmt apps/dyno"] {
         assert!(code.iter().any(|id| id == row), "{row} missing: {code:?}");
     }
@@ -379,7 +379,7 @@ fn a_documentation_change_in_an_app_plans_no_clippy_or_fmt_row_and_a_rust_change
     ] {
         assert!(lint(&[f]).iter().any(|id| id == "clippy apps/dyno"), "{f} must plan the lint rows");
     }
-    let both = lint(&["apps/dyno/AGENTS.md", "apps/dyno/app/src-tauri/src/lib.rs"]);
+    let both = lint(&["apps/dyno/AGENTS.md", "apps/dyno/app/src/lib.rs"]);
     assert!(both.iter().any(|id| id == "clippy apps/dyno"), "{both:?}");
 }
 

@@ -19,7 +19,7 @@ regexes = [
 description = "an invented value in a redaction test: the code under test must hide it"
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^apps/debrief/app/src-tauri/src/activity/report\.rs$''']
+paths = ['''^apps/debrief/app/src/activity/report\.rs$''']
 regexes = [
   '''^abcd1234efgh$''',
 ]

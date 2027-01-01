@@ -2,17 +2,17 @@
  "_comment": "Known state races of ER-21 / C71 (an assertion on a field the wait before it did not read; a copy of the current status after a timer wait), by file and hash of the normalised line. May only shrink; wait for the field itself and delete the entry.",
  "sites": [
   {
-   "file": "apps/debrief/app/src-tauri/src/ai/tests.rs",
+   "file": "apps/debrief/app/src/ai/tests.rs",
    "line": 988,
    "hash": "7082ab131971ef39"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/service.rs",
+   "file": "apps/debrief/app/src/jobs/service.rs",
    "line": 1255,
    "hash": "d56b6dd03bb2414f"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/updater/tests.rs",
+   "file": "apps/debrief/app/src/updater/tests.rs",
    "line": 829,
    "hash": "c214e9914f62c10d"
   },

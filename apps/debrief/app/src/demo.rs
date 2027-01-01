@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn the_repository_has_every_sample_that_the_demo_opens() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         assert_eq!(demo_paths_in(Some(&repo)).len(), DEMO_FOLDERS.len());
     }
 }

@@ -11,7 +11,7 @@ crates/dyno-agent        the agent: sampler, server, handlers, store, rollup, se
 crates/dyno-helper       the optional privileged helper (ADR 0027): closed request list, per-OS install through paddock-service
 crates/dyno-plugin-api   what a plugin depends on; crates/dyno-plugin-host guards plugins
 plugins/                 example plugin
-app/src-tauri            the app, crate dyno-app: the window and its pages (GPUI, on the kit in ../../kit), link to the agent, tray, start at login, AI access
+app            the app, crate dyno-app: the window and its pages (GPUI, on the kit in ../../kit), link to the agent, tray, start at login, AI access
 diagrams/                draw.io sources and SVGs
 docs/                    this documentation, ADRs, screenshots
 scripts/                 checks of what ships and what the texts promise, wire fixtures, the pin of the disk-health tool
@@ -70,7 +70,7 @@ with another `TZ`).
 
 ## App icon
 
-The icon set is not drawn here. It comes from Paddock's `icons/dyno`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and the
+The icon set is not drawn here. It comes from Paddock's `icons/dyno`, the family's isometric icon: `app/icons` (the app's icons and the
 pictures that the tray code embeds) and `docs/images/dyno-icon.svg` for the README. Never keep a local icon source: it would
 revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
 
@@ -100,7 +100,7 @@ exported picture in both themes before committing and update its date.
 | Support a new OS or sensor | a new adapter behind `dyno_core::ports` in `dyno-platform` |
 | Add a request | `dyno_core::protocol` (`Request`, `Reply`, `PROTOCOL_VERSION`), a handler in `dyno-agent`; `scripts/regen-wire-fixtures.sh` records its JSON |
 | Add a setting | `dyno_core::settings` (optional with a default; bump `SCHEMA_VERSION` for a breaking change and add a migration with a test) |
-| Add something the app does by itself | `app/src-tauri/src`: a decision with its test, a function in `commands.rs`; what a window has to do goes through `front.rs` |
+| Add something the app does by itself | `app/src`: a decision with its test, a function in `commands.rs`; what a window has to do goes through `front.rs` |
 | Write a plugin | [plugins.md](plugins.md) |
 | Record a decision | a new ADR in `docs/adr/` and a line in its README |
 

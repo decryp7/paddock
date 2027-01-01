@@ -2,13 +2,13 @@
 //! file is golden-tested on every OS (`tests/golden/`):
 //!
 //! - [`launchd_plist`]: the launch agent or daemon, either [`LaunchdProgram::Bundled`] (the plist an app ships in
-//!   `Contents/Library/LaunchAgents` for `SMAppService`; it replaces the hand-written `src-tauri/macos/*.plist`) or
+//!   `Contents/Library/LaunchAgents` for `SMAppService`; it replaces the hand-written `app/macos/*.plist`) or
 //!   [`LaunchdProgram::File`] (a plist written to `~/Library/LaunchAgents` or `/Library/LaunchDaemons`).
 //! - [`systemd_unit`]: the user or system unit, every word quoted so nothing is split or expanded.
 //! - [`windows_command_line`]: the `Run` value, quoted by the C runtime's rules.
 //! - [`scm_config`] and [`sc_commands`]: the Windows service as `sc.exe` calls (delayed automatic start, LocalSystem,
 //!   restart on failure after 10 s, 1 min, 5 min, reset after a day).
-//! - [`nsis_hooks`]: `src-tauri/windows/installer-hooks.nsh` (replaces the three hand-written copies).
+//! - [`nsis_hooks`]: `app/windows/installer-hooks.nsh` (replaces the three hand-written copies).
 
 use crate::backend::Start;
 use crate::hardening::{SDDL_USERS_MAY_START, Sandbox};
@@ -519,7 +519,7 @@ pub fn sc_script(c: &ScmConfig) -> String {
     o
 }
 
-/// The NSIS installer hooks (`bundle.windows.nsis.installerHooks`, `src-tauri/windows/installer-hooks.nsh`).
+/// The NSIS installer hooks (`bundle.windows.nsis.installerHooks`, `app/windows/installer-hooks.nsh`).
 ///
 /// - [`Kind::SystemService`] (a per-machine installer, which runs elevated): before an upgrade the old service is
 ///   removed so its binary can be replaced, after installing the service is registered and started (a failure tells

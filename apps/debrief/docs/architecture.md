@@ -4,7 +4,7 @@ This page ties together the design diagrams in [`docs/diagrams/`](diagrams/). Th
 them are in [ADR 0001](adr/0001-architecture.md); extension points are in [plugins.md](plugins.md);
 planned work is in [roadmap.md](roadmap.md). In short: a Rust engine (`crates/debrief-core`) behind the
 store ports (`debrief_core::ports`) and `Importer` port, and the app's services
-(`app/src-tauri`) around it.
+(`app`) around it.
 
 > **The web window is gone (30 December 2026, roadmap 1706).** The parts below about the Tauri shell and the Angular UI, and the diagrams, show the
 > web version; its source is at commit `d4a3f7b985`. They are written and drawn anew with the GPUI version. The engine, the store, the plugins
@@ -35,7 +35,7 @@ flowchart LR
     ws --> q["Query, timeline, charts,<br/>analysis, export"]
   end
   ws -. "debrief-ipc frames" .- worker["Store worker<br/>(DuckDB + Tantivy)"]
-  subgraph shell["app/src-tauri (Tauri 2 shell)"]
+  subgraph shell["app (Tauri 2 shell)"]
     cmds["Commands (validate IPC)"]
   end
   subgraph ui["app/src (Angular 22 UI)"]
@@ -50,7 +50,7 @@ flowchart LR
   aggregation, analysis, live tail and alerts, exports, projects, and the plugin runtime (registry,
   manifests and dependency graph, services and extension points, the typed event bus, the watchdog,
   plugin marker kinds and annotators).
-- **Shell** (`app/src-tauri`): thin Tauri 2 commands that validate every argument and run work off the
+- **Shell** (`app`): thin Tauri 2 commands that validate every argument and run work off the
   UI thread; least-privilege capabilities and a strict CSP. Every window has its own workspace:
   commands take the calling window's state (`CurrentWindow`) and window-specific events go to that
   window only. App-wide parts: the window manager (open, close, last-window behaviour), single-instance
@@ -87,7 +87,7 @@ flowchart LR
 | `debrief-video` | library | Video sources: the pinned LGPL FFmpeg runtime (download, self-test, rollback), sandboxed `ffmpeg`/`ffprobe` runs, pure frame selection and alignment to the logs, and the `.frames` record that `debrief-core`'s `VideoFramesImporter` reads ([ADR 0033](adr/0033-video-sources-ffmpeg-runtime.md)). |
 | `debrief-plugin-dotnet`, `debrief-plugin-native`, `debrief-plugin-dumps` | plugins | .NET profiling by ETW and EventPipe ([ADR 0019](adr/0019-dotnet-profiling.md)), native profiling ([ADR 0022](adr/0022-native-profiling.md)), dump and UMDH readers and the dump capture tool ([ADR 0023](adr/0023-dumps-and-umdh.md)). |
 | `debrief-plugin-package`, `debrief-plugin-test`, `debrief-plugin-e2e`, `cargo-debrief-plugin` | plugin SDK ([ADR 0027](adr/0027-plugin-sdk.md)) | The signed `.debriefplugin` package format, the test harness for plugin authors, end-to-end tests of a third-party plugin, and the `cargo debrief-plugin` tool. See [plugin-sdk.md](plugin-sdk.md). |
-| `app/src-tauri` (`debrief-app`) | shell | Tauri commands, windows, tray, sessions; depends on ports only. |
+| `app` (`debrief-app`) | shell | Tauri commands, windows, tray, sessions; depends on ports only. |
 
 The engine modules added for sharing and analysis are `redact/` (one redactor for the redacted
 view, exports, reports and bundles), `report/` (versioned report model, Markdown and HTML),
@@ -179,13 +179,13 @@ engine-internal machinery for built-in code; plugins cannot use them.
 
 Built-in events: `RecordsAppended`, `ProfileChanged`, `LiveAlertRaised`, `PluginStateChanged` and
 `WorkspaceCleared` from the engine; `SnapshotTaken` from the shell after it saves an error snapshot
-(`app/src-tauri/src/snapshots.rs`).
+(`app/src/snapshots.rs`).
 
 The shell reaches the runtime through the workspace: it deactivates a window's plugins when the window
-closes and every window's plugins on app exit (`shutdown_plugins` in `app/src-tauri/src/windows.rs`,
+closes and every window's plugins on app exit (`shutdown_plugins` in `app/src/windows.rs`,
 called from `RunEvent::Exit` in `lib.rs`); it compares plugin health before and after workspace commands and
 emits new failures as `debrief://error` engine errors of kind `plugin-crash`, `plugin-quarantined` or
-`plugin-inactive` (`app/src-tauri/src/engine_errors.rs`); and it serves `plugin_events` (event-bus
+`plugin-inactive` (`app/src/engine_errors.rs`); and it serves `plugin_events` (event-bus
 counters) and `annotations` (`workspace_commands.rs`). The UI shows them in the *Health* tab of the Plugins view
 (`app/src/app/plugins-panel/`, `app/src/app/tools/health/`), the markers manager (plugin kinds, read-only rules, overrides) and the
 timeline.
@@ -198,7 +198,7 @@ runs each plugin in its own sandboxed process ([ADR 0017](adr/0017-one-ipc-out-o
 
 ## Windows, instances and sessions (shell)
 
-`app/src-tauri/src/lib.rs` is the composition root; its module comment says where new commands and
+`app/src/lib.rs` is the composition root; its module comment says where new commands and
 state go.
 
 | Module | Responsibility |
@@ -262,7 +262,7 @@ after a refresh, from a cursor and throttled. Clock offsets (`Skew`) are applied
 
 `debrief_core::live::LiveSession` (one per window) evaluates alert rules, silence and the anomaly detectors over `Query`/`Analysis`
 after each refresh, keeps cooldowns and mutes, and builds the per-file status with lines per second. The shell
-(`app/src-tauri/src/live.rs`) adapts `notify` to the engine's `WatcherFactory` (`workspace/tail/` holds the watching, rolling-file
+(`app/src/live.rs`) adapts `notify` to the engine's `WatcherFactory` (`workspace/tail/` holds the watching, rolling-file
 and identity code, and the in-memory reference implementation), runs each window's session and registers it as a background
 task. Stopping a session never waits: it sets the session's `StopToken` and a reaper thread ends the worker and the watchers.
 Commands: `set_live`, `tail_status`, `live_state` (restores the UI after a webview reload), `mute_alerts` / `unmute_alerts`,

@@ -45,7 +45,7 @@ pub struct CleanArgs {
     pub scheduled: bool,
 }
 
-/// How deep the search for build output looks: `apps/<app>/app/src-tauri/target` is five below the worktree.
+/// How deep the search for build output looks: `apps/<app>/app/target` is five below the worktree.
 const DEPTH: usize = 7;
 
 /// The build output below `worktree`, sorted: folders named `node_modules`, and folders named `target` with cargo's mark. Links are not

@@ -8,7 +8,7 @@ PC health monitor, task manager with superpowers, cleanup and tuning (Windows + 
 - `crates/dyno-agent`: background process (child of the app): sampler, SQLite history (`store.rs`), JSON state files (`files.rs`), cleanup I/O, request handlers.
 - `paddock-ipc` (shared, in `crates/` of the repository): framed postcard IPC with token handshake; `crates/dyno-plugin-api`, `crates/dyno-plugin-host`, `plugins/dyno-plugin-example`, `templates/plugin`.
 - `crates/dyno-helper`: the privileged helper; not shipped in 1.0 (ADR 0021/0022), planned for 1.1.
-- `app/src-tauri` (`dyno-app`): the app without its window (gate, agent_start, link, tray, login, quit, commands); ports for a window in `front.rs`. The web window is gone (roadmap 1706).
+- `app` (`dyno-app`): the app without its window (gate, agent_start, link, tray, login, quit, commands); ports for a window in `front.rs`. The web window is gone (roadmap 1706).
 - `docs/adr/`: decisions (planned, not written yet: 0001 architecture, 0002 sampling+storage, 0003 grouping, 0004 throttling, 0005 cleanup safety, 0006 helper, 0007 plugins, 0008 Pitwall integration point).
 
 ## Invariants

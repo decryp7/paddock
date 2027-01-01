@@ -2,32 +2,32 @@
  "_comment": "Known fixed budgets of ADR 0071 / C71 (a Duration or timeout under 40 s given to a wait or a start setting), by file and hash of the normalised line (line is for reading only). May only shrink; migrate a site to the condition wait (ready or exit) and delete its entry.",
  "sites": [
   {
-   "file": "apps/debrief/app/src-tauri/src/after_first_paint.rs",
+   "file": "apps/debrief/app/src/after_first_paint.rs",
    "line": 116,
    "hash": "b7e1269d3179b163"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/after_first_paint.rs",
+   "file": "apps/debrief/app/src/after_first_paint.rs",
    "line": 136,
    "hash": "8c652b5267e94a90"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/service.rs",
+   "file": "apps/debrief/app/src/jobs/service.rs",
    "line": 1088,
    "hash": "95aab429f1af29ca"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
+   "file": "apps/debrief/app/src/jobs/tests.rs",
    "line": 43,
    "hash": "4e176cc84d34e8bd"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/lib.rs",
+   "file": "apps/debrief/app/src/lib.rs",
    "line": 555,
    "hash": "5e357144c042ec53"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/live.rs",
+   "file": "apps/debrief/app/src/live.rs",
    "line": 806,
    "hash": "7013f0dc80f4f11f"
   },
@@ -147,17 +147,17 @@
    "hash": "082ea6dc96b24c63"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/chat_host/chats_tests.rs",
+   "file": "apps/pitwall/app/src/chat_host/chats_tests.rs",
    "line": 248,
    "hash": "49cfc3a5832cf25e"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/chat_host/chats_tests.rs",
+   "file": "apps/pitwall/app/src/chat_host/chats_tests.rs",
    "line": 380,
    "hash": "49cfc3a5832cf25e"
   },
   {
-   "file": "apps/pitwall/app/src-tauri/src/chat_host/tests.rs",
+   "file": "apps/pitwall/app/src/chat_host/tests.rs",
    "line": 73,
    "hash": "5888d49e7b2fc471"
   },
