@@ -5,7 +5,6 @@ use crate::helpers::*;
 use paddock_env::held_lock::{HeldLock, Mode};
 #[cfg(unix)]
 use paddock_run::exit;
-use paddock_run::room::{Admission, Asks, learn};
 #[cfg(unix)]
 use paddock_run::runner::{Given, step};
 use paddock_run::runner::{RunOpts, run};
@@ -26,11 +25,11 @@ fn plant_other(rig: &Rig) -> HeldLock {
         .expect("nobody else holds the planted file")
 }
 
-/// A build on a machine with `memory_mb` MiB free, beside another running step: its exit code, what was said, the log.
+/// A build on a machine with `idle` percent of its processor time free, beside another running step: its exit code, what was said, the log.
 #[cfg(unix)]
-fn build(memory_mb: u64) -> (i32, String, String) {
+fn build(idle: f64) -> (i32, String, String) {
     let rig = Rig::new();
-    rig.load.set_memory_mb(Some(memory_mb));
+    rig.load.set_idle(Some(idle));
     let other = plant_other(&rig);
     let a = rig.agent(41);
     let args = Argv::new(["vitest", "run"]);
@@ -55,9 +54,9 @@ fn build(memory_mb: u64) -> (i32, String, String) {
 #[cfg(unix)]
 #[test]
 fn a_build_on_a_full_machine_waits_says_why_and_starts_with_one_thread_in_the_end() {
-    let (code, said, log) = build(4096);
+    let (code, said, log) = build(1.0);
     assert_eq!(code, 0, "{said}");
-    let line = "A waits for room: only 4.0 GB of memory is free; it starts after";
+    let line = "A waits for room: every processor is in use (1 % idle); it starts after";
     assert!(said.contains(line), "{said}");
     assert!(said.contains("Running now: other"), "{said}");
     assert!(
@@ -66,11 +65,7 @@ fn a_build_on_a_full_machine_waits_says_why_and_starts_with_one_thread_in_the_en
     );
     assert!(log.ends_with("\n1\nvitest --maxWorkers=1 run\n"), "{log}");
     let looked = log.lines().find(|l| l.contains("looked for room")).unwrap();
-    for part in [
-        "free memory 4.0 GB",
-        "\"NeededMemoryMb\":8192",
-        "\"Missing\":",
-    ] {
+    for part in ["processor idle 1 %", "\"Missing\":\"every", "\"Late\":true"] {
         assert!(looked.contains(part), "{looked}");
     }
 }
@@ -78,10 +73,11 @@ fn a_build_on_a_full_machine_waits_says_why_and_starts_with_one_thread_in_the_en
 #[cfg(unix)]
 #[test]
 fn a_build_on_a_machine_with_room_starts_as_it_is() {
-    let (code, said, log) = build(9000);
+    let (code, said, log) = build(50.0);
     assert_eq!(code, 0, "{said}");
+    assert!(!said.contains("::warning::"), "{said}");
     assert!(
-        !said.contains("room") && !said.contains("::warning::"),
+        said.contains("s for room: the pause between its two looks"),
         "{said}"
     );
     assert!(log.ends_with("\n1\nvitest run\n"), "{log}");
@@ -92,7 +88,7 @@ fn a_build_on_a_machine_with_room_starts_as_it_is() {
 #[test]
 fn a_stop_during_the_wait_starts_nothing() {
     let rig = Rig::new();
-    rig.load.set_memory_mb(Some(4096));
+    rig.load.set_idle(Some(0.0));
     let a = rig.agent(45);
     let args = Argv::new(["vitest", "run"]);
     let mut given = Given::of(&args);
@@ -105,81 +101,6 @@ fn a_stop_during_the_wait_starts_nothing() {
     let over = step(&a.h, &req("A"), given, RunOpts::default(), &stop);
     assert_eq!((over.end.exit, over.by), (143, None), "{}", a.said());
     assert!(!made.load(std::sync::atomic::Ordering::SeqCst));
-}
-
-/// Whether a build whose last good runs needed `bytes` waits on a machine with 4 GiB free.
-fn waits_with_a_need_of(bytes: u64) -> bool {
-    let rig = Rig::new();
-    rig.load.set_memory_mb(Some(4096));
-    let a = rig.agent(44);
-    learn(&a.h, "row", Some(bytes)).unwrap();
-    let asks = Asks {
-        name: "A",
-        key: Some("row"),
-        words: &["cargo", "build"].map(String::from),
-        ..Asks::default()
-    };
-    let waits = || a.said().contains("waits for room");
-    assert!(Admission::of(Some(&a.h), &asks, &waits).has_looked());
-    waits()
-}
-
-/// What the last good runs of the row needed is the limit, in the place of the machine's number. A run waits once, and another run of the
-/// same process has a wait of its own.
-#[test]
-fn a_step_waits_only_when_it_needed_more_than_is_free() {
-    assert!(!waits_with_a_need_of(1 << 30));
-    assert!(waits_with_a_need_of(6 << 30));
-}
-
-/// Two steps of one run wait together: the one that joins leaves at its own stop, and what it needs counts for the look of the first.
-#[test]
-fn a_step_that_joins_a_wait_keeps_its_stop_and_brings_its_need() {
-    use std::sync::mpsc::channel;
-    let rig = Rig::new();
-    rig.load.set_memory_mb(Some(512));
-    let a = rig.agent(46);
-    let h = &a.h;
-    learn(h, "small", Some(1 << 30)).unwrap();
-    learn(h, "large", Some(6 << 30)).unwrap();
-    let words = ["cargo", "build"].map(String::from);
-    let asks = |name| Asks {
-        name,
-        key: Some(name),
-        words: &words,
-        ..Asks::default()
-    };
-    let (begun, has_begun) = channel();
-    let (go, may_go) = channel::<()>();
-    let asks = &asks;
-    let first = std::thread::scope(|s| {
-        let first = s.spawn(move || {
-            // Asked in each turn of the wait; the first turn stands until the test lets it go on.
-            let stopped = || {
-                let _ = begun.send(());
-                let _ = may_go.recv();
-                false
-            };
-            Admission::of(Some(h), &asks("small"), &stopped)
-        });
-        has_begun.recv().unwrap();
-        let joins = s.spawn(move || Admission::of(Some(h), &asks("large"), &|| true));
-        paddock_testkit::wait::wait_until("the one that is stopped leaves", || joins.is_finished());
-        assert!(
-            joins.join().unwrap().words().is_none(),
-            "nothing of the wait"
-        );
-        // Enough for the first alone, and not for both.
-        rig.load.set_memory_mb(Some(4096));
-        drop(go);
-        first.join().unwrap()
-    });
-    assert!(first.words().is_some(), "no room for both, so one thread");
-    assert!(
-        a.said().contains("only 4.0 GB of memory is free"),
-        "{}",
-        a.said()
-    );
 }
 
 /// A typed command of a few milliseconds must not wait for the next look of a slow loop. One quick start out of many proves it, so a

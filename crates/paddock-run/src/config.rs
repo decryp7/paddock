@@ -46,8 +46,6 @@ pub struct Config {
     pub about: crate::programs::About,
     /// When a step waits for room on the machine, and how long ([`crate::room`]).
     pub wait: crate::room::Limits,
-    /// Whether this work goes first ([`crate::room::FIRST_VAR`]).
-    pub first: bool,
     /// Whether what started this run has waited already ([`crate::room::PASSED_VAR`]).
     pub waited: bool,
     /// Variables the command gets on top of the caller's own ([`crate::program::Around::set`]).
@@ -126,7 +124,6 @@ impl Config {
             parent: None,
             about: crate::programs::About::default(),
             wait: crate::room::Limits::default(),
-            first: get(crate::room::FIRST_VAR).is_some_and(|v| v == "1"),
             waited: crate::room::passed(get),
             set: Vec::new(),
             judge: crate::launch::Limits::default(),

@@ -3,12 +3,18 @@ use crate::clock::FakeClock;
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
-/// A machine that shows one figure after the other; the last one stays.
-struct Machine(Mutex<Vec<(Option<f64>, Option<u64>)>>);
+/// A machine that shows one share of idle time after the other, one for each look; the last one stays.
+struct Machine {
+    idle: Mutex<Vec<Option<f64>>>,
+    asked: Mutex<u32>,
+}
 
 impl Machine {
-    fn now(&self) -> (Option<f64>, Option<u64>) {
-        self.0.lock().unwrap()[0]
+    fn shows(idle: &[Option<f64>]) -> Machine {
+        Machine {
+            idle: Mutex::new(idle.to_vec()),
+            asked: Mutex::new(0),
+        }
     }
 }
 
@@ -17,60 +23,25 @@ impl LoadSource for Machine {
         None
     }
     fn idle_percent(&self) -> Option<f64> {
-        self.now().0
-    }
-    fn available_memory_mb(&self) -> Option<u64> {
-        let mut all = self.0.lock().unwrap();
-        let memory = all[0].1;
-        // The memory is the last thing a look reads.
-        if all.len() > 1 {
-            all.remove(0);
-        }
-        memory
-    }
-}
-
-/// Others: how often the line is taken, and how often work that goes first is seen.
-#[derive(Default)]
-struct Others {
-    taken: Cell<u32>,
-    first: Cell<u32>,
-}
-
-fn down(n: &Cell<u32>) -> bool {
-    let left = n.get();
-    n.set(left.saturating_sub(1));
-    left > 0
-}
-
-impl Line for Others {
-    fn front(&self) -> Front {
-        if down(&self.taken) {
-            Front::Taken
+        let (mut all, mut asked) = (self.idle.lock().unwrap(), self.asked.lock().unwrap());
+        *asked += 1;
+        // A look asks twice: the first time only begins the time that it is about.
+        if asked.is_multiple_of(2) && all.len() > 1 {
+            all.remove(0)
         } else {
-            Front::Without("a test".into())
+            all[0]
         }
-    }
-    fn first_waits(&self) -> bool {
-        down(&self.first)
-    }
-    fn announce(&self) -> Announced {
-        Announced::Held(None)
     }
 }
 
-const GB: u64 = 1024;
-
-/// One wait on a machine that shows `seen`: how it ended, and what was said.
-fn waits(seen: &[(Option<f64>, Option<u64>)], line: &Others, first: bool) -> (Room, Vec<String>) {
-    let (machine, clock) = (Machine(Mutex::new(seen.to_vec())), FakeClock::at_secs(1));
+/// One wait on a machine that shows `seen`, with pauses that `random` decides: how it ended, and what was said.
+fn waits(seen: &[Option<f64>], random: f64) -> (Room, Vec<String>) {
     let said = RefCell::new(Vec::new());
     let world = World {
-        load: &machine,
-        clock: &clock,
-        line,
-        need: &|| 8 * GB,
-        first,
+        load: &Machine::shows(seen),
+        clock: &FakeClock::at_secs(1),
+        turn: &Turn::default(),
+        random: &|| random,
         stopped: &|| false,
         say: &|l: &str| said.borrow_mut().push(l.to_string()),
     };
@@ -78,130 +49,197 @@ fn waits(seen: &[(Option<f64>, Option<u64>)], line: &Others, first: bool) -> (Ro
     (room, said.into_inner())
 }
 
-/// (idle, memory, need, others, time): what a step does.
+/// The rule: (room now, room at the look before, seconds waited) and what follows with a longest wait of 600 s.
+#[test]
+fn a_step_starts_after_two_looks_that_found_room_or_at_the_end_of_the_longest_wait() {
+    for (free, before, secs, want) in [
+        (true, true, 1, Next::Start),
+        (true, true, 600, Next::Start),
+        (true, false, 1, Next::Again),
+        (true, false, 599, Next::Again),
+        (true, false, 600, Next::Start),
+        (false, true, 1, Next::Again),
+        (false, false, 1, Next::Again),
+        (false, false, 599, Next::Again),
+        (false, true, 600, Next::Late),
+        (false, false, 600, Next::Late),
+    ] {
+        // clock: data — the times of the table
+        let (waited, longest) = (Duration::from_secs(secs), Duration::from_secs(600));
+        let got = next(free, before, waited, longest);
+        assert_eq!(got, want, "{free} {before} {secs}");
+    }
+}
+
+/// What the looks show, one after the other; how long it waits in ms, how often it looks, and what was in the way last.
 #[test]
 fn a_step_waits_only_while_the_machine_is_full() {
-    let (much, calm) = (Some(64 * GB), Some(90.0));
-    // One look says it: no wait, whoever cannot be read.
-    for seen in [
-        (calm, much),
-        (Some(5.0), much),
-        (Some(50.0), Some(8 * GB)),
-        (None, much),
-        (calm, None),
-        (None, None),
+    let (full, calm) = (Some(0.0), Some(30.0));
+    for (seen, ms, looks, why) in [
+        // Two short looks and a pause of 3 s between them.
+        (&[calm][..], 3500, 2, None),
+        (&[Some(5.0)], 3500, 2, None),
+        // What cannot be read holds nobody up.
+        (&[None], 3500, 2, None),
+        // A short peak costs one long look.
+        (&[full, calm], 6500, 2, None),
+        // Another program started in the pause: the next look is a long one again, and two in a row have to find room.
+        (&[calm, full, full, calm, calm], 12_750, 4, full),
+        (&[full, full, full, calm], 12_500, 4, full),
     ] {
-        let (room, said) = waits(&[seen], &Others::default(), false);
-        assert_eq!(
-            (room.late, room.why, said.len()),
-            (None, None, 0),
-            "{seen:?}"
-        );
-        assert!(room.waited < Duration::from_secs(1), "{seen:?} {room:?}");
-        assert_eq!(room.seen.idle, seen.0);
+        let (room, said) = waits(seen, 0.5);
+        let got = (room.waited.as_millis(), room.looks, room.why, room.late);
+        assert_eq!(got, (ms, looks, why.map(Why::Processor), None), "{seen:?}");
+        assert_eq!(said.len(), usize::from(why.is_some()), "{seen:?} {said:?}");
     }
     // Full to the end: it starts after the longest wait and says every minute what is missing.
-    for (seen, why, word) in [
-        ((Some(4.9), much), Why::Processor(4.9), "every processor"),
+    let (room, said) = waits(&[Some(4.9)], 0.5);
+    assert_eq!(room.late, Some(Why::Processor(4.9)));
+    let secs = room.waited.as_secs();
+    assert!((600..=604).contains(&secs), "{secs}");
+    assert_eq!(said.len(), 10, "{said:?}");
+    let word = "every processor is in use (5 % idle)";
+    assert!(said.iter().all(|l| l.contains(word)), "{said:?}");
+    assert!(room.text().unwrap().contains(word), "{:?}", room.text());
+}
+
+/// Two programs that looked at the same moment look again at different ones.
+#[test]
+fn the_pause_is_a_fifth_of_the_longest_up_to_all_of_it() {
+    for (random, ms) in [(0.0, 1500), (0.5, 3500), (1.0, 5500)] {
+        let (room, _) = waits(&[Some(90.0)], random);
+        assert_eq!(room.waited.as_millis(), ms, "{random}");
+    }
+    let drawn: Vec<f64> = (0..16).map(|_| random()).collect();
+    assert!(drawn.iter().all(|r| (0.0..=1.0).contains(r)), "{drawn:?}");
+    assert!(drawn.iter().any(|r| *r != drawn[0]), "{drawn:?}");
+}
+
+/// What a step says and records of its wait.
+#[test]
+fn a_wait_names_what_was_in_the_way() {
+    let of = |secs, why, late, idle| {
+        let room = Room {
+            // clock: data — what a made-up wait says it took
+            waited: Duration::from_secs(secs),
+            looks: 2,
+            idle,
+            why,
+            late,
+        };
+        (room.service(), room.text().unwrap_or_default())
+    };
+    let (calm, full, behind) = (Some(30.0), Some(Why::Processor(0.0)), Some(Why::Behind));
+    for (got, service, text) in [
+        (of(0, None, None, calm), None, ""),
         (
-            (calm, Some(8 * GB - 1)),
-            Why::Memory(8 * GB - 1),
-            "8.0 GB of memory",
+            of(3, None, None, calm),
+            None,
+            "waited 3 s for room: the pause between its two looks",
         ),
-        ((None, Some(GB)), Why::Memory(GB), "1.0 GB of memory"),
+        (
+            of(9, full, None, calm),
+            Some("room-processor"),
+            "waited 9 s for room; last in the way: every processor is in use (0 % idle)",
+        ),
+        (
+            of(600, behind, behind, calm),
+            Some("room-behind"),
+            "no room after 600 s: another step of this program looks for room",
+        ),
+        (of(0, None, None, None), None, "processor idle not measured"),
     ] {
-        let (room, said) = waits(&[seen], &Others::default(), false);
-        assert_eq!(room.late, Some(why));
-        let secs = room.waited.as_secs();
-        assert!((600..=604).contains(&secs), "{secs}");
-        assert_eq!(said.len(), 10, "{said:?}");
-        assert!(said.iter().all(|l| l.contains(word)), "{said:?}");
-        assert!(room.text().unwrap().contains(word), "{:?}", room.text());
+        assert_eq!(got, (service, text.to_string()));
     }
 }
 
+/// A step that has not got the turn of its program does not look, and the time behind the other one belongs to the longest wait.
 #[test]
-fn a_short_peak_costs_one_long_look_and_a_waiter_starts_when_there_is_room() {
-    let (full, calm) = ((Some(0.0), Some(64 * GB)), (Some(30.0), Some(64 * GB)));
-    let (room, said) = waits(&[full, calm], &Others::default(), false);
-    assert_eq!((room.waited.as_millis(), said.len()), (3250, 0));
-    let (room, said) = waits(&[full, full, full, calm], &Others::default(), false);
-    assert_eq!((room.waited.as_millis(), said.len()), (9250, 1));
-    assert_eq!((room.late, room.service()), (None, Some("room-processor")));
-    assert_eq!(
-        room.text().unwrap(),
-        "waited 9 s for room; other waiting steps are not seen: a test"
-    );
-}
-
-/// The time behind others belongs to the longest wait, and work that goes first waits for nobody but the machine.
-#[test]
-fn others_and_work_that_goes_first() {
-    let calm = [(Some(90.0), Some(64 * GB))];
-    let others = |taken, first| Others {
-        taken: Cell::new(taken),
-        first: Cell::new(first),
-    };
-    let (room, _) = waits(&calm, &others(4, 0), false);
-    assert_eq!(
-        (room.why, room.waited.as_millis()),
-        (Some(Why::Behind), 5000)
-    );
-    let (room, _) = waits(&calm, &others(0, 6), false);
-    assert_eq!(
-        (room.why, room.waited.as_millis()),
-        (Some(Why::First), 6000)
-    );
-    let (room, _) = waits(&calm, &others(0, 6), true);
-    assert_eq!((room.why, room.waited.as_millis()), (None, 250));
-    let (room, _) = waits(&calm, &others(u32::MAX, 0), false);
-    assert_eq!((room.late, room.waited.as_secs()), (Some(Why::Behind), 600));
-}
-
-/// Work that goes first comes while a step looks at a machine with room: the step lets it go first.
-#[test]
-fn work_that_goes_first_counts_also_when_it_comes_during_a_look() {
-    struct Later<'a>(&'a FakeClock);
-    impl Line for Later<'_> {
-        fn front(&self) -> Front {
-            Front::Without("a test".into())
-        }
-        fn first_waits(&self) -> bool {
-            // It comes after the step was let through to its look, and has its room soon.
-            (1..2000).contains(&self.0.passed().as_millis())
-        }
-        fn announce(&self) -> Announced {
-            unreachable!("this one does not go first")
-        }
+fn the_steps_of_one_program_look_one_at_a_time() {
+    for (held, ms, looks, late) in [(5, 9000, 2, None), (9999, 600_000, 0, Some(Why::Behind))] {
+        let (clock, turn) = (FakeClock::at_secs(1), Turn::default());
+        let other = RefCell::new(turn.take());
+        assert!(other.borrow().is_some() && turn.take().is_none());
+        let world = World {
+            load: &Machine::shows(&[Some(90.0)]),
+            clock: &clock,
+            turn: &turn,
+            random: &|| 0.5,
+            stopped: &|| {
+                if clock.passed() >= Duration::from_secs(held) {
+                    other.take();
+                }
+                false
+            },
+            say: &|_| {},
+        };
+        let room = wait(&world, &Limits::default());
+        let got = (room.waited.as_millis(), room.looks, room.why, room.late);
+        assert_eq!(got, (ms, looks, Some(Why::Behind), late));
+        assert_eq!(
+            turn.take().is_some(),
+            late.is_none(),
+            "who started gives the turn back"
+        );
     }
-    let machine = Machine(Mutex::new(vec![(Some(90.0), Some(64 * GB))]));
-    let clock = FakeClock::at_secs(1);
-    let world = World {
-        load: &machine,
-        clock: &clock,
-        line: &Later(&clock),
-        need: &|| 8 * GB,
-        first: false,
-        stopped: &|| false,
-        say: &|_| {},
+}
+
+/// The turn is the one of the program around the step: all its steps have it, and another program does not.
+#[test]
+fn a_step_takes_the_turn_of_the_program_that_runs_it() {
+    use crate::launch::LogFile;
+    use crate::program::{Around, Job, job};
+    use crate::runner::{Given, RunOpts};
+    let dir = tempfile::tempdir().unwrap();
+    let env = [
+        ("HOME", dir.path().display().to_string()),
+        ("USERPROFILE", dir.path().display().to_string()),
+        ("DEVKIT_RUN_WAIT_IDLE", "0".into()),
+        // clock: expires — the longest wait behind the other step
+        ("DEVKIT_RUN_WAIT_MAX", "0.2".into()),
+    ];
+    let env = std::collections::HashMap::from(env.map(|(k, v)| (k.to_string(), v)));
+    let program = || Around {
+        state: Some(dir.path().join("state")),
+        ..Around::default()
     };
-    let room = wait(&world, &Limits::default());
-    assert_eq!((room.why, room.late), (Some(Why::First), None));
+    let (push, other) = (program(), program());
+    let held = push.turn.take().unwrap();
+    let says = |around: &Around, name: &str| {
+        let kept = dir.path().join(name);
+        let step = Job {
+            name,
+            given: Given {
+                argv: crate::safe::Argv::new(["vitest", "run"]),
+                command: Box::new(|_| paddock_proc::command("true")),
+                target: std::sync::Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap())),
+                started: None,
+            },
+            opts: RunOpts::default(),
+            row: None,
+        };
+        job(step, around, &env, &|| None);
+        let said = std::fs::read_to_string(kept).unwrap();
+        said.contains("another step of this program looks for room")
+    };
+    // Each row may get a copy of it.
+    let behind = [says(&push, "one"), says(&push.clone(), "two")];
+    assert_eq!((behind, says(&other, "other")), ([true; 2], false));
+    drop(held);
+    assert!(!says(&push, "three"));
 }
 
 /// Somebody sets the clock of the machine while a step waits: that makes the longest wait neither longer nor shorter.
 #[test]
 fn a_wait_is_not_measured_by_the_time_of_day() {
     for to in [1, 9_000_000] {
-        let machine = Machine(Mutex::new(vec![(Some(0.0), None)]));
         let clock = FakeClock::at_secs(1_000_000);
         let set = Cell::new(false);
         let world = World {
-            load: &machine,
+            load: &Machine::shows(&[Some(0.0)]),
             clock: &clock,
-            line: &Others::default(),
-            need: &|| 8 * GB,
-            first: false,
+            turn: &Turn::default(),
+            random: &|| 0.5,
             stopped: &|| false,
             say: &|_| {
                 if !set.replace(true) {
@@ -216,17 +254,13 @@ fn a_wait_is_not_measured_by_the_time_of_day() {
 
 #[test]
 fn a_waiter_that_is_told_to_stop_stops() {
-    let (machine, clock) = (
-        Machine(Mutex::new(vec![(Some(0.0), None)])),
-        FakeClock::at_secs(1),
-    );
+    let clock = FakeClock::at_secs(1);
     let from = clock.now_micros();
     let world = World {
-        load: &machine,
+        load: &Machine::shows(&[Some(0.0)]),
         clock: &clock,
-        line: &Others::default(),
-        need: &|| 8 * GB,
-        first: false,
+        turn: &Turn::default(),
+        random: &|| 0.5,
         stopped: &|| clock.now_micros() > from + 20_000_000,
         say: &|_| {},
     };
@@ -237,102 +271,6 @@ fn a_waiter_that_is_told_to_stop_stops() {
     );
 }
 
-/// Whoever asks whether work that goes first waits holds that lock for a moment, and its first try can fall into it (CI run 12039).
-#[test]
-fn a_first_one_is_seen_also_when_somebody_looked_at_its_first_try() {
-    let dir = tempfile::tempdir().unwrap();
-    let line = Files::of(dir.path());
-    let Front::Mine(Some(_front)) = line.front() else {
-        panic!("nobody has it");
-    };
-    let asks = HeldLock::try_lock(Files::open(&line.first).unwrap(), Mode::Exclusive).unwrap();
-    let asks = RefCell::new(Some(asks.expect("nobody has it")));
-    let (rounds, seen) = (Cell::new(0), Cell::new(false));
-    let machine = Machine(Mutex::new(vec![(Some(90.0), Some(64 * GB))]));
-    let room = Ask {
-        root: dir.path(),
-        limits: Limits::default(),
-        need: &|| 8 * GB,
-        first: true,
-        load: &machine,
-        clock: &FakeClock::at_secs(1),
-        // Asked once in each round, after the try.
-        stopped: &|| {
-            rounds.set(rounds.get() + 1);
-            if asks.take().is_none() {
-                seen.set(line.first_waits());
-            }
-            seen.get() || rounds.get() == 5
-        },
-        say: &|_| {},
-    }
-    .wait();
-    assert_eq!((seen.get(), rounds.get()), (true, 2), "{room:?}");
-    assert!(!line.first_waits(), "its wait is over");
-}
-
-/// What stands in the way of the lock can go while it waits. Until then the reason is said once, and never kept back.
-#[test]
-fn a_first_one_that_cannot_be_announced_says_so_and_tries_again() {
-    for goes in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let line = Files::of(dir.path());
-        std::fs::create_dir(&line.first).unwrap();
-        let machine = Machine(Mutex::new(vec![(Some(0.0), Some(64 * GB))]));
-        let clock = FakeClock::at_secs(1);
-        let (said, seen) = (RefCell::new(Vec::new()), Cell::new(false));
-        let room = Ask {
-            root: dir.path(),
-            limits: Limits::default(),
-            need: &|| 8 * GB,
-            first: true,
-            load: &machine,
-            clock: &clock,
-            stopped: &|| {
-                if goes && clock.passed() > Duration::from_secs(60) {
-                    let _ = std::fs::remove_dir(&line.first);
-                }
-                seen.set(seen.get() || line.first_waits());
-                false
-            },
-            say: &|l| said.borrow_mut().push(l.to_string()),
-        }
-        .wait();
-        assert_eq!(seen.get(), goes, "{room:?}");
-        let said = said.into_inner();
-        let told = said.iter().filter(|l| l.contains("goes first")).count();
-        assert_eq!(told, 1, "{said:?}");
-        let text = room.text().unwrap();
-        assert_eq!(text.contains("others never knew"), !goes, "{text}");
-        assert!(matches!(room.unheard, Some(Unheard::NoLock(_))) != goes);
-    }
-}
-
-/// The real files: one looks at a time, the right comes back when it is dropped, and work that goes first is seen while it waits.
-#[test]
-fn the_line_is_two_files_that_everyone_of_the_folder_shares() {
-    let dir = tempfile::tempdir().unwrap();
-    let (one, two) = (Files::of(dir.path()), Files::of(dir.path()));
-    let Front::Mine(Some(held)) = one.front() else {
-        panic!("nobody has it");
-    };
-    assert!(matches!(two.front(), Front::Taken));
-    drop(held);
-    assert!(matches!(two.front(), Front::Mine(Some(_))));
-    assert!(!two.first_waits());
-    let (a, b) = (one.announce(), one.announce());
-    let held = |of: &Announced| matches!(of, Announced::Held(Some(_)));
-    assert!(held(&a) && held(&b) && two.first_waits());
-    drop(a);
-    assert!(two.first_waits(), "the other one still waits");
-    drop(b);
-    assert!(!two.first_waits());
-    // A folder that is a file: nobody else is seen, and nobody waits for that.
-    let file = dir.path().join("file");
-    std::fs::write(&file, "").unwrap();
-    assert!(matches!(Files::of(&file).front(), Front::Without(_)));
-}
-
 #[test]
 fn the_numbers_come_from_a_variable_then_the_settings_file_then_the_code() {
     let of = |vars: &[(&str, &str)], file: Option<&str>| {
@@ -340,20 +278,12 @@ fn the_numbers_come_from_a_variable_then_the_settings_file_then_the_code() {
         Limits::of(&get, file)
     };
     assert_eq!(of(&[], None), (Limits::default(), vec![]));
-    let file =
-        "wait_idle = 10\nwait_max = 60 # here\nwait_memory_gb = 1.5\n[other]\nwait_apart = 1\n";
-    let (limits, wrong) = of(
-        &[
-            ("DEVKIT_RUN_WAIT_IDLE", "20"),
-            ("DEVKIT_RUN_WAIT_LOOK", "1"),
-        ],
-        Some(file),
-    );
+    let file = "wait_idle = 10\nwait_max = 60 # here\nwait_pause = 1.5\n[other]\nwait_look = 9\n";
+    let (limits, wrong) = of(&[("DEVKIT_RUN_WAIT_IDLE", "20")], Some(file));
     let want = Limits {
         idle: 20.0,
         // clock: data — the value read from the settings
-        look: Duration::from_secs(1),
-        memory_mb: 1536,
+        pause: Duration::from_millis(1500),
         // clock: data — the value read from the settings
         longest: Duration::from_secs(60),
         ..Limits::default()
@@ -434,10 +364,9 @@ fn threads_go_where_the_command_takes_them() {
         Some(words("cargo build --jobs=6"))
     );
     for line in [
-        // Another tool's subcommand: it waits as before, and is never given an option it may refuse (cargo-fuzz and cargo-deny do).
+        // Another tool's subcommand: it waits as before, and is never given an option it may refuse (cargo-fuzz does).
         "cargo fuzz build",
         "cargo +nightly fuzz build a -- -runs=1",
-        "cargo deny --all-features --workspace check",
         "cargo mutants --in-diff d --timeout 9 test",
         "cargo tauri build",
         "cargo --an-unknown-option build",
@@ -455,6 +384,8 @@ fn threads_go_where_the_command_takes_them() {
         "cargo fmt",
         "cargo metadata",
         "cargo xwin env",
+        // It reads the lock file and compiles nothing.
+        "cargo deny --all-features --workspace check",
         "cargo nextest --version",
         "git status",
         "npm ci",

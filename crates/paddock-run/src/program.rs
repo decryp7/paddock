@@ -39,8 +39,9 @@ pub struct Around {
     pub judge: Option<crate::launch::Limits>,
     /// Variables the command gets on top of the caller's own.
     pub set: Vec<(String, OsString)>,
-    /// The one wait for room of all steps ([`job`]) that get this value or a copy of it: a push and its rows wait once.
-    pub wait: Arc<crate::room::Once>,
+    /// The turn to look for room, shared by all steps ([`job`]) that get this value or a copy of it: of the rows of a push that run side by
+    /// side, one looks at a time.
+    pub turn: Arc<crate::room::Turn>,
 }
 
 impl Default for Around {
@@ -53,7 +54,7 @@ impl Default for Around {
             session_var: None,
             judge: None,
             set: Vec::new(),
-            wait: Arc::default(),
+            turn: Arc::default(),
         }
     }
 }
@@ -671,8 +672,8 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     }
 }
 
-/// `--look`: whether a step that compiles or tests would start now, or within `max_wait`. The exit code: 0 yes, 1 no, 2 when neither
-/// the processor nor the memory can be read.
+/// `--look`: whether a step that compiles or tests would start now, or within `max_wait`. The exit code: 0 yes, 1 no, 2 when the processors
+/// cannot be read. The free memory is only shown.
 fn look(h: &Session, max_wait: Option<std::time::Duration>) -> i32 {
     let mut limits = h.cfg.wait;
     // One look at the least: a longest wait of nothing means no wait at all.
@@ -680,23 +681,27 @@ fn look(h: &Session, max_wait: Option<std::time::Duration>) -> i32 {
     limits.longest = max_wait.unwrap_or_default().max(least);
     let signals = Signals::hear();
     let stop = || signals.code();
-    let room = crate::room::Ask {
-        root: &h.cfg.root,
-        limits,
-        need: &|| limits.memory_mb,
-        first: false,
+    let world = crate::room::World {
         load: h.load.as_ref(),
         clock: h.clock.as_ref(),
+        turn: &h.turn,
+        random: &crate::room::random,
         stopped: &|| stop().is_some(),
         say: &|line| (h.say)(line),
-    }
-    .wait();
-    let seen = room.seen.text();
-    let unread = room.seen.idle.is_none() && room.seen.memory_mb.is_none();
+    };
+    let room = crate::room::wait(&world, &limits);
+    let memory = h.load.available_memory_mb().map_or_else(
+        || "not measured".into(),
+        |mb| format!("{:.1} GB", mb as f64 / 1024.0),
+    );
+    let seen = format!(
+        "{}, free memory {memory}",
+        crate::room::idle_text(room.idle)
+    );
     let (code, answer) = match room.why {
         _ if stop().is_some() => return stop().unwrap_or_default(),
         Some(why) if room.late.is_some() => (1, format!("no: {why}; {seen}")),
-        _ if unread => (2, format!("not measured: {seen}")),
+        _ if room.idle.is_none() => (2, format!("not measured: {seen}")),
         _ => (0, format!("yes: {seen}")),
     };
     println!("{answer}");
@@ -745,7 +750,7 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
     };
     let h = Session {
-        wait: Arc::clone(&around.wait),
+        turn: Arc::clone(&around.turn),
         ..boot::session_with(cfg, &warnings, &run_id, Arc::new(say))
     };
     let cwd = (given.command)(args.raw())

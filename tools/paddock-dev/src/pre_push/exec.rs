@@ -718,7 +718,8 @@ enum Start {
     StaticRed(String),
 }
 
-/// The rows left and the heavy steps of the push in flight; no number of them is limited (user decisions 606, 652). Earlier, one heavy step at a time: heavy's slots followed the machine's
+/// The rows left and the heavy steps of the push in flight; no number of them is limited (user decisions 606, 652). Each
+/// waits for room by itself before its command starts, one after the other (`paddock_run::room`), and that holds no light row up. Earlier, one heavy step at a time: heavy's slots followed the machine's
 /// load (several when it is low), so a second heavy step of the same push would queue behind the first at high load, and that
 /// wait could not be told from waiting for other agents (ADR 0102). With one in flight, every second a heavy step queues is time
 /// spent waiting for others, and the next heavy step is decided only after the one before has ended. While a heavy step is in
@@ -1949,17 +1950,16 @@ mod tests {
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
         }
 
-        /// What a row waited for room before its command started is queued time of the row, never its run time. The machine is asked for
-        /// more memory than any has, so the row waits its whole second and then starts with one thread.
+        /// What a row waited for room before its command started is queued time of the row, never its run time. By its limit
+        /// every machine is full, so the row waits its whole second and then starts with one thread.
         #[test]
         fn the_wait_for_room_is_queued_time_of_the_row() {
             let d = tempfile::tempdir().unwrap();
             let mut ex = real(d.path());
             for (name, value) in [
                 (paddock_run::room::PASSED_VAR, ""),
-                ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
+                ("DEVKIT_RUN_WAIT_IDLE", "101"),
                 ("DEVKIT_RUN_WAIT_MAX", "1"),
-                ("DEVKIT_RUN_WAIT_APART", "0"),
             ] {
                 ex.env.insert(name.into(), value.into());
             }
@@ -1992,9 +1992,8 @@ mod tests {
             let mut ex = real(d.path());
             for (name, value) in [
                 (paddock_run::room::PASSED_VAR, ""),
-                ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
+                ("DEVKIT_RUN_WAIT_IDLE", "101"),
                 ("DEVKIT_RUN_WAIT_MAX", "3"),
-                ("DEVKIT_RUN_WAIT_APART", "0"),
             ] {
                 ex.env.insert(name.into(), value.into());
             }

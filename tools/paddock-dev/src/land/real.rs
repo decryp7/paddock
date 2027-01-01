@@ -532,9 +532,7 @@ impl Real {
         cmd.args(&args)
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GCM_INTERACTIVE", "never")
-            // A landing's builds wait before all others while the machine is full.
-            .env(paddock_run::room::FIRST_VAR, "1");
+            .env("GCM_INTERACTIVE", "never");
         // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
         if let Some(id) = self.logs.file_name() {
             cmd.env(paddock_run::programs::RUN_ID_VAR, id);
@@ -2075,12 +2073,12 @@ mod tests {
     /// `runs log` finds a landing's local logs by the id every command of it gets.
     #[cfg(unix)]
     #[test]
-    fn what_a_landing_starts_carries_its_id_and_goes_first() {
+    fn what_a_landing_starts_carries_its_id() {
         let d = tempfile::tempdir().unwrap();
         let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
-        let args = ["-c", "echo $DEVKIT_RUN_ID $DEVKIT_RUN_FIRST"];
+        let args = ["-c", "echo $DEVKIT_RUN_ID"];
         let ran = p.child("id", Path::new("sh"), &args, d.path(), Limits::hang_guarded()).unwrap();
-        assert_eq!(ran.whole().unwrap().trim(), "land-20261223102424-1 1");
+        assert_eq!(ran.whole().unwrap().trim(), "land-20261223102424-1");
     }
 
     /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:

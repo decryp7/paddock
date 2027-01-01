@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Each heavy step waits for room by itself (roadmap 1775)
+
+- `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program
+  waited once and then started all its steps together: 15 builds of one push, each with a thread for every processor. Of the steps of one program one looks at a time.
+- `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
+  step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
+- `paddock-run`: `cargo deny check` compiles nothing and no longer waits.
+
 ### One file that was packed as `.xz` (roadmap 2033)
 
 - `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.

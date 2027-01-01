@@ -20,7 +20,7 @@ use paddock_run::program::Around;
 use paddock_run::programs::{
     About, Asked, FileName, Id, Key, Made, MissReason, Missing, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work,
 };
-use paddock_run::room::{self, Admission, Asks};
+use paddock_run::room::{Admission, Asks};
 use paddock_run::session::Session;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -84,8 +84,6 @@ struct Recorder {
     about: About,
     /// `run` of this machine, for the wait before the job's first compile or test step; `None`: a job that does not wait.
     run: Option<Session>,
-    /// Whether the runner's settings name the folder in which its jobs wait in one line.
-    shared: bool,
 }
 
 impl Recorder {
@@ -131,7 +129,6 @@ impl Recorder {
                 let id = boot::run_id(get, &SystemClock, std::process::id());
                 boot::session(cfg, &wrong, &id, "run")
             }),
-            shared: var(get, "DEVKIT_RUN_DIR").is_ok(),
         }))
     }
 
@@ -141,13 +138,11 @@ impl Recorder {
         let done = self.folder.with_extension(format!("{}.room", self.trace.as_str()));
         let asks = Asks {
             name,
-            key: Some(&self.key(name)),
             work: Some(work),
             words,
             threads: None,
             // One that cannot be looked at costs one more look for room, never a step.
             settled: matches!(there(done.metadata()), There::Yes(_)),
-            alone: (!self.shared).then_some("this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR"),
         };
         let admission = Admission::of(self.run.as_ref(), &asks, stopped);
         if admission.has_looked()
@@ -159,22 +154,6 @@ impl Recorder {
             launch::say(&said);
         }
         admission
-    }
-
-    /// The name under which a step's memory is known on this runner.
-    fn key(&self, step: &str) -> String {
-        format!("{} / {step}", self.job.as_ref().map_or("", Title::as_str))
-    }
-
-    /// Keeps what a good compile or test step needed of the memory for its next run on this machine.
-    fn learn(&self, step: &str, work: Work, ended: &Ended) {
-        let good =
-            matches!(work, Work::Compile | Work::Test | Work::Check) && ended.by == By::Itself && ended.status.is_some_and(|s| s.success());
-        if let (Some(run), true) = (&self.run, good)
-            && let Err(e) = room::learn(run, &self.key(step), ended.peak)
-        {
-            launch::say(&format!("the memory this step needed is not kept: {e}"));
-        }
     }
 
     /// The record of one step: `argv` runs in `dir`.
@@ -201,10 +180,10 @@ impl Recorder {
 impl Recorder {
     /// Runs `step`, which may start now.
     fn admitted(&self, room: &Admission, mut step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
-        let (title, work) = (step.title.as_str().to_string(), step.work);
+        let title = step.title.as_str().to_string();
         room.hand_on(&mut step.command);
         step.facts = room.facts();
-        let ended = recorded(step, record, stop).map_err(|e| match e {
+        recorded(step, record, stop).map_err(|e| match e {
             // The step runs without a record: its reader is told so beside the records of the others. Where that fails too, the one
             // line in the step's log says both.
             NotRun::Unrecorded(step, why) => {
@@ -215,9 +194,7 @@ impl Recorder {
                 NotRun::Unrecorded(step, said)
             }
             no_start => no_start,
-        })?;
-        self.learn(&title, work, &ended);
-        Ok(ended)
+        })
     }
 }
 
@@ -663,7 +640,6 @@ mod tests {
                 status,
                 by,
                 quiet: None,
-                peak: None,
                 silent: false,
                 took: Duration::ZERO,
             })
