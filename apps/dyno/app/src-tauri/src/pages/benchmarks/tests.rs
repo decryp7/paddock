@@ -1133,7 +1133,7 @@ fn a_drive_that_comes_while_the_page_asks_is_seen_too(cx: &mut TestAppContext) {
     let (asked, goes_on) = stage.agent.drives_held(vec![OnWork::system()]);
     main.click("benchmarks");
     stage.until("the form is there", || main.shows("preset Full"));
-    stage.meanwhile(|| main.click("preset Full"));
+    stage.meanwhile(&goes_on, || main.click("preset Full"));
     stage.until("the page asks", || asked.load(Ordering::SeqCst));
     let mut cx = stage.cx.clone();
     let hears = cx.new(|cx| {

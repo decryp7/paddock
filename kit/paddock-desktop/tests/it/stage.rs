@@ -150,7 +150,7 @@ fn a_click_lands_while_the_test_holds_an_answer_back(cx: &mut TestAppContext) {
     stage.rests();
     let held = other.busy.lock().unwrap();
     page.click("add");
-    stage.meanwhile(|| page.click("add"));
+    stage.meanwhile(&held, || page.click("add"));
     stage.until("both are there", || other.value.load(Ordering::SeqCst) == 2);
     assert!(page.shows("shows-0"));
     drop(held);

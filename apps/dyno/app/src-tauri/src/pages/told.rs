@@ -161,8 +161,15 @@ where
     fn begins(&mut self, cx: &mut Context<Self>) {
         self.crossed = false;
         let answer = self.asker.ask(T::ASKS, T::of, cx);
+        #[cfg(test)]
+        let held = crate::data::asked::held::<T>(cx);
         self.asks = Some(cx.spawn(async move |told, cx| {
             let answer = answer.await;
+            #[cfg(test)]
+            if let Some(held) = held {
+                // conformance: dropped-error — dropped is let go, too
+                let _ = held.await;
+            }
             // conformance: dropped-error — the program ends
             let _ = told.update(cx, |told: &mut Self, cx| {
                 told.asks = None;

@@ -379,7 +379,7 @@ impl Palette {
         };
         let marks = marks(asked, &thing.label).into_iter().map(|range| (range, mark));
         let label = StyledText::new(thing.label.clone()).with_highlights(marks);
-        let id = format!("palette-{}", thing.id());
+        let (id, off) = (format!("palette-{}", thing.id()), thing.off);
         let icon = match &thing.icon {
             Some(icon) => Some(icon.clone()),
             None => thing.checked.then(|| Icon::new(IconName::Check)),
@@ -387,7 +387,7 @@ impl Palette {
         let accepts = cx.listener(move |palette: &mut Self, _: &gpui::ClickEvent, window, cx| palette.accept(row, window, cx));
         div()
             .id(SharedString::from(id.clone()))
-            .debug_selector(move || id)
+            .debug_selector(move || menu::said(&id, off))
             .relative()
             .flex()
             .flex_none()

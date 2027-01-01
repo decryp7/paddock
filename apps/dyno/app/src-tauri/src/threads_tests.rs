@@ -4,12 +4,14 @@
 use crate::data::words_of_now::sources;
 use std::path::Path;
 
-const STARTS: [&str; 5] = [
+const STARTS: [&str; 7] = [
     "thread::spawn(",
     "thread::Builder",
     "thread::scope(",
     "background::run(",
     "background::every(",
+    "background_spawn(",
+    "background_executor().spawn(",
 ];
 /// On the line before, with the reason behind it.
 const THREAD: &str = "// thread: ";

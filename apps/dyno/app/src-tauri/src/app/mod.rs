@@ -422,6 +422,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
     let updates = follows == Follows::AnUpdate;
     LastWork {
         limit,
+        // thread: no work is done here; the agent is ended elsewhere, and the windows wait for it with a limit of their own.
         task: cx.background_spawn(ended),
         must_end: false,
         if_stays: Some(Box::new(move |worked, cx| {
@@ -439,6 +440,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
         if_ends: updates.then(|| -> windows::IfEnds {
             Box::new(|cx| {
                 let back = service_comes_back(quit::Files::Replaced, cx);
+                // thread: no work is done here; it only hands on that the service was asked.
                 cx.background_spawn(back.map(drop))
             })
         }),

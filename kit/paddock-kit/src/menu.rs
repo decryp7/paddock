@@ -249,6 +249,11 @@ impl Level {
     }
 }
 
+/// What the row of a list is called in a test. One that is off says so; `Page::is_on` and `Page::click` read it.
+pub fn said(id: &str, off: bool) -> String {
+    if off { format!("{id} (off)") } else { id.into() }
+}
+
 /// Marks the row that the keyboard or the pointer is on. Not by its fill alone: that is hard to see. The row is `relative`.
 pub fn chosen<E: Styled + ParentElement>(row: E, look: &Theme) -> E {
     let line = div().absolute().left_0().top(px(4.0)).bottom(px(4.0)).w(px(2.0));
@@ -482,7 +487,7 @@ impl Menu {
             }
             Does::Work(_) | Does::Submenu(_) => {}
         }
-        let (id, opens) = (entry.id.clone(), matches!(entry.does, Does::Submenu(_)));
+        let (id, off, opens) = (entry.id.clone(), entry.off, matches!(entry.does, Does::Submenu(_)));
         let quiet = if entry.off { c.text_subtle.opacity(0.75) } else { c.text_muted };
         let tick = entry.checked == Some(true);
         let sign = |icon: IconName| Icon::new(icon).size(px(14.0));
@@ -495,7 +500,7 @@ impl Menu {
         label(line)
             // An open menu doesn't change, and two entries may have the same words.
             .id(("entry", i))
-            .debug_selector(move || id.to_string())
+            .debug_selector(move || said(&id, off))
             .role(role)
             .aria_label(entry.label.clone())
             .when_some(entry.checked, |d, on| d.aria_toggled(on.into()))

@@ -164,7 +164,7 @@ fn meanwhile_nothing_is_waited_for(cx: &mut TestAppContext) {
     let (first, _begun, go) = held("first");
     let s = shown(cx, true, vec![first, says("second")]);
     s.page.click("ask");
-    news::meanwhile(|| s.page.click("ask"));
+    news::meanwhile(&go, || s.page.click("ask"));
     assert!(s.page.shows("clicks-2") && !s.page.shows("said-first"));
     drop(go);
     news::rests(&s.cx);

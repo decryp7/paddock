@@ -543,9 +543,11 @@ impl Hold {
     }
 }
 
-/// The answers to this question come only when what this gives is dropped.
+/// The answers to this question come only when what this gives is dropped. It can also be something that the agent sends at each change,
+/// such as `Settings`. What the page shows only until an answer comes, such as a switch that is off, a test sees with this:
+/// `let held = stage.cx.update(hold::<Settings>); page.click("notifications"); assert!(!page.is_on("notifications")); drop(held);`
 #[cfg(test)]
-pub(crate) fn hold<Q: Question>(cx: &mut App) -> Hold {
+pub(crate) fn hold<Q: 'static>(cx: &mut App) -> Hold {
     use futures::FutureExt;
     let (lets_go, until) = futures::channel::oneshot::channel();
     let asked = std::rc::Rc::default();
@@ -558,7 +560,7 @@ pub(crate) fn hold<Q: Question>(cx: &mut App) -> Hold {
 }
 
 #[cfg(test)]
-fn held<Q: Question>(cx: &App) -> Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>> {
+pub(crate) fn held<Q: 'static>(cx: &App) -> Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>> {
     let held = cx.try_global::<Held>()?;
     if held.question != std::any::type_name::<Q>() {
         return None;
@@ -717,7 +719,7 @@ mod tests {
         let held = shared.core.lock().unwrap();
         page.click("read-again");
         assert!(page.shows("alerts-reads") && !page.shows("alerts-above"));
-        let now = stage.meanwhile(|| (page.bounds("alerts-time"), page.bounds("3 alerts")));
+        let now = stage.meanwhile(&held, || (page.bounds("alerts-time"), page.bounds("3 alerts")));
         assert_eq!(now, (above, place), "nothing moves");
         drop(held);
         stage.until("it is read", || !page.shows("alerts-reads"));

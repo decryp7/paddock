@@ -892,10 +892,12 @@ fn on_the_rules_only_what_was_clicked_waits(cx: &mut TestAppContext) {
     let all = ["rule-busy", "notifications", "new-listener", "new-host"];
     let are_on = || all.map(|one| main.is_on(one));
     assert_eq!(are_on(), [true; 4]);
+    let held = stage.cx.update(crate::data::asked::hold::<Settings>);
     main.click("rule-busy");
     assert_eq!(are_on(), [false, true, true, true]);
     main.click("notifications");
     assert_eq!(are_on(), [false, false, true, true]);
+    drop(held);
     stage.until("both can be used again", || are_on() == [true; 4]);
     let now = settings(&stage);
     assert!(!now.custom_alerts[0].enabled && !now.notifications);

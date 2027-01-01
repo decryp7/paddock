@@ -234,9 +234,11 @@ pub fn rests(cx: &TestAppContext) {
     });
 }
 
-/// Acts while something is on its way, because the test holds its answer back. Let everything in before you hold it ([`rests`]): then
-/// nothing else is on its way.
-pub fn meanwhile<T>(acts: impl FnOnce() -> T) -> T {
+/// Acts while something is on its way, because the test holds its answer back with `_held`: a lock, a channel, whatever has to go before the
+/// answer can come. What only holds in passing, such as a button that is off until an answer comes, can be seen in here and nowhere else;
+/// without something that holds it, a fast answer is there before the look. Let everything in before you hold it ([`rests`]): then nothing
+/// else is on its way.
+pub fn meanwhile<H: ?Sized, T>(_held: &H, acts: impl FnOnce() -> T) -> T {
     struct Before(bool);
     impl Drop for Before {
         fn drop(&mut self) {

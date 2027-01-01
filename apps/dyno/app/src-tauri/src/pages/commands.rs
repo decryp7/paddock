@@ -153,9 +153,9 @@ pub(crate) mod tests {
         let shared = stage.agent.shared();
         let held = shared.core.lock().unwrap();
         stage.cx.update(|cx| why_slow::checks(cx).update(cx, why_slow::checks::Checks::run));
-        stage.meanwhile(|| main.click("dashboard"));
+        stage.meanwhile(&held, || main.click("dashboard"));
         assert!(stage.cx.read(why_slow::checks::is_asking), "it still runs");
-        stage.meanwhile(|| runs(&stage, &main, "why slow"));
+        stage.meanwhile(&held, || runs(&stage, &main, "why slow"));
         assert!(main.shows("page-dashboard"));
         drop(held);
     }
@@ -168,7 +168,7 @@ pub(crate) mod tests {
         let shared = stage.agent.shared();
         stage.rests();
         let held = shared.core.lock().unwrap();
-        stage.meanwhile(|| runs(&stage, &main, "export markdown"));
+        stage.meanwhile(&held, || runs(&stage, &main, "export markdown"));
         assert!(main.shows("page-reports") && !main.shows("report-time"));
         assert!(!stage.cx.did_prompt_for_new_path(), "nothing is exported that is not there");
         drop(held);
@@ -216,7 +216,7 @@ pub(crate) mod tests {
         let shared = stage.agent.shared();
         stage.rests();
         let held = shared.core.lock().unwrap();
-        stage.meanwhile(|| runs(&stage, &main, "export for debrief"));
+        stage.meanwhile(&held, || runs(&stage, &main, "export for debrief"));
         assert!(main.shows("page-issues") && !stage.cx.did_prompt_for_new_path());
         drop(held);
         stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
