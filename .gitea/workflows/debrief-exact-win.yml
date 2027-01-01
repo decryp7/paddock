@@ -1,10 +1,18 @@
 # Does debrief-exact count calls and objects right on Windows, with 64 and with 32 bits (roadmap 1051, 1599)? By hand only; this file never lands.
 # First the Linux machine compiles the crate for 32-bit Windows and stops before linking, so it needs none of Microsoft's files: a mistake that only
-# that compiler sees then costs no run on the Windows machine. Then the Windows job builds the library twice and runs tests/it.
+# that compiler sees then costs no run on the Windows machine. It also links as far as that goes with empty libraries in place of Microsoft's. Then
+# the Windows job builds the library twice and runs tests/it.
+#
+# When it stops (the script is COUNT below; the limit and the faults are in tests/it/guard.rs):
+# - One width can't be built: nothing is started at all.
+# - For each runtime first one small group, then the others, then what a call costs, one test at a time. A red one ends that runtime.
+# - The first program that ends in a fault, or that runs on without the library and without a reason, ends everything. So at most one entry of
+#   that kind can come into the event log.
+# - Before each start the test looks how many starts with .NET Framework there were. At the limit nothing is started any more.
 #
 # On the Windows machine it uses no administrator rights and writes no registry, and installs nothing: Rust for 32 bits comes into the job's own temp
 # folder, which the runner deletes at the end. Microsoft's linker and libraries are on that machine and not on the Linux one, so the library is
-# linked there. What stays on it, in the account's AppData and elsewhere:
+# really linked there. What stays on it, in the account's AppData and elsewhere:
 # - from .NET Framework one information entry in the event log for each start with a profiler (the user's yes of 2 January 2027 to well over 100);
 # - from .NET Framework most likely two small usage files, Sample.exe.log below CLR_v4.0 (64 bits) and CLR_v4.0_32 in AppData/Local/Microsoft.
 #   Microsoft doesn't document them. Others found one for each program name and width, however often the program runs;
@@ -42,6 +50,36 @@ concurrency:
 env:
   # Each step keeps what its programs wrote, as in run-test.yml.
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
+  # The checks inside .NET, one group after the other. The Linux job runs it too: without .NET it starts nothing there, and it shows that the
+  # script and its filters work. LOOK and NEXTEST are the options that differ.
+  COUNT: |
+    set -u
+    run="$PADDOCK_JOB_TEMP/exact-run"
+    mkdir "$run" || exit 1
+    # The user's yes is for well over 100 entries; about 140 are planned.
+    export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES=150
+    group() {
+      echo "== $1"
+      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --test-threads 1 --success-output immediate $NEXTEST -E "$2"
+    }
+    group "Without .NET" 'not test(build_and_check_on_)' || { echo "::error::a test without .NET is red or could not look, so no .NET was started"; exit 1; }
+    red=0
+    for on in modern_dotnet framework_with_64_bits framework_with_32_bits; do
+      of="test(/::build_and_check_on_$on\$/)"
+      for part in "the first group:test(/::basic::/)" "the other groups:not test(/::(basic|cost)::/)" "what a call costs:test(/::cost::/)"; do
+        group "$on, ${part%%:*}" "$of and ${part#*:}" && continue
+        red=1
+        echo "::error::$on ends here: \"${part%%:*}\" is red or could not look, so its later groups are not started"
+        break
+      done
+      if [ -e "$run/stopped.txt" ]; then
+        red=1
+        echo "::error::the whole run ends here: $(cat "$run/stopped.txt")"
+        break
+      fi
+    done
+    echo "STARTS with .NET Framework in all: $(cat "$run/entries" 2>/dev/null | wc -l)"
+    exit $red
 
 jobs:
   # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
@@ -102,9 +140,37 @@ jobs:
       - name: Machine code for 32-bit Windows
         run: ../../dev ci step --name "Machine code, 32-bit Windows" --kind compile -- cargo rustc --locked --release --target i686-pc-windows-msvc -p debrief-exact --lib --crate-type rlib --all-features
 
+      # The linker finds here what the 32-bit code itself gets wrong: a name of ours that nothing defines, objects without the table of exception
+      # handlers that 32-bit Windows asks for, an entry point under another name than .NET asks for. Microsoft's libraries are empty files here, so
+      # their names stay open and the file can't run.
+      - name: Link for 32-bit Windows, with empty libraries
+        env:
+          TARGET: i686-pc-windows-msvc
+        run: |
+          libs="$PADDOCK_JOB_TEMP/empty-libs"; log="$PADDOCK_JOB_TEMP/link.txt"; out="$PADDOCK_JOB_TEMP/link"
+          mkdir "$libs"
+          for l in kernel32 ntdll userenv ws2_32 dbghelp synchronization advapi32 ole32 bcrypt libcmt oldnames; do printf '!<arch>\n' > "$libs/$l.lib"; done
+          ../../dev ci step --name "Link, 32-bit Windows, empty libraries" --kind compile -- cargo build --locked --release --target "$TARGET" -p debrief-exact --example exact_for_checks --features red-proof \
+            --config "build.target-dir='$out'" --config "target.$TARGET.linker='rust-lld'" \
+            --config "target.$TARGET.rustflags=['-Clink-arg=/LIBPATH:$libs','-Clink-arg=/FORCE:UNRESOLVED','-Wlinker-messages']" > "$log" 2>&1 || { tail -60 "$log"; exit 1; }
+          open=$(grep -oE 'undefined symbol: .*' "$log" | sort -u)
+          echo "$open"
+          [ "$(echo "$open" | wc -l)" -gt 50 ] || { echo "::error::fewer than 50 open names: this step no longer sees what the linker says"; exit 1; }
+          if echo "$open" | grep -v 'type_info::' | grep -E '::|debrief|exact|[Hh]ook|DllGet'; then echo "::error::a name of our own is not defined with 32 bits"; exit 1; fi
+          names=$(LC_ALL=C grep -aoE '[_A-Za-z0-9@]*DllGetClassObject[@0-9]*' "$out/$TARGET/release/examples/exact_for_checks.dll" | sort -u)
+          [ "$names" = DllGetClassObject ] || { echo "::error::.NET asks the library for DllGetClassObject, and it offers: $names"; exit 1; }
+
       # The pure modules, and the hooks for Linux go through the assembler too. The image has no .NET, so tests/it says "not measured" here.
       - name: Tests without .NET
         run: ../../dev ci step --name "Tests without .NET" --kind test -- cargo nextest run --locked -p debrief-exact -p debrief-nettrace-writer -p debrief-etw --lib --profile ci
+
+      - name: The script of the Windows job, without .NET
+        env:
+          LOOK: ''
+          NEXTEST: --no-tests=pass
+        run: |
+          printf '%s\n' "$COUNT" > "$PADDOCK_JOB_TEMP/count.sh"
+          bash "$PADDOCK_JOB_TEMP/count.sh"
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
@@ -188,20 +254,35 @@ jobs:
           export RUSTUP_HOME="$PADDOCK_JOB_TEMP/rust-32"
           RUSTUP_TOOLCHAIN=$(sh ../../dev --install-toolchain "$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' ../../rust-toolchain.toml)" "" i686-pc-windows-msvc)
           export RUSTUP_TOOLCHAIN
+          # The linker of the 64-bit build (.cargo/config.toml), and of the Linux job above.
+          export CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER=rust-lld.exe
           ../../dev ci step --name "The library with 32 bits" --kind compile -- cargo build --locked --release --target i686-pc-windows-msvc -p debrief-exact --example exact_for_checks
           file="$PADDOCK_BUILD_FOLDER/i686-pc-windows-msvc/release/examples/exact_for_checks.dll"
           [ -f "$file" ] || { echo "::error::the 32-bit library is not where the build should have put it. Next: read the build's last lines above"; exit 1; }
           echo "DEBRIEF_EXACT_LIB_32=$(cygpath -w "$file")" >> "$GITHUB_ENV"
 
-      # Also after a fault in the 32-bit library: then only the tests with 32 bits say "not measured", and the job stays red.
-      # --must-look: a runtime that isn't there makes this step "not measured", never green. The output of passing tests is the result that we want.
+      - name: The library with 64 bits, and the tests
+        id: built
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ../../dev ci step --name "The library with 64 bits, and the tests" --kind compile -- cargo nextest run --no-run --locked --release -p debrief-exact
+
+      - name: Nothing was started
+        if: ${{ failure() && steps.built.outcome != 'success' }}
+        run: echo "::error::the run stopped before the first start of .NET, because not both widths of the library could be built. It left no entry in the event log"
+
+      # --must-look: a runtime that isn't there makes its group "not measured", never green. The output of passing tests is the result that we want.
       - name: Count, compare, and break the counting on purpose
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.ready.outcome == 'success' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
-        run: ../../dev ci step --name "Count inside .NET" --kind test --must-look -- cargo nextest run --locked --release -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate
+          LOOK: --must-look
+          NEXTEST: --release
+        run: |
+          printf '%s\n' "$COUNT" > "$PADDOCK_JOB_TEMP/count.sh"
+          bash "$PADDOCK_JOB_TEMP/count.sh"
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
