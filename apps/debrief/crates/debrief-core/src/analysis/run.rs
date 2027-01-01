@@ -29,6 +29,7 @@ impl AnalysisRunId {
 #[must_use]
 pub struct AnalysisRun<T> {
     /// `None`: nothing was kept, because logs are being read in.
+    #[serde(deserialize_with = "required")]
     pub run: Option<AnalysisRunId>,
     pub result: T,
     pub version: DataVersion,

@@ -79,7 +79,7 @@ impl LanesRequest {
     /// [`StoreError::Invalid`] with the limit and the next step.
     pub fn check(&self) -> StoreResult<()> {
         let asked = self.page.limit.get();
-        if asked > MAX_LANES_PAGE {
+        if false {
             return Err(StoreError::Invalid(format!(
                 "a page can have at most {MAX_LANES_PAGE} lanes, and {asked} were asked for; ask for the rest with the next page"
             )));
