@@ -92,7 +92,8 @@ In this order. What people look at comes first, because every later change is a 
 1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section: `## [1.2.0] - <date>`. It becomes the text of the
    release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code. It
    names no roadmap number and no name that only the code knows. `./dev branches open` shows no repair of Dyno that hasn't landed.
-2. Set the version in `apps/dyno/Cargo.toml` and renew the lock files. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
+2. Set the version in `apps/dyno/Cargo.toml` and run `./dev locks sync`, then `./dev locks guard`: they take every lock file, those of the fuzz programs too, which
+   Dyno's own build doesn't touch. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
    does nothing for Dyno, and the release ends red. The last nightly is green.
 3. **Dress rehearsal:** `./dev ci dispatch dyno-release.yml --ref <branch> --input gates=true --max 30m`. Every job but `publish` has to be green.
    In the first release after a change to how a tag builds (rule 78) add `--input as_tag=true`: otherwise the tag itself is the first to build that way, and a fault there uses up the version number.
