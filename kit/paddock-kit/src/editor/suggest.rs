@@ -258,7 +258,6 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
         .text_color(c.text)
         .text_size(look.text.body.size)
         .line_height(look.text.body.line)
-        .font_family(MONO)
         // The keyboard stays in the text.
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
@@ -273,6 +272,7 @@ fn rows(code: &mut Code, high: Pixels, cx: &mut Context<Code>) -> Option<AnyElem
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&list.scroll)
+                .font_family(MONO)
                 .children(list.rows.shown().iter().enumerate().map(row)),
         )
         .children(words.map(|words| {
