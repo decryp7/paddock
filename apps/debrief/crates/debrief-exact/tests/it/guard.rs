@@ -3,13 +3,69 @@
 //! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited. The tests must then
 //! run one after the other.
 
+use debrief_exact::settings;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Names an existing folder. It holds `entries`, a line for each start that leaves an entry, and `stopped.txt` with the reason.
+/// Names an existing folder. It holds `since`, when the run began (UTC, as the event log writes it), `entries`, a line for each start that leaves an
+/// entry, and `stopped.txt` with the reason.
 pub const FOLDER: &str = "DEBRIEF_EXACT_RUN";
 /// How many entries there may be in all.
 pub const LIMIT: &str = "DEBRIEF_EXACT_ENTRIES";
+
+/// What the event log holds of ours. Only numbers: nobody prints or keeps its texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    entries: usize,
+    errors: usize,
+}
+
+/// Counts what the event log says about our library or our sample. .NET names the library by its number, and Windows names a program that crashed.
+fn ours(events: &str) -> Seen {
+    let mut seen = Seen { entries: 0, errors: 0 };
+    for event in events.split_inclusive("</Event>") {
+        let event = event.to_ascii_lowercase();
+        if event.contains(&settings::CLSID.to_ascii_lowercase()) || event.contains("sample.exe") {
+            seen.entries += 1;
+            seen.errors += usize::from(event.contains("<level>1</level>") || event.contains("<level>2</level>"));
+        }
+    }
+    seen
+}
+
+/// Whether the starts explain the entries: at most one each, and none of them an error.
+fn explained(seen: Seen, starts: usize) -> Result<(), String> {
+    if seen.errors == 0 && seen.entries <= starts {
+        return Ok(());
+    }
+    Err(format!(
+        "the event log has {} entries of ours after {starts} starts, and {} of them are errors",
+        seen.entries, seen.errors
+    ))
+}
+
+/// The entries of .NET Framework and of Windows' crash reports since a moment. It only reads.
+#[cfg(windows)]
+fn event_log(since: &str) -> Result<String, String> {
+    let windows = std::env::var_os("SystemRoot").ok_or("Windows doesn't say where it is")?;
+    let query = format!(
+        "*[System[Provider[@Name='.NET Runtime' or @Name='Application Error' or @Name='Windows Error Reporting'] and TimeCreated[@SystemTime>='{since}']]]"
+    );
+    let mut c = crate::runtimes::command(&Path::new(&windows).join("System32").join("wevtutil.exe"));
+    c.args(["qe", "Application", "/f:xml"]).arg(format!("/q:{query}"));
+    let o = crate::runtimes::output(c)?;
+    if !o.success() {
+        // Not its words: they may name an account.
+        return Err(format!("wevtutil ended with {:?}", o.outcome));
+    }
+    let bytes = o.stdout().bytes().map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(not(windows))]
+fn event_log(_since: &str) -> Result<String, String> {
+    Err("this system has no event log".to_string())
+}
 
 pub struct Guard {
     folder: PathBuf,
@@ -39,13 +95,51 @@ impl Guard {
         if let Some(why) = read(&self.stopped())? {
             return Err(format!("stopped earlier, because {why}"));
         }
-        let entries = read(&self.folder.join("entries"))?.map_or(0, |t| t.lines().count());
+        let entries = self.starts()?;
+        // A log that can't be read stops nothing: the limit below still holds, and the line at each test's end says so.
+        if let Ok(seen) = self.seen() {
+            if let Err(why) = explained(seen, entries) {
+                self.stop(&why);
+                return Err(why);
+            }
+        }
         if entries >= self.limit {
             let why = format!("the limit of {} entries is reached", self.limit);
             self.stop(&why);
             return Err(why);
         }
         Ok(())
+    }
+
+    /// How many starts were taken down.
+    fn starts(&self) -> Result<usize, String> {
+        Ok(read(&self.folder.join("entries"))?.map_or(0, |t| t.lines().count()))
+    }
+
+    fn seen(&self) -> Result<Seen, String> {
+        let since = read(&self.folder.join("since"))?.ok_or("nobody wrote down when the run began")?;
+        event_log(since.trim()).map(|events| ours(&events))
+    }
+
+    /// Looks at the event log after a test's last start, and says what it holds.
+    pub fn closing(&self) -> String {
+        match (self.seen(), self.starts()) {
+            (Ok(seen), Ok(starts)) => {
+                if let Err(why) = explained(seen, starts) {
+                    self.stop(&why);
+                }
+                let blind = if seen.entries == 0 && starts > 0 {
+                    ". NOT KNOWN whether this look can see them at all"
+                } else {
+                    ""
+                };
+                format!(
+                    "{} entries of ours, {} of them errors, after {starts} starts{blind}",
+                    seen.entries, seen.errors
+                )
+            }
+            (Err(why), _) | (_, Err(why)) => format!("NOT KNOWN: {why}"),
+        }
     }
 
     /// Takes down one start that leaves an entry. Before the start, so that none is missing.
@@ -94,6 +188,39 @@ fn when_a_program_ended_in_a_fault() {
 }
 
 #[test]
+fn what_the_event_log_holds_of_ours() {
+    let event = |provider: &str, level: u8, text: &str| {
+        let system = format!("<System><Provider Name='{provider}'/><Level>{level}</Level></System>");
+        format!("<Event xmlns='x'>{system}<EventData><Data>{text}</Data></EventData></Event>\n")
+    };
+    // The words are .NET's (mscorrc.rc, v10.0.0); it writes the number in capitals.
+    let id = settings::CLSID.to_ascii_uppercase();
+    let loaded = event(
+        ".NET Runtime",
+        4,
+        &format!("The profiler was loaded successfully.  Profiler CLSID: '{id}'."),
+    );
+    let failed = event(
+        ".NET Runtime",
+        2,
+        &format!("Loading profiler failed during instantiation.  Profiler CLSID: '{id}'."),
+    );
+    let crash = event("Application Error", 2, "Sample.exe");
+    let other = event(".NET Runtime", 2, "Application: Other.exe");
+    let seen = |events: &[&str]| {
+        let s = ours(&events.concat());
+        (s.entries, s.errors)
+    };
+    assert_eq!(seen(&[]), (0, 0));
+    assert_eq!(seen(&[&loaded, &other, &loaded]), (2, 0));
+    assert_eq!(seen(&[&loaded, &failed, &crash]), (3, 2));
+
+    let fits = |entries, errors, starts| explained(Seen { entries, errors }, starts).is_ok();
+    assert!(fits(0, 0, 0) && fits(3, 0, 3) && fits(2, 0, 3), "an entry may come late");
+    assert!(!fits(4, 0, 3) && !fits(1, 1, 3) && !fits(1, 0, 0));
+}
+
+#[test]
 fn a_run_ends_at_its_limit_or_at_the_first_fault() {
     let guard = |folder: &Path| Guard {
         folder: folder.to_path_buf(),
@@ -118,6 +245,7 @@ fn a_run_ends_at_its_limit_or_at_the_first_fault() {
         guard(&fault.path().join("nothing")).may_start().is_err(),
         "a folder that isn't there"
     );
+    assert!(g.closing().starts_with("NOT KNOWN"), "nobody wrote down when it began");
     let odd = tempfile::tempdir().unwrap();
     std::fs::create_dir(odd.path().join("entries")).unwrap();
     assert!(guard(odd.path()).may_start().is_err(), "a list that can't be read");
