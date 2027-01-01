@@ -3,7 +3,7 @@
 //!
 //! What that leaves out: the programs of other users (`stop-all` ends only this user's), and the token of the person at the desktop
 //! (`start-as-user` and `remove-data` use this user's own), because a machine for tests has no desktop. Where this user may not start a
-//! program with a token, `each_call_goes_well_without_a_folder_and_with_one` is not measured, and the whole install shows what the person is told.
+//! program with a token, these two are not measured, and the rest of the whole install shows what the person is told then.
 
 use super::*;
 use paddock_setup::{checkdir, native::test_seams, seams};
@@ -139,6 +139,15 @@ impl Drop for Running {
 /// other error is a matter of the machine.
 const MAY_NOT_START: &str = "Windows error 1314";
 
+/// The test goes on after it: everything else can be looked at.
+fn starts_are_not_measured() {
+    not_measured::record(
+        env!("CARGO_PKG_NAME"),
+        "this account may not start a program with a token (Windows error 1314), so nothing shows that start-as-user and remove-data start one",
+        "run it as an administrator: paddock-setup.exe start-as-user prints `started`",
+    );
+}
+
 #[track_caller]
 fn says(log: &str, parts: &[&str]) {
     for part in parts {
@@ -176,6 +185,7 @@ fn a_first_install_an_update_and_an_uninstall_with_the_real_program() {
         let app = format!("started {}", pc.folder().join("try.exe").display());
         wait_until("the start of the app", || pc.said(&app));
     } else {
+        starts_are_not_measured();
         let told = format!("NOTE Try App did not start: {MAY_NOT_START}");
         assert!(pc.said(&told), "{:?}", pc.log());
     }
@@ -294,7 +304,7 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
             asked.env(name, value);
         }
         let out = asked.args(words).output().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let said = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
         (out.status.code().unwrap(), said)
     };
     let there = || folder.try_exists().unwrap();
@@ -345,16 +355,6 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
         std::fs::create_dir_all(local.join(name)).unwrap();
     }
     let log = || std::fs::read_to_string(folder.join(r"updates\setup.log")).unwrap();
-    let (started, told) = run(&start(&setup));
-    let may_start = (started, told.trim_end()) != (5, MAY_NOT_START);
-    // Where it may not, each start ends with the same error.
-    let or_refused = |code, said, refused| match may_start {
-        true => (code, said),
-        false => (refused, MAY_NOT_START),
-    };
-    let app = or_refused(0, "phase=start-as-user the app was started", 5);
-    let no_program = or_refused(5, "the app was not started: Windows error 193", 5);
-    let data = or_refused(0, "phase=remove-data the user's data: deleted", 14);
     for (words, code, said) in [
         (
             &["add-files", "--dir", &dir, "--list", &old][..],
@@ -367,15 +367,6 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
             "phase=clean-files removed old.dll",
         ),
         (&note, 0, "phase=refused refused"),
-        (&start(&setup), app.0, app.1),
-        // No program: the person and the log are told Windows' number.
-        (&start(&old), no_program.0, no_program.1),
-        // It starts the installed program as this user.
-        (
-            &["remove-data", "--dir", &dir, "--folder", "Try App"],
-            data.0,
-            data.1,
-        ),
     ] {
         let (ended, _) = run(words);
         assert_eq!(ended, code, "{words:?}: {}", log());
@@ -384,14 +375,41 @@ fn each_call_goes_well_without_a_folder_and_with_one() {
     assert!(!folder.join("old.dll").try_exists().unwrap());
     let kept = std::fs::read_to_string(folder.join("installed-files.txt")).unwrap();
     assert_eq!(kept, "new.dll\n");
+
+    let app = run(&start(&setup));
+    let may_start = app != (5, MAY_NOT_START.to_string());
+    // What each call says itself, because the log holds the error of the one before too.
+    let or_refused = |code, said, refused| match may_start {
+        true => (code, said),
+        false => (refused, MAY_NOT_START),
+    };
+    let started = or_refused(0, "started", 5);
+    // No program: the person and the log are told Windows' number.
+    let no_program = or_refused(5, "Windows error 193", 5);
+    // It starts the installed program as this user.
+    let (code, why) = or_refused(0, "deleted", 14);
+    let about_data = format!("the user's data: {why}");
+    let remove = ["remove-data", "--dir", &dir, "--folder", "Try App"];
+    for (phase, (ended, said), (code, expected)) in [
+        ("start-as-user the app was", app, started),
+        (
+            "start-as-user the app was not started:",
+            run(&start(&old)),
+            no_program,
+        ),
+        ("remove-data", run(&remove), (code, about_data.as_str())),
+    ] {
+        assert_eq!(
+            (ended, said.as_str()),
+            (code, expected),
+            "{phase}: {}",
+            log()
+        );
+        says(&log(), &[&format!("phase={phase}"), expected]);
+    }
     let left = ["Try App", "Other"].map(|name| local.join(name).try_exists().unwrap());
     assert_eq!(left, [!may_start, true]);
     if !may_start {
-        not_measured!(
-            "this account may not start a program with a token (Windows error 1314), so nothing shows that start-as-user and remove-data start one",
-            "run it as an administrator: paddock-setup.exe start-as-user prints `started`"
-        );
+        starts_are_not_measured();
     }
-    assert_eq!(told.trim_end(), "started");
-    assert_eq!(run(&start(&old)).1.trim_end(), "Windows error 193");
 }
