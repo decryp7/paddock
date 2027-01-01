@@ -293,7 +293,10 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
     }
     // An app releases nothing before its GPUI version (roadmap 1706).
     assert!(with.contains(&"dyno".to_string()), "{with:?}");
-    assert!(with.contains(&"debrief".to_string()) || releases_nothing.contains(&"debrief".to_string()));
+    assert!(
+        releases_nothing.is_empty(),
+        "no app's workflow says that it releases nothing: {releases_nothing:?}"
+    );
 }
 
 /// `dev ci isolation pattern <pattern>`, the command the host-cleanup step runs for each pattern. Run 7724's log showed a `[^/\\]` class
@@ -977,6 +980,70 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     );
 }
 
+/// Which app the daily run of Debrief names to `ci schedule-skip` on the day `weekday` (1 is Monday): the step's own script, with a stand-in
+/// for `date`.
+#[cfg(unix)]
+fn app_of_the_day(weekday: u8) -> String {
+    let doc = &yaml_rust2::YamlLoader::load_from_str(&read(".gitea/workflows/debrief.yml")).unwrap()[0];
+    let steps = doc["jobs"]["plan"]["steps"].as_vec().unwrap();
+    let of = |id: &str| steps.iter().find(|s| s["id"].as_str() == Some(id)).expect(id);
+    assert_eq!(
+        of("landing")["with"]["app"].as_str(),
+        Some("${{ steps.day.outputs.app }}"),
+        "the day's answer is used"
+    );
+    let script = of("day")["run"].as_str().unwrap();
+    assert!(
+        script.contains("$(date -u +%u)"),
+        "the day of the week, in UTC as the schedule: {script}"
+    );
+    let guard = paddock_testkit::canonical_tempdir();
+    let today = paddock_testkit::Actions::new().stdout_with(&weekday.to_string());
+    paddock_testkit::StandIn::new(guard.path(), "date")
+        .exact_name()
+        .answers(today)
+        .install()
+        .unwrap();
+    let out = guard.path().join("output");
+    let ran = paddock_testkit::TestCommand::new("bash")
+        .args(["-eo", "pipefail", "-c", script])
+        .env("PATH", format!("{}:/usr/bin:/bin", guard.path().display()))
+        .env("GITHUB_OUTPUT", &out)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let said = std::fs::read_to_string(&out).unwrap();
+    said.strip_prefix("app=").expect("the step writes `app=`").trim().to_string()
+}
+
+/// User decision 193: an app that waits is tested once a week, so nothing goes untested unseen. Debrief's daily run ends on a day of the
+/// week while Debrief waits, and never on Sunday.
+#[test]
+#[cfg(unix)]
+fn debriefs_daily_run_ends_early_only_on_a_weekday_while_it_waits() {
+    use paddock_dev::{active_apps::ActiveApps, ci_runs::schedule_skip::inactive};
+    let active = |apps: &[&str]| ActiveApps {
+        active: apps.iter().map(|a| a.to_string()).collect(),
+        decided: "2027-01-01".into(),
+        by: "user".into(),
+        reason: "a test".into(),
+        next: Vec::new(),
+    };
+    let (monday, sunday) = (app_of_the_day(1), app_of_the_day(7));
+    for (day, app, apps, ends) in [
+        ("Monday", &monday, &["debrief"][..], false),
+        ("Monday", &monday, &["dyno"][..], true),
+        ("Sunday", &sunday, &["debrief"][..], false),
+        ("Sunday", &sunday, &["dyno"][..], false),
+    ] {
+        assert_eq!(
+            inactive("schedule", Some(app), Ok(active(apps))).is_some(),
+            ends,
+            "{day}, active: {apps:?}"
+        );
+    }
+}
+
 /// The folders of apps that the lines of a workflow name, comments aside.
 fn app_folders(workflow: &str) -> BTreeSet<String> {
     let folder = Regex::new(r"\bapps/([a-z]+)").unwrap();
@@ -1152,8 +1219,6 @@ fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
     use paddock_repo_graph::CargoMetadata as _;
     paddock_dev::test_cost::charge(paddock_dev::test_cost::Class::Graph, "contracts::programs").unwrap();
     let root = root();
-    let workflow = read(".gitea/workflows/debrief.yml");
-    let debrief = &yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap()[0]["jobs"];
     let apps = ["dyno", "pitwall", "pitcrew", "spotter", "debrief"];
     let answers = paddock_repo_graph::CargoCli::new(&root).metadata(&apps.map(|a| format!("apps/{a}/Cargo.toml")));
     assert_eq!(answers.len(), apps.len());
@@ -1168,20 +1233,8 @@ fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
         // The app itself, which has only a library until its GPUI version.
         of_app.insert(format!("{app}-app"));
         let contract = json(&format!("apps/{app}/paddock.ci.json"));
-        // Debrief's checks are steps of its own workflow. It has no job on Windows yet.
-        let lists = if *app == "debrief" {
-            ["rust-lint", "rust-test-macos"]
-        } else {
-            ["rustChecks", "hostRustChecks"]
-        };
-        for list in lists {
-            let lines: Vec<&str> = if *app == "debrief" {
-                let steps = debrief[list]["steps"].as_vec().unwrap();
-                steps.iter().filter_map(|s| s["run"].as_str()).flat_map(str::lines).collect()
-            } else {
-                contract[list].as_array().unwrap().iter().filter_map(Value::as_str).collect()
-            };
-            let alone = checked_alone(lines);
+        for list in ["rustChecks", "hostRustChecks"] {
+            let alone = checked_alone(contract[list].as_array().unwrap().iter().filter_map(Value::as_str));
             let left_out = |p: &str| NOT_SHIPPED.iter().any(|(name, _)| *name == p);
             let forgotten = of_app.iter().filter(|p| !alone.contains(p.as_str()) && !left_out(p));
             missing.extend(forgotten.map(|p| format!("{app}, {list}: {p}")));

@@ -45,6 +45,12 @@ describe('pins', () => {
     assert.ok(linux.includes(`/${version}/linux64/chrome-linux64.zip`));
   });
 
+  test("Debrief's tests take the browser of the image, so Debrief's own pin is the same build", () => {
+    const pin = read('apps/debrief/app/src-tauri/src/browser/runtime.rs');
+    assert.equal(pin.match(/PINNED_VERSION: &str = "([^"]+)"/)[1], arg('CHROME_VERSION'));
+    assert.equal(pin.match(/\("linux64", "([0-9a-f]{64})"\)/)[1], arg('CHROME_SHA256_AMD64'));
+  });
+
   test('shellcheck is the v0.11.0 release pin shared with engineering-playbook, fetched only through the verified download', () => {
     assert.equal(arg('SHELLCHECK_VERSION'), '0.11.0');
     assert.equal(arg('SHELLCHECK_SHA256_AMD64'), '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198');
@@ -107,16 +113,16 @@ describe('the workflow and ci.yml', () => {
 
   test('VERSION is a number', () => assert.match(version, /^[1-9]\d*$/));
 
-  // The kit and Dyno need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
+  // The kit, Dyno and Debrief need GPUI's libraries. Version 4 has them and was built from the branch ci/image-kit; the next VERSION brings one image for
   // all again.
-  test('ci.yml runs every Linux job in the image named by VERSION, the kit and Dyno in version 4, and nothing in another', () => {
+  test('ci.yml runs every Linux job in the image named by VERSION, the kit, Dyno and Debrief in version 4, and nothing in another', () => {
     const found = (text) => [...text.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
     const job = (id) => ci.match(new RegExp(`^ {2}${id}:\\n(?: {4,}.*\\n| {2}#.*\\n|\\n)*`, 'm'))?.[0] ?? '';
     const gpui = image.replace(/\d+$/, '4');
     assert.deepEqual(found(job('kit')), [gpui]);
     const app = job('app');
     assert.deepEqual(found(app), [gpui, image]);
-    assert.ok(app.includes(`(matrix.app == 'dyno' && '${gpui}' || '${image}')`), 'only Dyno has version 4 among the apps');
+    assert.ok(app.includes(`((matrix.app == 'dyno' || matrix.app == 'debrief') && '${gpui}' || '${image}')`), 'only Dyno and Debrief have version 4 among the apps');
     const refs = found(ci.replace(job('kit'), '').replace(app, ''));
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);

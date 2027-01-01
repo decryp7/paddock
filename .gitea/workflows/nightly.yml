@@ -317,8 +317,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci step --name "Install" --kind setup -- npm ci
-      # The Debrief store crates link the official libduckdb: the image's when it has the pinned version, else the pinned download
-      # (as debrief.yml does before it builds the workspace).
+      # Debrief's store crates link the official libduckdb, which the script downloads in the pinned version.
       - name: libduckdb
         working-directory: apps/debrief
         env:

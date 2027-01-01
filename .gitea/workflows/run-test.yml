@@ -269,7 +269,7 @@ jobs:
           case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and the compile cache is ${PADDOCK_SCCACHE_STATE:-on}"
 
-      # Debrief links the DuckDB that its fetch-libduckdb.sh pins; the image holds an older one, and a host none.
+      # Debrief links the DuckDB that its fetch-libduckdb.sh pins; no image and no host has one.
       - name: libduckdb
         if: ${{ success() && inputs.workspace == 'apps/debrief' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
@@ -320,8 +320,8 @@ jobs:
           # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
           # first: one whose brackets don't match has failed by now and can't open the ones here.
           [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
-          # Debrief's tests run on a virtual display, as in debrief.yml.
-          # Debrief's, paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in debrief.yml and ci.yml.
+          # Debrief's tests run on a virtual display, as in ci.yml.
+          # Debrief's, paddock-dev's and those of the shared crates run without root's right to pass over file rights, as there.
           wrap=(); rights=()
           case "$WORKSPACE:$RUNNER_OS" in
             apps/debrief:Linux) wrap=(xvfb-run -a); rights=(--obey-file-rights);;

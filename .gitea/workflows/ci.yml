@@ -325,8 +325,8 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
-    # Dyno needs GPUI's libraries, which version 4 of the image has, as in the kit's job; run-test.yml says where it comes from.
-    container: ${{ matrix.os == 'ubuntu-latest' && (matrix.app == 'dyno' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
+    # Dyno and Debrief need GPUI's libraries, which version 4 of the image has, as in the kit's job; run-test.yml says where it comes from.
+    container: ${{ matrix.os == 'ubuntu-latest' && ((matrix.app == 'dyno' || matrix.app == 'debrief') && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -463,6 +463,28 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci step --name "Install" --kind setup -- npm ci
 
+      # Debrief's tests link its pinned DuckDB. A missing store worker or browser fails its test instead of leaving it not measured; the browser
+      # is the image's, and root, which Linux runs as, has to start it without its sandbox. The Mac opens no browser (.config/nextest.toml).
+      - name: What Debrief's tests need
+        if: matrix.app == 'debrief'
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          bash scripts/ci/libduckdb-env.sh
+          printf '%s=1\n' DEBRIEF_REQUIRE_STORE_WORKER DEBRIEF_REQUIRE_TEST_BROWSER DEBRIEF_BROWSER_NO_SANDBOX >> "$GITHUB_ENV"
+
+      # For the look after the tests. On Linux the daily debrief.yml looks (docs/testing/temp-leaks.md).
+      - name: Temp folders before Debrief's tests
+        id: temp-before
+        if: matrix.app == 'debrief' && runner.os == 'macOS'
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
+
       - uses: ./.gitea/actions/app-gates
         with:
           app: ${{ matrix.app }}
@@ -481,6 +503,14 @@ jobs:
           first: ${{ matrix.first }}
           graph-filter: ${{ matrix.graph_filter }}
           display: ${{ matrix.display }}
+
+      - name: No temp folders left behind by Debrief's tests
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.temp-before.outcome == 'success' }}
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --check "$RUNNER_TEMP/temp-leaks.json"
 
       # Nothing of this job may stay behind on a host: no fake runners or test programs of the app's tests (paddock.ci.json
       # `processPatterns`, each anchored on a folder of this job), no temp folders of its tests.

@@ -83,7 +83,7 @@ runs:
           if [ -n "$HOST_FILTER" ]; then filter="${FILTER:+($FILTER) & }($HOST_FILTER)"; fi
         fi
         display=(); if [ "$DISPLAY_TESTS" = true ]; then display=(--display); fi
-        "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci failed-first --workspace "$CARGO_DIR" --first "$FIRST" --filter "$filter" --packages "$packages" ${display[@]+"${display[@]}"}
+        "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci failed-first --workspace "$CARGO_DIR" --first "$FIRST" --filter "$filter" --packages "$packages" --obey-file-rights ${display[@]+"${display[@]}"}
 
     - name: Checks (${{ inputs.app }})
       # Also when "Failed last time" was red without ending the job: the leg then runs whole.
@@ -148,9 +148,11 @@ runs:
         step() {
           local kind=$1 name=$2; shift 2
           echo "::group::$*"
+          # Root passes over file rights, and the container's job is root: a test that needs a folder that refuses it could not look.
+          local rights=(); if [ "$kind" = test ]; then rights=(--obey-file-rights); fi
           local log rc names; log=$(mktemp)
           # act runs `bash -e -o pipefail`: a bare failing pipeline would end the step here, so test it and read PIPESTATUS first.
-          if "$dev" ci step --name "$name" --kind "$kind" -- "$@" 2>&1 | tee "$log"; then rc=0; else rc=${PIPESTATUS[0]}; fi
+          if "$dev" ci step --name "$name" --kind "$kind" ${rights[@]+"${rights[@]}"} -- "$@" 2>&1 | tee "$log"; then rc=0; else rc=${PIPESTATUS[0]}; fi
           if [ "$rc" -ne 0 ]; then
             status=1
             names=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | sed -nE 's/^ *(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK-FAIL) +\[[^]]*\] +(\([^)]*\) +)?//p' | sort -u | sed -n '1,10p' | paste -sd ';' - | sed 's/;/; /g')

@@ -637,7 +637,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
       }
     }
   }
-  for (const want of ['ci.yml:crate', 'ci.yml:app', 'debrief.yml:rust-test-macos']) {
+  for (const want of ['ci.yml:crate', 'ci.yml:app']) {
     assert.ok(uses.includes(want), `${want} sets its build folder with the action (found: ${uses.join(', ')})`);
   }
   const copies = spawnSync('git', ['ls-files', 'apps/*/scripts/ci/build-folder.sh'], { cwd: PADDOCK, encoding: 'utf8' });
@@ -949,7 +949,7 @@ const code = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n
 
 test('Debrief builds Rust through sccache in every Rust job, with the build folder as cargo configuration, never CARGO_TARGET_DIR', () => {
   const yml = debriefYml();
-  const rustJobs = ['rust-lint', 'rust-test', 'rust-test-macos', 'plugin-sdk'];
+  const rustJobs = ['rust-test', 'plugin-sdk'];
   for (const job of rustJobs) {
     const block = jobBlock(yml, job);
     assert.notEqual(block, '', `the ${job} job exists`);
@@ -960,25 +960,8 @@ test('Debrief builds Rust through sccache in every Rust job, with the build fold
   assert.doesNotMatch(body, /CARGO_(BUILD_)?TARGET_DIR/, 'sccache hashes every CARGO_* variable: no build folder variable');
   assert.doesNotMatch(body, /RUSTC_WRAPPER/, 'setup-rust sets sccache itself as the wrapper; never a .cmd script (CI 6365)');
   assert.doesNotMatch(body, /dtolnay\/rust-toolchain|decryp7\/garage:|actions\/setup-node|playwright install/, 'the shared actions and the paddock-ci image');
-  // The kept build folder of the host legs is cargo configuration that cargo itself reads (.cargo/ci.toml, included).
+  // The kept build folder of its Mac leg in ci.yml is cargo configuration that cargo itself reads (.cargo/ci.toml, included).
   assert.match(read(join(PADDOCK, 'apps', 'debrief', '.cargo', 'config.toml')), /include = \[[^\]]*\{ path = "ci\.toml", optional = true \}/);
-  assert.match(jobBlock(yml, 'rust-test-macos'), /uses: \.\/\.gitea\/actions\/build-folder\n/, 'rust-test-macos: the build folder (the shared action)');
-});
-
-test('Debrief\'s host legs build from a stable checkout path, after Git bash is on PATH on Windows', () => {
-  const yml = debriefYml();
-  for (const job of ['rust-test-macos']) {
-    const block = jobBlock(yml, job);
-    const at = block.indexOf('uses: ./.gitea/actions/stable-workspace');
-    assert.ok(at > 0, `${job} uses stable-workspace`);
-    const gitBash = block.indexOf('uses: ./.gitea/actions/git-private');
-    if (gitBash >= 0) assert.ok(gitBash < at, `${job}: Git bash is on PATH before stable-workspace`);
-    assert.ok(at < block.indexOf('uses: ./.gitea/actions/setup-rust'), `${job}: the stable path before the first build`);
-    // Every cargo step builds from the stable path (sccache keys a compile on its working folder).
-    for (const step of block.split(/\n      - /).filter((st) => /\n\s+run: .*\bcargo (nextest run|test|build|clippy)\b/.test(`\n${st}`))) {
-      assert.match(step, /working-directory: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}/, `${job}: ${step.split('\n')[0]}`);
-    }
-  }
 });
 
 // Debrief's shell tests each start the plugins binary and its plugin processes; fourteen at once loaded the Mac runner to
@@ -1902,7 +1885,7 @@ test('every actions/cache use under .gitea is pinned to the verified digest, wit
       assert.match(m[2], /#\s*v4\.3\.0\s*$/, `${file}: the version is in a comment`);
     }
   }
-  assert.ok(uses >= 25, `the pattern saw ${uses} uses: a pattern that sees none passes on nothing (ER-12)`);
+  assert.ok(uses >= 20, `the pattern saw ${uses} uses: a pattern that sees none passes on nothing (ER-12)`);
   // Positive control: the pattern does see a floating tag.
   assert.equal([...'      - uses: actions/cache/save@v4\n'.matchAll(CACHE_USE)][0][1], 'v4');
 });
@@ -2125,7 +2108,7 @@ function unreportedCacheSteps(lists) {
 test('every actions/cache step is reported by the step after it, from its own id (the list of unreported steps is empty)', () => {
   const lists = stepLists();
   const total = lists.reduce((n, [, steps]) => n + steps.filter(isCacheStep).length, 0);
-  assert.ok(total >= 25, `the finder sees the cache steps (${total})`);
+  assert.ok(total >= 20, `the finder sees the cache steps (${total})`);
   // dev-tool-cache and node-caches report in their own summary steps (conformance/test/dev-tool-cache.test.mjs and above).
   const own = ['actions/dev-tool-cache', 'actions/node-caches'];
   const bad = unreportedCacheSteps(lists.filter(([f]) => !own.includes(f)));

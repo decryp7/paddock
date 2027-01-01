@@ -210,6 +210,9 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
 // build flags of a workspace's tests live once, in its contract (`nextestArgs`, read by `contract::nextest_args`), and every leg that
 // runs those tests, and run-test, splices `./dev ci nextest-args --workspace <ws>`: none names a build flag of its own.
 
+/// The step of `app-gates` that runs an app's Rust checks and tests.
+const APP_TESTS: &str = "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)";
+
 /// One leg that runs a workspace's tests: the file, the job (`None` for a composite action), the step's name and the `--workspace`
 /// value its `ci nextest-args` call names.
 const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
@@ -220,12 +223,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
         "crates",
     ),
     (".gitea/workflows/ci.yml", Some("paddock-dev"), "Tests", "tools/paddock-dev"),
-    (
-        ".gitea/actions/app-gates/action.yml",
-        None,
-        "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
-        "\"$CARGO_DIR\"",
-    ),
+    (".gitea/actions/app-gates/action.yml", None, APP_TESTS, "\"$CARGO_DIR\""),
     (".gitea/workflows/run-test.yml", Some("run-test"), "Tests", "\"$WORKSPACE\""),
 ];
 
@@ -327,7 +325,7 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
     }
 }
 
-/// In these four places paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the
+/// In these places the tests of paddock-dev, the shared crates and the apps run without root's right to pass over file rights. Whether the
 /// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]
 fn the_tests_of_a_lost_right_can_look_in_every_place() {
@@ -335,6 +333,12 @@ fn the_tests_of_a_lost_right_can_look_in_every_place() {
     for script in [ci("paddock-dev", "Tests"), ci("crate", "Tests (workspace, every feature)")] {
         assert!(script.contains("--kind test --obey-file-rights "), "{script}");
     }
+    let app = step_script(&read_real(".gitea/actions/app-gates/action.yml"), None, APP_TESTS).unwrap();
+    assert!(
+        app.contains("if [ \"$kind\" = test ]; then rights=(--obey-file-rights); fi")
+            && app.contains("--kind \"$kind\" ${rights[@]+\"${rights[@]}\"} -- "),
+        "{app}"
+    );
     let coverage = ci("crates", "Coverage (>= 90 % lines; 99 % security target report-only)");
     assert!(
         coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),
