@@ -14,7 +14,7 @@ impl Inner {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let (f, cq) = self.compile(&ctx, &req.query)?;
-        let limit = req.limit.clamp(1, 1000);
+        let needle = req.needle();
         let expr = if req.field == "@group" {
             group_key_expr(&cq.group_by, cq.key_scopes(), &ctx.fields)
         } else {
@@ -23,14 +23,10 @@ impl Inner {
         if let (true, Some(expr)) = (f.exact, expr) {
             let inner = format!("SELECT {expr} AS v FROM {FROM} WHERE {}", f.all_sql());
             // One scan: the groups, with the totals over all groups alongside the top ones.
-            let mut stmt = conn
-                .prepare(&format!(
-                    "SELECT v, n, CAST(sum(n) OVER () AS UBIGINT) AS total, count(*) OVER () AS distinct_values FROM (SELECT v, count(*) AS n FROM ({inner}) WHERE v IS NOT NULL GROUP BY v) ORDER BY n DESC, v LIMIT {limit}"
-                ))
-                .map_err(engine)?;
+            let mut stmt = conn.prepare(&facet_sql(&inner, req.most(), needle.is_some())).map_err(engine)?;
             let (mut total, mut distinct) = (0u64, 0u64);
             let rows = stmt
-                .query_map([], |r| {
+                .query_map(duckdb::params_from_iter(needle.as_deref()), |r| {
                     Ok((
                         FacetValue {
                             value: r.get(0)?,
@@ -47,12 +43,12 @@ impl Inner {
                 (total, distinct) = (t, d);
                 values.push(v);
             }
-            return Ok(Facet {
-                field: req.field.clone(),
-                values,
-                distinct: distinct as usize,
-                total: total as usize,
-            });
+            if values.is_empty() && needle.is_some() {
+                // No value holds the text, so no row told how many events have the field.
+                let sql = format!("SELECT CAST(count(v) AS UBIGINT) FROM ({inner})");
+                total = conn.query_row(&sql, [], |r| r.get(0)).map_err(engine)?;
+            }
+            return Ok(Facet::new(&req.field, values, distinct, total as usize));
         }
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut total = 0;
@@ -73,15 +69,15 @@ impl Inner {
             });
             ControlFlow::Continue(())
         })?;
-        let distinct = counts.len();
-        let mut values: Vec<FacetValue> = counts.into_iter().map(|(value, count)| FacetValue { value, count }).collect();
-        values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
-        values.truncate(limit);
-        Ok(Facet {
-            field: req.field.clone(),
-            values,
-            distinct,
-            total,
-        })
+        Ok(Facet::of_counts(req, counts, total))
     }
+}
+
+/// The values in the rows `v` of `inner`, counted in one scan. With `searching`, the text is the one bound parameter, and
+/// `contains` knows no wildcards. The events are added up before that filter and the values are counted after it.
+fn facet_sql(inner: &str, limit: usize, searching: bool) -> String {
+    let search = if searching { " WHERE contains(lower(v), ?)" } else { "" };
+    format!(
+        "SELECT v, n, total, count(*) OVER () AS distinct_values FROM (SELECT v, n, CAST(sum(n) OVER () AS UBIGINT) AS total FROM (SELECT v, count(*) AS n FROM ({inner}) WHERE v IS NOT NULL GROUP BY v)){search} ORDER BY n DESC, v LIMIT {limit}"
+    )
 }

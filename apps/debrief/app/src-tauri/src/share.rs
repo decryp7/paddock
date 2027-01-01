@@ -13,7 +13,8 @@ use crate::{err, CmdError, CmdResult, ErrorCode};
 use base64::Engine;
 use debrief_core::bundle::{BundleEstimate, BundleOptions};
 use debrief_core::dashboard::{TileData, TileRequest};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{check_overwrite, write_asking};
+use debrief_core::ports::Bounded;
 use debrief_core::redact::RedactionPreview;
 use debrief_core::redact::{RedactionPreviewRequest, RedactionSummary, RedactionSummaryRequest};
 use debrief_core::report::html::HtmlRenderer;
@@ -233,7 +234,7 @@ pub async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRe
 
 /// What redaction would change in the events of a query (shown before exporting): hits per rule over at most
 /// 200,000 of them, with a few before/after samples (in the store, with the profile's rules).
-pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
+pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<Bounded<RedactionSummary>> {
     crate::engine::with_store(&state, move |s| s.redaction_summary(&request)).await
 }
 
@@ -299,7 +300,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
     }
     check_overwrite(&target, request.overwrite)?;
     let report = parse_report(request.report)?;
-    let (redact, theme) = (request.redact, request.theme);
+    let (redact, theme, overwrite) = (request.redact, request.theme, request.overwrite);
     let shown = target.clone();
     let redact_cfg = state.host.compiled().profile.redact.clone();
     crate::jobs::export(&app, &state, spec, &shown, move |store| {
@@ -309,7 +310,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
             None
         };
         let resolved = debrief_core::report::resolve::resolve_in(store, &report, redactor.as_ref()).map_err(err)?;
-        paddock_env::write_atomic_with(&target, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
+        write_asking(&target, overwrite, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
         let bytes = std::fs::metadata(&target).map_err(err)?.len();
         log::info!(Format = renderer.id(), Bytes = bytes, Redacted = redact; "Report exported");
         written(
@@ -718,7 +719,7 @@ mod tests {
         );
         let older = crate::test_support::Older::of(Path::new(&png));
         assert_eq!(again(true).unwrap().bytes, 21);
-        older.is_whole();
+        older.assert_whole();
         assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
 
         let svg = d.0.join("a.svg").to_string_lossy().into_owned();
@@ -824,7 +825,7 @@ mod tests {
         assert_eq!(p.after, "<email>");
         let s: RedactionSummaryRequest = serde_json::from_value(json!({})).unwrap();
         let sum = block(redaction_summary(st(), s)).unwrap();
-        assert!(sum.scanned > 0, "the summary reads the store's events");
+        assert!(sum.result().scanned > 0, "the summary reads the store's events");
         let t: TileRequest = serde_json::from_value(json!({"tile": {"id": "t", "type": "stat", "query": "| stats count()"}})).unwrap();
         let data = serde_json::to_value(block(dashboard_tile(st(), t)).unwrap()).unwrap();
         assert_eq!(data["kind"], "stat");
@@ -906,7 +907,7 @@ mod tests {
         confirmed.overwrite = true;
         let replaced = block(export_report(app.handle().clone(), st(), OpId::default(), confirmed)).unwrap();
         job_done(&app, replaced);
-        older.is_whole();
+        older.assert_whole();
         assert!(block(export_report(
             app.handle().clone(),
             st(),

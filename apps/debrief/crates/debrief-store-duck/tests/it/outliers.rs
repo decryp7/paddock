@@ -55,12 +55,13 @@ fn same(a: &debrief_core::analysis::OutlierReport, b: &debrief_core::analysis::O
     assert_eq!((a.subset_total, a.rest_total), (b.subset_total, b.rest_total));
     let key = |r: &debrief_core::analysis::OutlierReport| -> Vec<(String, String, usize, usize)> {
         r.outliers
+            .result()
             .iter()
             .map(|o| (o.field.clone(), o.value.clone(), o.subset_count, o.rest_count))
             .collect()
     };
     assert_eq!(key(a), key(b));
-    for (x, y) in a.outliers.iter().zip(&b.outliers) {
+    for (x, y) in a.outliers.result().iter().zip(b.outliers.result()) {
         assert!((x.significance - y.significance).abs() < 1e-9 && (x.lift - y.lift).abs() < 1e-9);
         assert_eq!(x.sample_ids.len(), y.sample_ids.len());
     }
@@ -73,19 +74,19 @@ fn both_stores_find_the_planted_cause() {
     let req = OutlierRequest::default();
     let ws = error_outliers(&p.ws, &req).unwrap();
     let duck = error_outliers(&p.duck, &req).unwrap();
-    same(&ws.result, &duck.result);
-    assert_eq!(ws.coverage, duck.coverage);
+    same(&ws, &duck);
+    assert_eq!(ws.outliers.cuts(), duck.outliers.cuts());
 
-    let r = &duck.result;
+    let r = &duck;
     assert_eq!(r.subset, DEFAULT_SUBSET);
     assert_eq!((r.subset_total, r.rest_total), (60, 540));
-    let top: Vec<(&str, &str)> = r.outliers.iter().map(|o| (o.field.as_str(), o.value.as_str())).collect();
+    let top: Vec<(&str, &str)> = r.outliers.result().iter().map(|o| (o.field.as_str(), o.value.as_str())).collect();
     assert!(top.contains(&("Host", "B")) && top.contains(&("Build", "3.1")), "{top:?}");
     assert!(
         !top.iter().any(|(f, _)| *f == "Region"),
         "an unrelated field is not an outlier: {top:?}"
     );
-    let host = r.outliers.iter().find(|o| o.field == "Host").unwrap();
+    let host = r.outliers.result().iter().find(|o| o.field == "Host").unwrap();
     assert_eq!((host.subset_count, host.rest_count), (60, 240));
     assert!(host.lift > 1.5 && host.p_value < 0.001);
     assert_eq!(host.sample_ids.len(), 5);
@@ -120,10 +121,15 @@ fn a_chosen_subset_and_fields_work_the_same_in_both_stores() {
     };
     let ws = error_outliers(&p.ws, &req).unwrap();
     let duck = error_outliers(&p.duck, &req).unwrap();
-    same(&ws.result, &duck.result);
-    let found: Vec<_> = duck.result.outliers.iter().map(|o| (o.field.as_str(), o.value.as_str())).collect();
+    same(&ws, &duck);
+    let found: Vec<_> = duck
+        .outliers
+        .result()
+        .iter()
+        .map(|o| (o.field.as_str(), o.value.as_str()))
+        .collect();
     assert!(found.contains(&("Build", "3.1")), "{found:?}");
-    assert_eq!(duck.result.fields_checked, 3);
+    assert_eq!(duck.fields_checked, 3);
 }
 
 #[test]
@@ -179,7 +185,7 @@ fn bad_requests_fail_with_a_message_and_empty_sets_are_not_an_error() {
             },
         )
         .unwrap();
-        assert!(none.result.outliers.is_empty() && none.result.subset_total == 0);
+        assert!(none.outliers.result().is_empty() && none.subset_total == 0);
         // Everything is in the subset: nothing to compare with.
         let all = error_outliers(
             store,
@@ -189,7 +195,7 @@ fn bad_requests_fail_with_a_message_and_empty_sets_are_not_an_error() {
             },
         )
         .unwrap();
-        assert!(all.result.outliers.is_empty() && all.result.rest_total == 0);
+        assert!(all.outliers.result().is_empty() && all.rest_total == 0);
     }
 }
 

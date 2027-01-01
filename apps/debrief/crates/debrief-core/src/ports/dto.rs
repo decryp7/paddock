@@ -1,12 +1,14 @@
 //! Owned request and reply types of the ports (camelCase on the wire). Requests the in-memory store
 //! already has (`TimelineRequest`, `FacetRequest`, ...) are reused from [`crate::api`].
 
+use super::{StoreError, StoreResult};
 use crate::api::{FieldInfo, SourceInfo, UnrecognizedFile};
 use crate::batch::{EventId, SourceId, TsState};
 use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
+use paddock_limits::{Bounded, Total};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -69,10 +71,9 @@ pub struct ParserDef {
 #[serde(rename_all = "camelCase")]
 pub struct ParserUse {
     pub parser: ParserRef,
-    pub sources: Vec<SourceId>,
+    pub sources: Bounded<Vec<SourceId>>,
     /// Those of `sources` the user chose this parser for ("Parse with…"); the others were matched automatically.
-    #[serde(default)]
-    pub chosen: Vec<SourceId>,
+    pub chosen: Bounded<Vec<SourceId>>,
 }
 
 /// What changing a parser would cost: the class of the change and the sources it touches.
@@ -83,7 +84,7 @@ pub struct ParserChange {
     /// Changed sections, e.g. `parse`, `extract`.
     pub sections: Vec<String>,
     /// The sources that would be re-derived or re-read.
-    pub sources: Vec<SourceId>,
+    pub sources: Bounded<Vec<SourceId>>,
 }
 
 /// Which files a store holds, so that one that is opened again finds new files and leaves the removed ones out. The store
@@ -97,14 +98,54 @@ pub struct OpenedFiles {
     pub removed: Vec<PathBuf>,
 }
 
-/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`]; ids that do not
-/// exist (any more) are left out.
+/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EventsRequest {
     pub ids: Vec<EventId>,
     /// The instance key's fields (empty: the engine's default key).
     pub group_by: Vec<String>,
+}
+
+impl EventsRequest {
+    /// Refuses a question over its limit.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] for more than [`MAX_PAGE_ROWS`] ids.
+    pub fn check(&self) -> StoreResult<()> {
+        let asked = self.ids.len();
+        if asked > MAX_PAGE_ROWS {
+            return Err(StoreError::Invalid(format!(
+                "at most {MAX_PAGE_ROWS} events can be asked for at once, and these are {asked}; ask for the rest after that"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The events of an [`EventsRequest`]: each id stands in one of the two lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+pub struct EventsReply {
+    /// In the order asked.
+    pub rows: Vec<EventView>,
+    /// The ids that name no event (any more).
+    pub missing: Vec<EventId>,
+}
+
+impl EventsReply {
+    /// Each of `ids` is looked up once.
+    pub fn of(ids: &[EventId], mut find: impl FnMut(EventId) -> Option<EventView>) -> EventsReply {
+        let (mut rows, mut missing) = (Vec::with_capacity(ids.len()), Vec::new());
+        for &id in ids {
+            match find(id) {
+                Some(row) => rows.push(row),
+                None => missing.push(id),
+            }
+        }
+        EventsReply { rows, missing }
+    }
 }
 
 /// One event as the grid shows it.
@@ -168,13 +209,12 @@ pub fn mark_search_matches(rows: &mut [EventView], filter: &crate::ports::Filter
 }
 
 /// What the background scan of a smart search found: events holding the text only as a substring.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartialMatches {
-    /// Matching events that are not word matches ("N more partial matches").
-    pub added: u64,
-    /// False when the scan looked at only part of the events (a limit stopped it).
-    pub complete: bool,
+    /// Matching events that are not word matches ("N more partial matches"). [`Total::AtLeast`]: a limit stopped the scan
+    /// before it had looked at all events.
+    pub added: Total,
 }
 
 impl EventView {
@@ -314,42 +354,6 @@ pub struct DiagnosticFix {
     pub timestamp: Option<crate::api::TimestampSuggestion>,
 }
 
-/// How much of the matching data an analysis looked at (engine review finding 16: no silent caps).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Coverage {
-    /// Events the analysis's query matched.
-    pub matched: u64,
-    /// Events it looked at (fewer than `matched` when a limit stopped it).
-    pub analysed: u64,
-    /// The limits that bounded the result, in words (e.g. "patterns: 10,000 kept; 312 events in the
-    /// overflow pattern").
-    pub limits: Vec<String>,
-}
-
-impl Coverage {
-    /// Whether every matching event was analysed and no limit bounded the result.
-    pub fn complete(&self) -> bool {
-        self.analysed == self.matched && self.limits.is_empty()
-    }
-
-    /// Both coverages together (an analysis over two queries).
-    pub fn and(mut self, other: Coverage) -> Coverage {
-        self.matched += other.matched;
-        self.analysed += other.analysed;
-        self.limits.extend(other.limits);
-        self
-    }
-}
-
-/// An analysis result with its [`Coverage`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Analyzed<T> {
-    pub result: T,
-    pub coverage: Coverage,
-}
-
 /// A proposed parser change (a `[format]` fragment merged over the parser of each source) for some sources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -378,16 +382,6 @@ pub struct SearchRequest {
     pub text: String,
     #[serde(default)]
     pub limit: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchReply {
-    /// Matching events (with `exact` false: candidates of which not all were checked; an upper bound).
-    pub total: u64,
-    /// The first matches in time order.
-    pub ids: Vec<EventId>,
-    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

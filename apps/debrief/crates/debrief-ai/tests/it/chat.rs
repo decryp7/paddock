@@ -7,6 +7,7 @@ use debrief_ai::assistant::{Assistant, AssistantConfig, Citation, Proposal};
 use debrief_ai::chat::*;
 use debrief_ai::llm::{LlmProvider, Reply, Role, ScriptedProvider};
 use debrief_ai::AiError;
+use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -433,7 +434,7 @@ fn the_context_is_validated_and_the_engine_fetches_the_details() {
     let ctx = ChatContext {
         query: Some("level >= error".into()),
         time_range: Some((ms(10, 40, 0), ms(10, 50, 0))),
-        selected_ids: vec![id, 4_000_000, id],
+        selected_ids: vec![id, EventId(4_000_000), id],
         focused_instance: Some("WEB02\u{7}".into()),
         open_view: Some("timeline".into()),
     };
@@ -453,7 +454,7 @@ fn the_context_is_validated_and_the_engine_fetches_the_details() {
     let bad = ChatContext {
         query: Some("level >=".into()),
         time_range: Some((5, 5)),
-        selected_ids: (0..40).collect(),
+        selected_ids: (0..40).map(EventId).collect(),
         ..Default::default()
     };
     let a = assistant(vec![text("ok")]);
@@ -550,7 +551,7 @@ fn starter_prompts_come_from_the_overview() {
     let findings = store()
         .overview(&debrief_core::api::QueryRequest { query: Default::default() })
         .unwrap()
-        .result;
+        .into_result();
     assert!(!findings.is_empty());
     assert!(p.iter().any(|s| s.contains(&findings[0].title)), "{p:?} vs {}", findings[0].title);
     assert!(p.iter().any(|s| s.contains("What happened around")), "{p:?}");
@@ -635,7 +636,7 @@ fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
             text: "Event #42 is the failure.".into(),
             citations: vec![],
             evidence: debrief_ai::assistant::Evidence {
-                record_ids: vec![42],
+                record_ids: vec![EventId(42)],
                 queries: vec![],
                 sql: vec![],
             },
@@ -654,7 +655,10 @@ fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
     };
     assert!(text.contains("- #42 orders.clef: Payment failed (time +1.4 s)"), "{text}");
     assert!(text.contains("matched by text and title only"));
-    assert!(citations.contains(&Citation::Record { id: 42, verified: true }));
+    assert!(citations.contains(&Citation::Record {
+        id: EventId(42),
+        verified: true
+    }));
     assert_eq!(s.turns()[0].user, "find the logs related to this screenshot [image]");
     // A failure is the turn's error, attributed to the search.
     let mut events = vec![];

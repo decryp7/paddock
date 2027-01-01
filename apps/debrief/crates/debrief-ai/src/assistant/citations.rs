@@ -1,6 +1,7 @@
 //! Pulling evidence references out of an answer: record ids and queries. The chat shows them as links
 //! to the grid and timeline; ids the model never saw in a tool result are flagged as unverified.
 
+use debrief_core::batch::EventId;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -8,7 +9,7 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Citation {
-    Record { id: u32, verified: bool },
+    Record { id: EventId, verified: bool },
     Query { ql: String },
     Web { title: String, url: String },
 }
@@ -33,11 +34,11 @@ fn backticks() -> &'static Regex {
 
 /// `known_ids`: ids that appeared in tool results this turn. `is_query`: true when the engine accepts the text
 /// as a query (so inline code that is not a query is not cited).
-pub fn parse_citations(text: &str, known_ids: &[u32], is_query: &dyn Fn(&str) -> bool) -> Vec<Citation> {
+pub fn parse_citations(text: &str, known_ids: &[EventId], is_query: &dyn Fn(&str) -> bool) -> Vec<Citation> {
     let mut out: Vec<Citation> = Vec::new();
     for m in id_lists().find_iter(text) {
         for n in numbers().find_iter(m.as_str()) {
-            if let Ok(id) = n.as_str().parse::<u32>() {
+            if let Some(id) = n.as_str().parse().ok().and_then(|n| EventId::new(n).ok()) {
                 let c = Citation::Record {
                     id,
                     verified: known_ids.contains(&id),
@@ -70,12 +71,12 @@ mod tests {
     #[test]
     fn finds_ids_in_common_phrasings() {
         let t = "See event 12, 15 and 18; also record #7, (#99) and [id 3]. The year 2026 is not an id.";
-        let c = parse_citations(t, &[12, 7], &always);
-        let ids: Vec<(u32, bool)> = c
+        let c = parse_citations(t, &[EventId(12), EventId(7)], &always);
+        let ids: Vec<(u64, bool)> = c
             .iter()
             .filter_map(|c| {
                 if let Citation::Record { id, verified } = c {
-                    Some((*id, *verified))
+                    Some((id.get(), *verified))
                 } else {
                     None
                 }

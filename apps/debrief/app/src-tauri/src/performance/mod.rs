@@ -229,12 +229,16 @@ mod tests {
         assert_eq!(load(Some(&d)), PerformanceSettings::default());
         std::fs::write(d.join(FILE), "{ not json").unwrap();
         assert_eq!(load(Some(&d)), PerformanceSettings::default());
-        assert!(d.join("performance.json.corrupt").exists(), "kept aside");
+        assert!(!d.join(FILE).exists(), "kept aside");
         // Format 1 held only Low memory mode: not migrated (no compatibility before v1).
         std::fs::write(d.join(FILE), r#"{"version":1,"lowMemory":true}"#).unwrap();
         assert_eq!(load(Some(&d)), PerformanceSettings::default());
         std::fs::write(d.join(FILE), r#"{"version":9,"storeCapMb":4096}"#).unwrap();
         assert_eq!(load(Some(&d)), PerformanceSettings::default(), "a newer file is not trusted");
+        assert!(
+            save(&d, &PerformanceSettings::default()).is_err() && d.join(FILE).exists(),
+            "nor replaced"
+        );
         // A wrong type in one field: the whole document is damaged.
         std::fs::write(d.join(FILE), r#"{"version":2,"storeCapMb":"lots"}"#).unwrap();
         assert_eq!(load(Some(&d)), PerformanceSettings::default());

@@ -2,15 +2,17 @@
 //! the defaults a store without live tail or plugins inherits from the trait.
 
 use anyhow::Result;
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, Page,
     PageRequest, ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest,
-    TraceSummary, WorkspaceState, WorkspaceSummary,
+    WorkspaceState, WorkspaceSummary,
 };
+use debrief_core::batch::EventId;
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::patterns::Pattern;
+use debrief_core::ports::{Bounded, TracesReply};
 use debrief_core::ql::{Completion, QlError, QlResult};
 use debrief_core::workspace::{ImportProgress, OpenOptions, TailOptions};
 use debrief_core::{LogStore, Profile, Workspace};
@@ -54,14 +56,14 @@ fn workspace_answers_context_progress_and_tail_options_through_the_trait() {
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: 2,
+            record_id: EventId(2),
             before: 1,
             after: 1,
         })
         .unwrap();
     assert_eq!(ctx.source_name, "app.clef");
     assert_eq!(ctx.line, 3);
-    assert_eq!(ctx.lines.len(), 3);
+    assert_eq!(ctx.lines.result().len(), 3);
 
     let progress = store.progress().snapshot();
     assert!(!progress.running);
@@ -200,13 +202,13 @@ impl LogStore for Minimal {
     fn field_stats(&self, req: &FieldStatsRequest) -> Result<FieldStats> {
         self.0.field_stats(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> Vec<u32> {
+    fn correlate(&self, req: &CorrelateRequest) -> Bounded<Vec<EventId>> {
         self.0.correlate(req)
     }
-    fn traces(&self, req: &TraceRequest) -> Result<(Vec<TraceSummary>, Vec<WaterfallRow>)> {
+    fn traces(&self, req: &TraceRequest) -> Result<TracesReply> {
         self.0.traces(req)
     }
-    fn requests(&self, req: &RequestsRequest) -> Result<Vec<RequestSpan>> {
+    fn requests(&self, req: &RequestsRequest) -> Result<Bounded<Vec<RequestSpan>>> {
         self.0.requests(req)
     }
     fn moment(&self, req: &MomentRequest) -> Result<MomentSummary> {
@@ -256,7 +258,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
 
     assert_eq!(store.tail_status(), Default::default());
     assert!(store.annotations(&Default::default()).is_empty());
-    assert!(store.runs(&Default::default()).runs.is_empty());
+    assert!(store.runs(&Default::default()).runs.result().is_empty());
     let draft = serde_json::from_str(
         r#"{"draft": {"kind": "run", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}}"#,
     )
@@ -270,7 +272,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
         .unwrap_err()
         .to_string()
         .contains("cannot correct clock skew"));
-    assert!(store.suggest_offsets(&Default::default()).suggestions.is_empty());
+    assert!(store.suggest_offsets(&Default::default()).result().suggestions.result().is_empty());
     assert!(store.tool_host().is_none());
     store.shutdown_plugins();
     // Tail options are accepted; nothing is evicted.

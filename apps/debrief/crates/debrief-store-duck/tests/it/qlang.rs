@@ -77,8 +77,8 @@ fn programs_run_like_the_workspace() {
         match (w, d) {
             (QlResult::Events { ids: wi, fields: wf }, QlResult::Events { ids: di, fields: df }) => {
                 assert_eq!(df, wf, "{ql}: fields");
-                let wk: Vec<&String> = wi.iter().map(|i| &ws_keys[i]).collect();
-                let dk: Vec<&String> = di.iter().map(|i| &duck_keys[&u64::from(*i)]).collect();
+                let wk: Vec<&String> = wi.iter().map(|i| &ws_keys[&(i.get() as u32)]).collect();
+                let dk: Vec<&String> = di.iter().map(|i| &duck_keys[&i.get()]).collect();
                 assert_eq!(dk, wk, "{ql}: events");
                 assert!(!wk.is_empty(), "{ql} matches events");
             }
@@ -104,7 +104,7 @@ fn programs_run_like_the_workspace() {
         text: "Mach".into(),
         cursor: 4,
     };
-    assert_eq!(p.duck.complete_query(&c).unwrap(), p.ws.complete_query(&c));
+    assert_eq!(p.duck.complete_query(&c).unwrap().into_result(), p.ws.complete_query(&c));
     // A cancelled run stops with Cancelled.
     let control = QueryControl::new();
     control.cancel();

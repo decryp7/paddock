@@ -48,6 +48,13 @@ impl From<EventId> for u64 {
     }
 }
 
+/// Each `u32` is below [`EventId::LIMIT`].
+impl From<u32> for EventId {
+    fn from(number: u32) -> EventId {
+        EventId(u64::from(number))
+    }
+}
+
 impl TryFrom<u64> for EventId {
     type Error = IdOutOfRange;
     fn try_from(number: u64) -> Result<EventId, IdOutOfRange> {

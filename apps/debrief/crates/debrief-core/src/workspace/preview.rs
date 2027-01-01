@@ -1,9 +1,11 @@
 //! Dry-run of an unsaved extractor against the current records.
 
 use super::{ExtractPreview, ExtractPreviewRequest, ExtractSample, ExtractSpan, Workspace};
+use crate::limits::EXTRACT_SAMPLES;
 use crate::model::Record;
 use crate::profile::{CompiledProfile, Extractor, Profile};
 use anyhow::{anyhow, Result};
+use paddock_limits::{Bounded, FieldPath};
 
 /// The extractor named `name` of a candidate profile (TOML), compiled with the installed plugins.
 pub fn preview_profile(registry: &crate::PluginRegistry, toml: &str, name: &str) -> Result<(CompiledProfile, usize)> {
@@ -21,32 +23,38 @@ pub fn preview_profile(registry: &crate::PluginRegistry, toml: &str, name: &str)
 pub struct ExtractPreviewer<'e> {
     ex: &'e Extractor,
     limit: usize,
-    out: ExtractPreview,
+    candidates: usize,
+    matches: usize,
+    failed: usize,
+    samples: Vec<ExtractSample>,
 }
 
 impl<'e> ExtractPreviewer<'e> {
     pub fn new(ex: &'e Extractor, limit: usize) -> ExtractPreviewer<'e> {
         ExtractPreviewer {
             ex,
-            limit,
-            out: ExtractPreview::default(),
+            limit: limit.min(EXTRACT_SAMPLES.limit() as usize),
+            candidates: 0,
+            matches: 0,
+            failed: 0,
+            samples: Vec::new(),
         }
     }
 
     pub fn add(&mut self, r: &Record, source: &str) {
-        let (ex, out) = (self.ex, &mut self.out);
+        let ex = self.ex;
         if !ex.applies(r, source) {
             return;
         }
-        out.candidates += 1;
+        self.candidates += 1;
         let Some(text) = r.field_text(&ex.from, source) else {
-            out.failed += 1;
+            self.failed += 1;
             return;
         };
         match ex.regex.captures(&text) {
             Some(caps) => {
-                out.matches += 1;
-                if out.samples.len() < self.limit {
+                self.matches += 1;
+                if self.samples.len() < self.limit {
                     let text: String = text.chars().take(1000).collect();
                     let spans = ex
                         .regex
@@ -60,20 +68,26 @@ impl<'e> ExtractPreviewer<'e> {
                             end: utf16_len(&text[..m.end()]),
                         })
                         .collect();
-                    out.samples.push(ExtractSample {
-                        record_id: r.id,
+                    self.samples.push(ExtractSample {
+                        record_id: r.id.into(),
                         values: ex.convert(&caps).into_iter().collect(),
                         text,
                         spans,
                     });
                 }
             }
-            None => out.failed += 1,
+            None => self.failed += 1,
         }
     }
 
     pub fn finish(self) -> ExtractPreview {
-        self.out
+        ExtractPreview {
+            candidates: self.candidates,
+            matches: self.matches,
+            failed: self.failed,
+            samples: Bounded::counted(self.samples, self.matches as u64, &EXTRACT_SAMPLES, FieldPath::lit("samples")),
+            error: None,
+        }
     }
 }
 
@@ -90,10 +104,7 @@ impl Workspace {
             }
             Ok(previewer.finish())
         };
-        run().unwrap_or_else(|e| ExtractPreview {
-            error: Some(format!("{e:#}")),
-            ..Default::default()
-        })
+        run().unwrap_or_else(|e| ExtractPreview::failed(format!("{e:#}")))
     }
 }
 

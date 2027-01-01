@@ -16,6 +16,7 @@ use crate::windows::WindowState;
 use debrief_ai::assistant::{Assistant, FolderRefinement, Narrative, Proposal};
 use debrief_ai::llm::LlmProvider;
 use debrief_ai::{StoreAccess, StoreRef};
+use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -52,7 +53,7 @@ fn snippet(s: &str) -> String {
 pub enum AiRequest {
     #[serde(rename_all = "camelCase")]
     Explain {
-        record_id: u32,
+        record_id: EventId,
     },
     Summarize {
         from: i64,
@@ -66,7 +67,7 @@ pub enum AiRequest {
     /// Generate a parser (ADR 0032) for an open source's file, the file of an event, or a sample.
     #[serde(rename_all = "camelCase")]
     Parser {
-        record_id: Option<u32>,
+        record_id: Option<EventId>,
         sample: Option<String>,
         file_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,19 +76,19 @@ pub enum AiRequest {
     #[serde(rename_all = "camelCase")]
     Pipeline {
         goal: String,
-        record_id: Option<u32>,
+        record_id: Option<EventId>,
         sample: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Markers {
         goal: String,
-        record_id: Option<u32>,
+        record_id: Option<EventId>,
         sample: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Extractors {
         goal: String,
-        record_id: Option<u32>,
+        record_id: Option<EventId>,
         sample: Option<String>,
     },
     Query {
@@ -178,7 +179,7 @@ impl AiOutcome {
 }
 
 /// A proposal needs a sample: given, or the lines around a selected event (checked before the job is queued).
-fn needs_source(record_id: Option<u32>, sample: &Option<String>) -> AiResult<()> {
+fn needs_source(record_id: Option<EventId>, sample: &Option<String>) -> AiResult<()> {
     if record_id.is_none() && sample.as_deref().is_none_or(|s| s.trim().is_empty()) {
         return Err(AiCmdError::invalid("select an event in the file first"));
     }
@@ -649,18 +650,18 @@ mod tests {
         let saved = spec.request.unwrap();
         assert_eq!(saved["op"], "chat");
         assert_eq!(serde_json::from_value::<AiRequest>(saved).unwrap(), chat);
-        let explain = AiRequest::Explain { record_id: 7 }.spec("main", None);
+        let explain = AiRequest::Explain { record_id: EventId(7) }.spec("main", None);
         assert_eq!(explain.title, "Explain event 7");
         assert_eq!(explain.request.unwrap(), serde_json::json!({"op": "explain", "recordId": 7}));
         assert_eq!(AiRequest::RootCauses.validated().unwrap().link(), None);
         assert_eq!(
             AiRequest::Markers {
                 goal: "g".into(),
-                record_id: Some(3),
+                record_id: Some(EventId(3)),
                 sample: None
             }
             .link(),
-            Some(JobLink::Event { record_id: 3 })
+            Some(JobLink::Event { record_id: EventId(3) })
         );
         for r in [
             AiRequest::Summarize { from: 0, to: 1 },
@@ -669,7 +670,7 @@ mod tests {
                 intent: Some("i".into()),
             },
             AiRequest::Parser {
-                record_id: Some(1),
+                record_id: Some(EventId(1)),
                 sample: None,
                 file_name: None,
                 source_id: None,

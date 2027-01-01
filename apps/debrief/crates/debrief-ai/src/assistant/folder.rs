@@ -406,12 +406,12 @@ fn sample_around(store: StoreRef<'_>, sampled: &Sampled, message: &str) -> Optio
         .iter()
         .find(|e| e.rec.message.starts_with(message.trim_end_matches('…')))?;
     let req = ContextRequest {
-        record_id: e.rec.id,
+        record_id: e.id,
         before: SAMPLE_RADIUS,
         after: SAMPLE_RADIUS,
     };
     let ctx = store.with(|s| s.source_context(&req)).ok()?;
-    let text: Vec<&str> = ctx.lines.iter().map(|l| l.text.as_str()).collect();
+    let text: Vec<&str> = ctx.lines.result().iter().map(|l| l.text.as_str()).collect();
     (!text.is_empty()).then(|| text.join("\n"))
 }
 

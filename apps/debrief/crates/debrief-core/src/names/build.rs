@@ -310,12 +310,15 @@ impl Names {
         }
         report(
             RebuildPhase::Catalogue,
-            reply.candidates.len() as u64,
-            reply.candidates.len() as u64,
+            reply.candidates.result().len() as u64,
+            reply.candidates.result().len() as u64,
         );
+        for cut in reply.candidates.cuts() {
+            log::info!("the book of names is made from a part of the names: {}", cut.describe());
+        }
         report(RebuildPhase::Grouping, 0, 1);
-        let vocab = vocabulary_from(&reply.candidates);
-        let mut groups = group(&reply.candidates, &vocab);
+        let vocab = vocabulary_from(reply.candidates.result());
+        let mut groups = group(reply.candidates.result(), &vocab);
         drop(reply);
         report(RebuildPhase::Grouping, 1, 1);
         if (ctl.cancelled)() {
@@ -416,6 +419,7 @@ mod tests {
     use super::*;
     use crate::catalogue::{CatalogueReply, Scope};
     use crate::entities::EntityKind;
+    use paddock_limits::Bounded;
 
     fn cand(name: &str, n: u64) -> Candidate {
         Candidate {
@@ -465,7 +469,7 @@ mod tests {
             Ok(CatalogueReply {
                 built: self.1,
                 pending: 0,
-                candidates: self.0.clone(),
+                candidates: Bounded::complete(self.0.clone()),
             })
         }
     }
@@ -508,6 +512,7 @@ mod tests {
                 query: Default::default(),
                 field: "f".into(),
                 limit: 1,
+                search: String::new(),
             })
             .is_err());
     }
@@ -607,7 +612,7 @@ mod tests {
             Ok(CatalogueReply {
                 built: true,
                 pending: 0,
-                candidates: self.0.clone(),
+                candidates: Bounded::complete(self.0.clone()),
             })
         }
     }

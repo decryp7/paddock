@@ -242,9 +242,10 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
         },
         field: field.to_string(),
         limit: MAX_NAMES,
+        search: String::new(),
     })?;
-    let all = facet.distinct <= facet.values.len();
-    Ok((facet.values.into_iter().map(|v| v.value).collect(), all))
+    let all = facet.values.is_complete();
+    Ok((facet.values.into_result().into_iter().map(|v| v.value).collect(), all))
 }
 
 /// Whether an event of the loaded logs holds `value` in its message, exception or template. The values of its fields

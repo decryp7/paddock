@@ -1,6 +1,7 @@
 use super::*;
 use crate::workspace::{Workspace, WorkspaceStore};
 use crate::Profile;
+use paddock_limits::Bounded;
 
 /// A workspace over one invented CLEF log `host-agent.log` in a fresh folder.
 fn store_with(name: &str, events: &[(&str, &str)]) -> WorkspaceStore {
@@ -238,7 +239,7 @@ impl SearchSource for Unbuilt {
         Ok(crate::catalogue::CatalogueReply {
             built: false,
             pending: 1,
-            candidates: Vec::new(),
+            candidates: Bounded::complete(Vec::new()),
         })
     }
 }
@@ -284,14 +285,14 @@ impl SearchSource for Stale {
         Ok(crate::catalogue::CatalogueReply {
             built: true,
             pending: 0,
-            candidates: vec![crate::catalogue::Candidate {
+            candidates: Bounded::complete(vec![crate::catalogue::Candidate {
                 scope: self.1.clone(),
                 name: "Gone.Worker.exe".into(),
                 count: 3,
                 first_ts: None,
                 last_ts: None,
                 seen_in: Vec::new(),
-            }],
+            }]),
         })
     }
 }

@@ -4,6 +4,7 @@
 use super::dto::SourceGroup;
 use super::SurveyStore;
 use super::{SurveyControl, SurveyError, SurveyLimits, SurveyStage};
+use crate::batch::EventId;
 use crate::model::Record;
 use crate::ports::{PageQuery, SummaryReply};
 use crate::query::Query;
@@ -18,6 +19,7 @@ const PAGE: usize = 5_000;
 /// One sampled event with what the survey needs besides the record.
 #[derive(Debug, Clone)]
 pub struct Sample {
+    pub id: EventId,
     pub rec: Record,
     pub source_name: String,
     /// Marker kinds the active profile gave the event.
@@ -137,6 +139,7 @@ fn read_group<S: SurveyStore + ?Sized>(
             taken += page.rows.len();
             for v in page.rows {
                 out.push(Sample {
+                    id: v.id,
                     rec: v.to_record(),
                     source_name: v.source_name,
                     markers: v.markers,

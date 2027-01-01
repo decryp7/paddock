@@ -274,16 +274,11 @@ fn frames_can_be_removed_but_never_the_last_one() {
     .unwrap();
     assert_eq!(v.record.frames.len(), 2);
     assert_eq!(v.record.frames[0].video_ms, 20_000);
-    assert!(v
-        .record
-        .frames
-        .iter()
-        .enumerate()
-        .all(|(i, f)| f.image == format!("frames/{:04}.png", i + 1)));
+    // A picture keeps its name; the one that the record doesn't name any more is gone.
+    let images = |r: &VideoRecord| r.frames.iter().map(|f| f.image.clone()).collect::<Vec<_>>();
+    assert_eq!(images(&v.record), images(&r)[1..]);
     let folder = folder_of(&win).unwrap();
-    assert!(
-        folder.frame_path(&v.record, 1).unwrap().is_file() && !folder.frame_path(&v.record, 1).unwrap().with_file_name("0003.png").exists()
-    );
+    assert!(folder.frame_path(&v.record, 1).unwrap().is_file() && !folder.frame_path(&r, 0).unwrap().exists());
     block(video_remove_frame(
         h.clone(),
         win.clone(),

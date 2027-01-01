@@ -7,7 +7,7 @@ use debrief_core::api::{
 };
 use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext, Timeline, TimelineRequest};
 use debrief_core::batch::{EventBatch, EventId, SourceId, TsState};
-use debrief_core::ports::{EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::related::*;
 use debrief_core::{LogStore, Profile, Workspace};
@@ -102,7 +102,7 @@ impl Query for Port {
                 .collect(),
         })
     }
-    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
+    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
         unsupported()
     }
     fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
@@ -117,7 +117,7 @@ impl Query for Port {
     fn chart(&self, _: &ChartRequest) -> StoreResult<ChartData> {
         unsupported()
     }
-    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
+    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
         unsupported()
     }
     fn source_context(&self, _: &ContextRequest) -> StoreResult<SourceContext> {
@@ -129,7 +129,7 @@ impl Query for Port {
     fn check_query(&self, _: &str) -> StoreResult<Option<QlError>> {
         unsupported()
     }
-    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
         unsupported()
     }
     fn export(&self, _: &ExportRequest) -> StoreResult<ExportResult> {

@@ -84,7 +84,7 @@ impl Workspace {
                         kind: self.marker_kinds[kind].clone(),
                         bucket: b,
                         ts,
-                        id: r.id,
+                        id: r.id.into(),
                         count: 1,
                         message: r.message.chars().take(240).collect(),
                     });

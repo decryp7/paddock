@@ -2,7 +2,6 @@
 //! itself, the playbook library on a hostile folder.
 
 use debrief_core::playbook::{list_library, remove_from_library, save_to_library, Action, Playbook, Step};
-use debrief_core::ports::Coverage;
 use debrief_core::related::{ClueKind, Reason, TitleTarget};
 use std::path::PathBuf;
 
@@ -20,36 +19,6 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-#[test]
-fn coverage_is_complete_only_when_everything_was_analysed_within_limits() {
-    let full = Coverage {
-        matched: 10,
-        analysed: 10,
-        limits: vec![],
-    };
-    assert!(full.complete());
-    assert!(!Coverage {
-        analysed: 9,
-        ..full.clone()
-    }
-    .complete());
-    assert!(!Coverage {
-        limits: vec!["pattern table is full".into()],
-        ..full.clone()
-    }
-    .complete());
-    let both = full.clone().and(Coverage {
-        matched: 5,
-        analysed: 3,
-        limits: vec!["sampled".into()],
-    });
-    assert_eq!(
-        (both.matched, both.analysed, both.limits.as_slice()),
-        (15, 13, ["sampled".to_string()].as_slice())
-    );
-    assert!(!both.complete());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Compressed input, the context view, and saving/restoring workspace state.
 
 use debrief_core::api::{ContextRequest, WorkspaceState};
+use debrief_core::batch::EventId;
 use debrief_core::project::ProjectFile;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -121,56 +122,59 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
 
     let c = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 15),
+            record_id: id_of(&ws, "WEB01", 15).into(),
             before: 2,
             after: 3,
         })
         .unwrap();
     assert_eq!(c.source_name, "plain.log");
     assert_eq!(c.line, 16);
-    assert_eq!(c.lines.iter().map(|l| l.line).collect::<Vec<_>>(), [14, 15, 16, 17, 18, 19]);
-    assert!(c.lines[2].text.contains("WEB01 event 15"));
+    assert_eq!(
+        c.lines.result().iter().map(|l| l.line).collect::<Vec<_>>(),
+        [14, 15, 16, 17, 18, 19]
+    );
+    assert!(c.lines.result()[2].text.contains("WEB01 event 15"));
 
     let first = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 0),
+            record_id: id_of(&ws, "WEB01", 0).into(),
             before: 10,
             after: 0,
         })
         .unwrap();
-    assert_eq!(first.lines.len(), 1);
+    assert_eq!(first.lines.result().len(), 1);
     let last = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 29),
+            record_id: id_of(&ws, "WEB01", 29).into(),
             before: 0,
             after: 100,
         })
         .unwrap();
-    assert_eq!(last.lines.last().unwrap().text, "   at X()");
+    assert_eq!(last.lines.result().last().unwrap().text, "   at X()");
 
     let gz = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "GZ", 2),
+            record_id: id_of(&ws, "GZ", 2).into(),
             before: 1,
             after: 1,
         })
         .unwrap();
-    assert_eq!(gz.lines.len(), 3);
+    assert_eq!(gz.lines.result().len(), 3);
     let z = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "ZIP", 4),
+            record_id: id_of(&ws, "ZIP", 4).into(),
             before: 1,
             after: 5,
         })
         .unwrap();
     assert_eq!(z.source_name, "z.zip/in/zip.log");
-    assert_eq!(z.lines.len(), 2);
+    assert_eq!(z.lines.result().len(), 2);
 
     let req: ContextRequest = serde_json::from_str(r#"{"recordId": 0}"#).unwrap();
     assert_eq!((req.before, req.after), (10, 10));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: 9_999,
+            record_id: EventId(9_999),
             before: 1,
             after: 1
         })
@@ -181,7 +185,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     std::fs::remove_file(d.0.join("plain.log")).unwrap();
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: plain_id,
+            record_id: plain_id.into(),
             before: 1,
             after: 1
         })
@@ -192,7 +196,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     d.write("z.zip", &zip_of(&[("other.log", b"x")]));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: zip_id,
+            record_id: zip_id.into(),
             before: 1,
             after: 1
         })
@@ -203,7 +207,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     d.write("gz.log.gz", &gzip(&[0, 1, 2, 3, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6]));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: gz_id,
+            record_id: gz_id.into(),
             before: 1,
             after: 1
         })

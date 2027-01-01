@@ -74,7 +74,7 @@ impl<T: Query + Analysis + ?Sized> SearchSource for T {
         Query::facet(self, req)
     }
     fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
-        Analysis::exception_groups(self, &crate::api::QueryRequest { query: Default::default() }).map(|a| a.result)
+        Analysis::exception_groups(self, &crate::api::QueryRequest { query: Default::default() }).map(|a| a.result.into_result())
     }
     fn catalogue(&self, req: &crate::catalogue::CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
         Query::catalogue(self, req)
@@ -329,7 +329,7 @@ fn exceptions(store: &(impl SearchSource + ?Sized), plan: &Plan) -> KindHits<Exc
                 fingerprint: g.fingerprint.clone(),
                 type_name: g.type_name.clone(),
                 count: g.count as u64,
-                sample: g.sample_ids.first().copied().map(|id| crate::batch::EventId(u64::from(id))),
+                sample: g.sample_ids.first().copied(),
                 snippet: snippet(&format!("{}: {}", g.type_name, g.message), &plan.needles),
             });
         }
@@ -385,6 +385,7 @@ fn fields(
             query: Filter::default(),
             field: f.name.clone(),
             limit: MAX_DISTINCT_VALUES,
+            search: String::new(),
         }) {
             Ok(facet) => facet,
             Err(e) => {
@@ -393,7 +394,7 @@ fn fields(
                 break;
             }
         };
-        for v in &facet.values {
+        for v in facet.values.result() {
             if plan.matches(&v.value) {
                 plan.push(&mut hits, || FieldHit {
                     field: f.name.clone(),

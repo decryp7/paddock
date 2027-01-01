@@ -18,7 +18,7 @@ use crate::writer::{self, delete_segment, insert_segment, meta_u64, move_blocks,
 use crate::{engine, lock, DuckStore};
 use anyhow::Result;
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
-use debrief_core::ports::{EventsRequest, Query, Skew, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, EventsRequest, Query, Skew, StoreError, StoreResult};
 use debrief_core::skew::{
     align_offset, checked_offset, suggest_over, ClockOffsets, OffsetChange, OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest,
     SuggestResult,
@@ -292,7 +292,7 @@ impl DuckStore {
             ids: vec![EventId(u64::from(id))],
             group_by: Vec::new(),
         })?;
-        let e = found.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
+        let e = found.rows.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;
         Ok((e.source.0, e.ts.ok_or_else(|| invalid(SkewError::Untimed(id)))?))
     }
 }
@@ -348,7 +348,7 @@ impl Skew for DuckStore {
         })
     }
 
-    fn suggest_offsets(&self, req: &SuggestRequest) -> StoreResult<SuggestResult> {
+    fn suggest_offsets(&self, req: &SuggestRequest) -> StoreResult<Bounded<SuggestResult>> {
         suggest_over(self, req)
     }
 }

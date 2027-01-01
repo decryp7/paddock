@@ -15,8 +15,8 @@ impl Workspace {
                 .iter()
                 .map(|&id| {
                     self.records
-                        .get(id as usize)
-                        .filter(|x| x.id == id)
+                        .get(id.get() as usize)
+                        .filter(|x| crate::batch::EventId::from(x.id) == id)
                         .map(|r| (r.clone(), self.source_name(r.source).to_string()))
                 })
                 .collect())

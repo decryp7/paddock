@@ -53,9 +53,11 @@ pub use shutdown::{live_store_threads, main_thread_drain_armed, stop_store_threa
 use debrief_core::api::{UnrecognizedFile, WorkspaceState};
 use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
+use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_PHRASES};
 use debrief_core::parser::{ParserSet, ParserSetup};
 use debrief_core::ports::{
-    ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchReply, SearchRequest, StoreError, StoreResult, TailAppend,
+    Bounded, Cut, ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchRequest, StoreError, StoreResult,
+    TailAppend, Total,
 };
 use debrief_core::profile::{CompiledProfile, Profile};
 use debrief_core::wait_log;
@@ -354,6 +356,8 @@ pub(crate) struct Inner {
     /// From this many events on, timelines use the pre-aggregated histogram (approximate at bucket edges)
     /// instead of grouping the events.
     pub(crate) preaggregate_above: AtomicU64,
+    /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
+    pub(crate) analysed_at_most: std::sync::atomic::AtomicUsize,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
     /// The last field: the folder is given back when everything above is closed.
@@ -1087,6 +1091,7 @@ impl DuckStore {
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
                 folder,
             }),
@@ -1160,6 +1165,12 @@ impl DuckStore {
     #[doc(hidden)]
     pub fn set_import_jitter(&self, seed: u64) {
         self.inner.import_jitter.store(seed, Ordering::Relaxed);
+    }
+
+    /// Tests: an analysis looks at no more than this many events.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_analysed_at_most(&self, events: usize) {
+        self.inner.analysed_at_most.store(events, Ordering::Relaxed);
     }
 
     pub fn set_preaggregate_above(&self, events: u64) {
@@ -1429,7 +1440,7 @@ impl Search for DuckStore {
     /// order. A quoted phrase must also appear (ignoring case and separators: `"graphic builder"` finds `Graphic.Builder`) in the message, exception or
     /// template; up to 1,000 candidates are checked, beyond that the total is not exact. Only indexed
     /// segments are searched ([`Search::index_status`] tells how far indexing is).
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         let limit = if req.limit == 0 {
             fts::DEFAULT_HITS
         } else {
@@ -1440,7 +1451,7 @@ impl Search for DuckStore {
         let phrases = &words.phrases;
         if phrases.is_empty() {
             let (total, ids) = index.search(&words, limit).map_err(|e| engine(format!("{e:#}")))?;
-            return Ok(SearchReply { total, ids, exact: true });
+            return Ok(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root()));
         }
         // The index has no positions: its hits hold every word; the phrases are checked on the rows.
         let (candidates, ids) = index.search(&words, fts::MAX_VERIFY).map_err(|e| engine(format!("{e:#}")))?;
@@ -1460,21 +1471,22 @@ impl Search for DuckStore {
                 }
             }
         }
-        let exact = candidates as usize <= ids.len();
-        Ok(SearchReply {
-            total: if exact { verified } else { candidates },
-            ids: matched,
-            exact,
-        })
+        let shown = matched.len() as u64;
+        let found = Bounded::counted(matched, verified, &SEARCH_HITS, FieldPath::root());
+        let unread = candidates as usize > ids.len();
+        let first = Selection::First { from: 0 };
+        Ok(found.and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
     }
 
     /// Counts the events matching `filter` with its text as a substring but not as words: one SQL count when
-    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then `complete` is
-    /// false). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
+    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then it is a least
+    /// number). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
     fn partial_matches(&self, filter: &debrief_core::ports::Filter) -> StoreResult<debrief_core::ports::PartialMatches> {
         use debrief_core::query::TextMode;
         if filter.text.trim().is_empty() || filter.regex || filter.case_sensitive {
-            return Ok(debrief_core::ports::PartialMatches { added: 0, complete: true });
+            return Ok(debrief_core::ports::PartialMatches {
+                added: Total::Exact { n: 0 },
+            });
         }
         let with = |mode| debrief_core::ports::Filter {
             text_mode: mode,
@@ -1499,20 +1511,22 @@ impl Search for DuckStore {
                 other => other?,
             };
             return Ok(debrief_core::ports::PartialMatches {
-                added: added as u64,
-                complete: true,
+                added: Total::Exact { n: added as u64 },
             });
         }
         drop(conn);
         let mut added = 0u64;
-        let coverage = inner.stream_rows(&substring, analysis::MAX_ANALYSED, &mut |r| {
+        let coverage = inner.stream_rows(&substring, inner.analysed_at_most(), &mut |r| {
             if !cw.content(&r.rec, &r.source) {
                 added += 1;
             }
         })?;
         Ok(debrief_core::ports::PartialMatches {
-            added,
-            complete: coverage.complete(),
+            added: if coverage.is_complete() {
+                Total::Exact { n: added }
+            } else {
+                Total::AtLeast { n: added }
+            },
         })
     }
 

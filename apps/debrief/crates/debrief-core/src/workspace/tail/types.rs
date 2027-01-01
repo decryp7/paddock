@@ -242,9 +242,13 @@ pub struct LiveAlert {
     /// duplicates. It is `kind:who:bucket`, where `who` is the rule name (for
     /// `rule`) or the instance (empty when none) and `bucket` is `from`
     /// divided by the profile's `[live] cooldown` (rounded down): within one
-    /// cooldown the same kind and instance (or rule) is raised at most once.
+    /// cooldown the same kind and instance (or rule) is raised at most once. A (possible) crash has no cooldown: its bucket is the
+    /// time of its event, of the first one when it stands for several.
     pub id: String,
-    /// An anomaly kind (`errorSpike`, `silence`, `crash`, `slowOutlier`,
+    /// How many findings it stands for: several ends of one program in one look are one alert. `message` tells of the newest, and
+    /// `span` begins with the first.
+    pub count: u32,
+    /// An anomaly kind (`errorSpike`, `silence`, `crash`, `possibleCrash`, `slowOutlier`,
     /// `rateChange`, `memoryGrowth`), `rule` or [`UNWATCHED`].
     pub kind: String,
     /// The alert rule's name for `rule`.

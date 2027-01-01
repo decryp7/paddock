@@ -159,10 +159,11 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
             query: ranged.clone(),
             field: "@message".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
     // 22.000–23.000 now holds B 20 (at 22.350) only.
-    assert_eq!(facet.values.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["B 20"]);
+    assert_eq!(facet.values.result().iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["B 20"]);
     let chart = ws.chart(&ChartRequest {
         query: Query::default(),
         chart_id: None,
@@ -337,8 +338,8 @@ fn suggestions_from_shared_correlation_ids() {
         reference: Some(a),
         ..Default::default()
     });
-    assert_eq!(r.reference, Some(a));
-    let s = &r.suggestions[0];
+    assert_eq!(r.result().reference, Some(a));
+    let s = &r.result().suggestions.result()[0];
     // B is 2.5 s behind and B sees requests 20 ms after A: the latency stays in.
     assert_eq!((s.source, s.suggested_ms, s.pairs, s.confidence), (b, 2_480, 30, 1.0));
 
@@ -348,16 +349,16 @@ fn suggestions_from_shared_correlation_ids() {
         reference: Some(a),
         ..Default::default()
     });
-    assert_eq!(again.suggestions[0].current_ms, 2_480);
-    assert_eq!(again.suggestions[0].suggested_ms, 2_480);
+    assert_eq!(again.result().suggestions.result()[0].current_ms, 2_480);
+    assert_eq!(again.result().suggestions.result()[0].suggested_ms, 2_480);
 
     // Unknown id fields: nothing to pair.
     let none = ws.suggest_offsets(&SuggestRequest {
         fields: vec!["NoSuchField".into()],
         ..Default::default()
     });
-    assert!(none.suggestions.is_empty());
-    assert_eq!(none.fields, ["NoSuchField"]);
+    assert!(none.result().suggestions.result().is_empty());
+    assert_eq!(none.result().fields, ["NoSuchField"]);
 }
 
 #[test]
@@ -376,7 +377,7 @@ fn noisy_ids_lower_the_confidence() {
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
     ws.open(std::slice::from_ref(&d.0)).unwrap();
     let r = ws.suggest_offsets(&SuggestRequest::default());
-    let s = &r.suggestions[0];
+    let s = &r.result().suggestions.result()[0];
     assert_eq!(s.suggested_ms.abs(), 3_000);
     assert!(s.confidence > 0.5 && s.confidence < 0.8, "{}", s.confidence);
     assert!(s.agreeing < s.pairs);

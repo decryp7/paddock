@@ -1,16 +1,19 @@
 //! One way to keep configuration and state files (ADR 0016): `settings.json`, `diagnostics.json`,
 //! `plugins.json`, `recent.json`, `notifications.json` and `updates.json` are read and written here.
 //!
-//! - **Versioned**: a document is `{ "version": N, ... }` ([`Versioned`]); a file of an older version is read
-//!   when its fields still fit (pre-v1: nothing is migrated), a newer, damaged or oversized one gives the
-//!   defaults and is kept aside as `<name>.corrupt` (a damaged one) so nothing is lost silently.
-//! - **Atomic**: written to a temporary file, flushed, then renamed over the old one.
-//! - **One writer**: writes are serialised process-wide, so two features never interleave a file.
+//! - **Versioned**: a document is `{ "version": N, ... }`, kept by the shared [`paddock_env::VersionedFile`]. A file of an older version
+//!   is read when its fields still fit (pre-v1: nothing is converted).
+//! - **Three answers when a file can't be used**, each with the defaults (or the last good copy) in use and told to the user once
+//!   ([`tell_troubles`]): a *damaged* one is kept beside as `<name>.corrupt-<time>`; a *newer* one and one that *can't be read* stay
+//!   where they are, and nothing is saved over them in this run.
+//! - **Atomic**: written to a temporary file, flushed, then renamed over the old one; the one before stays as `<name>.bak`.
 //! - **Cached** ([`Config`]): a document read once and changed in memory, persisted after each change
 //!   outside its lock; [`Debounced`] coalesces frequent writes (notifications) on a thread of its own.
 
+use paddock_env::{there, Problem, There, VersionedFile};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, RwLock};
@@ -19,24 +22,76 @@ use std::time::Duration;
 /// Largest configuration file read (a bigger one is not a configuration file).
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// A document with its format version.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Versioned<T> {
-    #[serde(default)]
-    pub version: u32,
-    #[serde(flatten)]
-    pub data: T,
+/// A file that could not be used as it is, for the user: one message per file and run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub path: PathBuf,
+    /// What happened, what is in use instead and what to do.
+    pub message: String,
 }
 
-/// Why a file was not read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadError {
-    /// It does not exist.
-    Missing,
-    /// It is not a file, too large, or not the expected JSON (kept aside as `.corrupt`).
-    Damaged(String),
-    /// It was written by a newer Debrief (left as it is).
-    Newer(u32),
+/// What the loads of this run found, by file. One process has one set of files, and the same file is read by several callers.
+#[derive(Debug, Default)]
+struct Found {
+    /// Not told yet.
+    untold: BTreeMap<PathBuf, String>,
+    /// Files that could not be used and still stand in their place: nothing is saved over them.
+    left: BTreeMap<PathBuf, String>,
+}
+
+static FOUND: Mutex<Found> = Mutex::new(Found {
+    untold: BTreeMap::new(),
+    left: BTreeMap::new(),
+});
+
+/// Keeps what the load of `path` found, for the saves and for the user.
+pub(crate) fn note(path: &Path, problem: Option<&Problem>) {
+    let mut found = crate::sync::lock(&FOUND);
+    let Some(problem) = problem else {
+        found.left.remove(path);
+        return;
+    };
+    log::warn!("{}: {problem}", path.display());
+    let stays = !matches!(problem, Problem::Damaged { kept_as: Some(_), .. });
+    // A file that stays is read again and again: it is told once.
+    let known = stays && found.left.contains_key(path);
+    if stays {
+        found.left.insert(path.to_path_buf(), problem.to_string());
+    } else {
+        found.left.remove(path);
+    }
+    if !known {
+        found.untold.insert(path.to_path_buf(), problem.to_string());
+    }
+}
+
+/// The files below `dir` with a trouble that nobody was told yet; each is given once.
+pub(crate) fn take_troubles(dir: &Path) -> Vec<Trouble> {
+    let mut found = crate::sync::lock(&FOUND);
+    let (mine, others) = std::mem::take(&mut found.untold)
+        .into_iter()
+        .partition(|(path, _)| path.starts_with(dir));
+    found.untold = others;
+    let mine: BTreeMap<PathBuf, String> = mine;
+    mine.into_iter().map(|(path, message)| Trouble { path, message }).collect()
+}
+
+/// Tells the user of each file that could not be used (once).
+pub fn tell_troubles(app: &crate::app::App) {
+    use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
+    let Ok(dir) = crate::app_dirs::config(app) else { return };
+    for t in take_troubles(&dir) {
+        let name = t.path.strip_prefix(&dir).unwrap_or(&t.path).display().to_string();
+        let mut notice = NewNotice::new(
+            format!("config-file:{name}"),
+            NoticeSource::Health,
+            NoticeSeverity::Warning,
+            format!("Debrief could not use the file {name}"),
+            NoticeScope::App,
+        );
+        notice.body = format!("{} It is in {}.", t.message, t.path.parent().unwrap_or(&dir).display());
+        crate::notification_centre::post(app, None, notice, None);
+    }
 }
 
 /// A folder of configuration files (none: everything lives in memory).
@@ -54,76 +109,39 @@ impl ConfigStore {
         self.dir.as_ref().map(|d| d.join(name))
     }
 
-    /// The JSON value of file `name`.
-    pub fn read_value(&self, name: &str) -> Result<serde_json::Value, ReadError> {
-        let path = self.path(name).ok_or(ReadError::Missing)?;
-        read_json(&path)
+    /// Document `name`, or the defaults when it is missing or can't be used. Why it can't is logged and told ([`tell_troubles`]).
+    pub fn load<T: Serialize + DeserializeOwned + Default>(&self, name: &str, version: u32) -> T {
+        let Some(path) = self.path(name) else { return T::default() };
+        let loaded = file::<T>(&path, version).load();
+        note(&path, loaded.problem.as_ref());
+        loaded.value
     }
 
-    /// Document `name` of format `version` (or older).
-    pub fn read<T: DeserializeOwned>(&self, name: &str, version: u32) -> Result<T, ReadError> {
-        let value = self.read_value(name)?;
-        let found = value.get("version").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-        if found > version {
-            return Err(ReadError::Newer(found));
-        }
-        serde_json::from_value::<Versioned<T>>(value)
-            .map(|v| v.data)
-            .map_err(|e| ReadError::Damaged(e.to_string()))
-    }
-
-    /// Document `name`, or the defaults when it is missing, newer or damaged (a damaged file is kept aside
-    /// as `<name>.corrupt`; both are logged).
-    pub fn load<T: DeserializeOwned + Default>(&self, name: &str, version: u32) -> T {
-        match self.read(name, version) {
-            Ok(t) => t,
-            Err(ReadError::Missing) => T::default(),
-            Err(ReadError::Newer(v)) => {
-                log::warn!("{name} was written by a newer Debrief (format {v}); defaults are used");
-                T::default()
-            }
-            Err(ReadError::Damaged(why)) => {
-                log::warn!("{name} could not be read ({why}); defaults are used and the file is kept as {name}.corrupt");
-                if let Some(p) = self.path(name) {
-                    let _ = std::fs::rename(&p, p.with_extension("json.corrupt"));
-                }
-                T::default()
-            }
-        }
-    }
-
-    /// A document that carries its own `version` field (no envelope): read as is; the caller checks the version.
-    /// Missing or damaged: the defaults (a damaged file is kept aside, as in [`ConfigStore::load`]).
-    pub fn load_doc<T: DeserializeOwned + Default>(&self, name: &str) -> T {
-        match self
-            .read_value(name)
-            .and_then(|v| serde_json::from_value(v).map_err(|e| ReadError::Damaged(e.to_string())))
-        {
-            Ok(t) => t,
-            Err(ReadError::Damaged(why)) => {
-                log::warn!("{name} could not be read ({why}); defaults are used and the file is kept as {name}.corrupt");
-                if let Some(p) = self.path(name) {
-                    let _ = std::fs::rename(&p, p.with_extension("json.corrupt"));
-                }
-                T::default()
-            }
-            Err(_) => T::default(),
-        }
-    }
-
-    /// Writes a document that carries its own `version` field, atomically.
-    pub fn save_doc<T: Serialize>(&self, name: &str, doc: &T) -> std::io::Result<()> {
+    /// Writes document `name` as format `version`, atomically. Without a folder nothing can be kept: that is an error. So is a file
+    /// that could not be used and still stands there.
+    pub fn save<T: Serialize + DeserializeOwned + Default>(&self, name: &str, version: u32, data: &T) -> std::io::Result<()> {
         let path = self.path(name).ok_or_else(no_folder)?;
-        write_atomic(&path, &serde_json::to_vec_pretty(doc).map_err(std::io::Error::other)?)
+        let left = crate::sync::lock(&FOUND).left.get(&path).cloned();
+        if let Some(why) = left {
+            if !matches!(there(path.symlink_metadata()), There::No) {
+                return Err(std::io::Error::other(format!(
+                    "{} was not replaced, because Debrief could not use it: {why} Close Debrief, repair or move the file and start \
+                     Debrief again.",
+                    path.display()
+                )));
+            }
+        }
+        file(&path, version).save(data)?;
+        note(&path, None);
+        Ok(())
     }
+}
 
-    /// Writes document `name` as format `version`, atomically. Without a folder nothing can be kept: that is an error.
-    pub fn save<T: Serialize>(&self, name: &str, version: u32, data: &T) -> std::io::Result<()> {
-        let path = self.path(name).ok_or_else(no_folder)?;
-        let doc = Versioned { version, data };
-        let text = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
-        write_atomic(&path, &text)
-    }
+/// The file at `path` in the format `version`. An older one is read when its fields still fit (pre-v1: nothing is converted).
+fn file<T: Serialize + DeserializeOwned + Default>(path: &Path, version: u32) -> VersionedFile<T> {
+    (paddock_env::FIRST_VERSION..version).fold(VersionedFile::new(path, version).max_bytes(MAX_FILE_BYTES), |f, from| {
+        f.with_migration(from, Ok)
+    })
 }
 
 fn no_folder() -> std::io::Error {
@@ -131,23 +149,6 @@ fn no_folder() -> std::io::Error {
         std::io::ErrorKind::NotFound,
         "Debrief has no folder for its settings on this computer",
     )
-}
-
-/// Reads a JSON file of at most [`MAX_FILE_BYTES`].
-pub fn read_json(path: &Path) -> Result<serde_json::Value, ReadError> {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ReadError::Missing),
-        Err(e) => return Err(ReadError::Damaged(e.to_string())),
-    };
-    if !meta.is_file() {
-        return Err(ReadError::Damaged("not a file".into()));
-    }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(ReadError::Damaged(format!("larger than {} KB", MAX_FILE_BYTES / 1024)));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| ReadError::Damaged(e.to_string()))?;
-    serde_json::from_str(&text).map_err(|e| ReadError::Damaged(e.to_string()))
 }
 
 /// Writes `bytes` to `path` atomically (the shared `paddock_env::write_atomic`: its own temporary name per write, flushed, then
@@ -306,6 +307,7 @@ impl<T: Send + 'static> Drop for Debounced<T> {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use serde::Deserialize;
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     struct Doc {
@@ -313,39 +315,118 @@ mod tests {
         items: Vec<String>,
     }
 
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
     #[test]
-    fn documents_are_versioned_atomic_and_damage_is_kept_aside() {
+    fn documents_are_versioned_and_an_older_one_is_read() {
         let t = TempDir::new("config-store");
         let store = ConfigStore::new(Some(t.0.clone()));
-        assert_eq!(store.read::<Doc>("a.json", 1), Err(ReadError::Missing));
+        assert_eq!(store.load::<Doc>("a.json", 1), Doc::default());
         let doc = Doc { items: vec!["x".into()] };
         store.save("a.json", 1, &doc).unwrap();
-        assert_eq!(store.read::<Doc>("a.json", 1).unwrap(), doc);
-        assert_eq!(store.read_value("a.json").unwrap()["version"], 1);
-        // An older file (no version) still reads when its fields fit; a newer one does not.
-        std::fs::write(t.0.join("old.json"), r#"{"items":["o"]}"#).unwrap();
-        assert_eq!(store.load::<Doc>("old.json", 2).items, ["o"]);
-        std::fs::write(t.0.join("new.json"), r#"{"version":9,"items":["n"]}"#).unwrap();
-        assert_eq!(store.read::<Doc>("new.json", 2), Err(ReadError::Newer(9)));
-        assert_eq!(store.load::<Doc>("new.json", 2), Doc::default());
-        assert!(t.0.join("new.json").exists(), "a newer file is left alone");
-        // Damaged: defaults, and the file is kept aside.
-        std::fs::write(t.0.join("bad.json"), "{ nope").unwrap();
-        assert_eq!(store.load::<Doc>("bad.json", 1), Doc::default());
-        assert!(t.0.join("bad.json.corrupt").exists() && !t.0.join("bad.json").exists());
-        std::fs::write(t.0.join("big.json"), vec![b' '; (MAX_FILE_BYTES + 1) as usize]).unwrap();
-        assert!(matches!(store.read_value("big.json"), Err(ReadError::Damaged(_))));
-        std::fs::create_dir_all(t.0.join("dir.json")).unwrap();
-        assert!(matches!(store.read_value("dir.json"), Err(ReadError::Damaged(_))));
-        // No temporary files are left, and without a folder nothing is written.
-        assert!(std::fs::read_dir(&t.0)
-            .unwrap()
-            .flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
-        assert!(ConfigStore::new(None).save("a.json", 1, &doc).is_err(), "nothing was saved");
-        assert!(ConfigStore::new(None).save_doc("a.json", &doc).is_err());
+        assert_eq!(store.load::<Doc>("a.json", 1), doc);
+        let text = std::fs::read_to_string(t.0.join("a.json")).unwrap();
+        assert!(text.contains(r#""version": 1"#), "{text}");
+        assert_eq!(names(&t.0), ["a.json"], "no temporary files are left");
+        // Without a version, and one version older: both still fit.
+        for (name, text) in [("old.json", r#"{"items":["o"]}"#), ("one.json", r#"{"version":1,"items":["o"]}"#)] {
+            std::fs::write(t.0.join(name), text).unwrap();
+            assert_eq!(store.load::<Doc>(name, 2).items, ["o"], "{name}");
+        }
+        assert_eq!(take_troubles(&t.0), []);
+        // Without a folder nothing is written, and that is said.
+        assert!(ConfigStore::new(None).save("a.json", 1, &doc).is_err());
         assert_eq!(ConfigStore::new(None).load::<Doc>("a.json", 1), Doc::default());
+        std::fs::create_dir(t.0.join("dir.json")).unwrap();
         assert!(write_atomic(&t.0.join("dir.json"), b"x").is_err(), "a folder is not replaced");
+    }
+
+    #[test]
+    fn a_file_damaged_twice_leaves_both_copies() {
+        let t = TempDir::new("config-damaged");
+        let store = ConfigStore::new(Some(t.0.clone()));
+        for text in ["{ first", "{ second"] {
+            std::fs::write(t.0.join("bad.json"), text).unwrap();
+            assert_eq!(store.load::<Doc>("bad.json", 1), Doc::default());
+            let told = take_troubles(&t.0);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].message.contains("kept as bad.json.corrupt"), "{told:?}");
+        }
+        let kept: Vec<String> = names(&t.0).iter().map(|n| std::fs::read_to_string(t.0.join(n)).unwrap()).collect();
+        assert!(
+            kept.len() == 2 && kept.contains(&"{ first".into()) && kept.contains(&"{ second".into()),
+            "{kept:?}"
+        );
+        // The place is free again: the next save goes there.
+        let doc = Doc { items: vec!["x".into()] };
+        store.save("bad.json", 1, &doc).unwrap();
+        assert_eq!(store.load::<Doc>("bad.json", 1), doc);
+    }
+
+    #[test]
+    fn a_newer_file_is_still_there_after_a_save() {
+        let t = TempDir::new("config-newer");
+        let store = ConfigStore::new(Some(t.0.clone()));
+        let text = r#"{"version":9,"items":["n"]}"#;
+        std::fs::write(t.0.join("new.json"), text).unwrap();
+        assert_eq!(store.load::<Doc>("new.json", 2), Doc::default());
+        let said = store.save("new.json", 2, &Doc::default()).unwrap_err().to_string();
+        assert!(said.contains("new.json") && said.contains("newer version"), "{said}");
+        assert_eq!(std::fs::read_to_string(t.0.join("new.json")).unwrap(), text);
+        assert_eq!(names(&t.0), ["new.json"]);
+        // Read again and again, told once.
+        store.load::<Doc>("new.json", 2);
+        assert_eq!(take_troubles(&t.0).len(), 1);
+        store.load::<Doc>("new.json", 2);
+        assert_eq!(take_troubles(&t.0), []);
+        // Moved away by the user: saving works again.
+        std::fs::remove_file(t.0.join("new.json")).unwrap();
+        store.save("new.json", 2, &Doc::default()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_stays_and_nothing_is_saved_over_it() {
+        let t = TempDir::new("config-unreadable");
+        let store = ConfigStore::new(Some(t.0.clone()));
+        std::fs::create_dir(t.0.join("dir.json")).unwrap();
+        assert_eq!(store.load::<Doc>("dir.json", 1), Doc::default());
+        assert!(store.save("dir.json", 1, &Doc::default()).is_err());
+        assert_eq!(names(&t.0), ["dir.json"], "nothing was moved or written");
+        let told = take_troubles(&t.0);
+        assert!(told.len() == 1 && told[0].message.contains("could not be opened"), "{told:?}");
+    }
+
+    /// The defaults that stand in for a file nobody could read are not saved over it once it can be read again.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_can_be_read_again_is_not_replaced_by_defaults() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempDir::new("config-again");
+        let store = ConfigStore::new(Some(t.0.clone()));
+        let path = t.0.join("a.json");
+        let doc = Doc { items: vec!["x".into()] };
+        store.save("a.json", 1, &doc).unwrap();
+        let rights = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        if std::fs::File::open(&path).is_ok() {
+            paddock_testkit::not_measured!("this user reads every file", "run the test as a user who is not root");
+        }
+        assert_eq!(store.load::<Doc>("a.json", 1), Doc::default());
+        rights(0o600);
+        let said = store.save("a.json", 1, &Doc::default()).unwrap_err().to_string();
+        assert!(
+            said.contains("could not be opened") && said.contains("start Debrief again"),
+            "{said}"
+        );
+        assert_eq!(store.load::<Doc>("a.json", 1), doc, "read again, it counts again");
+        store.save("a.json", 1, &Doc::default()).unwrap();
     }
 
     #[test]

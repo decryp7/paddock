@@ -2,7 +2,7 @@
 //! user's work, adding a frame, the project cap, cancel, and what is left behind on failure.
 
 use debrief_video::ingest::{add_frame, analyse, media_file, Ingest, Stage};
-use debrief_video::record::{VideoFolder, MAX_PROJECT_FRAMES};
+use debrief_video::record::{VideoFolder, VideoRecord, MAX_PROJECT_FRAMES};
 use debrief_video::run::Tools;
 use debrief_video::select::SelectOptions;
 use debrief_video::VideoError;
@@ -125,6 +125,61 @@ fn analysing_again_keeps_the_users_work() {
     );
 }
 
+/// Every picture that `r` names, with its bytes.
+fn pictures(e: &Env, r: &VideoRecord) -> Vec<(String, Vec<u8>)> {
+    (0..r.frames.len())
+        .map(|i| {
+            let path = e.folder.frame_path(r, i).unwrap();
+            let bytes = std::fs::read(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            (r.frames[i].image.clone(), bytes)
+        })
+        .collect()
+}
+
+/// From now on the record can't be saved: a folder stands in its place. The pictures can be written.
+fn no_more_saves(e: &Env, key: &str) {
+    let record = e.folder.dir(key).unwrap().join("video.json");
+    std::fs::rename(&record, record.with_file_name("video.old")).unwrap();
+    std::fs::create_dir(&record).unwrap();
+}
+
+/// A run that ends before the record is saved leaves the pictures of the record that is there, each under its name.
+#[test]
+fn a_run_that_ends_before_the_save_leaves_the_earlier_pictures() {
+    let _s = serial();
+    let cancel = AtomicBool::new(false);
+    // Read again, with other frames chosen.
+    let e = env(&SCENES);
+    let r = analyse(&ingest(&e, &cancel, SelectOptions::default()), &mut |_, _| {}).unwrap();
+    let before = pictures(&e, &r);
+    std::fs::write(&e.video, std::fs::read_to_string(&e.video).unwrap()).unwrap();
+    let opts = SelectOptions {
+        cap: 3,
+        ..SelectOptions::default()
+    };
+    let mut stopped = false;
+    let end = analyse(&ingest(&e, &cancel, opts), &mut |stage, _| {
+        if stage == Stage::Saving && !stopped {
+            stopped = true;
+            no_more_saves(&e, &r.key);
+        }
+    });
+    assert!(end.is_err() && stopped, "{end:?}");
+    assert_eq!(pictures(&e, &r), before);
+    // A frame added in the middle.
+    let e = env(&SCENES);
+    let opts = SelectOptions {
+        cap: 3,
+        ..SelectOptions::default()
+    };
+    let r = analyse(&ingest(&e, &cancel, opts), &mut |_, _| {}).unwrap();
+    let before = pictures(&e, &r);
+    no_more_saves(&e, &r.key);
+    let mut more = r.clone();
+    assert!(add_frame(&ingest(&e, &cancel, opts), &mut more, 20_000).is_err());
+    assert_eq!(pictures(&e, &r), before);
+}
+
 #[test]
 fn the_users_own_frame_is_added_in_time_order_and_survives() {
     let _s = serial();
@@ -143,15 +198,21 @@ fn the_users_own_frame_is_added_in_time_order_and_survives() {
     )
     .unwrap();
     let kept: Vec<u64> = r.frames.iter().map(|f| f.video_ms).collect();
+    let pictures_before: Vec<String> = r.frames.iter().map(|f| f.image.clone()).collect();
     let extra = SCENES.iter().map(|s| s.0).find(|ms| !kept.contains(ms)).unwrap();
     let at = add_frame(&ingest(&e, &cancel, SelectOptions::default()), &mut r, extra).unwrap();
     assert!(r.frames[at].manual && r.frames[at].video_ms == extra);
     assert!(r.frames.windows(2).all(|w| w[0].video_ms < w[1].video_ms));
-    assert!(r
-        .frames
-        .iter()
-        .enumerate()
-        .all(|(i, f)| f.image.starts_with(&format!("frames/{:04}.", i + 1))));
+    // The new picture has a name of its own, and the others kept theirs.
+    let names: std::collections::BTreeSet<&str> = r.frames.iter().map(|f| f.image.as_str()).collect();
+    assert_eq!(
+        names.into_iter().collect::<Vec<_>>(),
+        pictures_before
+            .iter()
+            .map(String::as_str)
+            .chain(["frames/0004.png"])
+            .collect::<Vec<_>>()
+    );
     assert!(matches!(
         add_frame(&ingest(&e, &cancel, SelectOptions::default()), &mut r, extra),
         Err(VideoError::Invalid(_))

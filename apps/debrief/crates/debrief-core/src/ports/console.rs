@@ -2,13 +2,15 @@
 //! a sandboxed DuckDB of its own over documented, versioned views (`debrief.events`, `debrief.sources`, `debrief.fields`,
 //! `debrief.notes`); see the adapter for the sandbox and the checks. camelCase on the wire.
 
+use crate::limits::{SQL_KEPT, SQL_PAGE};
+use paddock_limits::{Bounded, Total};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Most rows a run keeps (the rest are counted as cut off).
-pub const SQL_MAX_ROWS: usize = 10_000;
+pub const SQL_MAX_ROWS: usize = SQL_KEPT.limit() as usize;
 /// Rows per page.
-pub const SQL_PAGE_ROWS: usize = 500;
+pub const SQL_PAGE_ROWS: usize = SQL_PAGE.limit() as usize;
 /// A run is stopped after this long.
 pub const SQL_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// The console's DuckDB memory limit (inside the worker's 300 MB query budget).
@@ -69,6 +71,9 @@ pub struct SqlColumn {
     pub ty: String,
 }
 
+/// A row: JSON scalars (null, boolean, number, string).
+pub type SqlRow = Vec<serde_json::Value>;
+
 /// What a run returned: the columns, the first page and how to page further.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,17 +81,20 @@ pub struct SqlResult {
     /// The result's handle for [`SqlPageRequest`] (the store keeps the last few).
     pub result: u64,
     pub columns: Vec<SqlColumn>,
-    /// The first [`SQL_PAGE_ROWS`] rows; cells are JSON scalars (null, boolean, number, string).
-    pub rows: Vec<Vec<serde_json::Value>>,
-    /// Rows kept (at most [`SQL_MAX_ROWS`]).
-    pub total: u64,
-    /// The query returned more rows than were kept.
-    pub truncated: bool,
+    /// The first page of the rows that were kept.
+    pub rows: Bounded<Vec<SqlRow>>,
     /// The rows carry event ids: a column `id` of an integer type (from `debrief.events`).
     pub event_ids: bool,
     /// The query plan, when [`SqlRequest::explain`] asked for it (then there are no rows).
     pub plan: Option<String>,
     pub elapsed_ms: u64,
+}
+
+impl SqlResult {
+    /// The rows that the query found. [`Total::AtLeast`]: more than were kept.
+    pub fn found(&self) -> Total {
+        crate::limits::found(&self.rows)
+    }
 }
 
 /// More rows of a result.
@@ -95,13 +103,6 @@ pub struct SqlResult {
 pub struct SqlPageRequest {
     pub result: u64,
     pub offset: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SqlPage {
-    pub offset: usize,
-    pub rows: Vec<Vec<serde_json::Value>>,
 }
 
 /// A documented column of a view.
@@ -151,15 +152,6 @@ pub const SQL_EXPORT_TIME_LIMIT: Duration = Duration::from_secs(600);
 #[serde(rename_all = "camelCase")]
 pub struct SqlIdsRequest {
     pub result: u64,
-}
-
-/// The ids of a result's rows, in row order without repeats (at most [`SQL_MAX_ROWS`]; NULL ids left out).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SqlIds {
-    pub ids: Vec<u64>,
-    /// The query returned more rows than the result kept: these are the ids of the kept rows only.
-    pub truncated: bool,
 }
 
 /// Runs a console query again and writes all its rows (up to [`SQL_EXPORT_MAX_ROWS`]) as CSV to `path`.

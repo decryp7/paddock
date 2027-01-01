@@ -28,7 +28,7 @@ use debrief_core::batch::SourceId;
 use debrief_core::ingest::{
     self, begin_at_end, read_appended_from, resume_after, ImportEnv, NewSource, Region, Resume, SharedRef, TailStart,
 };
-use debrief_core::ports::{ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
+use debrief_core::ports::{Bounded, ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
 use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -725,11 +725,11 @@ impl Inner {
 }
 
 impl Tail for DuckStore {
-    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
         let conn = self.inner.conn()?;
         let sources = followed(&conn)?;
         let tracked = tracked(&conn)?;
-        Ok(sources
+        let files = sources
             .into_iter()
             .map(|f| {
                 let t = tracked.get(&f.id);
@@ -752,7 +752,8 @@ impl Tail for DuckStore {
                     changed_ms: t.and_then(|t| t.changed_ms),
                 }
             })
-            .collect())
+            .collect();
+        Ok(Bounded::complete(files))
     }
 
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {

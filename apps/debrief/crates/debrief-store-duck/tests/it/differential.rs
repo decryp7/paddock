@@ -465,11 +465,12 @@ fn check_facets(p: &Pair) {
                 query: q.clone(),
                 field: field.into(),
                 limit: 50,
+                search: String::new(),
             };
             let w = p.ws.facet(&req).unwrap();
             let d = p.duck.facet(&req).unwrap();
-            assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{name}: facet {field}");
-            let values = |f: &debrief_core::api::Facet| f.values.iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
+            assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{name}: facet {field}");
+            let values = |f: &debrief_core::api::Facet| f.values.result().iter().map(|v| (v.value.clone(), v.count)).collect::<Vec<_>>();
             assert_eq!(values(&d), values(&w), "{name}: facet {field}");
         }
     }
@@ -595,12 +596,13 @@ fn check_operators(p: &Pair) {
             query: Filter::default(),
             field: "@group".into(),
             limit: 3,
+            search: String::new(),
         })
         .unwrap();
     cases.push((
         "instance selection".into(),
         Filter {
-            groups: group.values.iter().take(2).map(|v| v.value.clone()).collect(),
+            groups: group.values.result().iter().take(2).map(|v| v.value.clone()).collect(),
             ..Filter::default()
         },
     ));
@@ -714,9 +716,10 @@ fn answers_like_the_workspace_with_the_sample_profile() {
             query: Filter::default(),
             field: field.into(),
             limit: 20,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "declared field {field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "declared field {field}");
         assert!(d.total > 0 || field == "Backlog", "{field} has values");
     }
 }
@@ -741,9 +744,10 @@ fn answers_like_the_workspace_on_a_file_of_several_products() {
             query: Filter::default(),
             field: field.into(),
             limit: 50,
+            search: String::new(),
         };
         let (w, d) = (p.ws.facet(&req).unwrap(), p.duck.facet(&req).unwrap());
-        assert_eq!((d.total, d.distinct), (w.total, w.distinct), "{field}");
+        assert_eq!((d.total, d.distinct()), (w.total, w.distinct()), "{field}");
     }
     // Lanes per product's process: the per-source instance key (`check_summary` compared the keys).
     let (w, d) = (p.ws.summary(), p.duck.summary().unwrap());
@@ -786,8 +790,17 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
         },
         field: "@group".into(),
         limit: 50,
+        search: String::new(),
     };
-    let lanes: Vec<String> = p.duck.facet(&req).unwrap().values.into_iter().map(|v| v.value).collect();
+    let lanes: Vec<String> = p
+        .duck
+        .facet(&req)
+        .unwrap()
+        .values
+        .into_result()
+        .into_iter()
+        .map(|v| v.value)
+        .collect();
     assert_eq!(lanes, std::slice::from_ref(&source.name), "one lane for the log4net file");
 }
 
@@ -800,7 +813,7 @@ fn reports_problems_refuses_what_is_not_built_yet_and_reopens() {
     // A second open of the same folders reads nothing new.
     let again = store.open(&paths).unwrap().wait().unwrap();
     assert_eq!(again.events, 0);
-    let problems = store.problems().unwrap();
+    let problems = store.problems().unwrap().into_result();
     assert!(problems.iter().all(|p| p.count > 0 && p.sample_lines.len() <= 20));
     assert_eq!(store.active_profile().unwrap().name, Profile::default_profile().name);
     assert!(store.validate_profile(&Profile::default_profile()).is_ok());
@@ -848,13 +861,21 @@ fn the_redaction_summary_matches_the_workspace() {
         let req = RedactionSummaryRequest { query, samples: 3 };
         let w = p.ws.redaction_summary(&req).unwrap();
         let d = Redaction::redaction_summary(&p.duck, &req).unwrap();
-        assert_eq!(sorted(d.hits.clone()), sorted(w.hits.clone()), "{name}: hits per rule");
+        assert!(d.is_complete() && w.is_complete());
+        let (w, d) = (w.into_result(), d.into_result());
+        assert_eq!(
+            sorted(d.hits.result().clone()),
+            sorted(w.hits.result().clone()),
+            "{name}: hits per rule"
+        );
         assert_eq!(d.changed, w.changed, "{name}: events changed");
-        assert!(d.samples.len() <= 3 && w.samples.len() <= 3);
-        assert!(d.samples.iter().all(|s| s.before != s.after), "{name}: a sample shows a change");
-        assert!(!d.truncated && !w.truncated);
+        assert!(d.samples.result().len() <= 3 && w.samples.result().len() <= 3);
+        assert!(
+            d.samples.result().iter().all(|s| s.before != s.after),
+            "{name}: a sample shows a change"
+        );
         if name == "all" {
-            assert!(d.changed > 0 && !d.hits.is_empty(), "the samples hold emails or addresses");
+            assert!(d.changed > 0 && !d.hits.result().is_empty(), "the samples hold emails or addresses");
         }
     }
     // Nothing to redact without rules: both refuse alike.

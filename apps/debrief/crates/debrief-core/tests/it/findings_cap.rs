@@ -4,6 +4,7 @@
 use debrief_core::analysis::moment::{findings, OverviewInputs, MAX_ANOMALY_FINDINGS};
 use debrief_core::analysis::{Anomaly, AnomalyKind};
 use debrief_core::api::{FindingKind, Severity};
+use debrief_core::batch::EventId;
 use debrief_core::time_span::TimeSpan;
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ fn anomaly(kind: AnomalyKind, i: i64, score: f64) -> Anomaly {
         span: TimeSpan::holding(i * 1000, i * 1000 + 500),
         score,
         message: format!("anomaly {i}"),
-        sample_ids: vec![i as u32],
+        sample_ids: vec![EventId(i as u64)],
     }
 }
 

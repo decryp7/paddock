@@ -175,7 +175,8 @@ pub async fn export_config_diff(
     let format = parse_format(&format).map_err(err)?;
     let (l, r) = sides(&grants, &left_path, &right_path)?;
     let target = grants.write(&path, &["csv", "html", "htm"])?.path().to_path_buf();
-    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
+    let overwrite = overwrite.unwrap_or(false);
+    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite)?;
     let parsers = parsers(&state).await?;
     blocking(move || {
         let c = computed(&parsers, &l, &r, &options.compare)?;
@@ -183,7 +184,8 @@ pub async fn export_config_diff(
             left: &c.left.path,
             right: &c.right.path,
         };
-        let rows = paddock_env::write_atomic_with(&target, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
+        let rows =
+            debrief_core::overwrite::write_asking(&target, overwrite, |out| write_diff(&c.diff, &options.view, format, &sides, out))?;
         let (safe, n) = (crate::activity::privacy::safe_path(&target), rows.to_string());
         crate::activity::domain_event(
             "export.written",
@@ -388,7 +390,7 @@ mod tests {
         );
         let older = crate::test_support::Older::of(Path::new(&csv));
         assert_eq!(export(Some(true)).unwrap().rows, 2);
-        older.is_whole();
+        older.assert_whole();
         assert!(block(export_config_diff(
             main_window(&app),
             granted(&app),

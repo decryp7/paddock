@@ -154,10 +154,7 @@ pub fn export(args: &ExportArgs, f: &Folders, cwd: &Path, default_dirs: &[PathBu
     let dest = resolve(args, cwd, default_dirs, &now.to_zoned(TimeZone::system()))?;
     let inputs = inputs(f, now);
     let unreadable = super::unreadable_settings(&super::system_info(&inputs));
-    if dest.exists() {
-        std::fs::remove_file(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
-    }
-    let files = super::write(&inputs, "", &dest).map_err(|e| format!("{e:#}"))?.files;
+    let files = super::write(&inputs, "", &dest, true).map_err(|e| format!("{e:#}"))?.files;
     Ok(Exported {
         path: dest,
         files,

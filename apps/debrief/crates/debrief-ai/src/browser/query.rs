@@ -81,7 +81,7 @@ pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
         ids: vec![debrief_core::batch::EventId(u64::from(id))],
         group_by: Vec::new(),
     };
-    let row = store.events(&req).ok()?.into_iter().next()?;
+    let row = store.events(&req).ok()?.rows.into_iter().next()?;
     Some(EventText {
         message: row.message,
         template: row.template,

@@ -12,6 +12,7 @@ use crate::windows::{emit_to_window, CurrentWindow, WindowState};
 use debrief_ai::chat::{export_markdown, suggested_prompts, ChatContext, ChatEnv, ChatEvent, ChatHistoryRecord, ChatRecord, Envelope};
 use debrief_ai::{StoreAccess, StoreRef};
 use debrief_core::api::ContextRequest;
+use debrief_core::batch::EventId;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,12 @@ impl StoreAccess for WindowStore {
 }
 
 /// The sample text and file name for a proposal: given by the UI, or the lines around `record_id`.
-pub(super) fn sample_of(store: StoreRef<'_>, record_id: Option<u32>, sample: Option<String>, file: Option<String>) -> Ai<(String, String)> {
+pub(super) fn sample_of(
+    store: StoreRef<'_>,
+    record_id: Option<EventId>,
+    sample: Option<String>,
+    file: Option<String>,
+) -> Ai<(String, String)> {
     if let Some(s) = sample.filter(|s| !s.trim().is_empty()) {
         if s.chars().count() > MAX_SAMPLE_CHARS {
             return Err(AiCmdError::invalid(format!(
@@ -88,7 +94,7 @@ pub(super) fn sample_of(store: StoreRef<'_>, record_id: Option<u32>, sample: Opt
     let ctx = store
         .with(|s| s.source_context(&req))
         .map_err(|e| AiCmdError::not_found(format!("cannot read the file of event {id}: {e:#}")))?;
-    let text = ctx.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    let text = ctx.lines.result().iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     Ok((text, ctx.source_name))
 }
 

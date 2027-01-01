@@ -8,7 +8,7 @@
 //! - **Nothing is told twice.** A finding counts by the time of its event, not by the round that saw it.
 //! - **The newest is told,** and how many came before it. A pause counts from the event that was told, and holds back only the
 //!   same kind of the same instance (or rule).
-//! - **What nobody sees in time counts later:** a crash, for example, is one only once the program has ended.
+//! - **What nobody sees in time counts later:** a crash, for example, is one only once its instance has been silent for a while.
 
 use crate::time_span::TimeSpan;
 use crate::workspace::NotJudged;
@@ -31,6 +31,8 @@ pub(super) struct Finding<T> {
     pub span: TimeSpan,
     /// It can be seen only some time after its event, so it can be new though it is older than the last look.
     pub late: bool,
+    /// For so long after the last alert of this kind for this instance nothing more is told.
+    pub pause: i64,
     pub muted: bool,
     pub what: T,
 }
@@ -134,8 +136,9 @@ impl Watch {
         Reach { windows, beyond }
     }
 
-    /// Judges a look up to `now`. A mark is kept for `reach` milliseconds: so far back an alarm can find its event again.
-    pub(super) fn judge<T>(&mut self, now: i64, cooldown: i64, reach: i64, look: Look<T>) -> Verdict<T> {
+    /// Judges a look up to `now`. A mark is kept for `keep` milliseconds: the longest pause, and as far back as an alarm can find its
+    /// event again.
+    pub(super) fn judge<T>(&mut self, now: i64, keep: i64, look: Look<T>) -> Verdict<T> {
         let mut verdict = Verdict {
             tell: Vec::new(),
             not_judged: Vec::new(),
@@ -160,8 +163,10 @@ impl Watch {
             verdict.not_judged.push(NotJudged::Lost { what, span });
         }
         if now < self.looked {
-            // The newest events went away (a file was removed): what comes now is new, whatever was told of those.
+            // The newest events went away (a file was removed): what comes now is new, whatever was told of those. Nobody knows when the
+            // events that are left were last looked at, so all that an alarm can find again counts.
             self.marks.retain(|_, m| m.seen <= now);
+            self.looked = now.saturating_sub(keep);
         }
         let mut groups: BTreeMap<(&'static str, Option<String>), Vec<Finding<T>>> = BTreeMap::new();
         for f in findings {
@@ -180,7 +185,7 @@ impl Watch {
                 }
             }
             let told = mark.and_then(|m| m.told);
-            let paused = told.is_some_and(|t| newest.at.saturating_sub(t) < cooldown);
+            let paused = told.is_some_and(|t| newest.at.saturating_sub(t) < newest.pause);
             let tell = !newest.muted && !paused;
             let told = if tell { Some(newest.at) } else { told };
             self.marks.insert(key, Mark { seen: newest.at, told });
@@ -189,7 +194,7 @@ impl Watch {
             }
         }
         self.looked = now;
-        self.forget(now.saturating_sub(reach.max(cooldown)));
+        self.forget(now.saturating_sub(keep));
         verdict
     }
 
@@ -238,6 +243,7 @@ mod tests {
             at,
             span: TimeSpan::holding(at, at),
             late,
+            pause: COOLDOWN,
             muted,
             what: at,
         }
@@ -277,7 +283,7 @@ mod tests {
             CouldNot => Look::CouldNot("busy".into()),
             _ => Look::saw(events.into_iter().filter(|f| f.at >= from).collect()),
         };
-        let v = w.judge(now, COOLDOWN, WINDOW, look);
+        let v = w.judge(now, COOLDOWN, look);
         let said = v.not_judged.iter().map(|n| match n {
             NotJudged::Began { .. } => "began",
             NotJudged::Ended { .. } => "ended",
@@ -337,14 +343,14 @@ mod tests {
     #[test]
     fn what_a_round_without_an_answer_missed_is_told_by_the_next_one() {
         let mut w = Watch::new("the rule", 1_000);
-        w.judge::<i64>(1_010, COOLDOWN, WINDOW, Look::CouldNot("busy".into()));
+        w.judge::<i64>(1_010, COOLDOWN, Look::CouldNot("busy".into()));
         assert_eq!((w.looked(), w.owes()), (1_000, true));
-        let v = w.judge(1_020, COOLDOWN, WINDOW, Look::saw(vec![finding(1_005, false, false)]));
+        let v = w.judge(1_020, COOLDOWN, Look::saw(vec![finding(1_005, false, false)]));
         assert_eq!(v.tell, [(1_005, 0)]);
         assert_eq!((w.looked(), w.owes()), (1_020, false));
         // The same event again, in the next round's window.
         assert!(w
-            .judge(1_030, COOLDOWN, WINDOW, Look::saw(vec![finding(1_005, false, false)]))
+            .judge(1_030, COOLDOWN, Look::saw(vec![finding(1_005, false, false)]))
             .tell
             .is_empty());
     }
@@ -353,16 +359,25 @@ mod tests {
     fn the_newest_is_told_with_the_number_of_older_ones_and_the_pause_counts_from_its_event() {
         let mut w = Watch::new("the rule", 1_000);
         let all = [1_300, 1_100, 1_500].map(|at| finding(at, false, false)).to_vec();
-        assert_eq!(w.judge(1_600, COOLDOWN, 1_000, Look::saw(all)).tell, [(1_500, 2)]);
+        assert_eq!(w.judge(1_600, 1_000, Look::saw(all)).tell, [(1_500, 2)]);
         // 99 after the event that was told, and then 100 after it, though less than that after the round.
-        assert!(w
-            .judge(1_620, COOLDOWN, 1_000, Look::saw(vec![finding(1_599, true, false)]))
-            .tell
-            .is_empty());
+        assert!(w.judge(1_620, 1_000, Look::saw(vec![finding(1_599, true, false)])).tell.is_empty());
         assert_eq!(
-            w.judge(1_640, COOLDOWN, 1_000, Look::saw(vec![finding(1_600, true, false)])).tell,
+            w.judge(1_640, 1_000, Look::saw(vec![finding(1_600, true, false)])).tell,
             [(1_600, 0)]
         );
+    }
+
+    #[test]
+    fn a_finding_brings_its_own_pause() {
+        let mut w = Watch::new("the live detectors", 1_000);
+        let crash = |at| Finding {
+            pause: 5,
+            ..finding(at, true, false)
+        };
+        assert_eq!(w.judge(1_010, COOLDOWN, Look::saw(vec![crash(1_001)])).tell.len(), 1);
+        assert!(w.judge(1_020, COOLDOWN, Look::saw(vec![crash(1_005)])).tell.is_empty());
+        assert_eq!(w.judge(1_030, COOLDOWN, Look::saw(vec![crash(1_006)])).tell, [(1_006, 0)]);
     }
 
     #[test]
@@ -374,9 +389,7 @@ mod tests {
             ..finding(at, false, false)
         };
         assert_eq!(
-            w.judge(1_010, COOLDOWN, WINDOW, Look::saw(vec![finding(1_005, false, false)]))
-                .tell
-                .len(),
+            w.judge(1_010, COOLDOWN, Look::saw(vec![finding(1_005, false, false)])).tell.len(),
             1
         );
         let next = vec![
@@ -384,7 +397,7 @@ mod tests {
             other("errorSpike", "WEB01", 1_016),
             other("crash", "WEB02", 1_017),
         ];
-        assert_eq!(w.judge(1_020, COOLDOWN, WINDOW, Look::saw(next)).tell, [(1_017, 0), (1_016, 0)]);
+        assert_eq!(w.judge(1_020, COOLDOWN, Look::saw(next)).tell, [(1_017, 0), (1_016, 0)]);
     }
 
     #[test]
@@ -396,7 +409,6 @@ mod tests {
         };
         let v = w.judge(
             1_300,
-            COOLDOWN,
             400,
             Look::saw(vec![long(1_100, 1_200), long(1_150, 1_250), long(1_010, 1_020)]),
         );
@@ -406,16 +418,8 @@ mod tests {
     #[test]
     fn a_log_that_got_shorter_is_new_again() {
         let mut w = Watch::new("the rule", 1_000);
-        assert_eq!(
-            w.judge(1_500, COOLDOWN, 2_000, Look::saw(vec![finding(1_450, false, false)]))
-                .tell
-                .len(),
-            1
-        );
-        assert_eq!(
-            w.judge(100, COOLDOWN, 2_000, Look::saw(vec![finding(90, true, false)])).tell,
-            [(90, 0)]
-        );
+        assert_eq!(w.judge(1_500, 2_000, Look::saw(vec![finding(1_450, false, false)])).tell.len(), 1);
+        assert_eq!(w.judge(100, 2_000, Look::saw(vec![finding(90, true, false)])).tell, [(90, 0)]);
     }
 
     #[test]
@@ -440,13 +444,10 @@ mod tests {
             who: Some(format!("M{i}")),
             ..finding(i, true, false)
         });
-        assert_eq!(
-            w.judge(20_000, 100_000, 100_000, Look::saw(many.collect())).tell.len(),
-            MAX_MARKS + 1
-        );
+        assert_eq!(w.judge(20_000, 100_000, Look::saw(many.collect())).tell.len(), MAX_MARKS + 1);
         assert!(w.marks.len() <= MAX_MARKS / 2 + 1, "{}", w.marks.len());
         assert!(w.marks.contains_key(&("crash", Some(format!("M{MAX_MARKS}")))));
-        w.judge::<i64>(500_000, 100, 100, Look::saw(vec![]));
+        w.judge::<i64>(500_000, 100, Look::saw(vec![]));
         assert!(w.marks.is_empty(), "nothing can find them again");
     }
 

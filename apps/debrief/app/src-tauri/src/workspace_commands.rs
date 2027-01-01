@@ -19,7 +19,7 @@ use debrief_core::batch::SourceId;
 use debrief_core::events::SubscriberMetrics;
 use debrief_core::package::ProjectManifest;
 use debrief_core::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
+use debrief_core::ports::{Bounded, ImportReport, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -417,7 +417,7 @@ pub async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResu
     with_store(&state, move |s| s.chart(&request)).await
 }
 
-pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
+pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<Bounded<ExtractPreview>> {
     with_store(&state, move |s| s.preview_extractor(&request)).await
 }
 
@@ -427,7 +427,7 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Analyzed<Vec<Finding>>> {
+pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Bounded<Vec<Finding>>> {
     let ql = request.query.ql.clone();
     crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
 }
@@ -463,15 +463,15 @@ pub async fn query_runs(state: CurrentWindow, request: debrief_core::spans::Runs
 pub async fn preview_spans(
     state: CurrentWindow,
     request: debrief_core::spans::SpanPreviewRequest,
-) -> CmdResult<debrief_core::spans::SpanPreview> {
+) -> CmdResult<Bounded<debrief_core::spans::SpanPreview>> {
     with_store(&state, move |s| s.preview_spans(&request)).await
 }
 
 /// Import problems of the window's sources (ADR 0014 §5): unreadable timestamps, lines too long, files no
 /// importer reads... counted per source and kind, with sample lines and a checked fix where there is one.
-pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
+pub async fn import_problems(state: CurrentWindow) -> CmdResult<Bounded<Vec<debrief_core::ports::DiagnosticRow>>> {
     if state.engine.opened().is_none() {
-        return Ok(Vec::new());
+        return Ok(Bounded::complete(Vec::new()));
     }
     with_store(&state, |s| s.problems()).await
 }
@@ -1106,11 +1106,12 @@ mod tests {
             .unwrap()
             .is_empty());
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
-        assert_eq!(block(query_facet(st(), facet)).unwrap().json()["distinct"], 2);
+        let values = block(query_facet(st(), facet)).unwrap().values;
+        assert_eq!((values.is_complete(), values.result().len()), (true, 2));
         let chart: ChartRequest = serde_json::from_value(json!({"chartId": "events-by-level"})).unwrap();
-        assert!(block(query_chart(st(), chart)).unwrap().json()["series"].is_array());
+        assert!(block(query_chart(st(), chart)).unwrap().json()["series"]["result"].is_array());
         let preview: ExtractPreviewRequest = serde_json::from_value(json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
-        assert!(block(preview_extractor(st(), preview)).unwrap().json()["error"].is_string());
+        assert!(block(preview_extractor(st(), preview)).unwrap().json()["result"]["error"].is_string());
 
         let id = summary["sources"][0]["id"].as_u64().unwrap() as u32;
         let summary = block(remove_source(st(), id)).unwrap().json();
@@ -1143,20 +1144,21 @@ mod tests {
         let req: debrief_core::spans::RunsRequest = serde_json::from_value(json!({"sort": "duration", "descending": true})).unwrap();
         let reply = serde_json::to_value(block(query_runs(main_window(&app), req)).unwrap()).unwrap();
         // The wire shape the UI reads.
-        assert_eq!(reply["total"], 2);
-        assert_eq!(reply["summaries"][0]["kind"], "run");
-        assert_eq!(reply["summaries"][0]["closed"], 1);
-        assert_eq!(reply["summaries"][0]["open"], 1);
-        let first = &reply["runs"][0];
+        let (runs, summaries) = (&reply["runs"]["result"], &reply["summaries"]["result"]);
+        assert_eq!(runs.as_array().unwrap().len(), 2);
+        assert_eq!(summaries[0]["kind"], "run");
+        assert_eq!(summaries[0]["closed"], 1);
+        assert_eq!(summaries[0]["open"], 1);
+        let first = &runs[0];
         assert_eq!(first["run"]["status"], "closed");
         assert_eq!(first["run"]["durationMs"], 9 * 60_000);
         assert_eq!(first["run"]["start"]["message"], "Application started");
         assert_eq!(first["instance"], "1");
-        assert_eq!(reply["runs"][1]["run"]["status"], "open");
+        assert_eq!(runs[1]["run"]["status"], "open");
         // Another window has its own (empty) workspace.
         window(&app, "w-2");
         let other = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
-        assert_eq!(block(query_runs(other, Default::default())).unwrap().total, 0);
+        assert_eq!(block(query_runs(other, Default::default())).unwrap().runs.result().len(), 0);
     }
     #[test]
     fn problems_fixes_and_the_index_of_the_calling_window() {
@@ -1168,7 +1170,7 @@ mod tests {
         .unwrap();
         let app = test_app(None);
         // Nothing opened: nothing to report, without starting the store.
-        assert!(block(import_problems(main_window(&app))).unwrap().is_empty());
+        assert!(block(import_problems(main_window(&app))).unwrap().result().is_empty());
         assert!(block(index_status(main_window(&app))).unwrap().ready);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         crate::test_support::finished(
@@ -1181,7 +1183,7 @@ mod tests {
         )
         .unwrap();
         let problems = block(import_problems(main_window(&app))).unwrap();
-        assert!(!problems.is_empty(), "the unreadable timestamps are a problem");
+        assert!(!problems.result().is_empty(), "the unreadable timestamps are a problem");
         let fix: debrief_core::ports::QuickFix =
             serde_json::from_value(json!({"parserOverride": "[format]\ntimestamp_formats = ['%d.%m.%Y %H:%M:%S']\n"})).unwrap();
         let e = block(evaluate_fix(main_window(&app), fix)).unwrap();
@@ -1356,7 +1358,7 @@ mod tests {
         assert!(save(&app, "main", &file, "x", Value::Null, Some(vec![json!({})]), Some(true)).is_err());
 
         let ctx: ContextRequest = serde_json::from_value(json!({"recordId": 5, "before": 1, "after": 1})).unwrap();
-        assert!(!block(source_context(st(), ctx)).unwrap().lines.is_empty());
+        assert!(!block(source_context(st(), ctx)).unwrap().lines.result().is_empty());
 
         // The log files go away; the project opens in another window all the same.
         std::fs::remove_dir_all(&logs).unwrap();

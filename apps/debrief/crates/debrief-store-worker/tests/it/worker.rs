@@ -343,16 +343,21 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
             query: Default::default(),
             field: "@level".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
-    assert!(!f.values.is_empty());
+    assert!(!f.values.result().is_empty());
     let hits = store
         .search(&SearchRequest {
             text: "timeout".into(),
             limit: 10,
         })
         .unwrap();
-    assert!(hits.total > 0 && hits.exact);
+    assert!(!hits.result().is_empty());
+    assert!(matches!(
+        debrief_core::limits::found(&hits),
+        debrief_core::ports::Total::Exact { .. }
+    ));
     let query_peak = sampler.take_mb();
     let client_after = own_rss() >> 20;
     eprintln!(
@@ -617,6 +622,19 @@ fn a_store_whose_worker_broke_off_still_knows_its_folder_and_what_was_removed_fr
 }
 
 #[test]
+fn a_folder_is_read_again_by_the_next_worker_when_the_first_one_broke_off() {
+    let (dir, logs) = (TempDir::new("right-after"), TempDir::new("right-after-logs"));
+    std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a.log\n").unwrap();
+    let w = worker();
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    let _session = store.open(std::slice::from_ref(&logs.0)).unwrap();
+    kill_and_wait(&w);
+    reads_again(&store);
+    assert_eq!(names(&store), ["a.log"]);
+    w.shutdown();
+}
+
+#[test]
 fn a_store_that_is_opened_again_gets_its_lists_back() {
     use debrief_core::ports::OpenedFiles;
     let (dir, logs) = (TempDir::new("again"), TempDir::new("again-logs"));
@@ -720,8 +738,10 @@ fn the_store_pane_reaches_the_worker() {
     let report = store.open(&[samples]).unwrap().wait().unwrap();
     let overview = store.store_overview().unwrap();
     assert_eq!(overview.events, report.events as u64);
-    assert_eq!(store.store_segments(&SegmentsRequest::default()).unwrap().total, overview.segments);
-    assert!(!store.store_fields().unwrap().fields.is_empty());
+    let segments = store.store_segments(&SegmentsRequest::default()).unwrap();
+    assert!(segments.is_complete());
+    assert_eq!(segments.result().len() as u64, overview.segments);
+    assert!(!store.store_fields().unwrap().fields.result().is_empty());
     assert_eq!(store.store_index().unwrap().events, overview.events);
     let memory = store.store_memory().unwrap();
     let worker = memory.worker.expect("the worker fills in its process");
@@ -737,7 +757,7 @@ fn the_store_pane_reaches_the_worker() {
         ..SqlRequest::default()
     };
     let n = store.sql_run(&sql("SELECT count(*) FROM events")).unwrap();
-    assert_eq!(n.rows[0][0], report.events as u64);
+    assert_eq!(n.rows.result()[0][0], report.events as u64);
     assert!(matches!(store.sql_run(&sql("ATTACH 'x' AS y")), Err(StoreError::Query(_))));
     let many = store.sql_run(&sql("SELECT * FROM range(2000)")).unwrap();
     let page = store
@@ -746,7 +766,7 @@ fn the_store_pane_reaches_the_worker() {
             offset: 1500,
         })
         .unwrap();
-    assert_eq!(page.rows.len(), 500);
+    assert_eq!(page.result().len(), 500);
     let control = debrief_core::ql::QueryControl::new();
     let c = control.clone();
     let cancel = std::thread::spawn(move || {
@@ -759,7 +779,7 @@ fn the_store_pane_reaches_the_worker() {
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
-        store.sql_run(&sql("SELECT 7")).unwrap().rows[0][0],
+        store.sql_run(&sql("SELECT 7")).unwrap().rows.result()[0][0],
         7,
         "the console works after a cancel"
     );

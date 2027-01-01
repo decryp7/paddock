@@ -17,13 +17,16 @@
 //! gives a separate run. Bounded: at most [`MAX_RUNS_PER_LANE`] runs per lane
 //! (the oldest are dropped first) and [`MAX_GROUPS`] groups.
 
+use crate::batch::EventId;
+use crate::limits::{KEPT_RUNS, RUN_GROUPS};
+use paddock_limits::{Cut, FieldPath, Selection};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 
 /// Most runs kept per lane and rule (the oldest are dropped first).
-pub const MAX_RUNS_PER_LANE: usize = 1_000;
+pub const MAX_RUNS_PER_LANE: usize = KEPT_RUNS.limit() as usize;
 /// Most groups (lanes, or lane + field value) one rule tracks; events of further groups are ignored.
-pub const MAX_GROUPS: usize = 10_000;
+pub const MAX_GROUPS: usize = RUN_GROUPS.limit() as usize;
 /// Characters of a start/stop message kept.
 pub const MESSAGE_CHARS: usize = 240;
 
@@ -53,7 +56,7 @@ pub enum RunStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunEvent {
-    pub id: u32,
+    pub id: EventId,
     pub ts: i64,
     pub message: String,
 }
@@ -106,7 +109,7 @@ impl Pairer {
     }
 
     /// Feeds one timed event, in time order. `message` is read only for starts and stops.
-    pub fn feed(&mut self, lane: &str, value: Option<&str>, edge: Edge, id: u32, ts: i64, message: impl FnOnce() -> String) {
+    pub fn feed(&mut self, lane: &str, value: Option<&str>, edge: Edge, id: EventId, ts: i64, message: impl FnOnce() -> String) {
         let value = value.unwrap_or("");
         if !self.groups.get(lane).is_some_and(|g| g.contains_key(value)) {
             if self.group_count >= MAX_GROUPS {
@@ -217,6 +220,14 @@ impl Pairer {
                 run.stop = Some(stop);
             }
         }
+    }
+
+    /// What is missing in a list named `of` that shows `shown` of its runs, because it keeps only so many.
+    pub fn not_kept(&self, of: &'static str, shown: usize) -> impl Iterator<Item = Cut> {
+        let cut = |row, kept| Cut::maybe(row, FieldPath::lit(of), shown as u64, kept);
+        let runs = (self.dropped_runs > 0).then(|| cut(&KEPT_RUNS, Selection::Last));
+        let groups = (self.ignored_events > 0).then(|| cut(&RUN_GROUPS, Selection::First { from: 0 }));
+        runs.into_iter().chain(groups)
     }
 
     /// Every run so far, open ones included, by lane (first seen) and start time.

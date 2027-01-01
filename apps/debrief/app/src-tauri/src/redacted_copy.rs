@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::Filter;
+use debrief_core::ports::{Bounded, Filter};
 use debrief_core::redact::copy::{excluded_reason, ExcludedSource, RedactedExport, RedactedExportRequest};
 use debrief_core::redact::{Counts, Detector, Mode, RedactCfg, RedactionSummary, RedactionSummaryRequest, Redactor, Salt};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub(crate) fn config_for(base: &RedactCfg, options: &CopyOptions) -> Result<Reda
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyPreview {
-    pub summary: RedactionSummary,
+    pub summary: Bounded<RedactionSummary>,
     pub excluded: Vec<ExcludedSource>,
     /// Sources the copy contains.
     pub included: usize,
@@ -366,7 +366,10 @@ mod tests {
             ..CopyOptions::default()
         };
         let preview = block(redacted_copy_preview(main_window(&app), options())).unwrap();
-        assert_eq!((preview.included, preview.excluded.len(), preview.summary.changed), (1, 0, 1));
+        assert_eq!(
+            (preview.included, preview.excluded.len(), preview.summary.result().changed),
+            (1, 0, 1)
+        );
         let refused = block(redacted_copy_preview(
             main_window(&app),
             CopyOptions {

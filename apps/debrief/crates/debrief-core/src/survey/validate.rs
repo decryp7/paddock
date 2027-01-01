@@ -351,7 +351,7 @@ fn runs(eval: &Eval, events: &[Sample], span: &SpanCfg) -> Previewed {
             Per::Instance => None,
             Per::Field(f) => r.field_text(f, &e.source_name).map(|v| v.into_owned()),
         };
-        pairer.feed(&e.lane, value.as_deref(), edge, r.id, r.ts.unwrap_or_default(), || {
+        pairer.feed(&e.lane, value.as_deref(), edge, r.id.into(), r.ts.unwrap_or_default(), || {
             message_example(&r)
         });
     }
@@ -532,7 +532,7 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         return Err(format!("the files still cannot be read: {e}"));
     }
     let lines = group.sample_lines.len();
-    let with_timestamp = p.records.iter().filter(|r| r.ts.is_some()).count();
+    let with_timestamp = p.records.result().iter().filter(|r| r.ts.is_some()).count();
     if (with_timestamp as f64) < lines as f64 * MIN_PARSED {
         return Err(format!(
             "it reads {with_timestamp} of {lines} sample lines with a timestamp ({}%)",
@@ -540,11 +540,12 @@ fn parse<S: SurveyStore + ?Sized>(store: &S, survey: &FolderSurvey, c: &Candidat
         ));
     }
     Ok(ProposalPreview::Parse {
-        parsed: p.records.len(),
+        parsed: p.records.result().len(),
         lines,
         with_timestamp,
         examples: p
             .records
+            .result()
             .iter()
             .take(EXAMPLES)
             .map(|r| r.message.chars().take(200).collect())

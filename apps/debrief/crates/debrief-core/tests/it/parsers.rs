@@ -41,10 +41,10 @@ fn every_text_builtin_parses_its_sample() {
         assert_eq!(pv.parser.as_deref(), Some(p.id.as_str()));
         assert!(pv.total >= 3, "{}: {} events", p.id, pv.total);
         assert_eq!(pv.skipped, 0, "{}: lines skipped", p.id);
-        for r in &pv.records {
+        for r in pv.records.result() {
             assert!(r.ts.is_some(), "{}: line {} has no timestamp", p.id, r.line);
         }
-        let levels: Vec<Level> = pv.records.iter().map(|r| r.level).collect();
+        let levels: Vec<Level> = pv.records.result().iter().map(|r| r.level).collect();
         assert!(levels.contains(&Level::Error), "{}: {levels:?}", p.id);
         assert!(levels.iter().any(|l| *l != Level::Error), "{}: {levels:?}", p.id);
     }
@@ -66,7 +66,7 @@ fn nlog_exception_after_the_bar_and_bars_inside_a_message() {
         limit: 10,
     });
     assert_eq!(pv.parser.as_deref(), Some("nlog"));
-    let r = &pv.records;
+    let r = pv.records.result();
     assert_eq!((r[0].message.as_str(), r[0].exception.as_deref()), ("a | b | c", None));
     assert_eq!(r[1].message, "Checkout failed");
     assert_eq!(
@@ -83,27 +83,30 @@ fn nlog_exception_after_the_bar_and_bars_inside_a_message() {
 fn builtins_keep_details_of_their_format() {
     let ws = Workspace::new(Profile::default_profile()).unwrap();
     let mel = preview(&ws, file("mel-console"));
-    assert!(mel.records[3].exception.as_deref().is_some_and(|x| x.contains("TimeoutException")));
-    assert!(mel.records[0].message.contains("Now listening"));
+    assert!(mel.records.result()[3]
+        .exception
+        .as_deref()
+        .is_some_and(|x| x.contains("TimeoutException")));
+    assert!(mel.records.result()[0].message.contains("Now listening"));
     let pattern = preview(&ws, file("log4net-pattern"));
-    assert_eq!(pattern.records[3].fields["Ndc"], "tariffs");
-    assert!(pattern.records[2].exception.is_some());
+    assert_eq!(pattern.records.result()[3].fields["Ndc"], "tariffs");
+    assert!(pattern.records.result()[2].exception.is_some());
     let apache = preview(&ws, file("apache-error"));
-    let lv: Vec<Level> = apache.records.iter().map(|r| r.level).collect();
+    let lv: Vec<Level> = apache.records.result().iter().map(|r| r.level).collect();
     assert_eq!(lv, [Level::Information, Level::Warning, Level::Error, Level::Error]);
-    assert_eq!(apache.records[2].fields["Module"], "proxy_http");
-    assert_eq!(apache.records[2].fields["Tid"], 151);
+    assert_eq!(apache.records.result()[2].fields["Module"], "proxy_http");
+    assert_eq!(apache.records.result()[2].fields["Tid"], 151);
     assert_eq!(
-        apache.records[3].ts,
+        apache.records.result()[3].ts,
         Some(1_791_974_490_000),
         "2026-10-14 10:41:30 UTC, the 2.2 layout"
     );
     let logcat = preview(&ws, file("android-logcat"));
-    assert_eq!(logcat.records[1].fields["Tag"], "OkHttp");
-    assert_eq!(logcat.records[1].message, "Slow response from /api/orders (1500 ms)");
+    assert_eq!(logcat.records.result()[1].fields["Tag"], "OkHttp");
+    assert_eq!(logcat.records.result()[1].message, "Slow response from /api/orders (1500 ms)");
     let spark = preview(&ws, file("hadoop-spark"));
-    assert_eq!(spark.records[2].fields["Logger"], "Executor");
-    assert!(spark.records[2]
+    assert_eq!(spark.records.result()[2].fields["Logger"], "Executor");
+    assert!(spark.records.result()[2]
         .exception
         .as_deref()
         .is_some_and(|x| x.starts_with("java.io.IOException")));
@@ -117,15 +120,15 @@ fn builtins_keep_details_of_their_format() {
         file_name: "hdfs.log".into(),
         limit: 10,
     });
-    assert_eq!(hdfs.records[0].ts, Some(1_226_262_975_000), "2008-11-09 20:36:15 UTC");
-    assert_eq!(hdfs.records[1].level, Level::Warning);
+    assert_eq!(hdfs.records.result()[0].ts, Some(1_226_262_975_000), "2008-11-09 20:36:15 UTC");
+    assert_eq!(hdfs.records.result()[1].level, Level::Warning);
     // log4net CSV without a header: date and time in two columns, offset kept.
     let csv = preview(&ws, file("log4net-csv"));
     assert_eq!(csv.importer.as_deref(), Some("csv"));
-    assert_eq!(csv.records[0].ts, Some(1_762_556_400_013), "2025-11-08 00:00:00.013+01:00");
-    assert_eq!(csv.records[1].level, Level::Warning);
-    assert_eq!(csv.records[2].message, "Failed to capture payment for order 88412");
-    assert_eq!(csv.records[3].fields["Process"], "BillingAgent");
+    assert_eq!(csv.records.result()[0].ts, Some(1_762_556_400_013), "2025-11-08 00:00:00.013+01:00");
+    assert_eq!(csv.records.result()[1].level, Level::Warning);
+    assert_eq!(csv.records.result()[2].message, "Failed to capture payment for order 88412");
+    assert_eq!(csv.records.result()[3].fields["Process"], "BillingAgent");
 }
 
 #[test]
@@ -141,7 +144,7 @@ fn an_empty_parser_text_previews_with_the_librarys_choice() {
     });
     assert_eq!(pv.parser.as_deref(), Some("serilog-clef"));
     assert!(
-        pv.records.iter().any(|r| r.fields.contains_key("OrderNo")),
+        pv.records.result().iter().any(|r| r.fields.contains_key("OrderNo")),
         "the candidate profile's extractor ran"
     );
     let bad = ws.preview_parse(&ParsePreviewRequest {
@@ -246,9 +249,10 @@ fn lanes_by_source(ws: &Workspace) -> std::collections::BTreeMap<String, std::co
                 },
                 field: "@group".into(),
                 limit: 1000,
+                search: String::new(),
             })
             .unwrap();
-        out.insert(s.name.clone(), facet.values.into_iter().map(|v| v.value).collect());
+        out.insert(s.name.clone(), facet.values.into_result().into_iter().map(|v| v.value).collect());
     }
     out
 }

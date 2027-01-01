@@ -6,7 +6,7 @@ use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
 
 use common::{Ev, Fake};
-use debrief_core::ports::{Filter, StoreError};
+use debrief_core::ports::{Filter, StoreError, Total};
 use debrief_core::redact::view::{summary, summary_within, MAX_SAMPLES};
 use debrief_core::redact::RedactionSummaryRequest;
 use debrief_core::Profile;
@@ -33,24 +33,33 @@ fn request(samples: usize, query: Filter) -> RedactionSummaryRequest {
 #[test]
 fn it_counts_changed_events_hits_and_samples() {
     let s = summary(&store(), &cfg("detectors = ['email']"), &request(2, Filter::default())).unwrap();
-    assert_eq!((s.scanned, s.changed, s.truncated), (5, 3, false));
+    assert!(s.is_complete(), "every event was looked at");
+    let s = s.result();
+    assert_eq!((s.scanned, s.changed), (5, 3));
     assert_eq!(
-        s.hits.iter().map(|h| (h.rule.as_str(), h.count)).collect::<Vec<_>>(),
+        s.hits.result().iter().map(|h| (h.rule.as_str(), h.count)).collect::<Vec<_>>(),
         [("email", 4)]
     );
-    assert_eq!(s.samples.len(), 2, "no more samples than asked");
-    assert_eq!(s.samples[0].before, "mail ann@example.org about order 1");
-    assert_eq!(s.samples[0].after, "mail <email> about order 1");
+    let [first, _] = s.samples.result().as_slice() else {
+        panic!("no more samples than asked: {s:?}")
+    };
+    let [cut] = s.samples.cuts() else {
+        panic!("{:?}", s.samples.cuts())
+    };
+    assert_eq!((cut.shown(), cut.total()), (2, Total::Exact { n: 3 }), "the third one is named");
+    assert_eq!(first.before, "mail ann@example.org about order 1");
+    assert_eq!(first.after, "mail <email> about order 1");
     // Asking for none, or for more than the maximum, is clamped.
     let none = summary(&store(), &cfg("detectors = ['email']"), &request(0, Filter::default())).unwrap();
-    assert!(none.samples.is_empty() && none.changed == 3);
+    assert!(none.result().samples.result().is_empty() && none.result().changed == 3);
     let many = summary(
         &store(),
         &cfg("detectors = ['email']"),
         &request(MAX_SAMPLES + 50, Filter::default()),
     )
     .unwrap();
-    assert_eq!(many.samples.len(), 3);
+    assert_eq!(many.result().samples.result().len(), 3);
+    assert!(many.result().samples.is_complete());
 }
 
 #[test]
@@ -59,20 +68,24 @@ fn only_the_events_of_the_query_are_scanned() {
         time: Times::During(TimeSpan::holding(150, 350)),
         ..Filter::default()
     };
-    let s = summary(&store(), &cfg("detectors = ['email']"), &request(5, query)).unwrap();
+    let s = summary(&store(), &cfg("detectors = ['email']"), &request(5, query))
+        .unwrap()
+        .into_result();
     assert_eq!((s.scanned, s.changed), (2, 1));
 }
 
 #[test]
 fn a_scan_budget_truncates_and_says_so() {
     let s = summary_within(&store(), &cfg("detectors = ['email']"), &request(5, Filter::default()), 2).unwrap();
-    assert_eq!((s.scanned, s.changed, s.truncated), (2, 1, true));
+    assert_eq!((s.result().scanned, s.result().changed), (2, 1));
+    let [cut] = s.cuts() else { panic!("{:?}", s.cuts()) };
+    assert_eq!((cut.of().as_str(), cut.shown()), ("events", 2));
     // A budget as large as the data is not a truncation.
     let exact = summary_within(&store(), &cfg("detectors = ['email']"), &request(5, Filter::default()), 5).unwrap();
-    assert!(!exact.truncated && exact.scanned == 5);
+    assert!(exact.is_complete() && exact.result().scanned == 5);
     // The budget cannot exceed the engine's maximum.
     let big = summary_within(&store(), &cfg("detectors = ['email']"), &request(5, Filter::default()), usize::MAX).unwrap();
-    assert_eq!(big.scanned, 5);
+    assert_eq!(big.result().scanned, 5);
 }
 
 #[test]

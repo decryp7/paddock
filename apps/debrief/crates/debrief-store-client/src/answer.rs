@@ -5,10 +5,10 @@
 //! The old forms are named here too, until commit 6b of roadmap 2047 changes them. [`ANSWERS`] says which rows still have one.
 
 use crate::port_table::ty::*;
-use debrief_core::analysis::run::{AnalysisRun, GroupsReply, TracesReply};
+use debrief_core::analysis::run::GroupsReply;
 use debrief_core::ports::page::{PageReply as ScreenPage, ReadReply};
 use debrief_core::ports::timeline::{BarsReply, LanesReply};
-use debrief_core::ports::{Bounded, ImportReport, OpenedFiles};
+use debrief_core::ports::{ImportReport, OpenedFiles};
 use debrief_core::workspace::ProgressSnapshot;
 
 /// How the one who reads an answer learns that something is missing in it.
@@ -37,10 +37,6 @@ impl<T: Answer> Answer for AnalysisRun<T> {
     const TELLS: Tells = T::TELLS;
 }
 
-impl<T> Answer for Analyzed<T> {
-    const TELLS: Tells = Tells::NotYet;
-}
-
 macro_rules! answers {
     ($( $tells:expr => $($t:ty),+ ; )*) => { $($( impl Answer for $t { const TELLS: Tells = $tells; } )+)* };
 }
@@ -49,19 +45,20 @@ macro_rules! answers {
 const VALUE: Tells = Tells::Otherwise("one value");
 
 answers! {
-    Tells::Cuts => GroupsReply, TracesReply, LanesReply;
+    Tells::Cuts => CatalogueReply, ChartData, Facet, SourceContext, GroupsReply, LanesReply, ParsePreview, ParserChange, RunsReply, SpanProposal, SqlResult, StoreFields, TracesReply;
+    Tells::Otherwise("it never stops early: more events than the language evaluates are refused") => QlResult;
     Tells::Otherwise("one row for each lane asked for, whose state says how far its bars can be trusted") => BarsReply;
     Tells::Otherwise("nobody knows a page's place and total always: `scroll`, `first` and `stopped` say where it stands") => ScreenPage;
     Tells::Otherwise("it never stops early, and `matches` says how many there are") => ReadReply;
     Tells::Otherwise("nothing, or the handle of an import") => (), ImportSession;
     Tells::Otherwise("everything that was opened and removed: a store that is opened again needs all of it") => OpenedFiles;
+    Tells::Otherwise("its lists name each log that was read, and each that was not: no limit ends them") => ImportReport, TailAppend;
     Tells::Otherwise("one entry for each source that the person set") => ClockOffsets, OffsetChange;
+    Tells::Otherwise("each id that was asked for stands in one of its two lists; too many of them are refused") => EventsReply;
+    Tells::Otherwise("its number is a `Total`, which says when it can be more") => PartialMatches;
     VALUE => bool, u64, Option<QlError>, CatalogueStatus, ExportResult, FixEvaluation, IndexStatus, MaintenanceReport, Profile,
-        ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, StoreIndex, StoreMemory, StoreOverview;
-    Tells::NotYet => CatalogueReply, ChartData, ExtractPreview, Facet, FieldStats, ImportReport, PageReply, ParsePreview, ParserChange,
-        PartialMatches, QlResult, RedactionSummary, RunsReply, SearchReply, SegmentsPage, SourceContext, SpanPreview, SpanProposal,
-        SqlIds, SqlPage, SqlResult, SqlSchema, StoreFields, SuggestResult, SummaryReply, TailAppend, Timeline,
-        Vec<Completion>, Vec<DiagnosticRow>, Vec<EventView>, Vec<ParserUse>, Vec<SourceId>, Vec<TailFile>;
+        ProgressSnapshot, ProjectManifest, RedactedExport, SqlExportResult, SqlSchema, StoreIndex, StoreMemory, StoreOverview;
+    Tells::NotYet => PageReply, SummaryReply, Timeline;
 }
 
 /// One row of the port table and what its answer tells.
@@ -141,51 +138,7 @@ mod tests {
     #[test]
     fn each_row_that_does_not_tell_yet_is_named_here() {
         // Commit 6b takes a name out with each form that it changes. When the list is empty, `Tells::NotYet` goes too.
-        const NOT_YET: &[&str] = &[
-            "AppendTail",
-            "Summary",
-            "Page",
-            "Events",
-            "Timeline",
-            "Facet",
-            "Chart",
-            "FieldStats",
-            "SourceContext",
-            "CompleteQuery",
-            "Catalogue",
-            "RunQuery",
-            "Patterns",
-            "ExceptionGroups",
-            "Anomalies",
-            "Compare",
-            "Correlate",
-            "Traces",
-            "Requests",
-            "Moment",
-            "Overview",
-            "Runs",
-            "PreviewParse",
-            "PreviewExtractor",
-            "Parsers",
-            "ClassifyParser",
-            "PreviewSpans",
-            "ProposeSpanRule",
-            "EvaluateSpanRule",
-            "SetParsers",
-            "Problems",
-            "Search",
-            "PartialMatches",
-            "StoreSegments",
-            "StoreFields",
-            "SqlSchema",
-            "SqlRun",
-            "SqlPage",
-            "SqlIds",
-            "RedactionSummary",
-            "SuggestOffsets",
-            "TailFiles",
-            "SessionWait",
-        ];
+        const NOT_YET: &[&str] = &["Summary", "Page", "Timeline"];
         let found: Vec<&str> = ANSWERS.iter().filter(|r| r.tells == Tells::NotYet).map(|r| r.operation).collect();
         assert_eq!(found, NOT_YET);
     }

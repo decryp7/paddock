@@ -303,7 +303,6 @@ pub async fn video_remove_frame(app: App, win: CurrentWindow, frame: FrameRef) -
                 return Err(CmdError::invalid("a video keeps at least one frame: remove the video instead"));
             }
             r.frames.remove(i);
-            debrief_video::ingest::renumber(&folder.dir(&r.key).map_err(cmd)?, &mut r.frames).map_err(cmd)?;
             Ok(())
         })?;
         publish(&w, &folder, r)

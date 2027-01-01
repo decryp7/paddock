@@ -29,6 +29,7 @@ pub mod ingest;
 pub mod instance;
 pub mod known_issues;
 pub mod lens;
+pub mod limits;
 pub mod live;
 pub mod names;
 pub mod ordinal;

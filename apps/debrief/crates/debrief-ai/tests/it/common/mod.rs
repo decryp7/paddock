@@ -2,6 +2,7 @@
 //! and downloader without any real network.
 #![allow(dead_code)]
 
+use debrief_core::batch::EventId;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -254,7 +255,7 @@ pub fn billing_sample(n: usize) -> String {
     text.lines().take(n).collect::<Vec<_>>().join("\n")
 }
 
-pub fn first_id(ql: &str) -> u32 {
+pub fn first_id(ql: &str) -> EventId {
     use debrief_core::api::QueryRequest;
     use debrief_core::ql::QlResult;
     use debrief_core::query::Query;

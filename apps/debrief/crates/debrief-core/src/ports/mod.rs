@@ -22,37 +22,35 @@ mod session;
 pub mod timeline;
 
 pub use console::{
-    SqlColumn, SqlNote, SqlPage, SqlPageRequest, SqlRequest, SqlResult, SqlSchema, SqlView, SqlViewColumn, MAX_CELL_CHARS, MAX_SQL_LEN,
+    SqlColumn, SqlNote, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, SqlView, SqlViewColumn, MAX_CELL_CHARS, MAX_SQL_LEN,
     SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS, SQL_MEMORY_LIMIT, SQL_NOTE_CHARS, SQL_PAGE_ROWS, SQL_THREADS, SQL_TIME_LIMIT,
     SQL_VIEWS_VERSION,
 };
-pub use console::{
-    SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SQL_EXPORT_MAX_BYTES, SQL_EXPORT_MAX_ROWS, SQL_EXPORT_TIME_LIMIT,
-};
+pub use console::{SqlExportRequest, SqlExportResult, SqlIdsRequest, SQL_EXPORT_MAX_BYTES, SQL_EXPORT_MAX_ROWS, SQL_EXPORT_TIME_LIMIT};
 pub use console_views::{ai_views_text, sql_views, Columns, AI_VIEWS, SQL_VIEW_TABLE};
 pub use inspect::{
-    parse_size, FieldStorage, FieldType, LastImport, MaintenanceAction, MaintenanceReport, RunningJob, SegmentRow, SegmentsPage,
-    SegmentsRequest, StoreActivity, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, WorkerMemory, IMPORT_BUDGET_BYTES,
-    MAX_FIELD_ROWS, MAX_SEGMENT_ROWS, QUERY_BUDGET_BYTES, SEGMENT_SOURCES,
+    parse_size, FieldStorage, FieldType, LastImport, MaintenanceAction, MaintenanceReport, RunningJob, SegmentRow, SegmentsRequest,
+    StoreActivity, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, WorkerMemory, IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS,
+    MAX_SEGMENT_ROWS, QUERY_BUDGET_BYTES,
 };
 
 pub use dto::{
-    content_hash, mark_search_matches, Analyzed, Coverage, DiagnosticFix, DiagnosticRow, EventView, EventsRequest, FixEvaluation,
-    ImportReport, IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix,
-    SearchMatch, SearchReply, SearchRequest, SummaryReply, MAX_PAGE_ROWS,
+    content_hash, mark_search_matches, DiagnosticFix, DiagnosticRow, EventView, EventsReply, EventsRequest, FixEvaluation, ImportReport,
+    IndexStatus, OpenedFiles, PageQuery, PageReply, ParserChange, ParserDef, ParserRef, ParserUse, PartialMatches, QuickFix, SearchMatch,
+    SearchRequest, SummaryReply, MAX_PAGE_ROWS,
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead};
 pub use session::ImportSession;
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.
+pub use crate::analysis::run::{AnalysisRun, TracesReply};
 pub use paddock_limits::{Bounded, Cut, Page, Total};
 
-use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
+use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
     ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
-    WorkspaceState,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -131,6 +129,23 @@ impl StoreError {
     }
 }
 
+impl From<crate::overwrite::FileExists> for StoreError {
+    fn from(e: crate::overwrite::FileExists) -> StoreError {
+        StoreError::Invalid(e.to_string())
+    }
+}
+
+impl From<crate::ql::RunError> for StoreError {
+    fn from(e: crate::ql::RunError) -> StoreError {
+        use crate::ql::RunError;
+        match e {
+            RunError::Invalid(q) => StoreError::Query(q),
+            RunError::Cancelled => StoreError::Cancelled,
+            RunError::TooMany { .. } => StoreError::Invalid(e.to_string()),
+        }
+    }
+}
+
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e.to_string())
@@ -180,8 +195,8 @@ pub trait Query: Send + Sync {
     fn read(&self, _req: &page::ReadQuery) -> StoreResult<page::ReadReply> {
         Err(StoreError::unsupported("reading events as a whole", "2047, commit 6b"))
     }
-    /// Events by id, in the order asked (missing ids left out).
-    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>>;
+    /// Events by id, and which of the ids name none.
+    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply>;
     /// Instance lanes and the level histogram (timed events only).
     fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline>;
     /// Value counts of one field.
@@ -190,7 +205,7 @@ pub trait Query: Send + Sync {
     /// wide `raw` column empty (re-deriving from `raw` is the store's own job, see [`Profiles`]).
     fn scan(&self, filter: &Filter, visit: &mut dyn FnMut(&EventBatch) -> ControlFlow<()>) -> StoreResult<()>;
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData>;
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats>;
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>>;
     /// The original lines around an event.
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext>;
     fn run_query(&self, req: &QueryRequest) -> StoreResult<QlResult> {
@@ -199,7 +214,7 @@ pub trait Query: Send + Sync {
     /// [`run_query`](Self::run_query), stopped (with [`StoreError::Cancelled`]) when `control` is cancelled.
     fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult>;
     fn check_query(&self, text: &str) -> StoreResult<Option<QlError>>;
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>>;
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>>;
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult>;
     /// Names the store knows that look like `req.text` (field values and entities found in event text), from its
     /// catalogue; `built: false` until every source is catalogued. A store without a catalogue says so.
@@ -231,18 +246,20 @@ pub trait Positions: Send + Sync {
 }
 
 /// Analyses that need code over event batches (patterns, exceptions, anomalies...). Each result says
-/// how much of the matching data it covers ([`Coverage`]).
+/// what was left out of it ([`Bounded`]), the events that were not looked at too.
 pub trait Analysis: Send + Sync {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>>;
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>>;
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>>;
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>>;
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>>;
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>>;
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>>;
+    /// The instances whose last events hold a fatal event or an exception, whatever came of them: live tail judges that itself.
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>>;
     /// Every event (whatever the query) whose field equals the value, in time order.
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>>;
-    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>>;
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>>;
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>>;
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>>;
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>>;
+    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>>;
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>>;
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>>;
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>>;
     fn runs(&self, req: &crate::spans::RunsRequest) -> StoreResult<crate::spans::RunsReply>;
 }
 
@@ -255,10 +272,10 @@ pub trait Profiles: Send + Sync {
     /// changed).
     fn set_profile(&self, profile: Profile) -> StoreResult<ImportSession>;
     /// Which parser each source was read with (ADR 0026).
-    fn parsers(&self) -> StoreResult<Vec<ParserUse>>;
+    fn parsers(&self) -> StoreResult<Bounded<Vec<ParserUse>>>;
     /// Replaces the parser library (the store keeps its per-source choices); nothing is read again. Returns
     /// the sources read with a parser that is no longer the one the library reads them with.
-    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Vec<SourceId>>;
+    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>>;
     /// Reads again the sources [`Profiles::set_parsers`] called stale and retries the files no parser read.
     fn reread_parsers(&self) -> StoreResult<ImportSession>;
     /// What changing the library's parser `parser.id` to `parser` would do: the sources it read again.
@@ -266,18 +283,18 @@ pub trait Profiles: Send + Sync {
     /// "Parse with…": reads one source with the library's parser `parser` (`None`: the automatic choice).
     fn assign_parser(&self, source: SourceId, parser: Option<&str>) -> StoreResult<ImportSession>;
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview>;
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview>;
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>>;
     /// Proposes `[[span]]` rules that pair the example start/end events, each evaluated on the data.
     fn propose_span_rule(&self, req: &crate::spans::infer::SpanRuleRequest) -> StoreResult<crate::spans::infer::SpanProposal>;
     /// The Runs editor's preview of a draft rule: checked against the profile and paired over the events.
-    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<crate::spans::SpanPreview>;
+    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<Bounded<crate::spans::SpanPreview>>;
     /// What a rule (a profile override adding a `[[span]]`) does on the data; verifies AI-proposed rules.
-    fn evaluate_span_rule(&self, req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Analyzed<crate::spans::infer::SpanEvaluation>>;
+    fn evaluate_span_rule(&self, req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Bounded<crate::spans::infer::SpanEvaluation>>;
 }
 
 /// Import problems and engine-verified quick fixes (ADR 0014 §5).
 pub trait Diagnostics: Send + Sync {
-    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>>;
+    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>>;
     /// How many affected events a proposed fix would repair, checked on the stored samples.
     fn evaluate_fix(&self, fix: &QuickFix) -> StoreResult<FixEvaluation>;
 }
@@ -285,7 +302,8 @@ pub trait Diagnostics: Send + Sync {
 /// Full-text search (Tantivy), returning event ids.
 pub trait Search: Send + Sync {
     /// Word search (smart search, see [`crate::words`]): the hits in time order.
-    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply>;
+    /// The events with the words, in the order of time.
+    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>>;
     fn index_status(&self) -> StoreResult<IndexStatus>;
     /// The background scan of a smart search: how many events matching `filter` with the search box text as
     /// a substring are not word matches. Cancelled through [`QueryControl::current`]; bounded.
@@ -311,7 +329,7 @@ pub trait Inspect: Send + Sync {
     fn store_overview(&self) -> StoreResult<StoreOverview> {
         Err(StoreError::unsupported("the store overview", "ADR 0030"))
     }
-    fn store_segments(&self, _req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
+    fn store_segments(&self, _req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
         Err(StoreError::unsupported("the segment list", "ADR 0030"))
     }
     fn store_fields(&self) -> StoreResult<StoreFields> {
@@ -345,12 +363,12 @@ pub trait Console: Send + Sync {
     fn sql_run(&self, _req: &SqlRequest) -> StoreResult<SqlResult> {
         Err(StoreError::unsupported("the SQL console", "ADR 0030"))
     }
-    fn sql_page(&self, _req: &SqlPageRequest) -> StoreResult<SqlPage> {
+    fn sql_page(&self, _req: &SqlPageRequest) -> StoreResult<Bounded<Vec<SqlRow>>> {
         Err(StoreError::unsupported("the SQL console", "ADR 0030"))
     }
-    /// The event ids of a kept result (*Open in Events* on all its rows); [`StoreError::NotFound`] when the result
+    /// The event ids of a kept result (*Open in Events* on all its rows), in the order of the rows, each once; [`StoreError::NotFound`] when the result
     /// is gone, [`StoreError::Invalid`] when it has no `id` column of an integer type.
-    fn sql_ids(&self, _req: &SqlIdsRequest) -> StoreResult<SqlIds> {
+    fn sql_ids(&self, _req: &SqlIdsRequest) -> StoreResult<Bounded<Vec<EventId>>> {
         Err(StoreError::unsupported("the SQL console's event ids", "ADR 0030"))
     }
     /// Runs the query again and streams its rows as CSV to the request's file (bounded by
@@ -375,7 +393,7 @@ pub trait Redaction: Send + Sync {
     ) -> StoreResult<crate::redact::copy::RedactedExport> {
         Err(StoreError::unsupported("the redacted project copy", "ADR 0041"))
     }
-    fn redaction_summary(&self, _req: &crate::redact::RedactionSummaryRequest) -> StoreResult<crate::redact::RedactionSummary> {
+    fn redaction_summary(&self, _req: &crate::redact::RedactionSummaryRequest) -> StoreResult<Bounded<crate::redact::RedactionSummary>> {
         Err(StoreError::unsupported("the redaction summary", "ADR 0014 6c"))
     }
 }
@@ -400,7 +418,7 @@ pub trait Skew: Send + Sync {
     }
     /// Offsets that would align each source with a reference, from events sharing a correlation id (at most
     /// [`crate::skew::MAX_IDS`] ids).
-    fn suggest_offsets(&self, _req: &crate::skew::SuggestRequest) -> StoreResult<crate::skew::SuggestResult> {
+    fn suggest_offsets(&self, _req: &crate::skew::SuggestRequest) -> StoreResult<Bounded<crate::skew::SuggestResult>> {
         Err(StoreError::unsupported("clock-skew correction", "6c"))
     }
 }
@@ -408,7 +426,7 @@ pub trait Skew: Send + Sync {
 /// Live tail: how the store's files were last read (a query) and opening files at their end.
 pub trait Tail: Send + Sync {
     /// The followed files as the store last read them.
-    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
+    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
         Err(StoreError::unsupported("the live tail state", "6c"))
     }
     /// Opens files and folders for live tail at their current end: text files are followed from there (only lines

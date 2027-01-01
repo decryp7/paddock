@@ -23,6 +23,7 @@ use crate::turns::{wait_after, Gate, Turn};
 use crate::writer::{meta_u64, set_meta};
 use anyhow::{Context, Result};
 use debrief_core::batch::EventId;
+use debrief_core::limits::{SEARCH_HITS, SEARCH_PHRASES};
 use debrief_core::stages::Stages;
 use debrief_core::threads::{lower_priority, threads, WorkKind};
 use debrief_core::words::WordQuery;
@@ -90,12 +91,12 @@ impl Default for WriterBudget {
     }
 }
 
-/// Candidates checked for phrases at most; beyond, the total is the candidate count (not exact).
-pub const MAX_VERIFY: usize = 1_000;
+/// Candidates checked for phrases at most; beyond, nobody knows how many match.
+pub const MAX_VERIFY: usize = SEARCH_PHRASES.limit() as usize;
 
 /// Hits returned by default and at most.
 pub const DEFAULT_HITS: usize = 1000;
-pub const MAX_HITS: usize = 10_000;
+pub const MAX_HITS: usize = SEARCH_HITS.limit() as usize;
 
 /// Most ids a word search hands to SQL as the search box's filter; beyond, the filter falls back to substrings
 /// of the words (16 MB of ids).
@@ -1274,8 +1275,8 @@ mod tests {
                     limit: 0,
                 })
                 .unwrap();
-            assert_eq!(r.total as usize, r.ids.len());
-            r.ids
+            assert!(r.is_complete());
+            r.into_result()
         }
 
         fn ids_of(&self, source: u32) -> Vec<EventId> {

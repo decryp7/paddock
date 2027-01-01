@@ -191,10 +191,10 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         message: message.into(),
         top_frame: top.map(Into::into),
         count,
-        instances: vec![],
+        instances: crate::ports::Bounded::complete(vec![]),
         first_ts: None,
         last_ts: None,
-        sample_ids: vec![7, 9],
+        sample_ids: vec![crate::batch::EventId(7), crate::batch::EventId(9)],
     }
 }
 
@@ -277,18 +277,11 @@ impl SearchSource for Fake {
             "Region" => &["eu-west", "card-us", "ap-south"],
             other => panic!("{other} has too many values (or is numeric) to be searched by value"),
         };
-        Ok(Facet {
-            field: req.field.clone(),
-            values: values
-                .iter()
-                .map(|v| FacetValue {
-                    value: (*v).into(),
-                    count: 4,
-                })
-                .collect(),
-            distinct: values.len(),
-            total: 10,
-        })
+        let counted = values.iter().map(|v| FacetValue {
+            value: (*v).into(),
+            count: 4,
+        });
+        Ok(Facet::new(&req.field, counted.collect(), values.len() as u64, 10))
     }
 }
 
@@ -517,10 +510,11 @@ fn every_query_store_is_a_search_source() {
             query: Default::default(),
             field: "@level".into(),
             limit: 5,
+            search: String::new(),
         },
     )
     .unwrap();
-    assert!(!facet.values.is_empty());
+    assert!(!facet.values.result().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -612,6 +606,6 @@ impl SearchSource for Bare {
 #[test]
 fn a_store_without_a_catalogue_says_nothing_is_built() {
     let reply = Bare.catalogue(&crate::catalogue::CatalogueRequest::default()).unwrap();
-    assert!(!reply.built && reply.candidates.is_empty());
+    assert!(!reply.built && reply.candidates.result().is_empty());
     assert!(Bare.exception_groups().unwrap().is_empty());
 }

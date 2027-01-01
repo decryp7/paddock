@@ -9,6 +9,7 @@ use super::{Assistant, LoopEvent};
 use crate::access::StoreRef;
 use crate::error::{AiError, Result};
 use crate::llm::{ChatMessage, LlmProvider};
+use debrief_core::batch::EventId;
 use debrief_core::known_issues::{evidence, IssueMatch, KnowledgeText, KnownIssue, Matcher, Origin};
 use serde::Deserialize;
 use serde_json::json;
@@ -122,7 +123,7 @@ Query examples: level >= error and message contains \"timeout\"; @exception cont
 
     /// A short narrative of an incident, written from the engine's report digest. `event_ids` are the events the
     /// digest cites; citations of them count as verified like those of the tools' results.
-    pub fn incident_narrative<'s>(&self, store: impl Into<StoreRef<'s>>, digest: &str, event_ids: &[u32]) -> Result<Narrative> {
+    pub fn incident_narrative<'s>(&self, store: impl Into<StoreRef<'s>>, digest: &str, event_ids: &[EventId]) -> Result<Narrative> {
         let store: StoreRef<'_> = store.into();
         let mut tools = EngineTools::new(store, ToolLimits::for_context(self.provider.context_length()));
         let calls = [("overview", json!({})), ("exception_groups", json!({}))];

@@ -252,8 +252,8 @@ fn mixed_answers<S: Query>(s: &S) -> Vec<(String, Value)> {
     out.push(("lanes".into(), json!([timeline.histogram, lanes])));
     for field in ["@level", "Application", "Logger", "Host", "App", "ProcId", "ProcessId"] {
         let f = s.facet(&req(json!({"query": {}, "field": field, "limit": 50}))).unwrap();
-        let values: Vec<Value> = f.values.iter().map(|v| json!([v.value, v.count])).collect();
-        out.push((format!("facet {field}"), json!([f.total, f.distinct, values])));
+        let values: Vec<Value> = f.values.result().iter().map(|v| json!([v.value, v.count])).collect();
+        out.push((format!("facet {field}"), json!([f.total, f.distinct(), values])));
     }
     let page = s.page(&req(json!({"query": {}, "offset": 0, "limit": 5000}))).unwrap();
     let mut rows: Vec<Value> = page
@@ -337,7 +337,7 @@ fn the_redaction_summary_over_the_worker_answers_like_the_store() {
     local.open(&[samples().join("serilog-clef")]).unwrap().wait().unwrap();
     let request: debrief_core::redact::RedactionSummaryRequest = req(json!({"query": {}, "samples": 4}));
     let expected = local.redaction_summary(&request).unwrap();
-    assert!(expected.changed > 0, "the samples hold something to redact");
+    assert!(expected.result().changed > 0, "the samples hold something to redact");
     drop(local);
 
     let w = StoreWorker::new(WorkerConfig::for_tests(env!("CARGO_BIN_EXE_debrief-store-worker"))).unwrap();
@@ -371,7 +371,9 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
     out.push((
         "suggest".into(),
         j(suggest
+            .result()
             .suggestions
+            .result()
             .iter()
             .map(|x| (x.suggested_ms, x.pairs, x.agreeing))
             .collect::<Vec<_>>()),
@@ -407,6 +409,7 @@ fn live_session<S: debrief_core::ports::Store>(s: &S, logs: &std::path::Path) ->
         name(j(s
             .tail_files()
             .unwrap()
+            .result()
             .iter()
             .map(|f| (f.name.clone(), f.offset, f.lines, f.read))
             .collect::<Vec<_>>())),

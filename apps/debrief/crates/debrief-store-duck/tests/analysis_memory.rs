@@ -176,8 +176,8 @@ fn analyses_stay_within_the_query_budget() {
     eprintln!("{} events in {} sources", summary.total, summary.sources.len());
     measure("anomalies", &mut || {
         let found = store.anomalies(&all).unwrap();
-        assert_eq!(found.coverage.analysed, summary.total as u64, "every event is analysed");
-        found.result.len()
+        assert!(found.result.is_complete(), "every event is analysed");
+        found.result.result().len()
     });
     measure("moment", &mut || {
         let m = store
@@ -185,7 +185,7 @@ fn analyses_stay_within_the_query_budget() {
                 json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}),
             ))
             .unwrap();
-        m.result.anomalies.len()
+        m.result().anomalies.result().len()
     });
     measure("compare", &mut || {
         let c = store
@@ -193,7 +193,7 @@ fn analyses_stay_within_the_query_budget() {
                 json!({"a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..Filter::default() }, "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..Filter::default() }}),
             ))
             .unwrap();
-        c.result.changed_fields.len()
+        c.result().changed_fields.result().len()
     });
     assert!(over.is_empty(), "over the query budget: {over:?}");
 }

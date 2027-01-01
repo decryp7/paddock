@@ -1,11 +1,14 @@
 //! Analysis module: synthetic scenarios mirroring /samples plus the real samples.
 
 use debrief_core::analysis::{
-    compare_windows, correlate, detect, field_stats, request_durations, spans, waterfall, Anomaly, AnomalyConfig, AnomalyKind,
-    CompareConfig,
+    compare_windows, correlate, detect, field_stats, last_words_of, request_durations, spans, waterfall, Anomaly, AnomalyConfig,
+    AnomalyKind, CompareConfig,
 };
+use debrief_core::batch::EventId;
 use debrief_core::model::{Level, Record};
+use debrief_core::ports::Total;
 use debrief_core::query::group_key;
+use debrief_core::row::OwnedRow;
 use debrief_core::{Profile, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -84,7 +87,7 @@ fn incident() -> Log {
 }
 
 #[test]
-fn incident_scenario_finds_spike_and_crash_with_restart() {
+fn incident_scenario_finds_spike_and_crash() {
     let log = incident();
     let found = log.detect(&AnomalyConfig::default());
     let crash = of_kind(&found, AnomalyKind::Crash);
@@ -92,9 +95,8 @@ fn incident_scenario_finds_spike_and_crash_with_restart() {
     let c = crash[0];
     assert_eq!(c.instance.as_deref(), Some("WEB02 · 4120"));
     assert_eq!(c.span.from(), T0 + 101 * MIN + 24 * SEC);
-    assert_eq!(c.span.last(), c.span.from() + 46 * SEC);
+    assert_eq!(c.span.last(), c.span.from());
     assert!(c.message.starts_with("WEB02 · 4120 crashed at 10:41:24"), "{}", c.message);
-    assert!(c.message.contains("restarted as WEB02 · 5532 46 s later"), "{}", c.message);
     assert!(c.sample_ids.len() <= 5 && !c.sample_ids.is_empty());
     assert_eq!(c.score, 10.0);
 
@@ -231,15 +233,16 @@ fn crash_from_exception_without_restart() {
     warn.exception = Some("meh".into());
     log.add("M3 · 1", warn);
     let found = log.detect(&AnomalyConfig::default());
-    let crashes = of_kind(&found, AnomalyKind::Crash);
+    assert!(of_kind(&found, AnomalyKind::Crash).is_empty(), "nothing says that it ended");
+    let crashes = of_kind(&found, AnomalyKind::PossibleCrash);
     assert_eq!(crashes.len(), 1, "{crashes:#?}");
     let c = crashes[0];
     assert_eq!(c.instance.as_deref(), Some("M1 · 1"));
+    assert!(c.message.starts_with("M1 · 1 wrote an exception at "), "{}", c.message);
     assert_eq!(c.score, 5.0);
-    assert!(!c.message.contains("restarted"));
+    assert!(c.message.contains("no line had come after "), "{}", c.message);
     assert_eq!(c.span.last(), c.span.from());
     assert_eq!(c.sample_ids.len(), 2);
-    // A later start on another machine, or beyond the window, is not a restart.
     let mut log = Log::new();
     let mut fatal = rec(0, Some(T0 + 10 * MIN), Level::Fatal);
     fatal.message = "x\nsecond line".repeat(20);
@@ -248,17 +251,10 @@ fn crash_from_exception_without_restart() {
     log.steady("B · 2", T0 + 10 * MIN + 5 * SEC, T0 + 20 * MIN, SEC);
     log.steady("A · 2", T0 + 13 * MIN, T0 + 20 * MIN, SEC);
     let found = log.detect(&AnomalyConfig::default());
-    let c = of_kind(&found, AnomalyKind::Crash);
+    let c = of_kind(&found, AnomalyKind::PossibleCrash);
     assert_eq!(c.len(), 1);
-    assert!(!c[0].message.contains("restarted"), "{}", c[0].message);
+    assert!(c[0].message.contains(" wrote a fatal event at "), "{}", c[0].message);
     assert!(!c[0].message.contains("second line"));
-    // The nearest of several restart candidates wins.
-    log.steady("A · 3", T0 + 10 * MIN + 30 * SEC, T0 + 20 * MIN, SEC);
-    log.steady("A · 4", T0 + 10 * MIN + 10 * SEC, T0 + 20 * MIN, SEC);
-    let found = log.detect(&AnomalyConfig::default());
-    assert!(of_kind(&found, AnomalyKind::Crash)[0]
-        .message
-        .contains("restarted as A · 4 10 s later"));
 }
 
 #[test]
@@ -404,9 +400,9 @@ fn compare_two_windows() {
     let cfg = CompareConfig::default();
     let c = compare_windows(a.iter(), b.iter(), &cfg);
     // Numeric text counts as a number (stores keep undeclared fields as text): the status codes too.
-    assert_eq!(c.numeric_changes.len(), 3);
-    assert!(c.numeric_changes.iter().any(|n| n.field == "Elapsed"));
-    assert!(c.numeric_changes.iter().any(|n| n.field == "StatusCode"));
+    assert_eq!(c.numeric_changes.result().len(), 3);
+    assert!(c.numeric_changes.result().iter().any(|n| n.field == "Elapsed"));
+    assert!(c.numeric_changes.result().iter().any(|n| n.field == "StatusCode"));
     assert_eq!(c.a.count, 60);
     assert_eq!(c.b.count, 120);
     assert_eq!(c.a.levels.len(), 6);
@@ -416,27 +412,45 @@ fn compare_two_windows() {
 
     let status = c
         .changed_fields
+        .result()
         .iter()
         .find(|f| f.field == "StatusCode")
         .expect("StatusCode shifted");
     assert!(status.distance > 0.5);
-    assert!(status.top.len() <= cfg.top_values);
-    assert!(status.top.iter().any(|t| t.value == "500" && t.share_a == 0.0));
-    assert!(c.changed_fields[0].distance >= c.changed_fields.last().unwrap().distance);
+    assert!(status.top.result().len() <= cfg.top_values);
+    assert!(status.top.result().iter().any(|t| t.value == "500" && t.share_a == 0.0));
+    assert!(c.changed_fields.result()[0].distance >= c.changed_fields.result().last().unwrap().distance);
     // High-cardinality fields (unique per event) are not compared as categories.
-    assert!(c.changed_fields.iter().all(|f| f.field != "Note"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "Note"));
     // The template did not change at all.
-    assert!(c.changed_fields.iter().all(|f| f.field != "@template"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "@template"));
 
-    let elapsed = c.numeric_changes.iter().find(|n| n.field == "Elapsed").expect("Elapsed shifted");
+    let elapsed = c
+        .numeric_changes
+        .result()
+        .iter()
+        .find(|n| n.field == "Elapsed")
+        .expect("Elapsed shifted");
     assert!(elapsed.b.median > elapsed.a.median * 3.0);
     assert!(elapsed.median_change_pct.unwrap() > 200.0);
-    assert!(c.numeric_changes.iter().all(|n| n.field != "Note"));
+    assert!(c.numeric_changes.result().iter().all(|n| n.field != "Note"));
 
-    assert!(c.new_values.iter().any(|v| v.field == "StatusCode" && v.values[0].value == "500"));
-    assert!(c.new_values.iter().any(|v| v.field == "Region" && v.values[0].count == 4));
-    assert!(c.gone_values.iter().any(|v| v.field == "Region" && v.values[0].value == "us"));
-    assert!(c.gone_values.iter().all(|v| v.field != "StatusCode"));
+    assert!(c
+        .new_values
+        .result()
+        .iter()
+        .any(|v| v.field == "StatusCode" && v.values.result()[0].value == "500"));
+    assert!(c
+        .new_values
+        .result()
+        .iter()
+        .any(|v| v.field == "Region" && v.values.result()[0].count == 4));
+    assert!(c
+        .gone_values
+        .result()
+        .iter()
+        .any(|v| v.field == "Region" && v.values.result()[0].value == "us"));
+    assert!(c.gone_values.result().iter().all(|v| v.field != "StatusCode"));
 
     assert!(
         c.summary[0].contains("2x the events per minute") || c.summary[0].contains("x the events"),
@@ -453,7 +467,7 @@ fn compare_two_windows() {
     assert!(c.summary.iter().any(|s| s.starts_with("New in B: ")), "{:?}", c.summary);
     assert!(c.summary.iter().any(|s| s.starts_with("Only in A: Region")), "{:?}", c.summary);
     let v = serde_json::to_value(&c).unwrap();
-    assert!(v["changedFields"].is_array() && v["a"]["perMinute"].is_number() && v["b"]["durationMs"].is_number());
+    assert!(v["changedFields"]["result"].is_array() && v["a"]["perMinute"].is_number() && v["b"]["durationMs"].is_number());
 }
 
 #[test]
@@ -472,7 +486,7 @@ fn compare_edge_cases() {
     let c = compare_windows(some.iter(), some.iter(), &cfg);
     assert!(c.summary[0].starts_with("Event rate is similar"), "{:?}", c.summary);
     assert_eq!(c.summary.len(), 1);
-    assert!(c.changed_fields.is_empty() && c.numeric_changes.is_empty() && c.new_values.is_empty());
+    assert!(c.changed_fields.result().is_empty() && c.numeric_changes.result().is_empty() && c.new_values.result().is_empty());
 
     // Less of everything, errors falling, baseline-zero numerics, untimed events.
     let busy = window(100, 50, "500", 0.0, 10 * SEC);
@@ -480,12 +494,12 @@ fn compare_edge_cases() {
     let c = compare_windows(busy.iter(), calm.iter(), &cfg);
     assert!(c.summary[0].starts_with("B logs 0.11x the events"), "{:?}", c.summary);
     assert!(c.summary.iter().any(|s| s.starts_with("Errors fell from ")));
-    let e = c.numeric_changes.iter().find(|n| n.field == "Elapsed").unwrap();
-    assert_eq!(e.median_change_pct, Some(c.numeric_changes[0].median_change_pct.unwrap()));
+    let e = c.numeric_changes.result().iter().find(|n| n.field == "Elapsed").unwrap();
+    assert_eq!(e.median_change_pct, Some(c.numeric_changes.result()[0].median_change_pct.unwrap()));
     let zero_to = window(10, 0, "200", 0.0, 10 * SEC);
     let zero_base: Vec<Record> = zero_to.iter().cloned().map(|r| with(r, "Elapsed", json!(0))).collect();
     let c = compare_windows(zero_base.iter(), calm.iter(), &cfg);
-    let e = c.numeric_changes.iter().find(|n| n.field == "Elapsed").unwrap();
+    let e = c.numeric_changes.result().iter().find(|n| n.field == "Elapsed").unwrap();
     assert_eq!(e.median_change_pct, None);
     assert!(c.summary.iter().any(|s| s.starts_with("Elapsed rose")));
     let c = compare_windows(calm.iter(), zero_base.iter(), &cfg);
@@ -499,22 +513,22 @@ fn compare_edge_cases() {
     let flat: Vec<Record> = (0..10).map(|i| with(rec(i, Some(T0), Level::Information), "k", json!(5))).collect();
     let other: Vec<Record> = (0..10).map(|i| with(rec(i, Some(T0), Level::Information), "j", json!(5))).collect();
     let c = compare_windows(flat.iter(), flat.iter(), &cfg);
-    assert!(c.numeric_changes.is_empty());
+    assert!(c.numeric_changes.result().is_empty());
     let c = compare_windows(flat.iter(), other.iter(), &cfg);
-    assert_eq!(c.changed_fields.len(), 2);
-    assert!(c.new_values.is_empty() && c.gone_values.is_empty());
+    assert_eq!(c.changed_fields.result().len(), 2);
+    assert!(c.new_values.result().is_empty() && c.gone_values.result().is_empty());
     // Fewer than five numeric values per side are not compared.
     let few: Vec<Record> = (0..3)
         .map(|i| with(rec(i, Some(T0), Level::Information), "k", json!(500)))
         .collect();
-    assert!(compare_windows(flat.iter(), few.iter(), &cfg).numeric_changes.is_empty());
+    assert!(compare_windows(flat.iter(), few.iter(), &cfg).numeric_changes.result().is_empty());
     // The section limits apply.
     let tight = CompareConfig {
         max_fields: 1,
         ..CompareConfig::default()
     };
     let c = compare_windows(busy.iter(), calm.iter(), &tight);
-    assert!(c.changed_fields.len() <= 1 && c.numeric_changes.len() <= 1);
+    assert!(c.changed_fields.result().len() <= 1 && c.numeric_changes.result().len() <= 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +542,8 @@ fn numeric_field_stats() {
     let mut all = recs.clone();
     all.push(rec(500, Some(T0), Level::Information));
     let s = field_stats(all.iter(), "ms", 10);
-    assert_eq!((s.count, s.missing, s.distinct), (100, 1, 100));
+    assert_eq!((s.count, s.missing), (100, 1));
+    assert_eq!(s.top.cuts()[0].total(), Total::Exact { n: 100 }, "different values");
     let n = s.numeric.expect("numeric");
     assert_eq!((n.min, n.max, n.mean), (1.0, 100.0, 50.5));
     assert!((n.stddev - 28.866).abs() < 0.01);
@@ -537,9 +552,8 @@ fn numeric_field_stats() {
     assert!(n.histogram.len() <= 10 && n.histogram.iter().map(|b| b.count).sum::<u64>() == 100);
     assert_eq!(n.histogram[0].from, 0.0);
     assert!(n.histogram.windows(2).all(|w| w[0].to == w[1].from));
-    assert_eq!(s.top.len(), 20);
-    assert_eq!(s.top[0].count, 1);
-    assert_eq!(s.top[0].value, "1");
+    let top = s.top.result();
+    assert_eq!((top.len(), top[0].count, top[0].value.as_str()), (20, 1, "1"));
 
     // Value on an exact bin edge lands in the last bin; one bucket forces a coarser step.
     let two: Vec<Record> = [0.5, 1.5].iter().map(|v| with(rec(1, None, Level::Debug), "v", json!(v))).collect();
@@ -563,8 +577,8 @@ fn numeric_field_stats() {
 #[test]
 fn field_stats_edge_cases() {
     let s = field_stats(std::iter::empty::<&Record>(), "x", 10);
-    assert_eq!((s.count, s.missing, s.distinct), (0, 0, 0));
-    assert!(s.numeric.is_none() && s.top.is_empty());
+    assert_eq!((s.count, s.missing), (0, 0));
+    assert!(s.numeric.is_none() && s.top.result().is_empty() && s.top.is_complete());
 
     // All-equal numeric field: one degenerate bin, zero deviation.
     let same: Vec<Record> = (0..5).map(|i| with(rec(i, None, Level::Information), "v", json!(7))).collect();
@@ -581,22 +595,22 @@ fn field_stats_edge_cases() {
     ];
     let s = field_stats(mixed.iter(), "v", 5);
     assert!(s.numeric.is_none());
-    assert_eq!(s.top.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(), ["1", "a", "b"]);
+    assert_eq!(s.top.result().iter().map(|t| t.value.as_str()).collect::<Vec<_>>(), ["1", "a", "b"]);
 
     // Pseudo fields work; distinct values are capped.
     let s = field_stats(mixed.iter(), "@level", 5);
-    assert_eq!(s.top[0].value, "Debug");
-    assert_eq!(s.top[0].count, 3);
+    assert_eq!((s.top.result()[0].value.as_str(), s.top.result()[0].count), ("Debug", 3));
     let many: Vec<Record> = (0..10_100)
         .map(|i| with(rec(i, None, Level::Debug), "id", json!(format!("v{i}"))))
         .collect();
     let s = field_stats(many.iter(), "id", 5);
-    assert_eq!((s.count, s.distinct), (10_100, 10_000));
+    assert_eq!(s.count, 10_100);
+    assert_eq!(s.top.cuts()[0].total(), Total::Unknown, "only 10,000 different ones are counted");
     assert!(s.numeric.is_none());
     let s = field_stats(many.iter(), "@line", 5);
     assert!(s.numeric.is_some());
     let v = serde_json::to_value(&s).unwrap();
-    assert!(v["top"][0]["value"].is_string() && v["numeric"]["histogram"][0]["from"].is_number());
+    assert!(v["top"]["result"][0]["value"].is_string() && v["numeric"]["histogram"][0]["from"].is_number());
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +633,7 @@ fn correlate_orders_by_time() {
         with(rec(4, None, Level::Information), "CorrelationId", json!("abc")),
         rec(5, Some(T0), Level::Information),
     ];
-    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), vec![1, 3, 4]);
+    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), [1, 3, 4].map(EventId));
     assert!(correlate(recs.iter(), "CorrelationId", "nope").is_empty());
     assert!(correlate(recs.iter(), "Missing", "abc").is_empty());
 }
@@ -634,7 +648,7 @@ fn correlate_orders_events_at_the_same_time_by_source_and_line_not_by_id() {
         r
     };
     let recs = [at(1, 1, 5), at(2, 0, 9), at(3, 1, 2), at(4, 0, 3)];
-    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), vec![4, 2, 3, 1]);
+    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), [4, 2, 3, 1].map(EventId));
 }
 
 #[test]
@@ -706,7 +720,7 @@ fn plain_span(id: &str, parent: Option<&str>, start: i64) -> debrief_core::analy
         duration_ms: 1.0,
         events: 1,
         errors: 0,
-        first_id: 0,
+        first_id: EventId(0),
     }
 }
 
@@ -784,11 +798,6 @@ fn detect_on_the_generated_samples() {
         .find(|a| a.kind == AnomalyKind::Crash && a.instance.as_deref().is_some_and(|i| i.contains("WEB02") && i.contains("4120")))
         .unwrap_or_else(|| panic!("no WEB02 crash in {found:#?}"));
     assert!(crash.message.contains("crashed at 10:41:24"), "{}", crash.message);
-    assert!(
-        crash.message.contains("restarted as OrderService · WEB02 · 5532 46 s later"),
-        "{}",
-        crash.message
-    );
     let spike = found
         .iter()
         .find(|a| a.kind == AnomalyKind::ErrorSpike && a.instance.as_deref() == crash.instance.as_deref())
@@ -800,15 +809,18 @@ fn detect_on_the_generated_samples() {
         crash.span.from()
     );
     assert!(spike.message.starts_with("Error rate on OrderService · WEB02 · 4120 rose to "));
-    // Besides WEB02, the billing log stopping after an error and the shop app crashing on the QA phone (logcat,
-    // pid 4211), only the diagnostics sample's child processes crash (a plugin crashing repeatedly, the AI runtime;
-    // one lane per process id, ADR 0020).
-    let crashes: Vec<&str> = found
-        .iter()
-        .filter(|a| a.kind == AnomalyKind::Crash)
-        .filter_map(|a| a.instance.as_deref())
-        .collect();
-    assert!(crashes.iter().any(|i| i.ends_with("logcat-20261014.txt · 4211")), "{crashes:#?}");
+    let of = |kind: AnomalyKind| -> Vec<&str> {
+        let found = found.iter().filter(|a| a.kind == kind);
+        found.filter_map(|a| a.instance.as_deref()).collect()
+    };
+    // Only WEB02's own log names its end. The shop app on the QA phone (logcat, pid 4211) was killed, and no line of it says so in
+    // the words of a host.
+    let (crashes, possible) = (of(AnomalyKind::Crash), of(AnomalyKind::PossibleCrash));
+    let phone = |i: &&str| i.ends_with("logcat-20261014.txt · 4211");
+    assert!(
+        possible.iter().any(phone) && !crashes.iter().any(phone),
+        "{crashes:#?} {possible:#?}"
+    );
     assert!(
         crashes.iter().filter(|i| !i.starts_with("debrief-diagnostics-sample.zip/")).count() <= 3,
         "{crashes:#?}"
@@ -832,22 +844,24 @@ fn ties_sort_by_name() {
         .map(|i| with(with(rec(i, Some(T0), Level::Debug), "x", json!(20)), "y", json!(20)))
         .collect();
     let c = compare_windows(a.iter(), b.iter(), &CompareConfig::default());
-    assert_eq!(c.numeric_changes.iter().map(|n| n.field.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+    assert_eq!(
+        c.numeric_changes.result().iter().map(|n| n.field.as_str()).collect::<Vec<_>>(),
+        ["x", "y"]
+    );
 }
 
+/// Two services on one machine: one logs an exception and is idle, the other one writes now and then (finding 2341).
 #[test]
-fn restart_must_share_the_machine_not_just_the_application() {
+fn a_line_of_another_instance_proves_no_crash() {
     let mut log = Log::new();
-    let mut fatal = rec(0, Some(T0 + 10 * MIN), Level::Fatal);
-    fatal.message = "dead".into();
-    log.steady("App · WEB02 · 1", T0, T0 + 10 * MIN, SEC);
-    log.add("App · WEB02 · 1", fatal);
-    log.steady("App · WEB01 · 7", T0, T0 + 20 * MIN, SEC);
-    log.steady("App · WEB01 · 8", T0 + 10 * MIN + 2 * SEC, T0 + 20 * MIN, SEC);
-    log.steady("App · WEB02 · 2", T0 + 10 * MIN + 40 * SEC, T0 + 20 * MIN, SEC);
+    log.steady("WEB01 · 10", T0, T0 + 10 * MIN, SEC);
+    let mut boom = rec(0, Some(T0 + 10 * MIN), Level::Error);
+    boom.exception = Some("boom".into());
+    log.add("WEB01 · 10", boom);
+    log.steady("WEB01 · 20", T0 + 10 * MIN + 30 * SEC, T0 + 30 * MIN, 10 * MIN);
     let found = log.detect(&AnomalyConfig::default());
-    let c = of_kind(&found, AnomalyKind::Crash);
-    assert!(c[0].message.contains("restarted as App · WEB02 · 2 40 s later"), "{}", c[0].message);
+    assert!(of_kind(&found, AnomalyKind::Crash).is_empty(), "{found:#?}");
+    assert_eq!(of_kind(&found, AnomalyKind::PossibleCrash).len(), 1);
 }
 
 #[test]
@@ -869,9 +883,9 @@ fn compare_bounds_the_values_it_tracks() {
     let (a, b) = (side(0), side(1000));
     let c = compare_windows(a.iter(), b.iter(), &cfg);
     // High-cardinality fields are not compared; a low-cardinality shift is.
-    assert!(c.changed_fields.iter().all(|f| f.field != "Unique"));
-    assert!(c.new_values.iter().all(|f| f.field != "Unique"));
-    assert!(c.changed_fields.iter().any(|f| f.field == "Mode"));
+    assert!(c.changed_fields.result().iter().all(|f| f.field != "Unique"));
+    assert!(c.new_values.result().iter().all(|f| f.field != "Unique"));
+    assert!(c.changed_fields.result().iter().any(|f| f.field == "Mode"));
 }
 
 #[test]
@@ -895,4 +909,25 @@ fn waterfall_of_a_long_chain_is_linear() {
     assert_eq!(rows.len(), n as usize);
     assert_eq!(rows.last().unwrap().depth, n - 1);
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_analysis_names_events_beyond_u32_with_their_own_ids() {
+    // The store numbers events far beyond u32; a number that is cut to u32 would open another event.
+    let big = [EventId(4_294_967_296), EventId((1 << 53) - 1)];
+    let rows: Vec<OwnedRow> = big
+        .iter()
+        .map(|&id| {
+            let mut r = with(rec(0, Some(T0), Level::Fatal), "MachineName", json!("WEB02"));
+            r.message = "out of memory".into();
+            OwnedRow {
+                id,
+                rec: r,
+                source: "a.log".into(),
+            }
+        })
+        .collect();
+    assert_eq!(correlate(rows.iter(), "MachineName", "WEB02"), big);
+    let words = last_words_of(rows.iter().map(|r| (r, "WEB02")), &AnomalyConfig::default());
+    assert!(words.result()[0].sample_ids.iter().all(|id| big.contains(id)), "{words:?}");
 }

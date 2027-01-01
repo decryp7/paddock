@@ -88,6 +88,7 @@ fn idle_after_an_event_log_import() {
         })
         .unwrap()
         .candidates
+        .result()
         .len();
     eprintln!("NAMES {candidates} catalogue names, {groups} groups");
     // What one look-alike read costs, by the kind of text search (the rebuild reads the first events of each name).
@@ -101,6 +102,7 @@ fn idle_after_an_event_log_import() {
             })
             .unwrap()
             .candidates
+            .into_result()
             .into_iter()
             .take(3)
             .map(|c| c.name)

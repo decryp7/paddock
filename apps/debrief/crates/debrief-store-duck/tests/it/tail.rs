@@ -69,10 +69,10 @@ fn appended_lines_new_files_and_truncation_are_followed() {
             limit: 5,
         })
         .unwrap();
-    assert_eq!(hits.total, 1, "appended events are searchable");
+    assert_eq!(hits.result().len(), 1, "appended events are searchable");
 
     // The file's tail state.
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(files.len(), 1);
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset == files[0].size),
@@ -150,7 +150,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     assert_eq!((report.events, report.sources.len()), (0, 1));
     let s = store.summary().unwrap();
     assert_eq!((s.total, s.sources.len()), (0, 1));
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset),
         (TailRead::Append, 2, std::fs::metadata(&a).unwrap().len())
@@ -179,7 +179,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     std::fs::write(&doc, "[{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"x\"}]").unwrap();
     let report = store.open_at_end(std::slice::from_ref(&doc)).unwrap().wait().unwrap();
     assert_eq!(report.events, 1);
-    let tracked = store.tail_files().unwrap();
+    let tracked = store.tail_files().unwrap().into_result();
     let t = tracked.iter().find(|f| f.path.ends_with("doc.json")).unwrap();
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("JSON document"), "{t:?}");
@@ -214,7 +214,7 @@ fn a_file_whose_last_line_was_unfinished_when_opened_is_read_in_full_when_it_gro
         .map(|r| r.message.clone())
         .collect();
     assert_eq!(messages, ["one", "two"], "no duplicate of the half line");
-    let t = &store.tail_files().unwrap()[0];
+    let t = &store.tail_files().unwrap().into_result()[0];
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("not finished"), "{t:?}");
 }
@@ -287,7 +287,7 @@ fn a_store_written_before_live_tail_state_gains_its_tables_when_opened() {
         conn.execute_batch("DROP TABLE tail_offsets; DROP TABLE clock_offsets;").unwrap();
     }
     let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
-    assert_eq!(store.tail_files().unwrap().len(), 1);
+    assert_eq!(store.tail_files().unwrap().result().len(), 1);
     assert!(debrief_core::ports::Skew::clock_offsets(&store).unwrap().is_empty());
     append(&a, &clef(2));
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();

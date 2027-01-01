@@ -31,6 +31,7 @@ impl Workspace {
                     query: with_ql(base, tile.query.as_deref()),
                     field: tile.field.clone().unwrap_or_default(),
                     limit: tile.limit_or(10, 100),
+                    search: String::new(),
                 })?,
             }),
             TileKind::Alerts => {
@@ -126,7 +127,7 @@ impl Workspace {
                     .iter()
                     .take(limit)
                     .map(|&id| {
-                        let r = &self.records[id as usize];
+                        let r = &self.records[id.get() as usize];
                         vec![
                             r.ts.map(Value::from).unwrap_or(Value::Null),
                             Value::from(r.level.as_str()),

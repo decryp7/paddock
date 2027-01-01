@@ -4,6 +4,7 @@
 //! which the UI shows as an editable chip (Open in Events, Edit).
 
 use crate::duck_store;
+use debrief_core::batch::EventId;
 
 use debrief_ai::assistant::{Assistant, AssistantConfig};
 use debrief_ai::chat::*;
@@ -75,7 +76,7 @@ fn errors_from_graphic_builder_resolve_the_name_run_the_query_and_cite_the_event
         "show me errors from graphic builder",
     );
     // The ids the query returned are what the answer cites.
-    let finished: Vec<(&str, bool, &[String], &[u32])> = events
+    let finished: Vec<(&str, bool, &[String], &[EventId])> = events
         .iter()
         .filter_map(|e| match e {
             ChatEvent::ToolFinished { name, error, evidence, .. } => {
@@ -94,7 +95,7 @@ fn errors_from_graphic_builder_resolve_the_name_run_the_query_and_cite_the_event
     let ChatEvent::Done { citations, .. } = events.last().unwrap() else {
         panic!("{events:?}")
     };
-    let cited: Vec<u32> = citations
+    let cited: Vec<EventId> = citations
         .iter()
         .filter_map(|c| match c {
             debrief_ai::assistant::Citation::Record { id, verified: true } => Some(*id),

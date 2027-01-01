@@ -294,7 +294,7 @@ regex = '('
         )
         .now()
         .unwrap();
-        older.is_whole();
+        older.assert_whole();
         // Reading needs an open grant (a save grant is not one).
         let refused = import_profile(grants(), exported.to_string_lossy().into_owned()).now().unwrap_err();
         assert!(refused.contains("only reads files you choose"), "{refused}");

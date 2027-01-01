@@ -6,8 +6,9 @@
 
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
+use crate::batch::EventId;
 use crate::known_issues::IssueMatch;
-use crate::ports::{Store, StoreResult};
+use crate::ports::{Bounded, Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
 use crate::query::Times;
@@ -84,8 +85,8 @@ impl Builder {
     }
 }
 
-fn events(caption: &str, ids: impl IntoIterator<Item = u32>) -> Option<Block> {
-    let mut ids: Vec<u32> = ids.into_iter().collect();
+fn events(caption: &str, ids: impl IntoIterator<Item = EventId>) -> Option<Block> {
+    let mut ids: Vec<EventId> = ids.into_iter().collect();
     ids.sort_unstable();
     ids.dedup();
     ids.truncate(MAX_EVENT_IDS);
@@ -163,11 +164,17 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     b.section("Summary", intro);
 
     // Analyses: each is optional; one failing analysis leaves its section out and never the whole report.
-    let anomalies: Vec<Anomaly> = store.anomalies(&request(opts, "")).map(|a| a.result).unwrap_or_default();
-    let groups = store.exception_groups(&request(opts, "")).map(|a| a.result).unwrap_or_default();
+    let anomalies: Vec<Anomaly> = store
+        .anomalies(&request(opts, ""))
+        .map(|a| a.result.into_result())
+        .unwrap_or_default();
+    let groups = store
+        .exception_groups(&request(opts, ""))
+        .map(|a| a.result.into_result())
+        .unwrap_or_default();
     let patterns = store
         .patterns(&request(opts, "level >= error"))
-        .map(|a| a.result)
+        .map(|a| a.result.into_result())
         .unwrap_or_default();
 
     // Key moments: anomaly windows and the first time each exception type appeared, in time order.
@@ -308,6 +315,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     // Import problems: what could not be read, so the reader knows what the data lacks.
     let blocks: Vec<Block> = store
         .problems()
+        .map(Bounded::into_result)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.count > 0)
@@ -362,9 +370,9 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
 /// The facts of a report as plain text for a model to write up (and the event ids it may cite), at most `max_chars`
 /// characters. Only what the report holds goes in; the text is data, never instructions.
-pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<u32>) {
+pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<EventId>) {
     let mut out = String::new();
-    let mut ids: Vec<u32> = Vec::new();
+    let mut ids: Vec<EventId> = Vec::new();
     'all: for s in &report.sections {
         out.push_str(&format!("## {}\n", s.title));
         for b in &s.blocks {

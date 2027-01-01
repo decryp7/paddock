@@ -255,12 +255,12 @@ fn extracted_metrics_chart() {
         })
         .unwrap();
     assert_eq!(chart.bucket_ms, 60_000);
-    let keys: Vec<&str> = chart.series.iter().map(|s| s.key.as_str()).collect();
+    let keys: Vec<&str> = chart.series.result().iter().map(|s| s.key.as_str()).collect();
     assert!(keys.contains(&"WORKER01 · 2208"), "{keys:?}");
-    let web02 = chart.series.iter().find(|s| s.key == "WEB02 · 4120").unwrap();
+    let web02 = chart.series.result().iter().find(|s| s.key == "WEB02 · 4120").unwrap();
     let peak = web02.points.iter().filter_map(|p| p.1).fold(0.0, f64::max);
     assert!(peak > 90.0, "peak {peak}");
-    assert!(chart.lifecycle.iter().any(|l| l.kind == "fatal"));
+    assert!(chart.lifecycle.result().iter().any(|l| l.kind == "fatal"));
 }
 
 #[test]
@@ -284,9 +284,10 @@ fn paging_with_anchor_and_facets() {
             query: Query::default(),
             field: "MachineName".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
-    let names: Vec<&str> = facet.values.iter().map(|v| v.value.as_str()).collect();
+    let names: Vec<&str> = facet.values.result().iter().map(|v| v.value.as_str()).collect();
     for m in ["WEB01", "WEB02", "WORKER01", "GATEWAY"] {
         assert!(names.contains(&m), "{names:?}");
     }
@@ -377,7 +378,7 @@ fn rotated_logs_are_read_from_the_zip_and_the_gzip() {
 fn clock_skew_suggestion_finds_web02s_offset() {
     let ws = open(&["clock-skew"]);
     let r = ws.suggest_offsets(&SuggestRequest::default());
-    let s = &r.suggestions[0];
+    let s = &r.result().suggestions.result()[0];
     let web02 = ws.summary().sources.iter().find(|x| x.name.contains("web02")).unwrap().id;
     // Aligning WEB02 on the gateway moves it forward by the skew (less the network hop); the other way round, back.
     let offset = if s.source == web02 { s.suggested_ms } else { -s.suggested_ms };

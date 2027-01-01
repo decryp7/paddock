@@ -65,8 +65,9 @@ fn check_lifecycle(e: &SpanEvaluation) {
     assert_eq!(e.events, 11);
     assert!(
         e.samples
+            .result()
             .iter()
-            .any(|s| s.key == "A1" && s.status == RunStatus::Closed && s.start_id == Some(0) && s.stop_id == Some(3)),
+            .any(|s| s.key == "A1" && s.status == RunStatus::Closed && s.start_id == Some(0.into()) && s.stop_id == Some(3.into())),
         "{:#?}",
         e.samples
     );
@@ -76,7 +77,9 @@ fn check_lifecycle(e: &SpanEvaluation) {
 fn verb_before_the_key() {
     // "open XXXXXX" / "close XXXXXX"
     let ex = [(rec(0, 0, "open XXXXXX"), rec(1, 1, "close XXXXXX"))];
-    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile()).unwrap();
+    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile())
+        .unwrap()
+        .into_result();
     let c = &cands[0];
     assert_eq!(c.example_keys, vec!["XXXXXX"]);
     assert!(
@@ -91,7 +94,9 @@ fn verb_before_the_key() {
 fn verb_after_the_key() {
     // "XXXXX started" / "XXXXX ended"
     let ex = [(rec(0, 0, "XXXXX started"), rec(1, 1, "XXXXX ended"))];
-    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile()).unwrap();
+    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile())
+        .unwrap()
+        .into_result();
     assert_eq!(cands[0].example_keys, vec!["XXXXX"]);
     check_lifecycle(&evaluate(
         &cands[0],
@@ -110,7 +115,7 @@ fn key_in_the_middle_of_tab_views() {
         name: Some("view".into()),
         key_field: None,
     };
-    let cands = propose(&pairs(&ex), &hints, &Profile::default_profile()).unwrap();
+    let cands = propose(&pairs(&ex), &hints, &Profile::default_profile()).unwrap().into_result();
     let c = &cands[0];
     assert_eq!(c.kind, "view");
     assert_eq!(c.example_keys, vec!["XXXX1", "XXXX2"]);
@@ -126,7 +131,9 @@ fn key_in_the_middle_of_tab_views() {
 fn bracketed_ids_with_alternatives() {
     // "[Tab:42] open dashboard" / "[Tab:42] close dashboard": the id, and "dashboard" as an alternative.
     let ex = [(rec(0, 0, "[Tab:42] open dashboard"), rec(1, 1, "[Tab:42] close dashboard"))];
-    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile()).unwrap();
+    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile())
+        .unwrap()
+        .into_result();
     assert_eq!(cands[0].example_keys, vec!["42"], "{cands:#?}");
     assert!(cands.len() > 1, "alternatives are offered");
     assert!(cands.iter().any(|c| c.example_keys == vec!["dashboard"]));
@@ -142,7 +149,9 @@ fn json_fields_pair_and_tell_starts_from_ends() {
     let start = |id: u32, m: i64, key: &str| with(with(rec(id, m, "request"), "Phase", json!("begin")), "RequestId", json!(key));
     let end = |id: u32, m: i64, key: &str| with(with(rec(id, m, "request"), "Phase", json!("end")), "RequestId", json!(key));
     let ex = [(start(0, 0, "r-1"), end(1, 1, "r-1")), (start(2, 0, "r-2"), end(3, 1, "r-2"))];
-    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile()).unwrap();
+    let cands = propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile())
+        .unwrap()
+        .into_result();
     let c = &cands[0];
     assert_eq!(c.key, KeySource::Field { name: "RequestId".into() });
     assert_eq!((c.start.field.as_str(), c.stop.field.as_str()), ("Phase", "Phase"));
@@ -158,7 +167,8 @@ fn json_fields_pair_and_tell_starts_from_ends() {
         },
         &Profile::default_profile(),
     )
-    .unwrap();
+    .unwrap()
+    .into_result();
     assert_eq!(hinted.len(), 1);
 }
 
@@ -166,14 +176,14 @@ fn json_fields_pair_and_tell_starts_from_ends() {
 fn proposals_keep_the_profile_and_refuse_examples_that_cannot_work() {
     let ex = [(rec(0, 0, "open K1"), rec(1, 1, "close K1"))];
     let profile = Profile::default_profile();
-    let c = &propose(&pairs(&ex), &SpanHints::default(), &profile).unwrap()[0];
+    let c = &propose(&pairs(&ex), &SpanHints::default(), &profile).unwrap().into_result()[0];
     let merged = profile.with_override(&c.profile_override).unwrap();
     // The profile's own markers and spans stay; the rule's are added.
     assert_eq!(merged.marker.len(), profile.marker.len() + 2);
     assert_eq!(merged.span.len(), profile.span.len() + 1);
     assert!(merged.span.iter().any(|s| s.kind == "span" && s.per == "field:SpanKey"));
     // A second proposal does not clash with the first.
-    let again = &propose(&pairs(&ex), &SpanHints::default(), &merged).unwrap()[0];
+    let again = &propose(&pairs(&ex), &SpanHints::default(), &merged).unwrap().into_result()[0];
     assert_eq!(again.kind, "span2");
     assert!(propose(&[], &SpanHints::default(), &profile).is_err());
     let same = [(rec(0, 0, "tick"), rec(1, 1, "tick"))];
@@ -195,7 +205,9 @@ fn evaluation_is_linear_and_skips_unrelated_events_cheaply() {
         500_000
     };
     let ex = [(rec(0, 0, "open K1"), rec(1, 1, "close K1"))];
-    let c = &propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile()).unwrap()[0];
+    let c = &propose(&pairs(&ex), &SpanHints::default(), &Profile::default_profile())
+        .unwrap()
+        .into_result()[0];
     let profile = Profile::default_profile().with_override(&c.profile_override).unwrap();
     let compiled = CompiledProfile::compile(profile).unwrap();
     let mut ev = SpanEvaluator::new(&compiled, &c.kind).unwrap();

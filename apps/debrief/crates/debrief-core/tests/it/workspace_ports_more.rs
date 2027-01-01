@@ -5,7 +5,7 @@ use debrief_core::api::{FacetRequest, QueryRequest, TimelineRequest, DEFAULT_LAN
 use debrief_core::ports::in_logs::{in_logs, InLogs};
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, PageQuery, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew,
-    StoreError, Tail, TailRead,
+    StoreError, Tail, TailRead, Total,
 };
 use debrief_core::ql::QueryControl;
 use debrief_core::query::{Query, TextIn, TextMode};
@@ -69,9 +69,15 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
     assert!(store.clock_offsets().unwrap().is_empty());
 
     let suggestion = store.suggest_offsets(&SuggestRequest::default()).unwrap();
-    let for_b = suggestion.suggestions.iter().find(|s| s.source == sb).expect("a suggestion for B");
+    let for_b = suggestion
+        .result()
+        .suggestions
+        .result()
+        .iter()
+        .find(|s| s.source == sb)
+        .expect("a suggestion for B");
     assert_eq!(for_b.suggested_ms, 3_980);
-    assert_eq!(suggestion.reference, Some(sa));
+    assert_eq!(suggestion.result().reference, Some(sa));
 
     let change = store
         .set_source_offset(&SetOffsetRequest {
@@ -103,7 +109,9 @@ fn clock_offsets_are_suggested_set_kept_and_refused_through_the_ports() {
     let after = store.suggest_offsets(&SuggestRequest::default()).unwrap();
     assert_eq!(
         after
+            .result()
             .suggestions
+            .result()
             .iter()
             .find(|s| s.source == source(&store, "b.log"))
             .unwrap()
@@ -122,7 +130,7 @@ fn opening_at_the_end_follows_only_what_is_written_next() {
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
     assert_eq!(store.summary().unwrap().total, 0, "nothing before the end is read");
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Append);
     assert_eq!(files[0].size, std::fs::metadata(&path).unwrap().len());
@@ -153,7 +161,7 @@ fn a_file_that_cannot_be_followed_from_the_middle_is_listed_as_read_whole() {
     );
     let store = fresh();
     store.open_at_end(std::slice::from_ref(&path)).unwrap().wait().unwrap();
-    let files = store.tail_files().unwrap();
+    let files = store.tail_files().unwrap().into_result();
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].read, TailRead::Whole);
     assert_eq!(store.summary().unwrap().total, 2, "the file was read in full");
@@ -175,15 +183,15 @@ fn partial_matches_count_substring_hits_that_a_word_search_misses() {
     };
     let m: PartialMatches = store.partial_matches(&filter).unwrap();
     assert_eq!(
-        (m.added, m.complete),
-        (1, true),
+        m.added,
+        Total::Exact { n: 1 },
         "'xabcx' holds 'abc' only inside a word; 'abcdef' starts with it"
     );
     let none = Query {
         text: "zzz".into(),
         ..Query::default()
     };
-    assert_eq!(store.partial_matches(&none).unwrap().added, 0);
+    assert_eq!(store.partial_matches(&none).unwrap().added, Total::Exact { n: 0 });
     // A bad regex is reported, not panicked on.
     let bad = Query {
         text: "(".into(),
@@ -225,9 +233,9 @@ fn redaction_summaries_and_unsupported_operations_through_the_ports() {
         .collect();
     store.open(&[d.write("r.log", &text)]).unwrap().wait().unwrap();
     let req = serde_json::from_value(serde_json::json!({"samples": 3})).unwrap();
-    let s = store.redaction_summary(&req).unwrap();
+    let s = store.redaction_summary(&req).unwrap().into_result();
     assert_eq!((s.scanned, s.changed), (2, 1));
-    assert_eq!(s.samples[0].after, "mail <email>");
+    assert_eq!(s.samples.result()[0].after, "mail <email>");
 
     // What only a real store can do is Unsupported, with the feature named.
     let unsupported = |e: StoreError| assert!(matches!(e, StoreError::Unsupported { .. }), "{e}");
@@ -260,9 +268,9 @@ fn run_rule_drafts_are_previewed_through_the_profiles_port() {
         "draft": {"kind": "", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}
     }))
     .unwrap();
-    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap();
+    let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_result();
     assert!(!preview.errors.is_empty(), "{preview:?}");
-    assert!(preview.runs.is_empty());
+    assert!(preview.runs.result().is_empty());
 }
 
 /// No store can search the values of fields yet. Each question with such a filter is refused, so an empty answer never
@@ -300,6 +308,7 @@ fn a_search_in_the_fields_is_refused_by_every_question() {
         query: filter.clone(),
         field: "CorrelationId".into(),
         limit: 10,
+        search: String::new(),
     };
     refused("facet", store.facet(&facet).map(drop));
     refused("partial matches", store.partial_matches(&filter).map(drop));

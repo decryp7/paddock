@@ -2,6 +2,7 @@
 //! on the DuckDB store.
 
 use crate::common;
+use debrief_core::batch::EventId;
 
 use common::{samples, TempDir};
 use debrief_core::api::ContextRequest;
@@ -50,7 +51,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     let dir = TempDir::new("diag");
     let logs = logs(&dir);
     let store = import(&dir.0.join("p.debrief"), &logs);
-    let problems = store.problems().unwrap();
+    let problems = store.problems().unwrap().into_result();
     let ts = problems
         .iter()
         .find(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv"))
@@ -103,7 +104,7 @@ fn problems_come_with_fixes_the_engine_checks() {
             p.user = true;
         }
     }
-    let stale = store.set_parsers(&setup).unwrap();
+    let stale = store.set_parsers(&setup).unwrap().into_result();
     assert!(stale.contains(&ts.source.unwrap()), "{stale:?}");
     store.reread_parsers().unwrap().wait().unwrap();
     let after = store.summary().unwrap();
@@ -111,6 +112,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     assert!(!store
         .problems()
         .unwrap()
+        .result()
         .iter()
         .any(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv")));
     // A presentation change does no data work.
@@ -161,13 +163,13 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         .cloned()
         .unwrap_or_else(|| page.rows[0].clone());
     let req = ContextRequest {
-        record_id: u32::try_from(event.id.0).unwrap(),
+        record_id: event.id,
         before: 3,
         after: 3,
     };
     let live = store.source_context(&req).unwrap();
     assert_eq!(live.note, None);
-    assert!(live.lines.iter().any(|l| l.line == event.line), "{live:?}");
+    assert!(live.lines.result().iter().any(|l| l.line == event.line), "{live:?}");
     let total = store.summary().unwrap().total;
     let mut manifest = ProjectManifest {
         name: "incident".into(),
@@ -194,11 +196,16 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     assert_eq!(opened.summary().unwrap().total, total);
     let shared = opened.source_context(&req).unwrap();
     assert!(shared.note.as_deref().is_some_and(|n| n.contains("not available")), "{shared:?}");
-    let line = shared.lines.iter().find(|l| l.line == event.line).expect("the event's line");
-    assert_eq!(line.text, live.lines.iter().find(|l| l.line == event.line).unwrap().text);
+    let line = shared
+        .lines
+        .result()
+        .iter()
+        .find(|l| l.line == event.line)
+        .expect("the event's line");
+    assert_eq!(line.text, live.lines.result().iter().find(|l| l.line == event.line).unwrap().text);
     assert!(matches!(
         opened.source_context(&ContextRequest {
-            record_id: u32::MAX,
+            record_id: EventId(u64::from(u32::MAX)),
             before: 1,
             after: 1
         }),

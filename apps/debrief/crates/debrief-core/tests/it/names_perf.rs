@@ -12,7 +12,7 @@ use debrief_core::names::group::group;
 use debrief_core::names::normalise::normalise;
 use debrief_core::names::resolve::{NameSettings, Resolver};
 use debrief_core::names::{NameBook, SearchContext, Vocabulary};
-use debrief_core::ports::{PageQuery, PageReply, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{Bounded, PageQuery, PageReply, StoreError, StoreResult, SummaryReply};
 use debrief_core::search_all::SearchSource;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -197,7 +197,7 @@ impl SearchSource for Unbuilt {
         Ok(CatalogueReply {
             built: false,
             pending: 3,
-            candidates: Vec::new(),
+            candidates: Bounded::complete(Vec::new()),
         })
     }
 }

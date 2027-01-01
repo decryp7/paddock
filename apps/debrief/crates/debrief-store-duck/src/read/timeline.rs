@@ -4,6 +4,7 @@ use super::{count, for_each_batch, minutes, Ctx};
 use crate::sql::{self, group_key_expr, order_by, rows_sql, SqlFilter, FROM};
 use crate::{engine, Inner};
 use debrief_core::api::{Lane, MarkerCluster, Timeline, TimelineRequest, MAX_LANE_SOURCES};
+use debrief_core::batch::EventId;
 use debrief_core::ports::StoreResult;
 use debrief_core::query::CompiledQuery;
 use debrief_core::row::{ArrowRow, BatchSlots, RowRef};
@@ -26,7 +27,7 @@ struct Candidate {
 }
 
 /// Time order of an event: (ts, source, line, id).
-type OrderKey = (i64, u32, u32, u64);
+type OrderKey = (i64, u32, u32, EventId);
 
 /// A marker cluster being collected, with the order key of its first event.
 struct Cluster {
@@ -68,7 +69,7 @@ fn add_cluster(
             if first < c.first {
                 c.first = first;
                 c.cluster.ts = first.0;
-                c.cluster.id = u32::try_from(first.3).unwrap_or(u32::MAX);
+                c.cluster.id = first.3;
                 c.cluster.message = cluster_message(message);
             }
         }
@@ -81,7 +82,7 @@ fn add_cluster(
                         kind: name.clone(),
                         bucket,
                         ts: first.0,
-                        id: u32::try_from(first.3).unwrap_or(u32::MAX),
+                        id: first.3,
                         count: n,
                         message: cluster_message(message),
                     },
@@ -412,7 +413,7 @@ impl Inner {
                         r.get::<_, u64>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, u64>(3)?,
-                        (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, r.get::<_, u32>(6)?, r.get::<_, u64>(7)?),
+                        (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, r.get::<_, u32>(6)?, EventId(r.get(7)?)),
                         r.get::<_, String>(8)?,
                     ))
                 })
@@ -533,7 +534,7 @@ impl Inner {
                     r.get::<_, u32>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
-                    (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, r.get::<_, u64>(6)?),
+                    (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, EventId(r.get(6)?)),
                 ))
             })
             .map_err(engine)?;
@@ -576,7 +577,7 @@ impl Inner {
                         r.get::<_, u64>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, u64>(3)?,
-                        (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, r.get::<_, u32>(6)?, r.get::<_, u64>(7)?),
+                        (r.get::<_, i64>(4)?, r.get::<_, u32>(5)?, r.get::<_, u32>(6)?, EventId(r.get(7)?)),
                         r.get::<_, String>(8)?,
                     ))
                 })
@@ -699,7 +700,7 @@ impl Inner {
                     c.mask,
                     b,
                     1,
-                    (c.ts, c.source, c.line, c.id),
+                    (c.ts, c.source, c.line, EventId(c.id)),
                     c.message.as_deref().unwrap_or(""),
                 );
             }

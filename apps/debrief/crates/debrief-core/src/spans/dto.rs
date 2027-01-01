@@ -5,14 +5,11 @@ use super::config::SpanIssue;
 use super::pairing::{RunEvent, RunStatus};
 use crate::plugin::annotate::{AnnotationDto, FieldMatch};
 use crate::time_span::TimeSpan;
+use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// Most runs one [`RunsReply`] page holds.
-pub const MAX_RUNS_PAGE: usize = 1_000;
-/// Most lanes a [`RunsRequest`] may name.
-pub const MAX_REQUEST_INSTANCES: usize = 10_000;
-/// Runs (and anomalies, separately) a preview lists.
-pub const PREVIEW_RUNS: usize = 20;
+pub const MAX_RUNS_PAGE: usize = crate::limits::RUNS.limit() as usize;
 
 /// What a run annotation adds to [`AnnotationDto`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -124,17 +121,14 @@ pub struct RunsRequest {
 }
 
 /// A page of runs plus the summaries of every span kind over the selection.
-#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunsReply {
-    pub summaries: Vec<SpanSummary>,
+    pub summaries: Bounded<Vec<SpanSummary>>,
     /// The profile's `[[span]]` rules as written (switched-off ones too), TOML-shaped.
-    pub rules: Vec<super::SpanCfg>,
-    /// Run annotations (each with `run`), sorted as requested.
-    pub runs: Vec<AnnotationDto>,
-    /// Runs matching the request (before paging).
-    pub total: usize,
-    pub offset: usize,
+    pub rules: Bounded<Vec<super::SpanCfg>>,
+    /// Run annotations (each with `run`), sorted as requested: the page, and how many match the request.
+    pub runs: Bounded<Vec<AnnotationDto>>,
 }
 
 /// What starts or stops a run in the guided editor.
@@ -196,7 +190,7 @@ pub struct SpanPlan {
 }
 
 /// The guided editor's live preview of a draft over the loaded data.
-#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanPreview {
     /// Problems that prevent saving, by form field.
@@ -206,9 +200,9 @@ pub struct SpanPreview {
     /// Over the loaded data (absent while there are errors).
     pub summary: Option<SpanSummary>,
     /// The first runs by start time.
-    pub runs: Vec<AnnotationDto>,
+    pub runs: Bounded<Vec<AnnotationDto>>,
     /// The first anomalies (no start, no stop, too long) by start time.
-    pub anomalies: Vec<AnnotationDto>,
+    pub anomalies: Bounded<Vec<AnnotationDto>>,
     /// What saving writes (absent while there are errors).
     pub plan: Option<SpanPlan>,
 }

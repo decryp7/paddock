@@ -42,6 +42,7 @@ pub fn evaluate<S: TileStore + ?Sized>(
                 query: with_ql(base, tile.query.as_deref()),
                 field: tile.field.clone().unwrap_or_default(),
                 limit: tile.limit_or(10, 100),
+                search: String::new(),
             })?,
         }),
         TileKind::Alerts => {
@@ -49,7 +50,8 @@ pub fn evaluate<S: TileStore + ?Sized>(
                 .anomalies(&QueryRequest {
                     query: with_ql(base, tile.query.as_deref()),
                 })?
-                .result;
+                .result
+                .into_result();
             items.truncate(tile.limit_or(20, 200));
             Ok(TileData::Alerts { items })
         }
@@ -169,6 +171,7 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
                 group_by: Vec::new(),
             })?;
             let rows = events
+                .rows
                 .into_iter()
                 .map(|e| {
                     vec![
@@ -299,7 +302,7 @@ mod tests {
         assert_eq!(tile_query(&tile, &base).unwrap().time, base.time);
         assert_eq!(
             first_value(QlResult::Events {
-                ids: vec![1, 2],
+                ids: vec![crate::batch::EventId(1), crate::batch::EventId(2)],
                 fields: None
             })
             .1,

@@ -1,14 +1,17 @@
 //! Request and response types of the store API. Their serde names are the wire
 //! format the UI depends on.
 
+use crate::batch::EventId;
 use crate::chart::ChartDef;
+use crate::limits::{found, highest, CONTEXT_LINES, COUNTED_VALUES};
 use crate::model::Level;
 use crate::query::Query;
 use crate::time_span::TimeSpan;
+use paddock_limits::{Bounded, Cut, CutRow, FieldPath, First, Selection, Total};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,7 +192,7 @@ pub struct WorkspaceSummary {
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextRequest {
-    pub record_id: u32,
+    pub record_id: EventId,
     #[serde(default = "default_radius")]
     pub before: usize,
     #[serde(default = "default_radius")]
@@ -206,13 +209,36 @@ pub struct SourceLine {
     pub text: String,
 }
 
+/// Most characters of a line that are shown.
+const MAX_LINE_CHARS: usize = 10_000;
+
+impl SourceLine {
+    /// Line number `line` of a file; a cut text ends with an ellipsis.
+    pub fn new(line: u32, text: &str) -> SourceLine {
+        let text = text.trim_end_matches('\r');
+        let text = match text.char_indices().nth(MAX_LINE_CHARS) {
+            Some((at, _)) => format!("{}…", &text[..at]),
+            None => text.to_string(),
+        };
+        SourceLine { line, text }
+    }
+}
+
+/// The lines around an event; `lacking`: there are more of those that were asked for, or nobody knows.
+pub fn context_lines(lines: Vec<SourceLine>, lacking: bool) -> Bounded<Vec<SourceLine>> {
+    let shown = lines.len() as u64;
+    let cut = || Cut::maybe(&CONTEXT_LINES, FieldPath::lit("lines"), shown, Selection::First { from: 0 });
+    Bounded::with(lines, lacking.then(cut))
+}
+
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceContext {
     pub source_name: String,
     /// Line of the event itself.
     pub line: u32,
-    pub lines: Vec<SourceLine>,
+    /// The lines around it. It says so when lines that were asked for can be missing.
+    pub lines: Bounded<Vec<SourceLine>>,
     /// Why the lines are not read from the file (e.g. it is missing, so the stored events are shown).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -306,16 +332,16 @@ pub struct MomentRequest {
 
 /// How much of a query's matching records the analyses look at: at most a fixed number (the first in
 /// time order), so a huge selection stays responsive. `analysed < total` means the results are partial.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub struct AnalysisCoverage {
-    pub analysed: usize,
-    pub total: usize,
+    pub analysed: u64,
+    pub total: u64,
 }
 
 impl AnalysisCoverage {
     /// Coverage of `total` matching records under the limit `max`.
-    pub fn of(total: usize, max: usize) -> AnalysisCoverage {
+    pub fn of(total: u64, max: u64) -> AnalysisCoverage {
         AnalysisCoverage {
             analysed: total.min(max),
             total,
@@ -325,6 +351,11 @@ impl AnalysisCoverage {
     pub fn is_complete(&self) -> bool {
         self.analysed >= self.total
     }
+
+    /// What the answer `of` these events says about it: `None` when all were looked at.
+    pub fn cut(&self, row: &CutRow<First>, of: FieldPath) -> Option<Cut> {
+        Cut::counted_first(row, of, self.analysed, self.total, 0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -333,12 +364,12 @@ pub struct MomentSummary {
     pub span: TimeSpan,
     pub total: usize,
     pub levels: BTreeMap<Level, usize>,
-    pub instances: Vec<MomentInstance>,
-    pub metrics: Vec<MetricWindow>,
+    pub instances: Bounded<Vec<MomentInstance>>,
+    pub metrics: Bounded<Vec<MetricWindow>>,
     /// Most active users, each with the field it was read from so the UI can filter by `field = value`.
-    pub users: Vec<UserCount>,
-    pub activity: Vec<ActivityItem>,
-    pub anomalies: Vec<crate::analysis::Anomaly>,
+    pub users: Bounded<Vec<UserCount>>,
+    pub activity: Bounded<Vec<ActivityItem>>,
+    pub anomalies: Bounded<Vec<crate::analysis::Anomaly>>,
 }
 
 /// How many events in a moment came from one user, and the field that named them.
@@ -358,9 +389,9 @@ pub struct MomentInstance {
     pub events: usize,
     pub warnings: usize,
     pub errors: usize,
-    pub patterns: Vec<crate::patterns::Pattern>,
+    pub patterns: Bounded<Vec<crate::patterns::Pattern>>,
     /// First error or fatal event in the window.
-    pub first_error: Option<u32>,
+    pub first_error: Option<EventId>,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -383,7 +414,7 @@ pub struct MetricWindow {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityItem {
-    pub id: u32,
+    pub id: EventId,
     pub ts: i64,
     pub instance: String,
     pub user: Option<String>,
@@ -424,18 +455,34 @@ pub struct ParsedPreview {
     pub markers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsePreview {
     pub importer: Option<String>,
     /// Id of the parser that read the sample (ADR 0026).
     #[serde(default)]
     pub parser: Option<String>,
-    pub records: Vec<ParsedPreview>,
+    pub records: Bounded<Vec<ParsedPreview>>,
     pub total: usize,
     pub skipped: usize,
     pub dropped: usize,
+    /// Why the sample could not be read; the other fields say nothing then.
     pub error: Option<String>,
+}
+
+impl ParsePreview {
+    /// The sample could not be read.
+    pub fn failed(error: String) -> ParsePreview {
+        ParsePreview {
+            importer: None,
+            parser: None,
+            records: Bounded::complete(Vec::new()),
+            total: 0,
+            skipped: 0,
+            dropped: 0,
+            error: Some(error),
+        }
+    }
 }
 
 /// How urgent a finding of the health check is (shared with import problems, `debrief_plugin_api::problems`).
@@ -446,9 +493,9 @@ pub use debrief_plugin_api::problems::Severity;
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FindingAction {
     /// Zoom to a time range and select an event.
-    Zoom { span: TimeSpan, record_id: Option<u32> },
+    Zoom { span: TimeSpan, record_id: Option<EventId> },
     /// Show the events of an exception group.
-    Exception { fingerprint: String, record_id: Option<u32> },
+    Exception { fingerprint: String, record_id: Option<EventId> },
     /// Open the format wizard for a file.
     SetupFormat { path: String },
     /// Open a panel (e.g. "plugins", "pipeline").
@@ -460,6 +507,8 @@ pub enum FindingAction {
 #[serde(rename_all = "camelCase")]
 pub enum FindingKind {
     Crash,
+    /// Nothing came after a fatal event or an exception; whether the program still runs isn't known.
+    PossibleCrash,
     ErrorSpike,
     MemoryGrowth,
     Silence,
@@ -630,7 +679,7 @@ pub struct MarkerCluster {
     pub kind: String,
     pub bucket: usize,
     pub ts: i64,
-    pub id: u32,
+    pub id: EventId,
     pub count: u32,
     pub message: String,
 }
@@ -672,6 +721,38 @@ pub struct FacetRequest {
     pub field: String,
     #[serde(default = "default_facet_limit")]
     pub limit: usize,
+    /// Only the values that contain this text, in capitals or not (empty: all values). Every value of the field is looked
+    /// at, not only the most frequent ones. A longer text is cut to [`MAX_FACET_SEARCH`] characters.
+    #[serde(default)]
+    pub search: String,
+}
+
+/// Most characters of [`FacetRequest::search`] that are used.
+pub const MAX_FACET_SEARCH: usize = 200;
+
+impl FacetRequest {
+    /// How many values the answer lists at most.
+    pub fn most(&self) -> usize {
+        self.limit.clamp(1, COUNTED_VALUES.limit() as usize)
+    }
+
+    /// The text looked for, ready for [`facet_value_matches`]; `None` when there is none.
+    pub fn needle(&self) -> Option<String> {
+        let t = self.search.trim();
+        (!t.is_empty()).then(|| facet_fold(&t.chars().take(MAX_FACET_SEARCH).collect::<String>()))
+    }
+}
+
+/// Small letters as the store's `lower()` makes them: one character at a time, each by its first small letter. Both stores
+/// must do it alike, or a value would be found in one of them only (`İ` becomes `i`; `str::to_lowercase` adds a dot to it, and
+/// writes the last sigma of a word in another way).
+fn facet_fold(s: &str) -> String {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+}
+
+/// Whether a value holds the text of [`FacetRequest::needle`].
+pub fn facet_value_matches(needle: &str, value: &str) -> bool {
+    facet_fold(value).contains(needle)
 }
 
 fn default_facet_limit() -> usize {
@@ -687,9 +768,40 @@ pub struct FacetValue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Facet {
     pub field: String,
-    pub values: Vec<FacetValue>,
-    pub distinct: usize,
+    /// The values that were asked for, the most frequent first.
+    pub values: Bounded<Vec<FacetValue>>,
+    /// Events that have the field, with any value.
     pub total: usize,
+}
+
+impl Facet {
+    /// `values` are the most frequent of `distinct`.
+    pub fn new(field: &str, values: Vec<FacetValue>, distinct: u64, total: usize) -> Facet {
+        let shown = values.len() as u64;
+        let cut = Cut::counted_top(&COUNTED_VALUES, FieldPath::lit("values"), shown, distinct, highest("count"), 0);
+        Facet {
+            field: field.to_string(),
+            values: Bounded::with(values, cut),
+            total,
+        }
+    }
+
+    /// The answer to `req` from the count of every value.
+    pub fn of_counts(req: &FacetRequest, mut counts: HashMap<String, usize>, total: usize) -> Facet {
+        if let Some(needle) = req.needle() {
+            counts.retain(|value, _| facet_value_matches(&needle, value));
+        }
+        let distinct = counts.len() as u64;
+        let mut values: Vec<FacetValue> = counts.into_iter().map(|(value, count)| FacetValue { value, count }).collect();
+        values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+        values.truncate(req.most());
+        Facet::new(&req.field, values, distinct, total)
+    }
+
+    /// How many different values there are, the ones not listed included.
+    pub fn distinct(&self) -> Total {
+        found(&self.values)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -716,7 +828,7 @@ pub struct LifecycleEvent {
     pub kind: String,
     pub ts: i64,
     pub group: String,
-    pub id: u32,
+    pub id: EventId,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -726,8 +838,10 @@ pub struct ChartData {
     pub from: i64,
     pub to: i64,
     pub bucket_ms: i64,
-    pub series: Vec<ChartSeries>,
-    pub lifecycle: Vec<LifecycleEvent>,
+    /// The biggest ones; the others are added up in the last one, "Other".
+    pub series: Bounded<Vec<ChartSeries>>,
+    /// The first starts, stops and failures between `from` and `to`.
+    pub lifecycle: Bounded<Vec<LifecycleEvent>>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -755,17 +869,61 @@ pub struct ExtractSpan {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractSample {
-    pub record_id: u32,
+    pub record_id: EventId,
     pub text: String,
     pub spans: Vec<ExtractSpan>,
     pub values: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct ExtractPreview {
     pub candidates: usize,
     pub matches: usize,
     pub failed: usize,
-    pub samples: Vec<ExtractSample>,
+    /// The first matches.
+    pub samples: Bounded<Vec<ExtractSample>>,
+    /// Why the extractor could not be tried; the other fields say nothing then.
     pub error: Option<String>,
+}
+
+impl ExtractPreview {
+    /// The extractor could not be tried.
+    pub fn failed(error: String) -> ExtractPreview {
+        ExtractPreview {
+            candidates: 0,
+            matches: 0,
+            failed: 0,
+            samples: Bounded::complete(Vec::new()),
+            error: Some(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_looked_for_among_the_values_is_folded_as_the_store_folds() {
+        let needle = |search: &str| {
+            let text = serde_json::json!({ "field": "f", "search": search });
+            serde_json::from_value::<FacetRequest>(text).unwrap().needle()
+        };
+        assert_eq!((needle(""), needle("  \t ")), (None, None));
+        assert_eq!(needle("  Web-02 ").as_deref(), Some("web-02"));
+        assert_eq!(needle(&"Ab".repeat(MAX_FACET_SEARCH)).unwrap().chars().count(), MAX_FACET_SEARCH);
+        // The full small letters of `İ` are two characters, and a last sigma has a form of its own.
+        assert_eq!(
+            (facet_fold("İstanbul").as_str(), facet_fold("ΟΔΟΣ ß").as_str()),
+            ("istanbul", "οδοσ ß")
+        );
+        assert!(facet_value_matches("stanbul-gate", "İstanbul-Gateway") && !facet_value_matches("gateway", "Order-Service"));
+    }
+
+    #[test]
+    fn a_long_line_ends_with_an_ellipsis_and_a_whole_one_does_not() {
+        let whole = "é".repeat(MAX_LINE_CHARS);
+        assert_eq!(SourceLine::new(1, &format!("{whole}\r")).text, whole);
+        assert_eq!(SourceLine::new(1, &format!("{whole}x")).text, format!("{whole}…"));
+    }
 }

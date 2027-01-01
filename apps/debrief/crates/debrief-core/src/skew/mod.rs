@@ -28,6 +28,8 @@ mod types;
 pub use store::{suggest_over, MAX_SCAN};
 pub use types::*;
 
+use crate::limits::OFFSET_IDS;
+use paddock_limits::{Bounded, Cut, FieldPath, Selection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -51,7 +53,12 @@ pub const MIN_PAIRS: usize = 3;
 const FULL_CONFIDENCE_PAIRS: f64 = 10.0;
 
 /// Most distinct correlation ids examined (bounded memory on huge inputs).
-pub const MAX_IDS: usize = 500_000;
+pub const MAX_IDS: usize = OFFSET_IDS.limit() as usize;
+
+/// Events with other ids than the first [`MAX_IDS`] were not compared.
+fn ids_cut() -> Cut {
+    Cut::maybe(&OFFSET_IDS, FieldPath::lit("ids"), MAX_IDS as u64, Selection::First { from: 0 })
+}
 
 /// Why an offset was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,15 +206,17 @@ pub struct IdEvent<'a> {
 /// and lower the confidence instead of moving the median much. Note that
 /// causally related events (request sent, then received) are not exactly
 /// simultaneous: the suggestion is accurate up to the typical latency.
-pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &SuggestRequest) -> SuggestResult {
+pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &SuggestRequest) -> Bounded<SuggestResult> {
     let off = |s: u32| offsets.get(&s).copied().unwrap_or(0);
     // id -> source -> earliest original ts
     let mut by_id: HashMap<&str, BTreeMap<u32, i64>> = HashMap::new();
+    let mut ignored = false;
     for e in events {
         if e.id.is_empty() {
             continue;
         }
         if !by_id.contains_key(e.id) && by_id.len() >= MAX_IDS {
+            ignored = true;
             continue;
         }
         let slot = by_id.entry(e.id).or_default().entry(e.source).or_insert(e.original_ts);
@@ -225,8 +234,17 @@ pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &Sugges
     let reference = req
         .reference
         .or_else(|| links.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(s, _)| *s));
+    let answer = |reference, suggestions, insufficient| {
+        let result = SuggestResult {
+            reference,
+            fields: req.id_fields(),
+            suggestions: Bounded::complete(suggestions),
+            insufficient: Bounded::complete(insufficient),
+        };
+        Bounded::with(result, ignored.then(ids_cut))
+    };
     let Some(reference) = reference else {
-        return SuggestResult::default();
+        return answer(None, Vec::new(), Vec::new());
     };
 
     let bound = req.max_delta_ms.clamp(1, MAX_OFFSET_MS);
@@ -242,16 +260,12 @@ pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &Sugges
             }
         }
     }
-    let mut result = SuggestResult {
-        reference: Some(reference),
-        fields: req.id_fields(),
-        ..Default::default()
-    };
+    let (mut suggestions, mut insufficient) = (Vec::new(), Vec::new());
     let mut candidates: Vec<u32> = links.keys().copied().filter(|s| *s != reference).collect();
     candidates.sort_unstable();
     for s in candidates {
         let Some(mut d) = deltas.remove(&s).filter(|d| d.len() >= MIN_PAIRS) else {
-            result.insufficient.push(s);
+            insufficient.push(s);
             continue;
         };
         let median = median(&mut d);
@@ -259,12 +273,12 @@ pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &Sugges
         let spread = median_of(&mut dev);
         let agreeing = d.iter().filter(|x| (*x - median).abs() <= tolerance).count();
         if agreeing < MIN_PAIRS {
-            result.insufficient.push(s);
+            insufficient.push(s);
             continue;
         }
         let share = agreeing as f64 / d.len() as f64;
         let size = (d.len() as f64 / FULL_CONFIDENCE_PAIRS).min(1.0);
-        result.suggestions.push(OffsetSuggestion {
+        suggestions.push(OffsetSuggestion {
             source: s,
             reference,
             current_ms: off(s),
@@ -275,7 +289,7 @@ pub fn suggest(events: &[IdEvent<'_>], offsets: &HashMap<u32, i64>, req: &Sugges
             confidence: (share * size * 1000.0).round() / 1000.0,
         });
     }
-    result
+    answer(Some(reference), suggestions, insufficient)
 }
 
 /// Median of a non-empty list (lower median for even lengths, an observed delta).
@@ -350,15 +364,15 @@ mod tests {
             events.push(ev(2, id, t + 50_000));
         }
         let r = suggest(&events, &HashMap::new(), &SuggestRequest::default());
-        assert_eq!(r.reference, Some(0));
-        assert_eq!(r.fields, DEFAULT_ID_FIELDS.map(String::from).to_vec());
-        assert!(r.insufficient.is_empty());
-        let s1 = r.suggestions.iter().find(|s| s.source == 1).unwrap();
+        assert_eq!(r.result().reference, Some(0));
+        assert_eq!(r.result().fields, DEFAULT_ID_FIELDS.map(String::from).to_vec());
+        assert!(r.result().insufficient.result().is_empty());
+        let s1 = r.result().suggestions.result().iter().find(|s| s.source == 1).unwrap();
         assert_eq!(s1.suggested_ms, 2_490);
         assert_eq!((s1.pairs, s1.agreeing, s1.reference), (12, 12, 0));
         assert_eq!(s1.confidence, 1.0);
         assert!(s1.spread_ms <= 10);
-        let s2 = r.suggestions.iter().find(|s| s.source == 2).unwrap();
+        let s2 = r.result().suggestions.result().iter().find(|s| s.source == 2).unwrap();
         assert_eq!(s2.suggested_ms, -10_000);
     }
 
@@ -377,7 +391,7 @@ mod tests {
             ..Default::default()
         };
         let r = suggest(&events, &offsets, &req);
-        let s = &r.suggestions[0];
+        let s = &r.result().suggestions.result()[0];
         assert_eq!((s.source, s.current_ms, s.suggested_ms), (1, 50, 700));
         // Four pairs: confidence scaled for the small sample.
         assert_eq!(s.confidence, 0.4);
@@ -390,7 +404,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(r.suggestions[0].suggested_ms, 300);
+        assert_eq!(r.result().suggestions.result()[0].suggested_ms, 300);
     }
 
     #[test]
@@ -413,7 +427,7 @@ mod tests {
             });
         }
         let r = suggest(&events, &HashMap::new(), &SuggestRequest::default());
-        let s = &r.suggestions[0];
+        let s = &r.result().suggestions.result()[0];
         assert_eq!(s.pairs, 40);
         assert!((18..=22).contains(&s.agreeing), "{}", s.agreeing);
         assert!(s.confidence > 0.4 && s.confidence < 0.6, "{}", s.confidence);
@@ -435,9 +449,9 @@ mod tests {
             ev(4, "lonely", 0),
         ];
         let r = suggest(&events, &HashMap::new(), &SuggestRequest::default());
-        assert_eq!(r.reference, Some(0));
-        assert!(r.suggestions.is_empty());
-        assert_eq!(r.insufficient, [1, 2]);
+        assert_eq!(r.result().reference, Some(0));
+        assert!(r.result().suggestions.result().is_empty());
+        assert_eq!(r.result().insufficient.result(), &[1, 2]);
         // Pairs that exist but disagree: nothing suggested either.
         let events = vec![
             ev(0, "a", 0),
@@ -448,9 +462,12 @@ mod tests {
             ev(1, "c", 300_000),
         ];
         let r = suggest(&events, &HashMap::new(), &SuggestRequest::default());
-        assert_eq!(r.insufficient, [1]);
+        assert_eq!(r.result().insufficient.result(), &[1]);
         // Nothing shared at all.
-        assert_eq!(suggest(&[], &HashMap::new(), &SuggestRequest::default()), SuggestResult::default());
+        let nothing = suggest(&[], &HashMap::new(), &SuggestRequest::default());
+        assert!(nothing.is_complete());
+        let nothing = nothing.into_result();
+        assert!(nothing.reference.is_none() && nothing.suggestions.result().is_empty() && nothing.insufficient.result().is_empty());
     }
 
     #[test]
@@ -476,6 +493,9 @@ mod tests {
                 original_ts: 0,
             })
             .collect();
-        assert_eq!(suggest(&events, &HashMap::new(), &SuggestRequest::default()).reference, None);
+        assert_eq!(
+            suggest(&events, &HashMap::new(), &SuggestRequest::default()).result().reference,
+            None
+        );
     }
 }

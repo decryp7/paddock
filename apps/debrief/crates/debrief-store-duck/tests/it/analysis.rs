@@ -40,7 +40,7 @@ fn ids(p: &Pair) -> Ids {
 }
 
 /// `v` with event ids replaced by "path:line" (fields that hold event ids: `sampleIds`, `firstError`,
-/// `recordId`, and `id` of objects with a `ts`).
+/// `recordId`, `event`, and `id` of objects with a `ts`).
 fn normalize(v: &Value, map: &HashMap<u64, String>) -> Value {
     let id = |x: &Value| match x.as_u64() {
         Some(n) => Value::String(map.get(&n).cloned().unwrap_or_else(|| format!("unknown {n}"))),
@@ -55,7 +55,7 @@ fn normalize(v: &Value, map: &HashMap<u64, String>) -> Value {
                     .map(|(k, x)| {
                         let x = match k.as_str() {
                             "sampleIds" => Value::Array(x.as_array().into_iter().flatten().map(id).collect()),
-                            "firstError" | "recordId" => id(x),
+                            "firstError" | "recordId" | "event" => id(x),
                             "id" if has_ts => id(x),
                             _ => normalize(x, map),
                         };
@@ -128,9 +128,9 @@ fn check_analyses(p: &Pair) {
     for (name, q) in &queries {
         let r = QueryRequest { query: q.clone() };
         let d = p.duck.patterns(&r).unwrap();
-        assert!(d.coverage.complete(), "{name}: {:?}", d.coverage);
-        assert!(!d.result.is_empty(), "{name}: patterns");
-        covered += d.coverage.analysed;
+        assert!(d.result.is_complete(), "{name}: {:?}", d.result.cuts());
+        assert!(!d.result.result().is_empty(), "{name}: patterns");
+        covered += d.result.result().iter().map(|p| p.count).sum::<usize>();
         same(&format!("patterns {name}"), to(p.ws.patterns(&r).unwrap()), to(&d.result), &ids);
         // A second request is served from the cache.
         assert_eq!(p.duck.patterns(&r).unwrap(), d);
@@ -146,10 +146,17 @@ fn check_analyses(p: &Pair) {
             to(p.duck.anomalies(&r).unwrap().result),
             &ids,
         );
+        let (ws, duck) = (p.ws.last_words(&r).unwrap(), p.duck.last_words(&r).unwrap().result.into_result());
+        let went_on = duck.iter().filter(|w| w.next.is_some()).count();
+        assert!(
+            went_on > 0 && went_on < duck.len(),
+            "{name}: ends with lines after them, and without"
+        );
+        same(&format!("ends {name}"), to(ws.into_result()), to(duck), &ids);
         same(
             &format!("overview {name}"),
             to(p.ws.overview(&r).unwrap()),
-            to(p.duck.overview(&r).unwrap().result),
+            to(p.duck.overview(&r).unwrap()),
             &ids,
         );
         same(
@@ -163,7 +170,7 @@ fn check_analyses(p: &Pair) {
             same(
                 &format!("field stats {field} {name}"),
                 to(p.ws.field_stats(&fr).unwrap()),
-                to(p.duck.field_stats(&fr).unwrap()),
+                to(p.duck.field_stats(&fr).unwrap().into_result()),
                 &ids,
             );
         }
@@ -193,9 +200,9 @@ fn check_analyses(p: &Pair) {
     assert!(covered > 10_000);
     let r = QueryRequest { query: all.clone() };
     let found = (
-        p.duck.exception_groups(&r).unwrap().result.len(),
-        p.duck.anomalies(&r).unwrap().result.len(),
-        p.duck.overview(&r).unwrap().result.len(),
+        p.duck.exception_groups(&r).unwrap().result.result().len(),
+        p.duck.anomalies(&r).unwrap().result.result().len(),
+        p.duck.overview(&r).unwrap().result().len(),
     );
     assert!(found.0 > 0 && found.1 > 0 && found.2 > 0, "{found:?}");
     // Every detector (computed in SQL by the store) finds something in the samples, as in memory.
@@ -204,6 +211,7 @@ fn check_analyses(p: &Pair) {
         .anomalies(&r)
         .unwrap()
         .result
+        .result()
         .iter()
         .map(|a| format!("{:?}", a.kind))
         .collect();
@@ -212,13 +220,19 @@ fn check_analyses(p: &Pair) {
         ["Crash", "ErrorSpike", "MemoryGrowth", "RateChange", "Silence", "SlowOutlier"]
     );
     // Runs between lifecycle markers (the default profile's span rules), and a filtered page of them.
-    for rr in [json!({}), json!({"from": mid, "sort": "duration", "descending": true, "limit": 5})] {
+    for rr in [
+        json!({}),
+        json!({"time": TimeSpan::since(mid), "sort": "duration", "descending": true, "limit": 5}),
+    ] {
         let rr: debrief_core::spans::RunsRequest = req(rr);
         same("runs", to(p.ws.runs(&rr)), to(p.duck.runs(&rr).unwrap()), &ids);
     }
-    assert!(p.duck.runs(&req(json!({}))).unwrap().total > 0, "the samples have runs");
+    assert!(
+        !p.duck.runs(&req(json!({}))).unwrap().runs.result().is_empty(),
+        "the samples have runs"
+    );
     // A trace's waterfall.
-    let traces = p.ws.traces(&req(json!({"query": all}))).unwrap().0;
+    let traces = p.ws.traces(&req(json!({"query": all}))).unwrap().traces.into_result();
     if let Some(t) = traces.first() {
         let tr = req(json!({"query": all, "traceId": t.trace_id}));
         same(
@@ -234,29 +248,75 @@ fn check_analyses(p: &Pair) {
         "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..all.clone() },
     }));
     let d = p.duck.compare(&cr).unwrap();
-    assert!(d.coverage.complete());
-    same("compare", to(p.ws.compare(&cr).unwrap()), to(d.result), &ids);
+    assert!(d.is_complete());
+    same("compare", to(p.ws.compare(&cr).unwrap()), to(d), &ids);
     // The moment around the middle.
     let mr = req(json!({"query": Filter::default(), "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}));
-    same(
-        "moment",
-        to(p.ws.moment(&mr).unwrap()),
-        to(p.duck.moment(&mr).unwrap().result),
-        &ids,
-    );
+    same("moment", to(p.ws.moment(&mr).unwrap()), to(p.duck.moment(&mr).unwrap()), &ids);
     // Correlation across all events.
     let host = p
         .duck
         .facet(&req(json!({"query": all, "field": "MachineName", "limit": 1})))
         .unwrap();
-    if let Some(v) = host.values.first() {
+    if let Some(v) = host.values.result().first() {
         let cr = req(json!({"field": "MachineName", "value": v.value}));
-        let w: Vec<String> = p.ws.correlate(&cr).iter().map(|i| ids.ws[&u64::from(*i)].clone()).collect();
+        let w: Vec<String> =
+            p.ws.correlate(&cr)
+                .result()
+                .iter()
+                .map(|i| ids.ws[&u64::from(*i)].clone())
+                .collect();
         let d = p.duck.correlate(&cr).unwrap();
-        let d: Vec<String> = d.result.iter().map(|i| ids.duck[&i.0].clone()).collect();
+        let d: Vec<String> = d.result.result().iter().map(|i| ids.duck[&i.0].clone()).collect();
         assert_eq!(d, w, "correlate");
         assert!(!w.is_empty());
     }
+}
+
+/// 2366: ten events, one in each second, and an analysis looks at three. Each that reads events says so, in its own list; those
+/// that SQL answers from all events are complete.
+#[test]
+fn every_analysis_says_how_many_events_it_did_not_look_at() {
+    use debrief_core::ports::Bounded;
+    fn said<T>(list: &Bounded<T>) -> Vec<String> {
+        let cuts = list.cuts().iter();
+        cuts.map(|c| format!("{}: {} of {:?}", c.of().as_str(), c.shown(), c.total()))
+            .collect()
+    }
+    let data = common::TempDir::new("unread-data");
+    let path = data.0.join("app.log");
+    let event =
+        |s: u32| format!("2026-10-14 10:00:0{s}.000 +00:00 [ERR] failed {s}\nSystem.InvalidOperationException: boom\n   at Shop.Pay()\n");
+    std::fs::write(&path, (0..10).map(event).collect::<String>()).unwrap();
+    let folder = common::TempDir::new("unread-store");
+    let (store, _) = common::store_with(&folder, Profile::default_profile(), &[path]).unwrap();
+    store.set_analysed_at_most(3);
+    let first = store.summary().unwrap().from.unwrap();
+    let half = |from: i64| TimeSpan::holding(first + from, first + from + 4_999);
+    let of = |from: i64| Filter {
+        time: Times::During(half(from)),
+        ..Filter::default()
+    };
+    let all = QueryRequest { query: Filter::default() };
+    let ten = ["events: 3 of Exact { n: 10 }"];
+    assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
+    assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
+    assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
+    assert_eq!(said(&store.traces(&req(json!({}))).unwrap().result.traces), ten, "traces");
+    assert_eq!(said(&store.requests(&req(json!({}))).unwrap().result), ten, "requests");
+    let sides = debrief_core::api::CompareRequest { a: of(0), b: of(5_000) };
+    let compared = said(&store.compare(&sides).unwrap());
+    assert_eq!(compared, ["a.events: 3 of Exact { n: 5 }", "b.events: 3 of Exact { n: 5 }"]);
+    let moment = debrief_core::api::MomentRequest {
+        query: Filter::default(),
+        span: half(5_000),
+    };
+    assert_eq!(said(&store.moment(&moment).unwrap()), ["events: 3 of Exact { n: 5 }"]);
+    // The query language never answers from a part of the events.
+    let refused = store.run_query(&all).unwrap_err().to_string();
+    assert!(refused.contains("matches 10 events, more than the 3"), "{refused}");
+    assert!(store.anomalies(&all).unwrap().result.is_complete());
+    assert!(store.last_words(&all).unwrap().result.is_complete());
 }
 
 #[test]

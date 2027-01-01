@@ -111,9 +111,10 @@ fn calculated_fields_work_in_queries_facets_and_charts() {
             query: Query::default(),
             field: "Speed".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
-    let count = |v: &str| facet.values.iter().find(|x| x.value == v).map(|x| x.count);
+    let count = |v: &str| facet.values.result().iter().find(|x| x.value == v).map(|x| x.count);
     assert_eq!(count("slow"), Some(slow));
     assert!(count("fast").is_some_and(|n| n > 0));
 
@@ -135,6 +136,7 @@ fn calculated_fields_work_in_queries_facets_and_charts() {
         .unwrap();
     let peak = chart
         .series
+        .result()
         .iter()
         .flat_map(|s| s.points.iter().filter_map(|p| p.1))
         .fold(0.0, f64::max);

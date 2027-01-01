@@ -1,12 +1,12 @@
 //! The answer of an analysis whose rows the store keeps, so that more of them can be asked for later (API design 14.6).
-//! It takes the place of [`crate::ports::Analyzed`]; what was left out stands in the [`Bounded`] of each list.
+//! What was left out stands in the [`Bounded`] of each list.
 
 use super::WaterfallRow;
 use crate::api::TraceSummary;
 use crate::exceptions::ExceptionGroup;
 use crate::ports::page::{required, DataVersion};
 use crate::query::Query;
-use paddock_limits::{Bounded, Limit, Page};
+use paddock_limits::{Bounded, Cut, Limit, Page};
 use serde::{Deserialize, Serialize};
 
 /// The number of a kept result.
@@ -30,11 +30,22 @@ impl AnalysisRunId {
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct AnalysisRun<T> {
-    /// `None`: nothing was kept, because logs are being read in.
+    /// `None`: nothing was kept, for example because logs are being read in.
     #[serde(deserialize_with = "required")]
     pub run: Option<AnalysisRunId>,
     pub result: T,
     pub version: DataVersion,
+}
+
+impl<T> AnalysisRun<T> {
+    /// An answer that isn't kept: there is no more of it to ask for.
+    pub fn not_kept(result: T, version: DataVersion) -> AnalysisRun<T> {
+        AnalysisRun {
+            run: None,
+            result,
+            version,
+        }
+    }
 }
 
 /// The two lists of the traces.
@@ -44,6 +55,32 @@ pub struct AnalysisRun<T> {
 pub struct TracesReply {
     pub traces: Bounded<Vec<TraceSummary>>,
     pub waterfall: Bounded<Vec<WaterfallRow>>,
+}
+
+impl TracesReply {
+    /// The traces, when no single one was asked for.
+    pub fn list_of(traces: Bounded<Vec<TraceSummary>>) -> TracesReply {
+        TracesReply {
+            traces,
+            waterfall: Bounded::complete(Vec::new()),
+        }
+    }
+
+    /// The waterfall of the one that was asked for.
+    pub fn waterfall_of(rows: Vec<WaterfallRow>) -> TracesReply {
+        TracesReply {
+            traces: Bounded::complete(Vec::new()),
+            waterfall: Bounded::complete(rows),
+        }
+    }
+
+    /// The same with `cut` at both lists: not all events were looked at.
+    pub fn and(self, cut: Option<Cut>) -> TracesReply {
+        TracesReply {
+            traces: self.traces.and(cut.clone()),
+            waterfall: self.waterfall.and(cut),
+        }
+    }
 }
 
 /// Which of them "show more" asks for.

@@ -196,7 +196,7 @@ fn search_times(store: &DuckStore) {
                         limit: 0,
                     })
                     .unwrap();
-                std::hint::black_box(r.total);
+                std::hint::black_box(r.result().len());
                 t.elapsed().as_secs_f64() * 1000.0
             })
             .collect();
@@ -206,8 +206,8 @@ fn search_times(store: &DuckStore) {
                 text: word.into(),
                 limit: 0,
             })
-            .unwrap()
-            .total;
-        eprintln!("ready: search {word:?}: {hits} hits, p50 {:.1} ms, p95 {:.1} ms", ms[10], ms[18]);
+            .unwrap();
+        let hits = debrief_core::limits::found(&hits);
+        eprintln!("ready: search {word:?}: {hits:?} hits, p50 {:.1} ms, p95 {:.1} ms", ms[10], ms[18]);
     }
 }

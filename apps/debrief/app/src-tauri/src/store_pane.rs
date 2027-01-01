@@ -10,10 +10,11 @@ use crate::jobs::{Controls, Done, JobKind, JobSpec, PhaseScale};
 use crate::query_cancel::QueryStreamEvent;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
+use debrief_core::batch::EventId;
 use debrief_core::ports::{
-    MaintenanceAction, RunningJob, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlIds, SqlIdsRequest, SqlNote, SqlPage,
-    SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, MAX_SQL_LEN,
-    SQL_MAX_NOTES, SQL_NOTE_CHARS,
+    Bounded, MaintenanceAction, RunningJob, SegmentRow, SegmentsRequest, SqlExportRequest, SqlIdsRequest, SqlNote, SqlPageRequest,
+    SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, MAX_SQL_LEN, SQL_MAX_NOTES,
+    SQL_NOTE_CHARS,
 };
 use debrief_core::ql::{QlError, QueryControl};
 use debrief_notes::{Anchor, Note};
@@ -23,7 +24,7 @@ pub async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
     with_store(&state, |s| s.store_overview()).await
 }
 
-pub async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<SegmentsPage> {
+pub async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<Bounded<Vec<SegmentRow>>> {
     with_store(&state, move |s| s.store_segments(&request)).await
 }
 
@@ -274,12 +275,12 @@ pub async fn sql_schema(state: CurrentWindow) -> CmdResult<SqlSchema> {
     with_store(&state, |s| s.sql_schema()).await
 }
 
-pub async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<SqlPage> {
+pub async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<Bounded<Vec<SqlRow>>> {
     with_store(&state, move |s| s.sql_page(&request)).await
 }
 
 /// The event ids of a kept result: *Open in Events* filters the grid to them (`@id in (...)`).
-pub async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<SqlIds> {
+pub async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<Bounded<Vec<EventId>>> {
     with_store(&state, move |s| s.sql_ids(&request)).await
 }
 
@@ -606,8 +607,9 @@ mod tests {
         let o = block(store_overview(main_window(&app))).unwrap();
         assert!(o.events > 0 && o.segments > 0);
         let page = block(store_segments(main_window(&app), SegmentsRequest::default())).unwrap();
-        assert_eq!(page.total, o.segments);
-        assert!(!block(store_fields(main_window(&app))).unwrap().fields.is_empty());
+        assert!(page.is_complete());
+        assert_eq!(page.result().len() as u64, o.segments);
+        assert!(!block(store_fields(main_window(&app))).unwrap().fields.result().is_empty());
         assert_eq!(block(store_index(main_window(&app))).unwrap().events, o.events);
         let m = block(store_memory(app.handle().clone(), main_window(&app))).unwrap();
         assert!(m.query_budget_bytes > 0);
@@ -623,7 +625,7 @@ mod tests {
         ))
         .unwrap();
         let result = out.result.expect("rows");
-        assert_eq!(result.rows[0][0], o.events);
+        assert_eq!(result.rows.result()[0][0], o.events);
         let events = seen.lock().unwrap().clone();
         assert_eq!(events[0]["kind"], "started", "the run is a job: {events:?}");
         let more = block(sql_page(
@@ -634,7 +636,7 @@ mod tests {
             },
         ))
         .unwrap();
-        assert_eq!(more.rows.len(), 1);
+        assert_eq!(more.result().len(), 1);
 
         let (channel, _) = recorder();
         let refused = block(sql_run(
