@@ -568,6 +568,22 @@ pub(crate) async fn session_of(state: &CurrentWindow, name: String, ui: Value) -
     Ok(crate::services::project::session(name, state.profile_doc().toml, roots, store, ui))
 }
 
+/// Whether the calling window holds any work: a store with something in it. What cannot be found out counts as work.
+pub(crate) async fn holds(state: &CurrentWindow) -> crate::lifecycle::Holds {
+    use crate::lifecycle::Holds;
+    if state.engine.opened().is_none() {
+        return Holds::Nothing;
+    }
+    match summary_of(state).await {
+        Ok(s) if s.sources.is_empty() && s.total == 0 => Holds::Nothing,
+        Ok(_) => Holds::Work,
+        Err(e) => {
+            log::warn!("whether the window holds any work is not known ({e}): it is saved as if it did");
+            Holds::Work
+        }
+    }
+}
+
 /// Saves the window's store as a project: `<name>.debriefz`, self-contained (events, sources, diagnostics, the
 /// profile, the UI state and reports) and shareable; it opens without the original log files. Written by a
 /// file job (it can take a while for a large store): the command returns the job's id at once and the job's
@@ -754,6 +770,13 @@ pub(crate) fn open_project_file_in_job(
     shown: String,
 ) -> CmdResult<OpenedProject> {
     ctx.message("Reading the project");
+    let life = app.state::<crate::lifecycle::Lifecycle>();
+    // From here on the saved session waits on disk, whatever fails on the way, and is read from there: no autosave writes to that file.
+    let restoring = crate::lifecycle::is_session_file(&file)
+        .then(|| life.restoring(state.label(), &file))
+        .transpose()
+        .map_err(err)?;
+    let file = restoring.as_ref().map_or(file, |r| r.file().to_path_buf());
     let project = crate::services::project::load(&file)?;
     // Opening a project marks the bundle folders its sources are in as used now.
     for source in &project.sources {
@@ -767,10 +790,14 @@ pub(crate) fn open_project_file_in_job(
     };
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
-    let reopened = match project.store.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
+    let store = project.store.as_deref().map(PathBuf::from);
+    // A store that is there and is not opened may hold what its files do not: notes, pasted text.
+    let store_gone = store
+        .as_deref()
+        .is_none_or(|d| matches!(paddock_env::there(d.symlink_metadata()), paddock_env::There::No));
+    let reopened = match store.filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let life = app.state::<crate::lifecycle::Lifecycle>();
             let kind = Some(&dir)
                 .filter(|d| d.starts_with(win.engine.scratch_root()))
                 .and_then(|d| life.own_reopened(d))
@@ -820,6 +847,10 @@ pub(crate) fn open_project_file_in_job(
         &[("Path", &safe), ("Sources", &sources), ("Missing", &missing_n)],
     );
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
+    // All of it is here: its store, or every file it names when the store is gone.
+    if let Some(restoring) = restoring.filter(|_| reopened || (store_gone && missing.is_empty())) {
+        restoring.done();
+    }
     Ok(OpenedProject {
         path: shown,
         name: project.name,
@@ -1434,6 +1465,89 @@ mod tests {
         gone.save(&file).unwrap();
         let opened = reopen(&app, "w-3", file);
         assert_eq!(opened.summary.total, total);
+    }
+
+    /// Debrief with a data folder, and a session of its main window, whose `broken` part keeps it from being restored. The session's file.
+    fn a_session_that_fails(broken: impl FnOnce(&mut debrief_core::project::ProjectFile)) -> (App, PathBuf, TempDir) {
+        let (app, mut session, _, dir, _) = a_saved_session();
+        app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
+        broken(&mut session);
+        let file = dir.0.join("data/sessions/w-2/last-session.debriefproj");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        session.save(&file).unwrap();
+        (app, file, dir)
+    }
+
+    fn autosave(app: &App, label: &str) {
+        let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        block(crate::lifecycle::save_session(w, life, Value::Null, None)).unwrap();
+    }
+
+    /// The sessions that a window could not restore, as the next start offers them.
+    fn waiting(app: &App) -> Vec<debrief_core::project::ProjectFile> {
+        let waiting = app.state::<crate::lifecycle::Lifecycle>().waiting();
+        waiting
+            .iter()
+            .map(|(_, file)| debrief_core::project::ProjectFile::load(file).unwrap())
+            .collect()
+    }
+
+    /// The window is empty after a session could not be restored: neither its autosave nor "Restart", which saves first, loses it.
+    #[test]
+    fn the_autosave_of_an_empty_window_keeps_the_session_that_could_not_be_restored() {
+        let (app, file, _dir) = a_session_that_fails(|s| s.profile = "not a profile [".into());
+        try_reopen(&app, "w-2", file).err().expect("it cannot be restored");
+        autosave(&app, "w-2");
+        assert_eq!(waiting(&app).len(), 1, "the saved session is kept");
+        let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
+        // A page that asks for something opens an empty store: still no work.
+        w.engine.store().unwrap();
+        autosave(&app, "w-2");
+        assert_eq!(waiting(&app)[0].profile, "not a profile [");
+        assert_eq!(crate::lifecycle::session_to_reopen(&w, app.state(), true).unwrap(), None);
+    }
+
+    /// The store of a session is gone and one of its files too: what is left opens, and the session waits for the file to come back.
+    #[test]
+    fn a_session_with_a_missing_file_goes_on_waiting() {
+        for lost in [false, true] {
+            let mut away = PathBuf::new();
+            let (app, file, _dir) = a_session_that_fails(|s| {
+                let store = PathBuf::from(s.store.as_ref().unwrap());
+                away = store.with_file_name("away.log");
+                s.store = Some(store.with_file_name("gone").to_string_lossy().into_owned());
+                if lost {
+                    s.sources.push(away.to_string_lossy().into_owned());
+                }
+            });
+            let opened = reopen(&app, "w-2", file);
+            assert!(opened.summary.total > 0);
+            assert_eq!(opened.missing.len(), usize::from(lost));
+            autosave(&app, "w-2");
+            let waiting = waiting(&app);
+            assert_eq!(waiting.len(), usize::from(lost), "a file is missing: {lost}");
+            assert!(waiting.iter().all(|s| s.sources.iter().any(|p| PathBuf::from(p) == away)));
+        }
+    }
+
+    /// The files of a session are there, and its store is too, but cannot be opened. Its notes are only in that store: it stays named.
+    #[test]
+    fn a_store_that_is_there_and_could_not_be_opened_stays_named_by_a_session() {
+        let mut damaged = PathBuf::new();
+        let (app, file, dir) = a_session_that_fails(|s| {
+            damaged = PathBuf::from(s.store.as_ref().unwrap()).with_file_name("damaged");
+            std::fs::create_dir_all(&damaged).unwrap();
+            std::fs::write(damaged.join("data.duckdb"), "no database").unwrap();
+            s.store = Some(damaged.to_string_lossy().into_owned());
+        });
+        let opened = reopen(&app, "w-2", file);
+        assert!(opened.summary.total > 0, "its files are imported again");
+        autosave(&app, "w-2");
+        let needed = app.state::<crate::lifecycle::Lifecycle>().session_stores().unwrap();
+        assert!(needed.contains(&damaged), "{needed:?}");
+        assert_eq!(waiting(&app).len(), 1);
+        drop(dir);
     }
 
     /// Debrief in `scope` as the process `pid` reopens a session whose store this test made, in window `w-2`, after the window that
