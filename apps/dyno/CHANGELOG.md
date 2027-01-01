@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.2] - 2027-01-01
+
+You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.
+
+### Fixed
+
+- Dyno can be installed on a Windows PC that doesn't have it yet. In 1.2.1 the installer stopped with a message about its updates folder.
+
 ## [1.2.1] - 2027-01-01
 
 Dyno has a new window. The pages are the ones you know; Diagnostics is gone. Dyno 1.1.0 can't update itself to this version: install it by hand, once. After that it can update itself.
