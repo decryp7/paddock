@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One file that was packed as `.xz` (roadmap 2033)
+
+- `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
+- `paddock-archive`: the limits and Cancel now hold while an `.xz` or `.tar.xz` is unpacked. Before, its whole content was in memory first, and a small file could ask for
+  gigabytes. One that needs more than 128 MiB of memory is refused. `.tar.xz` is no longer unpacked to a file of its own first, so the phase "Expanding" is gone.
+- `paddock-archive`: `lzma-rust2` takes the place of `lzma-rs`. It also reads programs that were packed with the filter for them (`xz --x86`).
+
 ### An app's own service in the Windows installer (roadmap 2033)
 
 - `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`, an

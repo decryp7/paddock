@@ -603,20 +603,23 @@ sampling, HTTP transport (stdio and loopback only, as ADR 0007 decides).
 ## `paddock-archive` (plan X24)
 
 ```rust
-use paddock_archive::{extract, extract_job, Layout, Links, Modes, NoControl, Options};
+use paddock_archive::{expand_xz, extract, extract_job, Layout, Limits, Links, Modes, NoControl, Options};
 
 let opts = Options { layout: Layout::Flat { max_depth: 2 }, links: Links::Copy, modes: Modes::AllExecutable, ..Options::default() }
     .filter(|name| name == "llama-server" || name.ends_with(".so") || name.starts_with("LICENSE"));
 let report = extract(&archive, &runtime_dir, &opts, &NoControl)?;          // all or nothing: staging folder, then a rename
-// As a job (Jobs list, phases "Expanding"/"Unpacking" in bytes, Cancel):
+// As a job (Jobs list, phase "Unpacking" in bytes, Cancel):
 pool.spawn_job(registry.register("unpack", "Unpacking the runtime", None), move |ctx| extract_job(ctx, &archive, &dest, &opts))?;
+// One file that was packed as .xz: written beside `program`, then moved there. Returns its size:
+let bytes = expand_xz(&packed, &program, &Limits { max_file_bytes: 64 << 20, ..Limits::default() }, &NoControl)?;
 ```
 
 The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per file, 8 GiB in all, at most 200 times the archive's size
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
 Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
-the only copy. The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+the only copy. Limits and Cancel hold while the content is written, whatever the archive says about its size; an `.xz` that needs more than
+128 MiB of memory is refused (`xz -9` needs 65). The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
