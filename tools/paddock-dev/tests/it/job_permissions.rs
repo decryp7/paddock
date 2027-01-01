@@ -358,3 +358,37 @@ fn a_block_is_read_as_gitea_reads_it() {
         (Some(1), Some(2), Some(0))
     );
 }
+
+/// Every job that may write, and the one that puts out the developer tool, has a name that `ci cancel --force` knows: it ends no run whose
+/// release may be out (roadmap 2039).
+#[test]
+fn a_job_that_writes_is_known_as_a_publishing_one() {
+    let unknown = |all: &BTreeMap<String, String>| {
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        for (file, text) in all.iter().filter(|(f, _)| !f.starts_with(ACTION)) {
+            let doc = parse(text);
+            for (id, job) in doc["jobs"].as_hash().unwrap() {
+                let id = id.as_str().unwrap();
+                let rights = job["permissions"].as_hash().into_iter().flatten();
+                let writes = rights.into_iter().any(|(_, right)| right.as_str() == Some("write"));
+                if writes || (file == "dev-tool.yml" && id == "publish") {
+                    let name = job["name"].as_str().unwrap_or(id);
+                    seen.push(format!("{file} {id}"));
+                    if !paddock_dev::ci_runs::client::is_publish_job(name) {
+                        out.push(format!("{file} {id}: {name}"));
+                    }
+                }
+            }
+        }
+        (seen, out)
+    };
+    let mut all = workflows();
+    let (seen, out) = unknown(&all);
+    assert!(out.is_empty(), "{out:?}");
+    for known in ["dev-tool.yml publish", "dyno-release.yml publish", "publish.yml publish"] {
+        assert!(seen.iter().any(|s| s == known), "{known}: {seen:?}");
+    }
+    let text = all.get_mut("dyno-release.yml").unwrap();
+    *text = text.replace("name: publish", "name: put it out");
+    assert_eq!(unknown(&all).1, ["dyno-release.yml publish: put it out"]);
+}

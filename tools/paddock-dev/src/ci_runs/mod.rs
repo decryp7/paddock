@@ -27,6 +27,7 @@ pub mod failed_first;
 pub mod first_red;
 pub mod fix_items;
 pub mod flakes;
+pub mod forgotten;
 pub mod green;
 pub mod held_dispatch;
 pub mod infra;

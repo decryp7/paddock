@@ -78,6 +78,7 @@ fn quiet() -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        server: Fact::HasNone,
         helpers: Fact::Is(1),
     }
 }

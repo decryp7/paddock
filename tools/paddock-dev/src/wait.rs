@@ -1659,10 +1659,12 @@ pub fn command(args: &WaitArgs, run_look: &mut dyn RunLook) -> Result<Report, Cl
     run_with(args, env, &mut begun.clock, &mut std::io::stderr())
 }
 
-/// The services a `--ci-run` wait holds on: Gitea only. Reading a run's state needs nothing else, so RustFS being down must not
+/// The services a `--ci-run` wait holds on: Gitea only, and when a part of it fails that is said. Reading a run's state needs nothing else, so RustFS being down must not
 /// hold a wait (or turn a run that already failed into "RustFS is down" at `--max`).
 pub(crate) fn wait_services(server: &str, env: &std::collections::HashMap<String, String>) -> Vec<crate::health::Service> {
-    crate::health::services(server, env, false).0
+    let mut list = crate::health::services(server, env, false).0;
+    list.push(crate::health::parts_to_say(server));
+    list
 }
 
 /// The canonical absolute form of a path that may not exist yet, so one file has one name whatever folder it is asked from.

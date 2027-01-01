@@ -389,6 +389,16 @@ pub fn is_page_job(name: &str) -> bool {
     crate::run_scope::strip_caller(name) == PAGE_JOB
 }
 
+/// The name of every job that puts something out, with or without a word in brackets after it. A test over the workflows holds them to it.
+pub const PUBLISH_JOB: &str = "publish";
+
+/// Whether the job `name` is a [`PUBLISH_JOB`], also one of a called workflow.
+pub fn is_publish_job(name: &str) -> bool {
+    let name = crate::run_scope::strip_caller(name);
+    name.strip_prefix(PUBLISH_JOB)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+}
+
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
 /// How many logs are asked for together, and are in memory at one time.

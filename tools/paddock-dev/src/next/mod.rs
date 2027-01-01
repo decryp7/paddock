@@ -18,7 +18,7 @@ use crate::runs::watch::{Here, Watcher};
 use crate::shown::safe;
 use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
 use crate::worktree::overlap::status_paths;
-use devkit_next::{Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
+use devkit_next::{CiServer, Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
 use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
@@ -71,6 +71,8 @@ pub struct Server<'a> {
     pub token: Result<String, String>,
     /// The connection.
     pub http: RefCell<Box<dyn Http + 'a>>,
+    /// What asks its health page, which wants no token.
+    pub reach: RefCell<Box<dyn crate::health::Reacher + 'a>>,
 }
 
 /// What is read once for all entries, and the foreign words. It holds for one look: whoever looks again makes a new one, else he sees the
@@ -197,6 +199,31 @@ impl Eyes for Place<'_> {
         match nightly_of(hold) {
             Ok(nightly) => Fact::Is(nightly),
             Err(why) => self.lost("the newest nightly can't be judged", &why),
+        }
+    }
+
+    fn server(&self) -> Fact<CiServer> {
+        if self.without.server {
+            return Fact::HasNone;
+        }
+        let health = self
+            .server
+            .reach
+            .borrow_mut()
+            .healthz(&crate::health::healthz_url(&self.server.address));
+        let ask = || {
+            // An ill server needs no token to say so.
+            let token = self.server.token.as_deref().or_else(|why| match health {
+                crate::health::Healthz::Fails(_) => Ok("none"),
+                _ => Err(why.to_string()),
+            })?;
+            let mut http = self.server.http.borrow_mut();
+            let mut client = Client::new(&mut **http, &self.server.address, &self.server.repo, token);
+            crate::ci_runs::forgotten::server(&mut client, &health, crate::ci_runs::forgotten::now())
+        };
+        match ask() {
+            Ok(server) => Fact::Is(server),
+            Err(why) => self.lost("how the CI server is can't be read", &why),
         }
     }
 
@@ -417,6 +444,17 @@ impl Steps for Commands {
     }
     fn nightly(&self) -> String {
         "./dev ci fix-items --nightly names the jobs; record each pushed fix with ./dev ci nightly-ack".into()
+    }
+    fn ill(&self) -> String {
+        "ask the user to repair that program first (`cache` is Redis on the NAS) and not to restart Gitea before, because it would not come up; no run is started until its health page says `pass`".into()
+    }
+    fn forgotten(&self, run: u64, works: bool) -> String {
+        if works {
+            format!("./dev ci cancel {run} --force, then start it again")
+        } else {
+            "start one small run, ./dev ci run-test on Linux; if it stands still too, tell the user: save Gitea's log, then restart Gitea"
+                .into()
+        }
     }
     fn overview(&self) -> String {
         "./dev roadmap".into()

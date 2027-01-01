@@ -15,7 +15,9 @@
 //! look, not a hold; it is held for only after the service has answered once.
 //!
 //! **Up** means any HTTP answer below 500 (a 403 from the bucket is a live server that wants a key); **down** is a connection
-//! error, a timeout or a 5xx. A [`Held`] probe wraps the probe of a wait: while a service is down it does not poll the inner
+//! error, a timeout or a 5xx. **Ill** is a Gitea that answers while a part of it fails (`GET <server>/api/healthz`, roadmap 2039): on 1 January
+//! 2027 its cache refused every write, and no waiting job was released for half an hour. A command that starts a run holds then too, because
+//! the run would stand still; a push and a wait go on. Whether the server is ill can be "not known": that holds nothing and is said once. A [`Held`] probe wraps the probe of a wait: while a service is down it does not poll the inner
 //! probe at all (a 502 is not "the run list could not be read"), says so once per change of state, and answers `Pending` so the
 //! caller's `--max` still bounds the hold. The hold takes no capacity (ER-43): it is a poll every interval, with no slot, lock or
 //! queue entry.
@@ -55,6 +57,65 @@ impl Reach {
 pub trait Reacher {
     /// Asks `url` once and says how it answered. Never blocks for long.
     fn reach(&mut self, url: &str) -> Reach;
+    /// Asks the health page `url` once and reads what it says.
+    fn healthz(&mut self, url: &str) -> Healthz;
+}
+
+/// What the server says of its own parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Healthz {
+    /// All of them work.
+    Pass,
+    /// These fail.
+    Fails(Vec<&'static str>),
+    /// It could not be asked, or the answer is none that we know; why.
+    Unknown(String),
+}
+
+/// Where Gitea says how its parts are. It asks for no key.
+pub fn healthz_url(server: &str) -> String {
+    format!("{}/api/healthz", server.trim_end_matches('/'))
+}
+
+/// The parts that Gitea's health page names. Any other word of the server is not repeated.
+const PARTS: [&str; 2] = ["database", "cache"];
+
+/// What the health page's answer means. An ill server answers 424 with the reason in the body.
+fn read_healthz(http: u16, body: &str) -> Healthz {
+    if !matches!(http, 200 | 424) {
+        return Healthz::Unknown(format!("its health page answered HTTP {http}"));
+    }
+    let Ok(page) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Healthz::Unknown(format!("its health page (HTTP {http}) is not JSON"));
+    };
+    match (http, page["status"].as_str()) {
+        (200, Some("pass")) => Healthz::Pass,
+        (_, Some("fail")) => {
+            let ill = |looks: &serde_json::Value| looks.as_array().is_some_and(|l| l.iter().any(|one| one["status"] != "pass"));
+            let of = |key: &str| {
+                PARTS
+                    .into_iter()
+                    .find(|p| key.split(':').next() == Some(*p))
+                    .unwrap_or("another part")
+            };
+            let mut parts: Vec<&'static str> = page["checks"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, looks)| ill(looks))
+                .map(|(key, _)| of(key))
+                .collect();
+            if parts.is_empty() {
+                parts.push("a part that it doesn't name");
+            }
+            parts.sort_unstable();
+            parts.dedup();
+            Healthz::Fails(parts)
+        }
+        _ => Healthz::Unknown(format!(
+            "its health page (HTTP {http}) says neither that it works nor that a part fails"
+        )),
+    }
 }
 
 /// The real look: `curl`, no credentials, no redirects followed, a few seconds at most, standard input closed.
@@ -65,16 +126,40 @@ const LOOK_SECONDS: (u64, u64) = (4, 8);
 
 impl Reacher for CurlReach {
     fn reach(&mut self, url: &str) -> Reach {
-        match paddock_proc::run_bounded(look(url), paddock_proc::Limits::hang_guarded()) {
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        match paddock_proc::run_bounded(look(url, &["-o", null]), paddock_proc::Limits::hang_guarded()) {
             Err(e) => Reach::Down(format!("cannot run curl: {e}")),
             Ok(out) => read_look(&out),
         }
     }
+
+    fn healthz(&mut self, url: &str) -> Healthz {
+        // 64 KB: the page has 300 bytes.
+        let limit = look(url, &["--max-filesize", "65536"]);
+        let out = match paddock_proc::run_bounded(limit, paddock_proc::Limits::hang_guarded()) {
+            Err(e) => return Healthz::Unknown(format!("curl can't be run: {e}")),
+            Ok(out) => out,
+        };
+        if let Some(why) = out.unfinished() {
+            return Healthz::Unknown(format!("curl {why}"));
+        }
+        if !out.success() {
+            let why = classify(false, exit_code(&out), 0, &out.stderr().shown()).why_down();
+            return Healthz::Unknown(format!("its health page did not answer: {}", why.unwrap_or_default()));
+        }
+        // The status stands on a line of its own after the page.
+        match out.stdout().text() {
+            Err(cut) => Healthz::Unknown(format!("its health page: {cut}")),
+            Ok(text) => {
+                let (body, http) = text.trim_end().rsplit_once('\n').unwrap_or(("", text.trim_end()));
+                read_healthz(http.parse().unwrap_or(0), body)
+            }
+        }
+    }
 }
 
-/// The curl of one look at `url`.
-fn look(url: &str) -> std::process::Command {
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+/// The curl of one look at `url`, with what becomes of the page.
+fn look(url: &str, page: &[&str]) -> std::process::Command {
     let secs = |shipped| at_most(Duration::from_secs(shipped)).as_secs().to_string();
     let (connect, whole) = (secs(LOOK_SECONDS.0), secs(LOOK_SECONDS.1));
     let mut cmd = paddock_proc::command("curl");
@@ -83,17 +168,15 @@ fn look(url: &str) -> std::process::Command {
     cmd.args([
         "-q",
         "-sS",
-        "-o",
-        null,
         "-w",
-        "%{http_code}",
+        "\n%{http_code}",
         "--connect-timeout",
         &connect,
         "--max-time",
         &whole,
-        "--url",
-        url,
-    ]);
+    ])
+    .args(page)
+    .args(["--url", url]);
     paddock_env::command::no_prompts(&mut cmd);
     cmd
 }
@@ -124,6 +207,13 @@ fn exit_code(out: &paddock_proc::Output) -> Option<i32> {
 /// does not resolve.
 const INVALID_CURL_EXITS: [i32; 4] = [1, 3, 5, 6];
 
+/// The parts that fail, as they are said.
+pub fn fails(parts: &[&str]) -> String {
+    let quoted = |p: &&str| if PARTS.contains(p) { format!("`{p}`") } else { (*p).to_string() };
+    let verb = if parts.len() == 1 { "fails" } else { "fail" };
+    format!("{} {verb}", parts.iter().map(quoted).collect::<Vec<_>>().join(" and "))
+}
+
 /// What a finished curl means: its HTTP status when it got one, else why there was none.
 pub(crate) fn classify(success: bool, exit: Option<i32>, http: u16, stderr: &str) -> Reach {
     if success && http != 0 {
@@ -142,6 +232,17 @@ pub(crate) fn classify(success: bool, exit: Option<i32>, http: u16, stderr: &str
     }
 }
 
+/// What a service is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// Whether it answers.
+    Answers,
+    /// What its health page says of its parts. One that fails holds the command.
+    Parts,
+    /// The same, and one that fails is only said.
+    PartsToSay,
+}
+
 /// A service the tools depend on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
@@ -149,8 +250,30 @@ pub struct Service {
     pub name: &'static str,
     /// The URL that is asked.
     pub url: String,
+    /// What it is asked there.
+    pub ask: Ask,
     /// What to do when it stays down.
     pub next: &'static str,
+}
+
+impl Service {
+    /// It is down, or ill, and why.
+    fn said(&self, why: &str) -> String {
+        match self.ask {
+            Ask::Answers => format!("{} ({}) is down: {why}", self.name, self.url),
+            Ask::Parts | Ask::PartsToSay => format!("{} is ill: {why} ({}). Waiting jobs may not start", self.name, self.url),
+        }
+    }
+}
+
+/// Gitea's own parts, for a command that starts a run.
+pub fn parts_of(server: &str) -> Service {
+    Service {
+        name: "Gitea",
+        url: healthz_url(server),
+        ask: Ask::Parts,
+        next: "a program that Gitea uses fails (`cache` is Redis on the NAS): ask the user to repair that program first, and not to restart Gitea before, because it would not come up",
+    }
 }
 
 /// The services a command needs: Gitea at `server`, and, only when `rustfs` (a command that compiles through the shared cache) and
@@ -161,6 +284,7 @@ pub fn services(server: &str, env: &HashMap<String, String>, rustfs: bool) -> (V
     let mut list = vec![Service {
         name: "Gitea",
         url: format!("{}/api/v1/version", server.trim_end_matches('/')),
+        ask: Ask::Answers,
         next: "Gitea runs on the NAS: check that the NAS is up and that the Gitea container answers (`curl -sI <url>`)",
     }];
     let mut note = None;
@@ -169,6 +293,7 @@ pub fn services(server: &str, env: &HashMap<String, String>, rustfs: bool) -> (V
             Ok(crate::local_sccache::Backend::S3(s)) => list.push(Service {
                 name: "RustFS",
                 url: format!("{}://{}/{}", if s.ssl { "https" } else { "http" }, s.endpoint, s.bucket),
+                ask: Ask::Answers,
                 next: "RustFS runs on the NAS: check that the NAS is up and that the RustFS container answers on its S3 port",
             }),
             Ok(_) => {}
@@ -178,11 +303,20 @@ pub fn services(server: &str, env: &HashMap<String, String>, rustfs: bool) -> (V
     (list, note)
 }
 
-/// [`services`] for the real process: the environment as it is, a wrong S3 setting (asked for only with `rustfs`) printed as a warning
-/// naming `who`.
+/// [`parts_of`] for a wait: the run may end all the same, so nothing is held.
+pub fn parts_to_say(server: &str) -> Service {
+    Service {
+        ask: Ask::PartsToSay,
+        ..parts_of(server)
+    }
+}
+
+/// [`services`] for a command that starts a run: with Gitea's own parts ([`parts_of`]), the environment as it is, and a wrong S3 setting (asked
+/// for only with `rustfs`) printed as a warning naming `who`.
 pub fn real_services(server: &str, who: &str, rustfs: bool) -> Vec<Service> {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let (list, note) = services(server, &env, rustfs);
+    let (mut list, note) = services(server, &env, rustfs);
+    list.push(parts_of(server));
     if let Some(note) = note {
         eprintln!("::warning::{who}: {note}");
     }
@@ -197,6 +331,10 @@ pub struct Health<'a> {
     last: Option<Vec<Option<String>>>,
     /// Per service: whether it has answered (any HTTP status) at least once.
     answered: Vec<bool>,
+    /// Whether it was said that the state of the server's parts is not known: once.
+    unknown_said: bool,
+    /// Whether it was said that a part fails, for a service that holds nothing.
+    ill_said: bool,
 }
 
 /// What one look at every service found.
@@ -220,13 +358,46 @@ impl<'a> Health<'a> {
             reach,
             last: None,
             answered,
+            unknown_said: false,
+            ill_said: false,
         }
     }
 
     /// Looks at every service once.
     pub fn check(&mut self) -> Look {
-        let seen: Vec<Reach> = self.services.iter().map(|s| self.reach.reach(&s.url)).collect();
         let mut look = Look::default();
+        let mut seen: Vec<Reach> = Vec::new();
+        for s in &self.services {
+            let found = match s.ask {
+                Ask::Answers => self.reach.reach(&s.url),
+                // A server that is down can't say how its parts are, and it is held for anyway.
+                Ask::Parts | Ask::PartsToSay if seen.iter().any(|r| r.why_down().is_some()) => Reach::Answered(200),
+                Ask::Parts | Ask::PartsToSay => match self.reach.healthz(&s.url) {
+                    Healthz::Pass => {
+                        if std::mem::take(&mut self.ill_said) {
+                            look.notes.push(format!("all parts of {} work again", s.name));
+                        }
+                        Reach::Answered(200)
+                    }
+                    Healthz::Fails(parts) if s.ask == Ask::PartsToSay => {
+                        if !std::mem::replace(&mut self.ill_said, true) {
+                            look.notes
+                                .push(format!("{}; the wait goes on. Next: {}", s.said(&fails(&parts)), s.next));
+                        }
+                        Reach::Answered(200)
+                    }
+                    Healthz::Fails(parts) => Reach::Down(fails(&parts)),
+                    Healthz::Unknown(why) => {
+                        if !std::mem::replace(&mut self.unknown_said, true) {
+                            look.notes
+                                .push(format!("whether {} is ill is not known: {why}; going on without it", s.name));
+                        }
+                        Reach::Answered(200)
+                    }
+                },
+            };
+            seen.push(found);
+        }
         for (i, r) in seen.iter().enumerate() {
             if matches!(r, Reach::Answered(_)) {
                 self.answered[i] = true;
@@ -243,10 +414,14 @@ impl<'a> Health<'a> {
         for (i, s) in self.services.iter().enumerate() {
             let before = self.last.as_ref().map(|l| l[i].is_some());
             match (&now[i], before) {
-                (Some(why), None | Some(false)) => look
-                    .notes
-                    .push(format!("{} is down ({why}) at {}; holding until it answers", s.name, s.url)),
-                (None, Some(true)) => look.notes.push(format!("{} answers again", s.name)),
+                (Some(why), None | Some(false)) => look.notes.push(match s.ask {
+                    Ask::Answers => format!("{} is down ({why}) at {}; holding until it answers", s.name, s.url),
+                    Ask::Parts | Ask::PartsToSay => format!("{}; holding until that page says `pass`", s.said(why)),
+                }),
+                (None, Some(true)) => look.notes.push(match s.ask {
+                    Ask::Answers => format!("{} answers again", s.name),
+                    Ask::Parts | Ask::PartsToSay => format!("all parts of {} work again", s.name),
+                }),
                 _ => {}
             }
         }
@@ -254,7 +429,7 @@ impl<'a> Health<'a> {
             .services
             .iter()
             .zip(&now)
-            .filter_map(|(s, w)| w.as_ref().map(|w| format!("{} ({}) is down: {w}", s.name, s.url)))
+            .filter_map(|(s, w)| w.as_ref().map(|w| s.said(w)))
             .collect();
         self.last = Some(now);
         look
@@ -262,7 +437,9 @@ impl<'a> Health<'a> {
 
     /// The names of the watched services: `Gitea`, or `Gitea or RustFS`.
     pub fn names(&self) -> String {
-        self.services.iter().map(|s| s.name).collect::<Vec<_>>().join(" or ")
+        let mut names: Vec<&str> = self.services.iter().map(|s| s.name).collect();
+        names.dedup();
+        names.join(" or ")
     }
 
     /// What is down as of the last look (empty when everything answered or nothing was looked at).
@@ -271,7 +448,7 @@ impl<'a> Health<'a> {
         self.services
             .iter()
             .zip(last)
-            .filter_map(|(s, w)| w.as_ref().map(|w| format!("{} ({}) is down: {w}", s.name, s.url)))
+            .filter_map(|(s, w)| w.as_ref().map(|w| s.said(w)))
             .collect()
     }
 

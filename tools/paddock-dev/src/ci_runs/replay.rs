@@ -1080,6 +1080,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(AUDIT_SHAPE.to_string()))
         .chain(FIRST_RED_SHAPES.map(str::to_string))
+        .chain(std::iter::once(FORGOTTEN_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -1088,6 +1089,11 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
 }
+
+/// The landing run 15278, whose last job the server never started (1 January 2027, roadmap 2039). `ci_runs/forgotten/tests.rs` and the tests of
+/// `ci cancel --force` ask it, and no verdict does: it has none. The jobs are recorded; the run's own answer and the list of runs are put together
+/// from what was read at the time, because nobody saved them.
+pub(super) const FORGOTTEN_SHAPE: &str = "server-forgot-a-job";
 
 /// Two trials that `ci_runs/first_red/tests.rs` plays back as they went (roadmap 1994): six real reds, and a server that was restarted. Then four
 /// runs that were stopped: two had shown a real red before, one a flaky test, one nothing.

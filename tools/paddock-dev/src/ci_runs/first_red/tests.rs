@@ -591,3 +591,29 @@ fn a_job_list_that_cannot_be_read_does_not_break_the_wait() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}\n{said}");
     assert_eq!(said.matches("whether one is red is not known").count(), 1, "{said}");
 }
+
+/// Run 15278, which the server forgot (roadmap 2039): whoever waits for it is told once in nine looks, and the wait goes on.
+#[test]
+fn a_run_that_stands_still_is_said_once_and_the_wait_goes_on() {
+    let dir = crate::ci_runs::replay::dir_of("server-forgot-a-job");
+    let mut http = Fake::from_dir(&dir, REPO);
+    let older = json!({"total_count": 1, "workflow_runs": [{"id": 15278, "path": "ci.yml@refs/heads/x", "event": "workflow_dispatch",
+        "status": "in_progress", "created_at": "2027-01-01T04:43:48Z"}]});
+    http.json(&format!("{SERVER}/api/v1/repos/{REPO}/actions/runs?limit=50&page=1"), older);
+    let none = |_: &mut Client, _: &RunInfo| None;
+    let mut teller = Teller::new(&none);
+    let mut probe = CiRunProbe::new(&mut http, SERVER, REPO, 15278, "t".into()).telling(&mut teller);
+    let at = Rc::new(Cell::new(0.0));
+    let mut said = Vec::new();
+    let max = crate::ci_runs::run_test::POLL * 8;
+    let outcome = wait_for(
+        &mut probe,
+        &mut RunClock { began: 0.0, at },
+        max,
+        crate::ci_runs::run_test::POLL,
+        &mut said,
+    );
+    let said = String::from_utf8(said).unwrap();
+    assert!(matches!(outcome, Outcome::TimedOut { .. }), "{outcome:?}\n{said}");
+    assert_eq!(said.matches("Run 15278 stands still since 04:48 UTC").count(), 1, "{said}");
+}

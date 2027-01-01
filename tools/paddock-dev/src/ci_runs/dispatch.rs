@@ -203,6 +203,8 @@ struct LandingFirstProbe<'a, 'b> {
     read: ReadWorkflow<'a>,
     /// Whether a landing on this machine is coming ([`crate::land_hold`]).
     local: &'a LocalLanding,
+    /// The time now, for [`super::forgotten`].
+    now: fn() -> i64,
     /// The first and the last thing the dispatch waited behind (for the wait's log line).
     behind: Option<String>,
     behind_last: Option<String>,
@@ -260,8 +262,10 @@ impl Probe for LandingFirstProbe<'_, '_> {
                 self.workflow
             )),
             Some((r, note)) => {
+                // A run that stands still holds all the same: it hasn't ended. Only the one that is waited for is asked about.
+                let still = super::forgotten::told(self.client, r, (self.now)()).map_or_else(String::new, |s| format!(". {s}"));
                 let line = format!(
-                    "{} run {} ({}, {}) on {} goes first{note}",
+                    "{} run {} ({}, {}) on {} goes first{note}{still}",
                     super::role::of_run(r).name(),
                     r.id,
                     r.workflow(),
@@ -592,6 +596,7 @@ pub fn yield_to_landings(
         wanted: wanted.clone(),
         read,
         local: &req.local_landing,
+        now: super::forgotten::now,
         behind: None,
         behind_last: None,
     };
@@ -1558,6 +1563,35 @@ mod tests {
         }
         assert!(log.contains("waiting for the landing run of linux.yml to finish"), "{log}");
         assert_eq!(http.posts.len(), 1);
+    }
+
+    /// Run 15278 as its server left it (roadmap 2039): it holds a trial as before, and the line says that it stands still and what to do.
+    #[test]
+    fn a_landing_run_that_the_server_forgot_still_holds_and_is_named_with_the_way_out() {
+        let text = std::fs::read(super::super::replay::dir_of("server-forgot-a-job").join("jobs-15278.json")).unwrap();
+        let jobs: Value = serde_json::from_slice(&text).unwrap();
+        for (later, says) in [
+            (None, "Start one small run"),
+            (Some("success"), "The server works again. End it: `./dev ci cancel 15278 --force`"),
+        ] {
+            let mut list = landing_run(15278, "linux.yml", "in_progress");
+            list["workflow_runs"][0]["created_at"] = json!("2027-01-01T04:43:48Z");
+            if let Some(end) = later {
+                let run = json!({"id": 15284, "path": "other.yml@refs/heads/main", "event": "push", "status": "completed", "conclusion": end,
+                    "created_at": "2027-01-01T05:20:00Z"});
+                list["workflow_runs"].as_array_mut().unwrap().insert(0, run);
+                list["total_count"] = json!(2);
+            }
+            let mut http = Script::new(vec![list]);
+            http.jobs = vec![(15278, vec![jobs.clone()].into())];
+            let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+            assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
+            assert!(
+                log.contains("Run 15278 stands still since 04:48 UTC") && log.contains(says),
+                "{log}"
+            );
+            assert!(http.posts.is_empty());
+        }
     }
 
     #[test]
