@@ -90,3 +90,35 @@ pub const BAKED: Baked = Baked {
     main: option_env!("PADDOCK_SETUP_MAIN"),
     update_key: option_env!("PADDOCK_UPDATE_PUBKEY"),
 };
+
+/// The whole program, from its command line to its exit code.
+pub fn program() -> i32 {
+    // First of all: what is loaded later comes from Windows' own folder too, as the libraries at the start do (build.rs).
+    #[cfg(windows)]
+    let restricted = native::only_system_libraries();
+    #[cfg(windows)]
+    paddock_proc::console::attach_parent_console();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    let code = match restricted {
+        Ok(libraries) => native::main(&args, libraries),
+        Err(why) => {
+            eprintln!("paddock-setup: Windows did not limit where libraries are looked for: {why}");
+            exit::Exit::Failed.code()
+        }
+    };
+    #[cfg(not(windows))]
+    let code = run(&args);
+    code
+}
+
+#[cfg(target_os = "linux")]
+fn run(args: &[String]) -> i32 {
+    linux::main(args)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn run(_args: &[String]) -> i32 {
+    eprintln!("paddock-setup runs on Windows and Linux only");
+    exit::Exit::Failed.code()
+}

@@ -49,6 +49,12 @@ impl Mapping {
         }
     }
 
+    /// Whether a user of a test plays Administrators. Such a user has no right over the programs of others, so `stop-all` doesn't ask for it.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn plays_administrators(&self) -> bool {
+        matches!(self, Mapping::Account { .. })
+    }
+
     /// A SID read from an object (an owner, an ACE), as the decisions should see it: the playing account is shown as Administrators.
     pub fn read_sid<'a>(&self, sid: &'a str) -> Cow<'a, str> {
         match self {
@@ -189,6 +195,14 @@ mod tests {
             "S-1-5-21-9-9-9-1002",
             "another user stays another user"
         );
+    }
+
+    /// The seams that let a user stop programs and be the person at the desktop hang on this.
+    #[test]
+    fn only_the_mapping_of_a_test_plays_administrators() {
+        assert!(!Mapping::Shipped.plays_administrators());
+        assert!(Mapping::account(USER).unwrap().plays_administrators());
+        assert!(!current().plays_administrators());
     }
 
     #[test]
