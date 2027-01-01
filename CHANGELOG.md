@@ -10,6 +10,7 @@ Conventional Commits; one semver tag for the whole repo.
   waited once and then started all its steps together: 15 builds of one push, each with a thread for every processor. Of the steps of one program one looks at a time.
 - `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
   step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
+- `dev ci step`, `dev ci run`: each heavy step of a CI job asks for room. Before, only the first one of a job did. The steps of a landing still start at once.
 - `paddock-run`: `cargo deny check` compiles nothing and no longer waits.
 
 ### One file that was packed as `.xz` (roadmap 2033)

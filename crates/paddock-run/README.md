@@ -2,7 +2,7 @@
 
 Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
 signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
-log. Nothing queues; the first compile or test step of a run waits while the machine is full ([below](#the-short-wait)).
+log. Nothing queues; each step that compiles or runs tests waits while the machine is full ([below](#the-short-wait)).
 
 The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
 a project or a machine knows comes in through `program::Around`.

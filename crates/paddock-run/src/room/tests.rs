@@ -135,7 +135,7 @@ fn a_wait_names_what_was_in_the_way() {
         (
             of(3, None, None, calm),
             None,
-            "waited 3 s for room: the pause between its two looks",
+            "paused 3 s between its two looks at the machine",
         ),
         (
             of(9, full, None, calm),

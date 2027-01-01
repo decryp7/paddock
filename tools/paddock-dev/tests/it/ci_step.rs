@@ -546,9 +546,9 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     assert_eq!(run(&job, &|_| {}), "");
 }
 
-/// The first compile or test step of a job waits for room and says so in its record; the next ones do not, and a landing's never do.
+/// Each step of a job that compiles or tests waits for room and says so in its record; a landing's never do.
 #[test]
-fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
+fn each_heavy_step_of_a_job_waits_for_room() {
     let job = Job::new();
     // By this limit every machine is full, so nothing depends on this one.
     let waited = |name: &str, kind: &str, id: &str| {
@@ -564,30 +564,25 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         said.contains("no room after")
     };
     std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
-    let forget = || {
-        let files = std::fs::read_dir(job.dir.path().join("temp")).unwrap().flatten();
-        let mark = files.map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "room"));
-        std::fs::remove_file(mark.unwrap()).unwrap();
-    };
     assert!(!waited("A", "test", "0123456789abcdef.full.landing"), "a landing holds its runner");
     assert!(!waited("B", "setup", ""), "it neither compiles nor tests");
-    assert!(waited("C", "compile", ""), "the first one waits");
-    assert!(!waited("D", "test", ""), "the job has waited");
+    assert!(waited("C", "compile", ""), "the first one");
+    assert!(waited("D", "test", ""), "the next one too");
     let waits = job.steps().concat().into_iter().filter_map(|l| match l.event {
         Event::Fact(Fact::Service(s)) => Some(s.service.as_str().to_string()),
         _ => None,
     });
     // `git` takes no number of threads, and the record says that the late step got none.
-    assert_eq!(waits.collect::<Vec<_>>(), ["room-processor", "room-threads"]);
-    forget();
-    assert!(waited("E", "test", ""), "control: without the mark it waits again");
-    forget();
+    assert_eq!(
+        waits.collect::<Vec<_>>(),
+        ["room-processor", "room-threads", "room-processor", "room-threads"]
+    );
     // The longest wait ends in a start with one thread, where the command takes a number; and what it starts does not wait again.
     #[cfg(unix)]
     {
         let tool = job.dir.path().join("vitest");
         paddock_testkit::exe::write_program(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
-        // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
+        // A `run` below a landing's step, or below one that has waited, does not look for room itself: the wait is settled.
         let below = |id: &str| {
             let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
             c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
@@ -597,15 +592,12 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
             text(&c.output().unwrap().stdout)
         };
         assert_eq!(below("0123456789abcdef.full.landing"), "1 run\n", "a landing");
-        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "the first step of the job");
-        assert_eq!(below(""), "1 run\n", "the next one");
-        forget();
+        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "one that waited");
         let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
         c.env("DEVKIT_RUN_WAIT_IDLE", "101").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
-        forget();
         // The whole-workspace Clippy steps are of the kind `check`, and are the largest compile.
         let cargo = job.dir.path().join("cargo");
         std::fs::copy(&tool, &cargo).unwrap();
@@ -614,7 +606,6 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 clippy --jobs=1\n");
-        forget();
         // The lines of `ci run` are not changed, and a late start says so.
         std::fs::create_dir_all(job.repo().join("crates")).unwrap();
         let line = serde_json::json!({ "checks": [format!("{} run", tool.display())] });
@@ -627,7 +618,6 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         let out = c.output().unwrap();
         let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
         assert!(said.contains("threads unchanged"), "{said}");
-        forget();
     }
 }
 
