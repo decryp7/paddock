@@ -248,10 +248,6 @@ jobs:
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
           # The run whose failed tests go first in each leg; every leg still runs whole (tools/paddock-dev/src/plan_first.rs).
           PLAN_FAILED_FIRST: ${{ github.event.inputs.failed_first }}
-          # The scope of a rerun planner's reading of this run (plan_since::MODE_LINE). It is not the verdict: `./dev plan --ci` prints
-          # the line `plan scope: {json}` (ADR 0113), what the run does against what a push to main does, and `./dev ci verdict`
-          # compares them. No line of this workflow decides "complete".
-          PLAN_MODE_FULL: ${{ github.event_name == 'push' || inputs.app != '' || (github.event_name == 'workflow_dispatch' && github.event.inputs.base == '' && github.event.inputs.since_run == '') }}
           # A reused run (the step above): the planner switches every job off and declares that it ran nothing; the reused run decides
           # the commit.
           PLAN_REUSE: ${{ steps.reuse.outputs.reuse }}
@@ -260,11 +256,9 @@ jobs:
           # The plan record (ADR 0117 D13 amendment): the plan writes its scope line here and the next step uploads it as this run's artifact.
           PLAN_RECORD_FILE: ${{ runner.temp }}/plan-record/record.json
           EVENT: ${{ github.event_name }}
+        # Its line `plan scope: {json}` (ADR 0113) is what `./dev ci verdict` reads; no line of this workflow decides "complete".
         run: |
           ./dev plan --ci
-          # A smoke or affected-only selection (the graph planner's `partial`) is never a full run; the mode line says so (P2-4).
-          if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
-          echo "plan mode: full=$PLAN_MODE_FULL"
 
       # The record of this plan (ADR 0117 §8, D13 amended 2026-11-27): an artifact of this run, so this workflow writes
       # nothing to the repository (`permissions: contents: read`). The verdict reader reads its scope line through the Actions API, which lists only v4
