@@ -71,12 +71,9 @@ fn csv_cell(v: Duck) -> String {
     }
 }
 
+/// The one rule against formulas, for text that is owned already.
 fn defuse(s: String) -> String {
-    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{s}")
-    } else {
-        s
-    }
+    debrief_core::export::defuse(s.into()).into_owned()
 }
 
 fn io(path: &Path, e: impl std::fmt::Display) -> StoreError {
