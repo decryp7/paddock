@@ -314,6 +314,7 @@ pub fn build(work: &Path) -> PathBuf {
         &inputs,
         "The order-audit plugin keeps crashing after I open the incident samples, and the AI assistant restarted once.",
         &out,
+        true,
     )
     .unwrap();
     out

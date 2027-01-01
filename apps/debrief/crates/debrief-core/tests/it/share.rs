@@ -181,6 +181,38 @@ fn exports_are_redacted_with_a_fresh_salt_each_time() {
     assert!(raw.contains("alice@contoso.com") && res.redactions.is_empty());
 }
 
+/// A source and an instance often have the name of a person or a computer.
+#[test]
+fn a_redacted_export_and_report_hold_no_name_of_a_source_or_an_instance() {
+    let d = Dir::new("names");
+    let logs = d.0.join("logs/alice@contoso.com");
+    std::fs::create_dir_all(&logs).unwrap();
+    let event = json!({"@t": "2026-10-14T10:00:00Z", "@m": "started", "MachineName": "bob@contoso.com"});
+    std::fs::write(logs.join("app.clef"), clef(&[event])).unwrap();
+    let profile = PROFILE.replace("[\"@message\", \"@exception\", \"User\"]", "[\"*\"]");
+    let mut ws = Workspace::new(Profile::from_toml(&profile).unwrap()).unwrap();
+    ws.open(&[d.0.join("logs")]).unwrap();
+    for redact in [false, true] {
+        for format in ["csv", "clef"] {
+            let path = d.0.join(format!("{redact}.{format}"));
+            let request = ExportRequest {
+                query: Query::default(),
+                format: format.into(),
+                path: path.to_string_lossy().into_owned(),
+                descending: false,
+                redact,
+                overwrite: false,
+            };
+            ws.export(&request).unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            assert_eq!(text.contains("bob@contoso.com"), !redact, "{text}");
+            assert_eq!(text.contains("alice@contoso.com"), !redact && format == "csv", "{text}");
+        }
+        let report = serde_json::to_string(&ws.resolve_report(&report(&[0]), redact).unwrap()).unwrap();
+        assert_eq!(report.contains("alice@contoso.com/app.clef"), !redact, "{report}");
+    }
+}
+
 #[test]
 fn previews_and_summaries() {
     let d = Dir::new("preview");

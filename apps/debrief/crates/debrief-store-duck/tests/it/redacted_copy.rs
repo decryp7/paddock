@@ -241,3 +241,35 @@ fn a_cancelled_copy_reports_its_progress_stops_and_leaves_no_file() {
         "stages out of order: {seen:?}"
     );
 }
+
+/// The folder of a source and the machine of an instance often have the name of a person.
+#[test]
+fn a_redacted_export_holds_no_name_of_a_source_or_an_instance() {
+    let logs = TempDir::new("redexport-logs");
+    let folder = logs.0.join("maria.example@contoso-invented.test");
+    std::fs::create_dir_all(&folder).unwrap();
+    let event = r#"{"@t":"2026-10-14T10:00:00Z","@m":"started","MachineName":"paul.example@contoso-invented.test"}"#;
+    std::fs::write(folder.join("app.clef"), event).unwrap();
+    let dir = TempDir::new("redexport-store");
+    let profile = Profile {
+        redact: cfg(),
+        ..Profile::default_profile()
+    };
+    let (store, _) = store_with(&dir, profile, std::slice::from_ref(&logs.0)).unwrap();
+    for redact in [false, true] {
+        let out = dir.0.join(format!("{redact}.csv"));
+        let request = debrief_core::api::ExportRequest {
+            query: Default::default(),
+            format: "csv".into(),
+            path: out.to_string_lossy().into_owned(),
+            descending: false,
+            redact,
+            overwrite: false,
+        };
+        store.export(&request).unwrap();
+        let text = std::fs::read_to_string(out).unwrap();
+        for name in ["maria.example@", "paul.example@"] {
+            assert_eq!(text.contains(name), !redact, "{text}");
+        }
+    }
+}

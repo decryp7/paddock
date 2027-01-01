@@ -8,7 +8,7 @@ use crate::redact::{Counts, Redactor};
 use crate::runner::{CommandError, CommandOutput, CommandRunner};
 use crate::select::select_logs;
 use anyhow::{Context, Result};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{check_overwrite, write_asking};
 use jiff::Zoned;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -123,12 +123,12 @@ impl<'a> Collector<'a> {
         self.plan.validate()?;
         let redactor = Redactor::new(&self.plan.redact)?;
         let final_path = out_dir.join(self.bundle_file_name());
-        // Refused before any work, and again before the move (the file may appear meanwhile).
+        // Refused before a folder is made; `write_asking` asks again.
         check_overwrite(&final_path, self.overwrite)?;
         std::fs::create_dir_all(out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
         let budget = self.plan.max_bundle_mb.saturating_mul(1 << 20);
         let scratch = tempfile::tempdir().context("cannot create a scratch folder")?;
-        let manifest = paddock_env::write_atomic_with(&final_path, |new| {
+        let manifest = write_asking(&final_path, self.overwrite, |new| {
             let mut run = Run {
                 c: self,
                 bundle: Bundle::new(new, budget),
@@ -141,9 +141,7 @@ impl<'a> Collector<'a> {
                 started: Instant::now(),
             };
             run.execute()?;
-            let manifest = self.seal(run)?;
-            check_overwrite(&final_path, self.overwrite)?;
-            anyhow::Ok(manifest)
+            self.seal(run)
         })?;
         Ok(CollectResult {
             bundle: final_path,

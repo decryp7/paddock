@@ -13,7 +13,7 @@ use crate::{err, CmdError, CmdResult, ErrorCode};
 use base64::Engine;
 use debrief_core::bundle::{BundleEstimate, BundleOptions};
 use debrief_core::dashboard::{TileData, TileRequest};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{check_overwrite, write_asking};
 use debrief_core::redact::RedactionPreview;
 use debrief_core::redact::{RedactionPreviewRequest, RedactionSummary, RedactionSummaryRequest};
 use debrief_core::report::html::HtmlRenderer;
@@ -299,7 +299,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
     }
     check_overwrite(&target, request.overwrite)?;
     let report = parse_report(request.report)?;
-    let (redact, theme) = (request.redact, request.theme);
+    let (redact, theme, overwrite) = (request.redact, request.theme, request.overwrite);
     let shown = target.clone();
     let redact_cfg = state.host.compiled().profile.redact.clone();
     crate::jobs::export(&app, &state, spec, &shown, move |store| {
@@ -309,7 +309,7 @@ pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: Re
             None
         };
         let resolved = debrief_core::report::resolve::resolve_in(store, &report, redactor.as_ref()).map_err(err)?;
-        paddock_env::write_atomic_with(&target, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
+        write_asking(&target, overwrite, |out| renderer.render(&resolved, theme, out)).map_err(err)?;
         let bytes = std::fs::metadata(&target).map_err(err)?.len();
         log::info!(Format = renderer.id(), Bytes = bytes, Redacted = redact; "Report exported");
         written(
