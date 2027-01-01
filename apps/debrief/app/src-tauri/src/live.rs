@@ -471,9 +471,7 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
             state.live.order_wanted.store(true, Ordering::SeqCst);
         }
         let report = state.live.session().after_refresh(&*store, &appended, &options);
-        for alarm in &report.not_judged {
-            log::warn!("Live alerts: {}", not_judged_text(alarm));
-        }
+        log_not_judged(&report.not_judged);
         let annotating_later = {
             let mut a = crate::sync::lock(&state.live.annotating);
             let (pending, last) = &mut *a;
@@ -495,9 +493,11 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
     }
 }
 
-/// What the log says about an alarm that could not look. The reason comes from the store and can name files and quote log lines.
-fn not_judged_text(alarm: &debrief_core::workspace::NotJudged) -> String {
-    crate::activity::privacy::redact(&alarm.to_string())
+/// Logs each alarm that could not look. The reason comes from the store and can name files and quote log lines.
+fn log_not_judged(alarms: &[debrief_core::workspace::NotJudged]) {
+    for alarm in alarms {
+        log::warn!("Live alerts: {}", crate::activity::privacy::redact(&alarm.to_string()));
+    }
 }
 
 /// After `carry_flush_ms` (the tail option) asks the store again, with no paths, for the events it held back at the end of idle files
@@ -614,9 +614,16 @@ mod tests {
     fn the_log_names_an_alarm_that_cannot_look_without_what_the_error_quotes() {
         let why = "could not read: login of jane.doe@example.com failed, password=Sommer2026".to_string();
         let what = "the live detectors".to_string();
-        let text = not_judged_text(&debrief_core::workspace::NotJudged::Began { what, why });
+        let _log = crate::activity::test_capture();
+        log_not_judged(&[debrief_core::workspace::NotJudged::Began { what, why }]);
+        let logged = crate::activity::captured();
+        let text = &logged
+            .iter()
+            .find(|c| c.message.starts_with("Live alerts"))
+            .expect("it is logged")
+            .message;
         assert!(
-            text.starts_with("the live detectors can't look at the events: could not read"),
+            text.starts_with("Live alerts: the live detectors can't look at the events: could not read"),
             "{text}"
         );
         assert!(!text.contains("jane.doe") && !text.contains("Sommer2026"), "{text}");

@@ -463,13 +463,11 @@ fn error_spikes<I: AnomalyInputs + ?Sized>(
         .collect())
 }
 
-/// The event that explains why an instance ended, if it looks like a crash: a fatal event or an error with
-/// an exception close to the instance's last event (which must not be the last of all events).
+/// The event that explains why an instance ended, if it looks like a crash: a fatal event, or an error with an exception, close
+/// to the instance's last event. Whether a program goes on after an error is known only when something else came later; a
+/// fatal event says itself that the program ends, and after it often nothing comes.
 fn crash_trigger<'a>(inst: &Instance, ending: &'a Ending, end: i64) -> Option<&'a Trigger> {
-    if inst.last >= end {
-        return None;
-    }
-    ending.trigger.as_ref()
+    ending.trigger.as_ref().filter(|t| t.level == Level::Fatal || inst.last < end)
 }
 
 fn silences<I: AnomalyInputs + ?Sized>(
