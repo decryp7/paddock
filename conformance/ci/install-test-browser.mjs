@@ -7,6 +7,10 @@
 //
 //   node install-test-browser.mjs --catalogue chromium.toml|--pin app/chromium-pin.json|--rust-source runtime.rs
 //        [--dir <folder>] [--env-prefix DEBRIEF] [--zip-out <file>]
+//   node install-test-browser.mjs --installed <executable> --rust-source runtime.rs
+//
+// `--installed` installs nothing: it asks a browser that is there already, the CI image's, for its version, and ends red when that is not the
+// pin. Without it a new pin would be tested with the old browser of the image.
 //
 // `--zip-out` also writes the verified archive itself to <file> (a test that extracts the pinned archive on its own, as Spotter's
 // `the_real_pinned_archive_extracts_and_runs`, reads the zip, not the folder); the download then happens even when the folder is current.
@@ -79,6 +83,21 @@ export async function installFromCatalogue({ text, dir, key = platformKey(), fet
   if (!id) throw new Error(`Chrome for Testing has no build for ${key}`);
   if (!/^[0-9a-f]{64}$/.test(e.sha256 ?? '')) throw new Error(`the checksum for ${key} is not a SHA-256`);
   return installBuild({ version: cat.version, url: e.url, sha: e.sha256, id, dir, fetchBytes, extract, grant, sign, zipOut });
+}
+
+/**
+ * What is wrong with the browser `exe` for tests that need the pinned `version`, or `null`. `ask(exe)` gives what `--version` prints.
+ */
+export function installedProblem({ exe, version, ask = (e) => execFileSync(e, ['--version'], { encoding: 'utf8', timeout: 5 * 60 * 1000 }) }) {
+  if (!exe) return 'no test browser: CHROMIUM_TEST_PATH is empty. Next: run the job in a CI image that has Chrome for Testing (ci-image/Dockerfile)';
+  let said;
+  try {
+    said = ask(exe).trim();
+  } catch (e) {
+    return `${exe} does not say its version (${e.message}). Next: run it with --version in the job's CI image`;
+  }
+  if (said.split(/\s+/).at(-1) === version) return null;
+  return `the tests would run with "${said}", but the app pins ${version}. Next: give ci-image/Dockerfile that CHROME_VERSION and its sum, and the image a new ci-image/VERSION, or put the pin back`;
 }
 
 async function installBuild({ version, url, sha, id, dir, fetchBytes, extract, grant, sign, zipOut }) {
@@ -199,18 +218,26 @@ export function parseArgs(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
-    if (!['--catalogue', '--pin', '--rust-source', '--dir', '--env-prefix', '--zip-out'].includes(k)) throw new Error(`unknown option ${k}`);
+    if (!['--catalogue', '--pin', '--rust-source', '--dir', '--env-prefix', '--zip-out', '--installed'].includes(k)) throw new Error(`unknown option ${k}`);
     if (argv[i + 1] === undefined) throw new Error(`${k} needs a value`);
     o[k.slice(2)] = argv[++i];
   }
   if (o['zip-out'] && !o.catalogue) throw new Error('--zip-out needs --catalogue');
   if ([o.catalogue, o.pin, o['rust-source']].filter(Boolean).length !== 1) throw new Error('give exactly one of --catalogue <toml>, --pin <json> and --rust-source <file>');
+  if (o.installed !== undefined && !o['rust-source']) throw new Error('--installed needs --rust-source');
   if (o['env-prefix'] && !/^[A-Z][A-Z0-9_]*$/.test(o['env-prefix'])) throw new Error('--env-prefix must be upper-case letters, digits and underscores');
   return o;
 }
 
 async function main(argv, env = process.env) {
   const o = parseArgs(argv);
+  if (o.installed !== undefined) {
+    const { version } = parseRustPin(readFileSync(o['rust-source'], 'utf8'));
+    const problem = installedProblem({ exe: o.installed, version });
+    if (problem) throw new Error(problem);
+    console.log(`the tests' browser is the pinned ${version}: ${o.installed}`);
+    return;
+  }
   const dir = o.dir ?? env.PADDOCK_TEST_BROWSER_DIR ?? join(homedir(), '.cache', 'paddock-test-browser');
   const exe = o.catalogue
     ? await installFromCatalogue({ text: readFileSync(o.catalogue, 'utf8'), dir, zipOut: o['zip-out'] })

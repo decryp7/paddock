@@ -825,6 +825,11 @@ impl Model {
         self.read_soon()
     }
 
+    /// Whether the folder is being read just now. What is seen can then be from before the scan ended.
+    pub fn is_reading(&self) -> bool {
+        self.out.is_some()
+    }
+
     /// Whether a folder is on its way that isn't the one that is seen.
     pub fn is_going(&self) -> bool {
         self.out.is_some() && self.seen.as_ref().is_none_or(|s| s.trail != self.trail)

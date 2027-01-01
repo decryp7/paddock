@@ -248,10 +248,6 @@ jobs:
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
           # The run whose failed tests go first in each leg; every leg still runs whole (tools/paddock-dev/src/plan_first.rs).
           PLAN_FAILED_FIRST: ${{ github.event.inputs.failed_first }}
-          # The scope of a rerun planner's reading of this run (plan_since::MODE_LINE). It is not the verdict: `./dev plan --ci` prints
-          # the line `plan scope: {json}` (ADR 0113), what the run does against what a push to main does, and `./dev ci verdict`
-          # compares them. No line of this workflow decides "complete".
-          PLAN_MODE_FULL: ${{ github.event_name == 'push' || inputs.app != '' || (github.event_name == 'workflow_dispatch' && github.event.inputs.base == '' && github.event.inputs.since_run == '') }}
           # A reused run (the step above): the planner switches every job off and declares that it ran nothing; the reused run decides
           # the commit.
           PLAN_REUSE: ${{ steps.reuse.outputs.reuse }}
@@ -260,11 +256,9 @@ jobs:
           # The plan record (ADR 0117 D13 amendment): the plan writes its scope line here and the next step uploads it as this run's artifact.
           PLAN_RECORD_FILE: ${{ runner.temp }}/plan-record/record.json
           EVENT: ${{ github.event_name }}
+        # Its line `plan scope: {json}` (ADR 0113) is what `./dev ci verdict` reads; no line of this workflow decides "complete".
         run: |
           ./dev plan --ci
-          # A smoke or affected-only selection (the graph planner's `partial`) is never a full run; the mode line says so (P2-4).
-          if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
-          echo "plan mode: full=$PLAN_MODE_FULL"
 
       # The record of this plan (ADR 0117 §8, D13 amended 2026-11-27): an artifact of this run, so this workflow writes
       # nothing to the repository (`permissions: contents: read`). The verdict reader reads its scope line through the Actions API, which lists only v4
@@ -325,8 +319,8 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
-    # Dyno needs GPUI's libraries, which version 4 of the image has, as in the kit's job; run-test.yml says where it comes from.
-    container: ${{ matrix.os == 'ubuntu-latest' && (matrix.app == 'dyno' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
+    # Dyno and Debrief need GPUI's libraries, which version 4 of the image has, as in the kit's job; run-test.yml says where it comes from.
+    container: ${{ matrix.os == 'ubuntu-latest' && ((matrix.app == 'dyno' || matrix.app == 'debrief') && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -463,6 +457,30 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci step --name "Install" --kind setup -- npm ci
 
+      # Debrief's tests link its pinned DuckDB. A missing store worker or browser fails its test instead of leaving it not measured; the browser
+      # is the image's, if it is the build that Debrief pins, and root, which Linux runs as, has to start it without its sandbox. The Mac opens no
+      # browser (.config/nextest.toml).
+      - name: What Debrief's tests need
+        if: matrix.app == 'debrief'
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          bash scripts/ci/libduckdb-env.sh
+          if [ "$RUNNER_OS" = Linux ]; then node ../../conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --rust-source app/src-tauri/src/browser/runtime.rs; fi
+          printf '%s=1\n' DEBRIEF_REQUIRE_STORE_WORKER DEBRIEF_REQUIRE_TEST_BROWSER DEBRIEF_BROWSER_NO_SANDBOX >> "$GITHUB_ENV"
+
+      # For the look after the tests. On Linux the daily debrief.yml looks (docs/testing/temp-leaks.md).
+      - name: Temp folders before Debrief's tests
+        id: temp-before
+        if: matrix.app == 'debrief' && runner.os == 'macOS'
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
+
       - uses: ./.gitea/actions/app-gates
         with:
           app: ${{ matrix.app }}
@@ -481,6 +499,14 @@ jobs:
           first: ${{ matrix.first }}
           graph-filter: ${{ matrix.graph_filter }}
           display: ${{ matrix.display }}
+
+      - name: No temp folders left behind by Debrief's tests
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.temp-before.outcome == 'success' }}
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --check "$RUNNER_TEMP/temp-leaks.json"
 
       # Nothing of this job may stay behind on a host: no fake runners or test programs of the app's tests (paddock.ci.json
       # `processPatterns`, each anchored on a folder of this job), no temp folders of its tests.
@@ -512,7 +538,7 @@ jobs:
   # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
   # Second, after the apps' jobs (`app` above says why, and how the order works): it is the longest on Linux, and it waited 5.5 to 12.8 min behind
   # short jobs when it came last (speed audit, 2026-11-25).
-  # The Linux tests run as 3 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/3`; the plan's
+  # The Linux tests run as 2 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/2`; the plan's
   # `plan_ci::partition_nextest_legs`; user decision 107a, 2026-11-27); Windows and macOS stay one leg each. The once-only steps
   # (lockfile, format, Clippy, Deny) run on partition 1 alone (`matrix.part_extra`).
   # A partition's log holds part of the package's tests, so the test-cache record (a whole package's pass) runs on unsplit legs only.
@@ -679,7 +705,7 @@ jobs:
           TEST_SKIP: ${{ matrix.test_skip }}
           # The packages whose pass of the same key the test cache reuses (ADR 0116): see the crates job's step.
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
-          # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
+          # The Linux partition (`, 2/2`, empty on the other legs): nextest's hash partition of the whole package's tests.
           PART_LABEL: ${{ matrix.part_label }}
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
           # A run with since_run: each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.

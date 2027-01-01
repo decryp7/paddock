@@ -446,6 +446,8 @@ impl DiskMap {
             .child(div().flex_1().min_h(px(0.0)).relative().child(filling(self.list.clone())))
             .children(self.more(seen, cx));
         let both = div().size_full().flex().gap(t.density.card_gap);
+        // For the tests: until then the rings can be those of a part of the folder, also when the scan has ended.
+        let both = both.when(!self.model.is_reading(), |d| d.debug_selector(|| "newest-rings".into()));
         both.child(left).child(right).into_any_element()
     }
 

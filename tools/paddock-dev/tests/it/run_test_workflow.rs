@@ -210,6 +210,9 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
 // build flags of a workspace's tests live once, in its contract (`nextestArgs`, read by `contract::nextest_args`), and every leg that
 // runs those tests, and run-test, splices `./dev ci nextest-args --workspace <ws>`: none names a build flag of its own.
 
+/// The step of `app-gates` that runs an app's Rust checks and tests.
+const APP_TESTS: &str = "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)";
+
 /// One leg that runs a workspace's tests: the file, the job (`None` for a composite action), the step's name and the `--workspace`
 /// value its `ci nextest-args` call names.
 const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
@@ -220,12 +223,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
         "crates",
     ),
     (".gitea/workflows/ci.yml", Some("paddock-dev"), "Tests", "tools/paddock-dev"),
-    (
-        ".gitea/actions/app-gates/action.yml",
-        None,
-        "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
-        "\"$CARGO_DIR\"",
-    ),
+    (".gitea/actions/app-gates/action.yml", None, APP_TESTS, "\"$CARGO_DIR\""),
     (".gitea/workflows/run-test.yml", Some("run-test"), "Tests", "\"$WORKSPACE\""),
 ];
 
@@ -266,6 +264,59 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
         steps[library]["env"]["ACTIONS_RUNTIME_TOKEN"].as_str(),
         Some(""),
         "the step that runs the branch's script does not see the job's token"
+    );
+}
+
+/// Debrief's tests take the browser of the CI image. Is it the build that Debrief pins? That is asked in the job itself, before the tests, wherever
+/// they run: no change of the pin starts a test that compares the two files.
+#[test]
+fn debriefs_tests_start_only_with_the_browser_that_it_pins() {
+    let asks = "node ../../conformance/ci/install-test-browser.mjs --installed \"${CHROMIUM_TEST_PATH:-}\" --rust-source app/src-tauri/src/browser/runtime.rs";
+    let in_order = |text: &str, job: &str| {
+        let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+        let steps = doc["jobs"][job]["steps"].as_vec().unwrap();
+        let tests = steps
+            .iter()
+            .position(|s| {
+                s["uses"].as_str() == Some("./.gitea/actions/app-gates")
+                    || s["run"].as_str().is_some_and(|r| r.contains("cargo nextest run"))
+            })
+            .expect("no step runs the tests");
+        steps[..tests].iter().any(|s| s["run"].as_str().is_some_and(|r| r.contains(asks)))
+    };
+    for (file, job) in [("ci.yml", "app"), ("debrief.yml", "rust-test"), ("run-test.yml", "run-test")] {
+        let text = read_real(&format!(".gitea/workflows/{file}"));
+        assert!(in_order(&text, job), "{file}, job {job}: no step before the tests asks `{asks}`");
+        assert!(
+            !in_order(&text.replace("--installed", "--dir"), job),
+            "{file}: the look does not see a missing question"
+        );
+    }
+}
+
+/// The steps of a job that can read the key for the finished `./dev`; the whole job counts as a step named `env`.
+fn steps_with_the_key(job: &Yaml) -> Vec<String> {
+    let holds = |env: &Yaml| {
+        let values = env.as_hash().into_iter().flatten().filter_map(|(_, v)| v.as_str());
+        values.into_iter().any(|v| v.contains("BUILD_INPUTS_TOKEN"))
+    };
+    let steps = job["steps"].as_vec().unwrap().iter().filter(|s| holds(&s["env"]));
+    let names = steps.map(|s| s["uses"].as_str().or(s["name"].as_str()).unwrap_or("?").to_string());
+    holds(&job["env"]).then(|| "env".to_string()).into_iter().chain(names).collect()
+}
+
+/// The jobs of Debrief's daily run start tests and foreign build scripts. None of those sees the key: only the step that fetches the tool has it.
+#[test]
+fn debriefs_daily_run_gives_the_key_only_to_the_step_that_fetches_the_tool() {
+    let doc = &YamlLoader::load_from_str(&read_real(".gitea/workflows/debrief.yml")).unwrap()[0];
+    for job in ["rust-test", "plugin-sdk"] {
+        assert_eq!(steps_with_the_key(&doc["jobs"][job]), ["./.gitea/actions/setup-rust"], "{job}");
+    }
+    let planted =
+        "env: { T: '${{ secrets.BUILD_INPUTS_TOKEN }}' }\nsteps:\n  - name: Tests\n    env: { T: '${{ secrets.BUILD_INPUTS_TOKEN }}' }\n";
+    assert_eq!(
+        steps_with_the_key(&YamlLoader::load_from_str(planted).unwrap()[0]),
+        ["env", "Tests"]
     );
 }
 
@@ -327,7 +378,7 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
     }
 }
 
-/// In these four places paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the
+/// In these places the tests of paddock-dev, the shared crates and the apps run without root's right to pass over file rights. Whether the
 /// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]
 fn the_tests_of_a_lost_right_can_look_in_every_place() {
@@ -335,6 +386,12 @@ fn the_tests_of_a_lost_right_can_look_in_every_place() {
     for script in [ci("paddock-dev", "Tests"), ci("crate", "Tests (workspace, every feature)")] {
         assert!(script.contains("--kind test --obey-file-rights "), "{script}");
     }
+    let app = step_script(&read_real(".gitea/actions/app-gates/action.yml"), None, APP_TESTS).unwrap();
+    assert!(
+        app.contains("if [ \"$kind\" = test ]; then rights=(--obey-file-rights); fi")
+            && app.contains("--kind \"$kind\" ${rights[@]+\"${rights[@]}\"} -- "),
+        "{app}"
+    );
     let coverage = ci("crates", "Coverage (>= 90 % lines; 99 % security target report-only)");
     assert!(
         coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),

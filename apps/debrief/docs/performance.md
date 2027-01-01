@@ -67,6 +67,31 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
 
+### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
+
+- **Commit:** the kit at fd9f46b34a; a measuring program outside the repository, kept with the notes of the branch
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB; rustc 1.100.0
+- **Load:** 1-minute load 19 to 22 from other work on the Mac; so the processor time of the drawing thread is counted, not only the clock
+- **Build:** release, thin LTO; a window in memory, 1,000 by 900 points
+- **Corpus:** made up: bars of 1 to 15 points. Busy: each bar has a height of its own (chance makes 1 in 15 equal). Quiet: runs of ten.
+  Every frame moves the picture on by three bars.
+- **Command:** `LOOK=1 bars`; 1,000 frames for each line after 20 that don't count; one run
+- **Numbers** (processor time for one frame in ms: median / 99 of 100 / slowest):
+
+  | Way to draw | Quiet | Busy | Budget | Verdict |
+  |---|---|---|---|---|
+  | Nothing but the window | 0.01 / 0.02 / 0.03 | 0.01 / 0.01 / 0.03 | 8.3 (120 Hz) | — |
+  | One rectangle for each bar | 1.77 / 2.07 / 2.32 | 1.75 / 2.06 / 2.12 | 8.3 | fits |
+  | Neighbours of the same height as one rectangle | 0.20 / 0.24 / 0.25 | 1.72 / 2.07 / 2.24 | 8.3 | adopt |
+  | One filled outline for each lane | 0.64 / 0.75 / 0.78 | 3.26 / 3.66 / 3.70 | 8.3 | reject |
+
+- **With the graphics card, rough:** a picture draws three frames and copies one back. Less the empty window and divided by three, a busy frame
+  takes about 5.1 ms with one rectangle for each bar or merged, 8.4 ms as outlines; a quiet one 0.6 ms merged.
+- **Check:** the pictures of the three ways are the same in every one of 3.6 million pixels, quiet and busy.
+- **Memory measure:** not measured
+- **Not measured:** a real window on a screen, labels and text, the preparing of the bars from data, Windows, a wider window. 1,800 points would
+  make 90,000 bars and by the rough numbers about 9 ms, so a lane needs a limit for its bars.
+
 ### 2026-11-10, store worker import peak at 20 copies: file order, freed pages and the chunk reader (branch `fix/debrief-import-memory`)
 
 - **Commit:** `origin/train/2026-11-09-3` 67a633ef3; change on `fix/debrief-import-memory`
@@ -697,6 +722,26 @@ some fields; "n/s" means the source does not state them.
 - ADR 0050: rendering a dialog window went from about 345 to about 320 ms (production build in Chromium, median of 5, 2026-10-23).
 
 ## Results history: build and link times (newest first)
+
+### 2027-01-01, a second build of the app without a change (branch `feat/debrief-first`, roadmap 1115)
+
+- **Cause:** `app/src-tauri/build.rs` named `../../.git/HEAD`, a file that is missing since the monorepo, so Cargo ran the script and compiled
+  the app again at every build. It also put the short commit into the compile key. The script is gone; a release gives its commit in
+  `PADDOCK_BUILD_COMMIT`, as for Dyno, and every other build says "development build".
+- **Commit:** 67100f79fd with the old script; the same with the repair. "After a commit" is 7eb8fa441f, which changes no file of Debrief.
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB; rustc 1.100.0
+- **Load:** 1-minute load 11 to 31, from other work on the Mac; each number is one build or two, so read them as sizes
+- **Build:** debug (`dev`), incremental, one build folder, the dependencies built before
+- **Command:** in `apps/debrief`: `../../dev run -- cargo build --config "build.target-dir='<folder>'" --locked -p debrief-app`, several times in a row
+- **Numbers** (Cargo's own "Finished" time):
+
+  | Measure | Old script | Repair | Budget | Verdict |
+  |---|---|---|---|---|
+  | Build again, nothing changed | 1.87 s, 1.83 s; 1 package compiled | 0.19 s, 0.17 s; none compiled | none | adopt |
+  | Build after a commit that changes nothing of Debrief | 2.04 s; 1 package compiled | 0.17 s; none compiled (after the commit of the repair itself) | none | adopt |
+
+- **Memory measure:** not measured (build time only)
+- **Not measured:** the gain in CI, where nothing is incremental and the shared cache can answer for the app's package now.
 
 ### 2026-10-29, incremental rebuild and link time (docs/link-time)
 
