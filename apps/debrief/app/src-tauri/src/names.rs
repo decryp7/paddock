@@ -673,7 +673,7 @@ fn feedback(
     let note = state.names.save();
     match (fact, full) {
         (None, true) => Err(invalid(format!(
-            "Debrief keeps at most {MAX_FACTS} corrections of names, and has that many. Undo one, then try again"
+            "Debrief keeps at most {MAX_FACTS} corrections of names, and has that many. Undo the latest one, then try again"
         ))),
         _ => Ok(FactReply { fact, note }),
     }
