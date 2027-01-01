@@ -145,7 +145,11 @@ impl Focusable for List {
     }
 }
 
-impl Content for List {}
+impl Content for List {
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+}
 
 /// A text to change.
 struct Notes {
