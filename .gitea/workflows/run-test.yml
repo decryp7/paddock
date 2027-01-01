@@ -286,7 +286,7 @@ jobs:
       # What the app's contract prepares, as its leg of ci.yml does and only where that does: on Linux. Without it a test that needs the packages
       # of another system (Dyno's cargo_tree_finds_no_keychain_adapter_for_macos) is red or green by what the machine happens to have (roadmap 1982).
       - name: Prepare the app
-        if: ${{ success() && runner.os == 'Linux' && startsWith(inputs.workspace, 'apps/') }}
+        if: ${{ always() && runner.os == 'Linux' && startsWith(inputs.workspace, 'apps/') }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
