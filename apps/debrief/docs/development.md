@@ -241,12 +241,13 @@ web window; the GPUI version brings its own.
 
 Gitea Actions workflows live in [`.gitea/workflows/`](../.gitea/workflows/):
 
-- **`debrief.yml`** (formerly `build.yml`) runs on pushes to `main`, pull requests, `debrief-v*` tags, nightly (06:03 local, UTC+8, on `main`; schedule table in [docs/ci-schedules.md](../../../docs/ci-schedules.md)) and on
-  demand (`workflow_dispatch`):
-  1. *rust-lint*: `fmt`, `clippy -D warnings`.
-  2. *rust-test* (Linux) and *rust-test-macos*: `cargo nextest run --profile ci` and the doc tests.
-  3. *plugin-sdk*: the templates for plugin authors.
-  4. *licences*: `cargo-deny` and a check that the generated third-party notices are up to date.
+- **`ci.yml`**, job `app debrief` (Linux and macOS): the checks and tests of a branch, a landing and the nightly. What it runs stands in
+  [paddock.ci.json](../paddock.ci.json): format, Clippy, the tests, each program built alone, the licences and the third-party notices.
+- **`debrief.yml`** runs daily on Linux and by hand, always the whole of it (schedule table in [docs/ci-schedules.md](../../../docs/ci-schedules.md)):
+  1. *rust-test*: the whole suite once more at the app's own thread counts, a look for temp folders left behind, and the memory budget of a release build.
+  2. *plugin-sdk*: a new plugin project of every kind is built; one is tested, packed and signed.
+
+  It repeats no part of a red run. For one red test: `./dev ci run-test`; else start it again.
 
   No installer is built and nothing is released until the GPUI version (roadmap 1706). How it was done: [docs/releasing.md](releasing.md).
 - **`fuzz.yml`** fuzzes every parser nightly (and on demand) in five shards and uploads reproducers on failure.

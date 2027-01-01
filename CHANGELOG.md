@@ -4,6 +4,34 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The tool's contract tests run once in a run, not twice (roadmap 2065)
+
+- The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
+  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
+- `./dev ci run <project> <phase> <more phases>` runs several phases in order. The push check's row `conformance-tests` uses it, so it runs the same tests as before.
+
+### The job that compared the test cache with the plan is gone (roadmap 2042)
+
+- `ci.yml` has no job `test cache (shadow report)` any more. The reuse of test results rests until 31 January 2027, decided by the user on 1 January 2027, and `docs/test-cache.toml` names
+  no run. A number may come back only after the key names every crate that a test is built from (roadmap 2075).
+
+### A dispatch goes on when all runners of a system are offline (roadmap 2036)
+
+- `./dev ci dispatch` and `./dev land` refused to start a run while every Windows or every macOS runner was offline. They now name these runners in a warning and start the run; its jobs wait
+  for the runner. One runner that is still there is enough for no warning. Decided by the user on 1 January 2027; it changes decision 393.
+
+### An app's licence list is made only when something it is made from has changed (roadmap 2065)
+
+- The step "Check the notices" of an app's Linux job runs when its entry `notices-<app>` in `docs/generators.toml` is due, the same question as the push check's. Else the plan's log says
+  that the list was not looked at, and since which commit. A release, a tag, the nightly, a run without a base and everything that cannot be read make it as before.
+- The entries now name every file the list is made from: the `Cargo.toml` of the app, the shared crates and the kit, the accepted licences, the pinned Rust version, and the step itself. A
+  test follows the app's crates and the script's imports, and finds a file that an entry misses. So a push that changes one of them looks at the list too.
+
+### A day that tested nothing hides no red test of the week (roadmap 2043)
+
+- `./dev ci fix-items --weekly` goes back over runs of `debrief.yml` that are known to have tested nothing, at most to the newest Sunday's run. Before, it read only the newest run, and now
+  that the workflow starts daily, Monday's empty run would have hidden Sunday's red tests. A run that cannot be read ends the search as not measured. `weekly-apps.yml` is read as before.
+
 ### An app's own workflow takes no part of an earlier run (roadmap 2043)
 
 - `./dev plan --ci --app <app>` refuses `PLAN_SINCE_RUN` and names the next step: start the workflow again. Only `debrief.yml` could do it, and what is left of that workflow always does

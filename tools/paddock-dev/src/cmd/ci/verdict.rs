@@ -9,7 +9,7 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 380;
 
 /// Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks
-/// it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides.
+/// it). A run counts when the scope its plan job logged (`plan scope:`) covers what a push to main does; the newest such run decides.
 /// Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or
 /// fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass).
 #[derive(clap::Args)]

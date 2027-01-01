@@ -23,7 +23,7 @@ switches on, for a landing run (its role, `ci_runs/role.rs`) with `PLAN_LANDING_
 for it (rule 54 (a4)). With the phase it switches on only the phase's apps (none since 23 December 2026), and a product the branch reaches is named
 `landing run: <app> is not switched on` (user decision 508, 2026-12-17; decision 892 of 2026-12-22). The switch goes before the phase ends.
 
-**A push to main reuses a green landing run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
+**A push to main reuses a green landing run (ER-49, user, 2026-11-21).** `ci.yml` asks `./dev ci reuse` first for a push
 to main: when `./dev ci verdict`'s reader finds a complete green run of the same workflow on that exact commit (the landing's
 dispatch, when main fast-forwards to its head) and no job log of it has a FLAKY test, the push run ends early, runs no job and
 declares that it ran nothing (`PLAN_REUSE`; ADR 0113), so no reader counts it; its summary names the reused run. The asking run is left out of the runs it reads. A run
@@ -109,7 +109,7 @@ landing that reaches the app and every night while the app is active, and in the
 An app's fuzz targets can't stand in a contract, because they need another image. They are jobs of `weekly-apps.yml`, or of the app's own workflow.
 
 **Foundation first (user, 2026-11-24):** "Focus on foundation first then slowly turn the products on one by one." Branch
-CI (ci.yml, debrief.yml and the release workflows' plans) run the foundation, that is the shared crates, the ui packages,
+CI (ci.yml and the release workflows' plans) run the foundation, that is the shared crates, the ui packages,
 paddock-dev, conformance, icons, eslint and the workflow and gates checks, plus only the apps named in `docs/ci-active-apps.toml`:
 
 ```toml
@@ -124,7 +124,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   names them (`"inactive": [...]`) with both `ran` and `need` leaving them out. A foundation run is therefore complete for the
   foundation and the active apps, never for an inactive one. A push to main reuses a landing run of the same commit as before
   (ER-49): the set is data in the tree, so both read the same one.
-- `./dev plan --ci --app <app>` (debrief.yml, the release workflows' plan action) answers `false` for an inactive app, writes
+- `./dev plan --ci --app <app>` (the release workflows' plan action) answers `false` for an inactive app, writes
   `inactive=true` and says "Inactive" in the job summary; a manual run's release verdict says NOT MEASURED and fails (exit 6, ER-33: no app job ran); a push only says so.
 - **The nightly reads the set too (user decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24).** A full check (a `schedule`
   event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation and the apps `docs/ci-active-apps.toml`
@@ -132,25 +132,26 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   complete for what it planned, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
   complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.
   **The apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per product app that is a leg of
-  ci.yml, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
-  weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
+  ci.yml, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing).
+  What Debrief tests beside its leg (the suite at the app's own thread counts, the memory budget, the plugin templates) is in debrief.yml: daily while Debrief is in work, on Sundays (08:03) while it waits. Both give way to a landing as the other schedules do (`schedule-skip`). The weekly run's 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks: a test failure that a shared change causes in an inactive app shows up at worst after two weeks. debrief.yml asks for 36 h, so its Sunday run never gives way while Debrief waits. **The weekly workflow is a file of its
   own on purpose:** every reader of "the newest nightly" (the red-nightly hold, the base search, `ci fix-items --nightly`
   without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
-  green or red. The failures of both are listed as fix items of their app with `./dev ci fix-items --weekly`, which finds this week's two runs itself; they never stop a landing.
+  green or red. The failures of both are listed as fix items of their app with `./dev ci fix-items --weekly`; they never stop a landing.
+  It finds the two runs itself. For `weekly-apps.yml` it takes the newest. For debrief.yml it goes back over runs that are known to have tested nothing, at most to the newest Sunday's run; a run that it cannot read ends the search as not measured.
   **What a night or a weekly run tested is read from the run's own record** (`ci_runs/tested.rs`): the scope each plan job logged and the jobs it expects, never a list of job names to leave out. A night no plan job of which ran tested nothing:
   it is passed over, so it never clears the red night before it (run 10165). In the weekly run each app the workflow calls needs its declared legs finished; one without is named "not measured" while the others are read. An unreadable record is not measured.
   A run that gave way to a landing, or a schedule that did not start, is "not measured" there (exit 6), never green (ER-33). Every text that says which run tests an
   inactive app reads it from the app's contract (`active_apps::tested_by`); Pacenotes and Sighter declare no CI, so nothing tests them.
-  **Making an app active is one line in `docs/ci-active-apps.toml` (Debrief is no leg of ci.yml, so activating it also needs its cron line in debrief.yml changed to daily); the run of that commit plans it in full (its first full run, `resume`)**, and from then on
+  **Making an app active is one line in `docs/ci-active-apps.toml`; the run of that commit plans it in full (its first full run, `resume`)**, and from then on
   the nightly runs it.
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
-  whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run (daily 08:03 UTC+8, `3 0 * * *`, while Debrief is in work, else weekly on Sundays, `3 0 * * 0`) plans its app (`active_apps::own_full_run`) and is a full
-  run, with the yield to a landing and the bound of schedule-skip (36 h daily, 192 h weekly); (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
+  whose plan job passed as neutral, so the form is: (1) Sunday's run of debrief.yml
+  never asks whether Debrief is active, so each week has one full run (`3 0 * * *`, 08:03 UTC+8). On the other days a run without Debrief in `docs/ci-active-apps.toml` ends at once; that is
+  meant, and its summary says "This run measured nothing" with the reason (roadmap 2043); (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
-  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25; debrief-fuzz is weekly even then, decision of 2027-01-01): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip
+  a debrief.yml run's jobs, not its mark. **An app's other schedules follow the set** (user, 2026-11-25; debrief-fuzz is weekly even then, decision of 2027-01-01): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
 - **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that

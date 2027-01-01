@@ -618,15 +618,15 @@ fn a_script_reading_markdown_files_is_found() {
 /// Every test of this file runs in the conformance job's step (ER-41: that job is planned for every change, so the whole-tree
 /// contracts do not depend on which project a change marks). The step's filter is read from the conformance contract.
 #[test]
-fn every_contracts_test_runs_in_the_conformance_step() {
+fn every_contracts_test_runs_in_the_conformance_step_and_in_the_tools_whole_suite() {
     let contract = json("conformance/paddock.ci.json");
-    let step = contract["tests"]
+    let step = contract["toolTests"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
         .find(|l| l.contains("nextest") && l.contains("contracts::"))
-        .expect("conformance/paddock.ci.json `tests` has a nextest step for contracts::");
+        .expect("conformance/paddock.ci.json `toolTests` has a nextest step for contracts::");
     let filter = step
         .split("-E ")
         .nth(1)
@@ -693,6 +693,16 @@ fn every_contracts_test_runs_in_the_conformance_step() {
     );
     let extra: Vec<&String> = others.iter().filter(|n| selected(n)).collect();
     assert!(extra.is_empty(), "the step selects audit tests that read no fixture: {extra:?}");
+    // The step stays out when the jobs `paddock-dev` run the whole suite (roadmap 2065), so no setting of nextest may hide a test from it.
+    let settings: toml::Value = toml::from_str(&read("tools/paddock-dev/.config/nextest.toml")).unwrap();
+    for profile in ["default", "ci"] {
+        let profile = &settings["profile"][profile];
+        assert!(
+            profile.get("slow-timeout").is_some() || profile.get("junit").is_some(),
+            "the profile was read"
+        );
+        assert!(profile.get("default-filter").is_none(), "a whole run leaves tests out: {profile:?}");
+    }
 }
 
 fn normalize(path: &str) -> String {

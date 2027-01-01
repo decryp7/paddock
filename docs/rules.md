@@ -272,7 +272,7 @@ every open origin branch), which replaces every citation and sets the rule field
     the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
     a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
     catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
-    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
+    <id>` shows the plan; only `ci.yml` takes it, every other workflow starts again whole); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test

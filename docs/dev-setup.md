@@ -565,7 +565,7 @@ Esc is silence until the next turn ends normally. An open question or permission
     file. Nothing outside the worktree and its build folder is written (HOME and the primary checkout are never touched).
 
   Without it the real store worker test (`health::commands::tests::build_a_real_store_worker_...`) reports `NOT MEASURED` on stderr
-  with this command as the next step and passes; with `DEBRIEF_REQUIRE_STORE_WORKER=1` (set in debrief.yml's two test jobs) a missing
+  with this command as the next step and passes; with `DEBRIEF_REQUIRE_STORE_WORKER=1` (set by Debrief's legs of ci.yml and by debrief.yml) a missing
   libduckdb fails it and a missing worker is built by the test, as before (ER-33).
 - **One integration-test binary per crate:** `tests/it/main.rs` declares one module per test file (`mod pool;` for
   `tests/it/pool.rs`), shared helpers in `tests/it/common/` or `tests/it/support/`. Linking one binary per file cost more

@@ -97,6 +97,17 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
     Some("whole-tree tests: added to this landing run (paddock-dev not reached by the diff)".to_string())
 }
 
+/// The plan job's output that says [`runs_whole`].
+pub const WHOLE_OUTPUT: &str = "paddock_dev_whole";
+
+/// Whether the jobs `paddock-dev` run the tool's whole suite. The job `conformance` then leaves out the phase `toolTests` of its contract, which
+/// builds the same tests to run 28 of them (roadmap 2065). A suite that is narrowed in any way, the class of this module included, doesn't count.
+pub fn runs_whole(plan: &Value) -> bool {
+    plan["paddockDev"] == json!(true)
+        && plan["graph"].get("paddock-dev").is_none()
+        && plan["filters"]["paddockDev"].as_str().is_none_or(str::is_empty)
+}
+
 /// Whether this module made the plan's whole selection of paddock-dev (modes exactly [`MODE`]): a selection that was narrowed to
 /// affected tests or a smoke set and only joined by the class is not, and keeps its own lint steps.
 pub fn is_class_run(plan: &Value) -> bool {
@@ -163,6 +174,28 @@ mod tests {
             let mut p = untouched();
             add_to_landing_plan(&mut p, &set, true);
             assert_eq!(p["paddockDev"], true, "{set:?}");
+        }
+    }
+
+    /// Roadmap 2065, C: the job `conformance` leaves the tool's contract tests to the jobs `paddock-dev` only when these run the whole suite.
+    #[test]
+    fn the_tools_whole_suite_runs_only_when_it_is_reached_and_nothing_narrows_it() {
+        let whole = json!({"paddockDev": true, "graph": {}, "why": {}, "packages": {}, "filters": {"paddockDev": ""}});
+        let mut class = untouched();
+        add_to_landing_plan(&mut class, &files(&["apps/dyno/app/src/a.ts"]), true);
+        let mut smoke = whole.clone();
+        smoke["graph"]["paddock-dev"] = json!({"modes": ["smoke"], "nextest": "test(/^contracts::/)"});
+        let mut filtered = whole.clone();
+        filtered["filters"]["paddockDev"] = json!("package(=paddock-slots)");
+        for (what, plan, want) in [
+            ("reached", &whole, true),
+            ("not reached", &untouched(), false),
+            ("a landing added the whole-tree class alone", &class, false),
+            ("a small set", &smoke, false),
+            ("some packages", &filtered, false),
+            ("a plan that says nothing", &json!({}), false),
+        ] {
+            assert_eq!(runs_whole(plan), want, "{what}");
         }
     }
 
