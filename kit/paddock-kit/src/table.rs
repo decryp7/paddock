@@ -655,15 +655,23 @@ impl<R: Rows> Table<R> {
         // A wider view or a column less can leave less to scroll.
         self.across.row = shown.iter().map(|(_, width)| f64::from(*width)).sum();
         // At least one pixel, as for the widths: without any, no column would be in view.
-        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(1.0));
+        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - PAD).max(
+            if planted("a_table_without_any_room_shows_the_column_at_its_edge") {
+                0.0
+            } else {
+                1.0
+            },
+        ));
         self.across.to(self.across.top);
-        if self.below() != below {
+        if !planted("the_whole_height_has_room_for_the_bar_below") && self.below() != below {
             // The page that gives it its whole height asked for that before this was known.
             let table = cx.weak_entity();
             window.defer(cx, move |_, cx| crate::if_there(table.update(cx, |_, cx| cx.notify())));
         }
         self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD - self.below()).max(0.0));
-        self.settle();
+        if !planted("a_lower_window_keeps_the_newest_row_in_view") {
+            self.settle();
+        }
         if self.centres && self.scroll.view > 0.0 {
             self.centres = false;
             if let Some(place) = self.selected().and_then(|key| self.rows.place(key)) {
@@ -735,6 +743,11 @@ impl<R: Rows> Table<R> {
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
                 .into_any_element()
         });
+        let begins = if planted("the_titles_and_the_rows_move_sideways_together") {
+            begins * 0.0
+        } else {
+            begins
+        };
         let titles = self.row_of(titles.collect(), begins);
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
             let opens = cx.listener(|table: &mut Self, e: &ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx));
@@ -1135,4 +1148,9 @@ impl<R: Rows> Render for Table<R> {
             )
             .children(menu::shown(&self.menu))
     }
+}
+
+/// A planted fault, in the test with this name only.
+fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
 }
