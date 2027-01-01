@@ -366,7 +366,7 @@ impl Panel for DockPanel {
             menu::open(entries, at, None, |panel: &mut Self| &mut panel.menu, panel, window, cx);
         };
         let place = canvas(move |bounds, _, _| place.set(bounds), |_, (), _, _| {});
-        let button = button.chosen(self.menu.is_some()).on_click(cx.listener(open));
+        let button = button.small().chosen(self.menu.is_some()).on_click(cx.listener(open));
         Some(
             div()
                 .relative()

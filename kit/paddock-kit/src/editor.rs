@@ -37,7 +37,7 @@ mod suggest;
 pub use marks::{Mark, Severity};
 pub use parts::{Kind as PartKind, Part};
 pub use suggest::{Answer, Asked, Suggestion};
-use suggest::{Help, Knows, List};
+use suggest::{Held, Help, Knows, List};
 
 /// The person changed the text. What [`Code::set`] brings doesn't count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,11 +77,11 @@ pub struct Code {
     wrong: Option<(Severity, SharedString)>,
     painted: parts::Painted,
     suggests: bool,
-    help: Option<Help>,
+    help: Held,
     /// Why the program had no suggestions the last time. It stays until an answer comes.
     failed: Option<SharedString>,
-    /// The next change is the program's, and it knows of it.
-    quiet: bool,
+    /// So many of the next changes are the program's, and it knows of them.
+    own: usize,
     _hears: [Subscription; 4],
 }
 
@@ -140,9 +140,9 @@ impl Code {
             wrong: None,
             painted,
             suggests: false,
-            help: None,
+            help: Held::default(),
             failed: None,
-            quiet: false,
+            own: 0,
             _hears: hears,
         }
     }
@@ -169,7 +169,7 @@ impl Code {
     pub fn read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.read_only = read_only;
         if read_only {
-            self.help = None;
+            self.help.end();
         }
         cx.notify();
     }
@@ -261,21 +261,13 @@ impl Code {
             state.set_selected_range(at..at, cx);
             state.set_scroll_offset(sight, cx);
         });
-        self.quiet = true;
+        self.own += 1;
     }
 
     /// What was said of the earlier text.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.wrong = None;
         self.painted.marks(&[], cx);
-        // A question for the new text may be open already.
-        if self
-            .help
-            .as_ref()
-            .is_some_and(|help| *self.editor.read(cx).text() != *help.asked.text)
-        {
-            self.help = None;
-        }
         cx.notify();
     }
 
@@ -283,7 +275,7 @@ impl Code {
         match event {
             // An observer isn't told of it: GPUI says it while it draws.
             InputEvent::Blur => self.unhelp(cx),
-            InputEvent::Change if std::mem::take(&mut self.quiet) => {}
+            InputEvent::Change if self.own > 0 => self.own -= 1,
             InputEvent::Change => {
                 self.clear(cx);
                 self.stays_one_line(window, cx);
@@ -297,16 +289,16 @@ impl Code {
         }
     }
 
-    /// Something changed in the editor. What is known of the suggestions holds only where the cursor was.
+    /// Something changed in the editor, and it may be another text or another place now.
     fn looks(&mut self, editor: Entity<EditorState>, _: &mut Window, cx: &mut Context<Self>) {
-        if self.help.as_ref().is_some_and(|help| help.asked.at != editor.read(cx).cursor()) {
+        if self.help.is_old(editor.read(cx)) {
             self.unhelp(cx);
         }
     }
 
     /// Ends the question or its list.
     fn unhelp(&mut self, cx: &mut Context<Self>) {
-        self.help = None;
+        self.help.end();
         cx.notify();
     }
 
@@ -341,7 +333,7 @@ impl Code {
     fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let held = key.modifiers;
         let (only_shift, none) = (!(held.control || held.alt || held.platform || held.function), !held.modified());
-        let list = self.help.as_mut().and_then(Help::list);
+        let list = self.help.now_mut(self.editor.read(cx)).and_then(Help::list);
         match key.key.as_str() {
             way @ ("up" | "down") if none && let Some(list) = list => {
                 list.step(way == "down");
@@ -350,8 +342,8 @@ impl Code {
             }
             "enter" if none && self.form == Form::Lines => self.accepts(window, cx),
             // It closes the list and nothing else. An open question ends, and the key goes on.
-            "escape" if none && self.help.is_some() => {
-                let closes = self.help.as_mut().and_then(Help::list).is_some();
+            "escape" if none && self.help.now(self.editor.read(cx)).is_some() => {
+                let closes = self.help.now_mut(self.editor.read(cx)).and_then(Help::list).is_some();
                 self.unhelp(cx);
                 closes
             }
@@ -381,10 +373,9 @@ impl Code {
 
     /// The chosen suggestion is written. `false`: no list is open.
     fn accepts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(one) = self.help.as_mut().and_then(Help::list).and_then(|list| {
-            let text = self.editor.read(cx).text();
-            list.takes(text)
-        }) else {
+        let editor = self.editor.read(cx);
+        let list = self.help.now_mut(editor).and_then(Help::list);
+        let Some(one) = list.and_then(|list| list.takes(editor.text())) else {
             return false;
         };
         self.unhelp(cx);
@@ -395,7 +386,7 @@ impl Code {
 
     /// The person asks for suggestions with the keys, so they are told also when there are none.
     fn asks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help.as_mut().and_then(Help::list).is_none() {
+        if self.help.now_mut(self.editor.read(cx)).and_then(Help::list).is_none() {
             self.editor.update(cx, |state, cx| state.show_completions(window, cx));
         }
     }
@@ -406,30 +397,28 @@ impl Code {
             let answer = answer.await;
             if_there(code.update(cx, |code, cx| code.answered(answer, cx)));
         });
-        self.help = Some(Help {
+        self.help.put(Help {
             asked,
             knows: Knows::Open { _answer },
         });
         cx.notify();
     }
 
-    /// The open question has its answer. It comes only while the text and the cursor are those of the question.
+    /// The open question has its answer.
     fn answered(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let Some(help) = self.help.take() else { return };
+        let Some(help) = self.help.take(self.editor.read(cx)) else {
+            return;
+        };
         self.failed = None;
         match answer.map(|items| List::new(items, &help.asked.text)) {
-            Ok(Some(list)) => {
-                self.help = Some(Help {
-                    knows: Knows::List(list),
-                    ..help
-                })
-            }
-            Ok(None) if help.asked.by_key => {
-                self.help = Some(Help {
-                    knows: Knows::Nothing,
-                    ..help
-                })
-            }
+            Ok(Some(list)) => self.help.put(Help {
+                knows: Knows::List(list),
+                ..help
+            }),
+            Ok(None) if help.asked.by_key => self.help.put(Help {
+                knows: Knows::Nothing,
+                ..help
+            }),
             Ok(None) => {}
             Err(why) => {
                 log::warn!("the text {} gets no suggestions: {why}", self.id);
@@ -460,8 +449,8 @@ impl Code {
     }
 
     /// What there is to say about the suggestions, where the person can't see it from the list.
-    fn note(&self) -> Option<SharedString> {
-        match &self.help {
+    fn note(&self, cx: &App) -> Option<SharedString> {
+        match self.help.now(self.editor.read(cx)) {
             Some(Help {
                 asked: Asked { by_key: true, .. },
                 knows: Knows::Open { .. },
@@ -520,8 +509,8 @@ impl Code {
     }
 
     /// What it says about the text, apart from the marks.
-    pub fn says(&self) -> Option<SharedString> {
-        self.waits().or_else(|| self.note())
+    pub fn says(&self, cx: &App) -> Option<SharedString> {
+        self.waits().or_else(|| self.note(cx))
     }
 
     /// What it says about the marks.
@@ -530,8 +519,8 @@ impl Code {
     }
 
     /// What the open list offers, and how many there are.
-    pub fn offers(&self) -> Option<(Vec<SharedString>, usize)> {
-        match &self.help.as_ref()?.knows {
+    pub fn offers(&self, cx: &App) -> Option<(Vec<SharedString>, usize)> {
+        match &self.help.now(self.editor.read(cx))?.knows {
             Knows::List(list) => Some((list.rows.shown().iter().map(|one| one.label.clone()).collect(), list.rows.all())),
             Knows::Open { .. } | Knows::Nothing => None,
         }
@@ -578,7 +567,7 @@ impl Render for Code {
                 .child(Icon::new(icon).size(px(14.0)).flex_none())
                 .child(sentence(words).min_w(px(0.0)).line_clamp(3))
         });
-        let note = self.waits().or_else(|| self.note()).map(|words| {
+        let note = self.waits().or_else(|| self.note(cx)).map(|words| {
             let id = self.id.clone();
             div()
                 .debug_selector(move || format!("{id}-note"))
@@ -619,7 +608,7 @@ impl Render for Code {
 /// One line of it as a field of a form, with what is wrong with it below.
 pub fn field(code: &Entity<Code>, label: impl Into<SharedString>, cx: &mut App) -> Field {
     let (id, wrong) = (code.read(cx).id.clone(), code.read(cx).wrong.clone());
-    let (waits, note) = (code.read(cx).waits(), code.read(cx).note());
+    let (waits, note) = (code.read(cx).waits(), code.read(cx).note(cx));
     let take = code.update(cx, |code, cx| code.take_button(cx));
     let focus = code.focus_handle(cx);
     // A field is red only for what can't be used. A warning stands below it in words.

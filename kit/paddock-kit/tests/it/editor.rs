@@ -165,7 +165,7 @@ impl Stage {
 
     /// What the list offers that the person sees.
     fn list(&self) -> Option<Vec<String>> {
-        let offers = self.code(|code, _, _| code.offers());
+        let offers = self.code(|code, _, cx| code.offers(cx));
         assert_eq!(self.page.shows("query-list"), offers.is_some());
         offers.map(|(shown, _)| shown.into_iter().map(Into::into).collect())
     }
@@ -413,7 +413,7 @@ fn an_old_answer_is_never_shown_for_a_newer_text(cx: &mut TestAppContext) {
 
 /// What stands below the text about it, and that it really stands there.
 fn says(stage: &Stage) -> Option<String> {
-    let says: Option<String> = stage.code(|code, _, _| code.says().map(Into::into));
+    let says: Option<String> = stage.code(|code, _, cx| code.says(cx).map(Into::into));
     let shown = if stage.shown.read_with(&stage.cx, |shown, _| shown.one_line) {
         let gap = stage.page.bounds("next").unwrap().top() - stage.page.bounds("query").unwrap().bottom();
         gap > px(30.0)
@@ -464,6 +464,80 @@ fn who_asks_with_the_keys_is_told_that_there_is_nothing(cx: &mut TestAppContext)
     assert_eq!(says(&stage), None);
 }
 
+/// Whoever changes the text or the cursor: a list or a question for the one before is gone, and Enter writes nothing of it.
+#[gpui::test]
+fn nothing_old_is_shown_or_written(cx: &mut TestAppContext) {
+    type Act = fn(&Stage);
+    let changes: [(&str, Act, &str); 6] = [
+        (
+            "set",
+            |stage| {
+                stage.code(|code, window, cx| {
+                    code.has("le", cx);
+                    assert_eq!(code.set("host = web", window, cx), Came::Shown);
+                });
+            },
+            "host = web",
+        ),
+        (
+            "undo",
+            |stage| {
+                stage.page.press("secondary-z");
+            },
+            "",
+        ),
+        (
+            "typing",
+            |stage| {
+                stage.page.type_text("x");
+            },
+            "lex",
+        ),
+        (
+            "the cursor",
+            |stage| {
+                stage.page.press("home");
+            },
+            "le",
+        ),
+        (
+            "deleting",
+            |stage| {
+                stage.page.press("backspace");
+            },
+            "l",
+        ),
+        (
+            "another field",
+            |stage| {
+                stage.page.press("shift-tab");
+            },
+            "le",
+        ),
+    ];
+    for list_is_open in [true, false] {
+        for (what, act, left) in &changes {
+            let (stage, questions) = Stage::asks(cx, "");
+            // GPUI tells only the window in front that the keyboard went elsewhere.
+            stage.code(|_, window, _| window.activate_window());
+            stage.page.type_text("le");
+            let last = questions.count() - 1;
+            let old = || Ok(vec![suggestion("level", 0..2)]);
+            if list_is_open {
+                questions.answer(last, old(), &stage);
+                assert!(stage.list().is_some());
+            }
+            act(&stage);
+            if !list_is_open {
+                questions.answer(last, old(), &stage);
+            }
+            assert_eq!(stage.list(), None, "{what}, list open: {list_is_open}");
+            stage.page.press("enter");
+            assert_eq!(stage.text(), *left, "{what}, list open: {list_is_open}");
+        }
+    }
+}
+
 /// The cursor is where it was, and the text is another one.
 #[gpui::test]
 fn a_question_ends_with_its_text(cx: &mut TestAppContext) {
@@ -472,6 +546,28 @@ fn a_question_ends_with_its_text(cx: &mut TestAppContext) {
     assert_eq!((stage.text(), says(&stage)), ("level".into(), None));
     assert!(!questions.answer(0, Ok(vec![suggestion("old", 0..1)]), &stage));
     assert_eq!(stage.list(), None);
+}
+
+/// The name of a suggestion is what the person chooses by.
+#[gpui::test]
+fn many_words_about_a_suggestion_leave_its_name(cx: &mut TestAppContext) {
+    let (stage, questions) = Stage::asks(cx, "");
+    stage.page.type_text("l");
+    let long = Suggestion {
+        about: Some("words about it ".repeat(10).into()),
+        ..suggestion("level", 0..1)
+    };
+    let short = Suggestion {
+        about: Some("short".into()),
+        ..suggestion("length", 0..1)
+    };
+    questions.answer(0, Ok(vec![long, short]), &stage);
+    let wide = |words: &str| stage.page.bounds(words).unwrap().size.width;
+    // Each letter is as wide as the other ones.
+    assert!((wide("level") / 5.0 - wide("length") / 6.0).abs() < px(0.1));
+    let row = stage.page.bounds("suggestion-level").unwrap();
+    let about = stage.page.bounds(&"words about it ".repeat(10)).unwrap();
+    assert!(about.right() <= row.right() && about.size.width > px(200.0), "{about:?} in {row:?}");
 }
 
 /// Whatever ends the question ends the sentence about it, and so it is with the answer "nothing".
@@ -541,7 +637,7 @@ fn a_cut_list_says_how_many_there_are(cx: &mut TestAppContext) {
     stage.page.type_text("l");
     let many = |n: usize| (0..n).map(|i| suggestion(format!("l{i}").leak(), 0..1)).collect::<Vec<_>>();
     questions.answer(0, Ok(many(5_000)), &stage);
-    let (shown, all) = stage.code(|code, _, _| code.offers()).unwrap();
+    let (shown, all) = stage.code(|code, _, cx| code.offers(cx)).unwrap();
     assert_eq!((shown.len(), all), (200, 5_000));
     assert!(stage.reads("The first 200 of 5,000. Type on to see fewer."));
     let (list, line) = (stage.page.bounds("query-list").unwrap(), stage.page.bounds("query-text").unwrap());
@@ -614,24 +710,33 @@ fn a_mark_says_where_and_what(cx: &mut TestAppContext) {
     assert!(!stage.page.shows("file-wrong"));
 }
 
-/// GPUI Kit reads the words as Markdown. They are plain text there too.
+/// GPUI Kit reads the words as Markdown. They are plain text there too. A warning stands above an error: each has its own words.
 #[gpui::test]
 fn the_pointer_shows_the_words_of_a_mark(cx: &mut TestAppContext) {
-    let stage = Stage::lines(cx, "level = 1");
-    let mark = Mark {
-        at: 0..9,
-        severity: Severity::Warning,
-        text: "See [this](http://a).".into(),
+    let text = "paths = 1\ninterval = 30\nlevel = ";
+    let stage = Stage::lines(cx, text);
+    let mark = |at, severity, text: &'static str| Mark {
+        at,
+        severity,
+        text: text.into(),
     };
-    stage.code(|code, _, cx| code.mark("level = 1", vec![mark], cx));
-    let word = stage.inside(|state| state.range_to_bounds(&(0..5))).unwrap().center();
-    let text = stage.page.bounds("file-text").unwrap().center();
-    stage
-        .page
-        .point_at("file-text", f32::from(word.x - text.x), f32::from(word.y - text.y));
-    stage.cx.run_until_parked();
-    let words = stage.inside(|state| state.diagnostic_popover().map(|mark| mark.message.clone()));
-    assert_eq!(words.as_deref(), Some(r"See \[this\]\(http\:\/\/a\)\."));
+    let marks = vec![
+        mark(0..5, Severity::Warning, "See [this](http://a)."),
+        mark(24..29, Severity::Error, "It is missing."),
+    ];
+    stage.code(|code, _, cx| code.mark(text, marks, cx));
+    for (at, words) in [(24..29, r"It is missing\."), (0..5, r"See \[this\]\(http\:\/\/a\)\.")] {
+        let word = stage.inside(|state| state.range_to_bounds(&at)).unwrap().center();
+        let middle = stage.page.bounds("file-text").unwrap().center();
+        // Below the text first: the words of one mark can cover the other mark.
+        stage.page.point_at("file-text", 0.0, 0.0);
+        stage
+            .page
+            .point_at("file-text", f32::from(word.x - middle.x), f32::from(word.y - middle.y));
+        stage.cx.run_until_parked();
+        let shown = stage.inside(|state| state.diagnostic_popover().map(|mark| mark.message.clone()));
+        assert_eq!(shown.as_deref(), Some(words));
+    }
 }
 
 #[gpui::test]
@@ -798,6 +903,28 @@ fn undo_brings_back_what_a_text_from_outside_replaced(cx: &mut TestAppContext) {
         assert_eq!((stage.text(), stage.heard()), ("mine".into(), vec![changed("mine")]));
         assert!(stage.code(|code, _, cx| code.is_changed(cx)));
     }
+}
+
+/// The program changes its text twice before anybody draws.
+#[gpui::test]
+fn two_texts_from_outside_at_once_are_both_the_programs(cx: &mut TestAppContext) {
+    let stage = Stage::lines(cx, "a");
+    stage.code(|code, window, cx| {
+        assert_eq!(code.set("b", window, cx), Came::Shown);
+        assert_eq!(code.set("c", window, cx), Came::Shown);
+        let mark = Mark {
+            at: 0..1,
+            severity: Severity::Error,
+            text: "It is wrong.".into(),
+        };
+        assert!(code.mark("c", vec![mark], cx));
+    });
+    assert_eq!(stage.heard(), []);
+    assert!(stage.reads("Line 1: It is wrong."));
+    // What the person does next is theirs.
+    stage.focus();
+    stage.page.type_text("d");
+    assert_eq!(stage.heard().len(), 1);
 }
 
 /// A save takes long. The person types on, and another program writes the file too.

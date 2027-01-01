@@ -198,6 +198,7 @@ impl Group {
         let zoom = {
             let group = group.clone();
             IconButton::new(SharedString::from(format!("{size}-{id}")), icon, words)
+                .small()
                 .on_click(move |_, window, cx| group.toggle_zoom(window, cx))
         };
         let [left, right, bottom] =
@@ -274,7 +275,7 @@ impl Group {
         let words = if is_open { t("dock-collapse") } else { t("dock-expand") };
         let area = self.area.clone();
         let button = IconButton::new(SharedString::from(format!("fold-{name}")), icon, words);
-        Some(button.on_click(move |_, window, cx| {
+        Some(button.small().on_click(move |_, window, cx| {
             // A dock that is gone has nothing to fold.
             gpui::if_there(area.update(cx, |area, cx| area.toggle_dock(part, window, cx)));
         }))

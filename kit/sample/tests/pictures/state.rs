@@ -6,7 +6,7 @@ use gpui::test_support::pictures::{NotMeasured, Studio};
 use gpui::theme::{Accent, Contrast, Look, Scheme, Theme};
 use gpui::{AppContext, Context, Div, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use jiff::civil::date;
-use paddock_desktop::state::{Instead, Reading, Trouble};
+use paddock_desktop::state::{Instead, Reading, Said, Trouble, Ways};
 
 struct States;
 
@@ -19,7 +19,7 @@ impl Render for States {
         let of = |id, change: &dyn Fn(&mut Reading<&'static str>), cx: &Context<Self>| {
             let mut read = Reading::default();
             change(&mut read);
-            read.draw(id, |_, _, _| {}, None, value, cx)
+            read.draw(id, Ways::again(|_, _, _| {}).cancel(|_, _, _| {}), value, cx)
         };
         let card = |inside: gpui::AnyElement| {
             div()
@@ -34,6 +34,24 @@ impl Render for States {
         };
         let all: Vec<Div> = vec![
             card(of("waiting", &|r| r.asks(), cx)),
+            card(of(
+                "stopped",
+                &|r| r.troubled(Said::new("You stopped it", "").again("Try again").into()),
+                cx,
+            )),
+            card(of(
+                "gone",
+                &|r| {
+                    r.came("42 reports", at);
+                    r.troubled(Said::new("The logs have changed since then", "").again("Run it again").into());
+                },
+                cx,
+            )),
+            card(of(
+                "damaged",
+                &|r| r.troubled(Said::fault("The store is damaged", "Its index can't be read. Open the log files again.").into()),
+                cx,
+            )),
             card(of(
                 "failed",
                 &|r| r.troubled(Trouble::Failed("The file is locked by another program.".into())),
@@ -80,6 +98,7 @@ impl Render for States {
             card(
                 Instead::nothing("nothing", "No reports yet", "A report appears here after the first run.")
                     .button(Button::new("make", Kind::Ordinary, "Make a report"))
+                    .button(Button::new("open", Kind::Ordinary, "Open folder..."))
                     .into_any_element(),
             ),
             card(Instead::away("later", "Comes later", "This page is not built yet.").into_any_element()),
@@ -114,8 +133,9 @@ pub fn the_states_look_as_stored() -> Result<(), NotMeasured> {
         ("-contrast", of(Scheme::Dark, Contrast::More)),
     ];
     for (end, look) in looks {
-        let picture = Studio::new(look, gpui::assets::Assets).shoot(1200.0, 980.0, |_, cx| cx.new(|_| States))?;
-        is_as_stored(&format!("states{end}"), &picture)?;
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(1200.0, 1210.0, |_, cx| cx.new(|_| States));
+        is_as_stored(&mut studio, window, &format!("states{end}"), "waiting")?;
     }
     Ok(())
 }

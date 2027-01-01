@@ -180,7 +180,11 @@ pub fn start(
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
     let (dirs, shell) = (folders(&started.link, cx), started.shell.clone());
-    ai_access::start(mcp_program, move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
+    ai_access::start(
+        mcp_program,
+        move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell.clone()),
+        cx,
+    );
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     let front = bridge.clone();

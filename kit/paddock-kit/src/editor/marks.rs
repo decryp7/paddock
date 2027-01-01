@@ -52,9 +52,11 @@ pub(super) fn show(editor: &Entity<EditorState>, text: &str, mut marks: Vec<Mark
     }
     editor.update(cx, |state, cx| {
         let rope = state.text().clone();
-        let drawn: Vec<_> = marks
-            .shown()
-            .iter()
+        // GPUI Kit looks for the mark under the pointer as in a list in the order of the text.
+        let mut in_place: Vec<_> = marks.shown().iter().collect();
+        in_place.sort_by_key(|mark| mark.at.start);
+        let drawn: Vec<_> = in_place
+            .into_iter()
             .map(|mark| {
                 let severity = match mark.severity {
                     Severity::Error => DiagnosticSeverity::Error,

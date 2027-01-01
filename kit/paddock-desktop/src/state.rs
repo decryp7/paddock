@@ -29,13 +29,116 @@ pub enum Trouble {
     Away(SharedString),
     /// This computer doesn't have it, such as a battery, and why. Trying again doesn't help, so nobody is asked to.
     Never(SharedString),
+    /// Anything else, in the words of the page.
+    Said(Said),
 }
 
 impl Trouble {
-    fn reason(&self) -> &SharedString {
-        let (Self::Failed(why) | Self::Away(why) | Self::Never(why)) = self;
+    /// Why, in the words that came with it.
+    pub fn reason(&self) -> &SharedString {
+        let (Self::Failed(why) | Self::Away(why) | Self::Never(why) | Self::Said(Said { why, .. })) = self;
         why
     }
+
+    /// The text of the button that asks again. `None`: that would bring the same, so there is none.
+    pub fn again(&self) -> Option<SharedString> {
+        match self {
+            Self::Failed(_) | Self::Away(_) => Some(t("state-again")),
+            Self::Never(_) => None,
+            Self::Said(said) => said.again.clone(),
+        }
+    }
+
+    fn is_fault(&self) -> bool {
+        match self {
+            Self::Failed(_) | Self::Away(_) | Self::Never(_) => true,
+            Self::Said(said) => said.is_fault,
+        }
+    }
+}
+
+/// A [`Trouble`] in the words of the page: "You stopped it", "The logs have changed since then", or a fault that trying again doesn't help.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    title: SharedString,
+    why: SharedString,
+    again: Option<SharedString>,
+    is_fault: bool,
+}
+
+impl Said {
+    /// Nothing went wrong, and there is no newer value. `why` may be empty, when the title says it all.
+    pub fn new(title: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            why: why.into(),
+            again: None,
+            is_fault: false,
+        }
+    }
+
+    /// Something went wrong, and asking again brings the same. Where it can help, [`Trouble::Failed`] is the one to take.
+    pub fn fault(title: impl Into<SharedString>, why: impl Into<SharedString>) -> Self {
+        Self {
+            is_fault: true,
+            ..Self::new(title, why)
+        }
+    }
+
+    /// With a button that asks again: "Try again", "Run it again".
+    pub fn again(mut self, text: impl Into<SharedString>) -> Self {
+        self.again = Some(text.into());
+        self
+    }
+}
+
+impl From<Said> for Trouble {
+    fn from(said: Said) -> Self {
+        Self::Said(said)
+    }
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What the person can do about a [`Reading`] that has nothing new.
+pub struct Ways {
+    again: OnClick,
+    cancel: Option<OnClick>,
+    steps: Vec<Button>,
+}
+
+impl Ways {
+    /// What asks again. Whether there is a button for it, and with which words, follows from the [`Trouble`].
+    pub fn again(again: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            again: Box::new(again),
+            cancel: None,
+            steps: Vec::new(),
+        }
+    }
+
+    /// "Cancel" while an answer is on its way. Give it once that takes more than about a second: before, it would only flash up. Whoever is
+    /// clicked tells the reading what became of it, such as [`Said`] with "You stopped it".
+    pub fn cancel(mut self, cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.cancel = Some(Box::new(cancel));
+        self
+    }
+
+    /// One more thing that can help where the newest try gave nothing, such as "Open folder...". Two are enough.
+    pub fn step(mut self, step: impl Into<Option<Button>>) -> Self {
+        self.steps.extend(step.into());
+        self
+    }
+}
+
+/// What is on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    Nothing,
+    /// A newer value.
+    All,
+    /// The next piece of the value that is there.
+    More,
 }
 
 /// What is seen of a [`Reading`].
@@ -60,7 +163,7 @@ pub enum Shows<'a, V> {
 pub struct Reading<V> {
     last: Option<(V, DateTime)>,
     trouble: Option<Trouble>,
-    asking: bool,
+    asking: Asking,
 }
 
 impl<V> Default for Reading<V> {
@@ -68,7 +171,7 @@ impl<V> Default for Reading<V> {
         Self {
             last: None,
             trouble: None,
-            asking: false,
+            asking: Asking::Nothing,
         }
     }
 }
@@ -78,7 +181,13 @@ impl<V> Reading<V> {
     /// A page calls it when it opens, also when it only waits for the first number, and then for a read that takes a while: numbers that
     /// come by themselves each second need only [`Reading::came`].
     pub fn asks(&mut self) {
-        self.asking = true;
+        self.asking = Asking::All;
+    }
+
+    /// The next piece of the value is being read, as after "Show more". The value is no old one by that, so no words say so: the page's own
+    /// button does. [`Reading::came`] takes the value with the new piece in it.
+    pub fn asks_more(&mut self) {
+        self.asking = Asking::More;
     }
 
     /// It was read at this moment, in the person's time zone.
@@ -86,19 +195,19 @@ impl<V> Reading<V> {
         *self = Self {
             last: Some((value, at)),
             trouble: None,
-            asking: false,
+            asking: Asking::Nothing,
         };
     }
 
     /// The newest try gave nothing. The last value stays.
     pub fn troubled(&mut self, why: Trouble) {
         self.trouble = Some(why);
-        self.asking = false;
+        self.asking = Asking::Nothing;
     }
 
     /// Whether an answer is on its way.
     pub fn is_asking(&self) -> bool {
-        self.asking
+        self.asking != Asking::Nothing
     }
 
     /// The last value, also an old one.
@@ -109,46 +218,49 @@ impl<V> Reading<V> {
     /// What is seen now.
     pub fn shows(&self) -> Shows<'_, V> {
         match (&self.last, &self.trouble) {
-            (None, None) if self.asking => Shows::Waiting,
+            (None, None) if self.is_asking() => Shows::Waiting,
             (None, None) => Shows::Unasked,
             (None, Some(why)) => Shows::Trouble(why),
-            (Some((value, at)), None) if self.asking => Shows::Again(value, *at),
+            (Some((value, at)), None) if self.asking == Asking::All => Shows::Again(value, *at),
             (Some((value, _)), None) => Shows::Value(value),
             (Some((value, at)), Some(why)) => Shows::Old(value, *at, why),
         }
     }
 
-    /// Draws it: the value with `draw`, and "Try again" with `again` where the newest try gave nothing. `help` is
-    /// one more button for that case, such as one that opens the settings of the system. `id` names it in the window.
-    pub fn draw<E: IntoElement>(
-        &self,
-        id: &'static str,
-        again: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        help: Option<Button>,
-        draw: impl FnOnce(&V) -> E,
-        cx: &App,
-    ) -> AnyElement {
-        let buttons = |why: &Trouble| {
-            let text = if self.asking { t("state-waiting") } else { t("state-again") };
-            let button = Button::new(SharedString::from(format!("{id}-again")), Kind::Ordinary, text);
-            let button = (!matches!(why, Trouble::Never(_))).then(|| button.off(self.asking).on_click(again));
-            button.into_iter().chain(help).collect::<Vec<_>>()
+    /// Draws it: the value with `draw`, and what the person can do where there is nothing new. `id` names it in the window.
+    pub fn draw<E: IntoElement>(&self, id: &'static str, ways: Ways, draw: impl FnOnce(&V) -> E, cx: &App) -> AnyElement {
+        let button =
+            |end: &str, text, click: OnClick| Button::new(SharedString::from(format!("{id}-{end}")), Kind::Ordinary, text).on_click(click);
+        let cancel = ways
+            .cancel
+            .filter(|_| self.is_asking())
+            .map(|f| button("cancel", t("state-cancel"), f));
+        let buttons = |why: &Trouble, cancel| {
+            let again = why.again().map(|text| {
+                let text = if self.asking == Asking::All { t("state-waiting") } else { text };
+                button("again", text, ways.again).off(self.is_asking())
+            });
+            again.into_iter().chain(cancel).chain(ways.steps).collect::<Vec<_>>()
         };
         let (above, below, inside) = match self.shows() {
             Shows::Unasked => (None, None, div().into_any_element()),
-            Shows::Waiting => (None, None, Instead::waiting(id).into_any_element()),
-            Shows::Trouble(why) => (
-                None,
-                None,
-                Instead {
-                    buttons: buttons(why),
+            Shows::Waiting => (None, None, Instead::waiting(id).button(cancel).into_any_element()),
+            Shows::Trouble(why) => {
+                let instead = Instead {
+                    buttons: buttons(why, cancel),
                     ..Instead::of(id, why)
-                }
-                .into_any_element(),
-            ),
+                };
+                (None, None, instead.into_any_element())
+            }
             Shows::Value(value) => (None, None, draw(value).into_any_element()),
-            Shows::Again(value, at) => (None, Some(age(id, at, None, Vec::new(), cx)), draw(value).into_any_element()),
-            Shows::Old(value, at, why) => (Some(age(id, at, Some(why), buttons(why), cx)), None, draw(value).into_any_element()),
+            Shows::Again(value, at) => {
+                let line = age(id, at, None, cancel.into_iter().collect(), cx);
+                (None, Some(line), draw(value).into_any_element())
+            }
+            Shows::Old(value, at, why) => {
+                let line = age(id, at, Some(why), buttons(why, cancel), cx);
+                (Some(line), None, draw(value).into_any_element())
+            }
         };
         let apart = Theme::get(cx).space.s2;
         // Always there, also when it is empty: a line that comes while a button is down has no room until the release.
@@ -171,11 +283,16 @@ fn age(id: &'static str, at: DateTime, why: Option<&Trouble>, buttons: Vec<Butto
     let theme = Theme::get(cx);
     let c = theme.colors;
     let (text, icon, color, back) = match why {
-        Some(_) => (t("state-old"), IconName::TriangleAlert, c.warning, c.warning_tint),
+        Some(why) if why.is_fault() => (t("state-old"), IconName::TriangleAlert, c.warning, c.warning_tint),
+        Some(_) => (t("state-old"), IconName::Info, c.text_muted, c.surface_2),
         None => (t("state-newer"), IconName::RefreshCw, c.text_muted, c.surface_2),
     };
-    let when = SharedString::from(text.replace("{when}", &Region::get(cx).date_time(at)));
-    let reason = why.map(Trouble::reason).cloned();
+    let when = text.replace("{when}", &Region::get(cx).date_time(at));
+    let when = SharedString::from(match why {
+        Some(Trouble::Said(said)) => format!("{}. {when}", said.title),
+        _ => when,
+    });
+    let reason = why.map(Trouble::reason).filter(|why| !why.is_empty()).cloned();
     let said = [Some(when.clone()), reason.clone()]
         .into_iter()
         .flatten()
@@ -253,7 +370,7 @@ impl Instead {
         Self::new(id, What::Waiting)
     }
 
-    /// There is none: "No reports yet", and how one comes to be.
+    /// There is none: "No reports yet", and how one comes to be. Its next steps, one or two, are buttons: "Open folder...", "Clear all filters".
     pub fn nothing(id: &'static str, title: impl Into<SharedString>, more: impl Into<SharedString>) -> Self {
         let (title, more) = (title.into(), more.into());
         Self::new(id, What::Words { icon: None, title, more })
@@ -265,6 +382,8 @@ impl Instead {
             Trouble::Failed(why) => Self::failed(id, t("state-failed"), why.clone()),
             Trouble::Away(why) => Self::away(id, t("state-away"), why.clone()),
             Trouble::Never(why) => Self::away(id, t("state-never"), why.clone()),
+            Trouble::Said(said) if said.is_fault => Self::failed(id, said.title.clone(), said.why.clone()),
+            Trouble::Said(said) => Self::away(id, said.title.clone(), said.why.clone()),
         }
     }
 
@@ -294,6 +413,7 @@ impl RenderOnce for Instead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (theme, id) = (*Theme::get(cx), self.id);
         let c = theme.colors;
+        let buttons = (!self.buttons.is_empty()).then(|| div().flex().flex_wrap().gap(theme.space.s2).children(self.buttons));
         let (label, inside) = match self.what {
             What::Waiting => {
                 let bar = |width: f32| {
@@ -314,11 +434,16 @@ impl RenderOnce for Instead {
                             .text_color(c.text_muted)
                             .child(t("state-waiting")),
                     )
-                    .children([0.9, 0.7].map(bar));
+                    .children([0.9, 0.7].map(bar))
+                    .children(buttons);
                 (t("state-waiting"), shape)
             }
             What::Words { icon, title, more } => {
-                let said = format!("{title}. {more}").into();
+                let said = if more.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title}. {more}").into()
+                };
                 let icon = icon.map(|(icon, tone)| {
                     let color = match tone {
                         Tone::Danger => c.danger,
@@ -327,10 +452,14 @@ impl RenderOnce for Instead {
                     Icon::new(icon).size(px(20.0)).text_color(color)
                 });
                 // A person who asks for help can send the reason.
-                let more = match &icon {
-                    Some(_) => selectable(id, more).into_any_element(),
-                    None => more.into_any_element(),
-                };
+                let more = (!more.is_empty()).then(|| {
+                    let more = match &icon {
+                        Some(_) => selectable(id, more).into_any_element(),
+                        None => more.into_any_element(),
+                    };
+                    let named = div().debug_selector(move || format!("{id}-reason-text"));
+                    named.text_color(c.text_muted).child(more)
+                });
                 // The margins let a text stand in the middle, and begin at the top when there is too much of it.
                 let words = div()
                     .m_auto()
@@ -341,18 +470,8 @@ impl RenderOnce for Instead {
                     .gap(theme.space.s2)
                     .text_center()
                     .children(icon)
-                    .child(
-                        div().w_full().child(title).child(
-                            div()
-                                .debug_selector(move || format!("{id}-reason-text"))
-                                .text_color(c.text_muted)
-                                .child(more),
-                        ),
-                    )
-                    .children(
-                        (!self.buttons.is_empty())
-                            .then(|| div().flex().flex_wrap().justify_center().gap(theme.space.s2).children(self.buttons)),
-                    );
+                    .child(div().w_full().child(title).children(more))
+                    .children(buttons.map(Styled::justify_center));
                 (said, words)
             }
         };
@@ -413,5 +532,14 @@ mod tests {
         assert_eq!(reading.last(), Some(&1));
         reading.came(2, at);
         assert_eq!(reading.shows(), Shows::Value(&2));
+        reading.asks_more();
+        assert_eq!(
+            (reading.shows(), reading.is_asking()),
+            (Shows::Value(&2), true),
+            "the next piece makes what is there no older"
+        );
+        let gone = Trouble::from(Said::new("The logs have changed since then", ""));
+        reading.troubled(gone.clone());
+        assert_eq!((reading.shows(), reading.is_asking()), (Shows::Old(&2, at, &gone), false));
     }
 }

@@ -19,7 +19,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use paddock_desktop::state::{Reading, Trouble};
+use paddock_desktop::state::{Reading, Trouble, Ways};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -651,8 +651,7 @@ impl<T> Live<T> {
 
 /// Why, in the words that came with it.
 pub fn reason(why: &Trouble) -> SharedString {
-    let (Trouble::Failed(why) | Trouble::Away(why) | Trouble::Never(why)) = why;
-    why.clone()
+    why.reason().clone()
 }
 
 /// What [`all`] has to know of one value beside what is seen of it.
@@ -812,7 +811,7 @@ impl<V: Copy> Joined<V> {
             // Where the last try failed, its reason stays until the answer is there.
             reading.asks();
         }
-        let drawn = reading.draw(id, again, None, |value| draw(*value), cx);
+        let drawn = reading.draw(id, Ways::again(again), |value| draw(*value), cx);
         let t = Theme::get(cx);
         let reads = (is_dated && self.reads).then(|| div().debug_selector(move || format!("{id}-reads")).child("Reading again..."));
         let line = above.map(|above| {
@@ -977,10 +976,7 @@ mod tests {
     }
 
     fn old<V>(shows: &Shows<V>) -> Option<&str> {
-        shows.trouble().map(|why| {
-            let (Trouble::Failed(why) | Trouble::Away(why) | Trouble::Never(why)) = why;
-            &**why
-        })
+        shows.trouble().map(|why| &**why.reason())
     }
 
     fn word<V>(shows: &Shows<V>) -> &'static str {
