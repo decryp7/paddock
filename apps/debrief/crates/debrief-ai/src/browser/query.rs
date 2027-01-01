@@ -5,6 +5,7 @@
 
 use super::leak::{check_store, Exit, LeakReport};
 use crate::web::{compose_query, QueryIntent, SafeQuery};
+use debrief_core::batch::EventId;
 use debrief_core::ports::Store;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -73,14 +74,16 @@ pub fn event_query(e: &EventText, guard: &dyn Fn(&str) -> LeakReport) -> Result<
     compose_query(&intent, &|_| None, guard)
 }
 
-/// The text parts of event `id` in the loaded logs (`None` when there is no such event).
-pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
+/// The text parts of event `id` in the loaded logs, or why there are none: no such event, or the store could not be asked.
+pub fn event_text_of(store: &dyn Store, id: EventId) -> Result<EventText, String> {
     let req = debrief_core::ports::EventsRequest {
-        ids: vec![debrief_core::batch::EventId::from(id)],
+        ids: vec![id],
         group_by: Vec::new(),
     };
-    let row = store.events(&req).ok()?.rows.into_iter().next()?;
-    Some(EventText {
+    let found = store.events(&req).map_err(|e| format!("event #{id} can't be read: {e}"))?;
+    let row = found.rows.into_iter().next();
+    let row = row.ok_or_else(|| format!("there is no event #{id} in the loaded logs"))?;
+    Ok(EventText {
         message: row.message,
         template: row.template,
         exception: row.exception,
@@ -88,9 +91,13 @@ pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
 }
 
 /// "Search the web for this error" for event `id`: the redacted search text, or why there is none.
-pub fn search_for_event(store: &dyn Store, id: u32) -> Result<SafeQuery, String> {
-    let e = event_text_of(store, id).ok_or_else(|| format!("there is no event #{id} in the loaded logs"))?;
-    event_query(&e, &|text| check_store(store.into(), text, Exit::Text))
+pub fn search_for_event(store: &dyn Store, id: EventId) -> Result<SafeQuery, String> {
+    search_for(store, &event_text_of(store, id)?)
+}
+
+/// [`search_for_event`] for an event that was read already.
+pub fn search_for(store: &dyn Store, e: &EventText) -> Result<SafeQuery, String> {
+    event_query(e, &|text| check_store(store.into(), text, Exit::Text))
 }
 
 #[cfg(test)]

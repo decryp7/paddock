@@ -9,6 +9,7 @@ use debrief_ai::browser::policy::{judge, AgentAction, AskKind, Grants, Leaks, Ve
 use debrief_ai::browser::query::search_for_event;
 use debrief_ai::browser::{check_store_query, Exit, LeakReport, WebUrl};
 use debrief_ai::web::{names_in, Verdict as Part};
+use debrief_core::batch::EventId;
 use debrief_core::ports::{Store, StoreActivity, StoreError};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace};
@@ -163,10 +164,13 @@ fn a_name_that_looks_like_an_error_code_is_still_a_name() {
         ]);
         let store = ready(&ws);
         for id in 0..2 {
-            let q = search_for_event(&store, id).unwrap();
+            let q = search_for_event(&store, EventId::from(id)).unwrap();
             assert_eq!(q.query, "Login failed on", "{name}, event {id}");
         }
-        assert_eq!(search_for_event(&store, 0).unwrap().removed, ["1 names from your logs"]);
+        assert_eq!(
+            search_for_event(&store, EventId::from(0)).unwrap().removed,
+            ["1 names from your logs"]
+        );
     }
     // With its three words this line is a sentence of the logs: the user is asked, and the name stays all the same.
     let name = "ERROR_ACCESS_DENIED";
@@ -175,14 +179,14 @@ fn a_name_that_looks_like_an_error_code_is_still_a_name() {
         event(&format!("Login failed on {name}"), json!({"host": name})),
         format!("{template}\n"),
     ]);
-    let q = search_for_event(&ready(&ws), 0).unwrap();
+    let q = search_for_event(&ready(&ws), EventId::from(0)).unwrap();
     assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("", Some("Login failed on")));
     // The template is the program's own text and holds no name.
-    let q = search_for_event(&ready(&ws), 1).unwrap();
+    let q = search_for_event(&ready(&ws), EventId::from(1)).unwrap();
     assert_eq!((q.query.as_str(), q.with_sentences.as_deref()), ("Login failed on", None));
     // Not a name of the logs and in no list: it stays, and the user is told.
     let ws = memory(&[event("Login failed on SRV1234", json!({}))]);
-    let q = search_for_event(&ready(&ws), 0).unwrap();
+    let q = search_for_event(&ready(&ws), EventId::from(0)).unwrap();
     assert_eq!(
         (q.query.as_str(), q.removed),
         ("Login failed on", vec!["not known: SRV1234".to_string()])
@@ -244,13 +248,22 @@ fn while_logs_are_read_in_nothing_is_called_absent() {
 #[test]
 fn a_search_text_says_when_the_names_could_not_be_read() {
     let ws = memory(&[event("Login failed on WEB02", json!({"host": "WEB02"}))]);
-    let q = search_for_event(&ready(&ws), 0).unwrap();
+    let q = search_for_event(&ready(&ws), EventId::from(0)).unwrap();
     assert_eq!((q.query.as_str(), q.not_checked), ("Login failed on", None));
+    let silent = Delegating {
+        events_error: Some(StoreError::Io("the disk is gone".into())),
+        ..ready(&ws)
+    };
+    let why = search_for_event(&silent, EventId::from(0)).unwrap_err();
+    assert!(
+        why.starts_with("event #0 can't be read: ") && why.contains("the disk is gone"),
+        "{why}"
+    );
     let broken = Delegating {
         facet_error: Some(StoreError::Io("the disk is gone".into())),
         ..ready(&ws)
     };
-    let q = search_for_event(&broken, 0).unwrap();
+    let q = search_for_event(&broken, EventId::from(0)).unwrap();
     assert_eq!(q.query, "Login failed on");
     assert_eq!(q.removed, ["not known: WEB02"]);
     assert!(q.not_checked.unwrap().starts_with("the names in \"host\" can't be read: "));
@@ -273,7 +286,7 @@ fn an_error_whose_words_are_all_in_the_logs_is_offered_with_its_words() {
                 ..Default::default()
             };
             let id = store.read(&debrief_core::ports::ReadQuery::first(query, 1)).unwrap().rows[0].id;
-            search_for_event(store, u32::try_from(id.get()).unwrap()).unwrap()
+            search_for_event(store, id).unwrap()
         };
         let q = found("connection");
         assert!(!q.query.contains("connection"), "{q:?}");

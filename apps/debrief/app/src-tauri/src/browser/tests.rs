@@ -87,7 +87,7 @@ fn the_engine_builds_the_search_for_an_event() {
     let text = q["query"].as_str().unwrap();
     assert!(!text.is_empty() && !text.contains("WEB0"), "{q}");
     assert_eq!(q["source"], "engine", "no model: the engine builds it");
-    assert!(err(ipc(&main, "browser_event_query", json!({"recordId": u32::MAX}))).contains("nothing to search for"));
+    assert!(err(ipc(&main, "browser_event_query", json!({"recordId": u32::MAX}))).contains("there is no event #"));
 }
 
 #[test]

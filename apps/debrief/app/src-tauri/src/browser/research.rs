@@ -23,6 +23,7 @@ use debrief_ai::browser::{
     ResearchReport, ResearchRequest, ResearchSettings, Researcher, WebUrl,
 };
 use debrief_ai::{StoreAccess, StoreRef};
+use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -339,7 +340,7 @@ pub struct ResearchArgs {
     /// What to find out; defaults to the event's search text.
     pub question: Option<String>,
     /// Research this event (its redacted search text).
-    pub record_id: Option<u32>,
+    pub record_id: Option<EventId>,
     /// The chat the answer goes to (a new one when absent).
     pub session_id: Option<String>,
     /// Results to read (clamped to 1–10; the setting when absent).
@@ -448,7 +449,7 @@ pub(crate) fn draft_search(
     app: &App,
     win: &Arc<WindowState>,
     question: Option<&str>,
-    record_id: Option<u32>,
+    record_id: Option<EventId>,
 ) -> AiResult<(String, Drafted)> {
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
@@ -456,13 +457,14 @@ pub(crate) fn draft_search(
         Some(id) => Some(
             store
                 .with(|s| debrief_ai::browser::query::event_text_of(s, id))
-                .ok_or_else(|| AiCmdError::not_found(format!("there is no event #{id} in the loaded logs")))?,
+                .map_err(AiCmdError::not_found)?,
         ),
         None => None,
     };
-    let engine = record_id.and_then(|id| {
+    let engine = event.as_ref().and_then(|e| {
         store
-            .with(|s| debrief_ai::browser::query::search_for_event(s, id))
+            .with(|s| debrief_ai::browser::query::search_for(s, e))
+            .inspect_err(|why| log::info!("the event gives no search text of its own: {why}"))
             .ok()
             // Nothing leaves by this: the user sees the draft, and the guard marks the sentences in it.
             .map(|q| q.with_sentences.unwrap_or(q.query))
@@ -478,7 +480,7 @@ pub(crate) fn draft_search(
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let assistant = crate::ai::commands::core(app).ok().and_then(|c| {
         let focus = debrief_notes::context::Focus {
-            events: record_id.map(u64::from).into_iter().collect(),
+            events: record_id.map(EventId::get).into_iter().collect(),
             ..Default::default()
         };
         c.assistant(&crate::ai::knowledge::for_window(win, &focus), cancel.clone()).ok()
@@ -510,7 +512,7 @@ pub struct DraftArgs {
     /// What to find out; defaults to one about the event.
     pub question: Option<String>,
     /// The event to research.
-    pub record_id: Option<u32>,
+    pub record_id: Option<EventId>,
 }
 
 /// "Research this": the model drafts the search text from the question and the event (fallback: the engine's text),
