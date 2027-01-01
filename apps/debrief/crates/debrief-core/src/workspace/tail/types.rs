@@ -130,14 +130,23 @@ pub struct TailReport {
     pub file_states: Vec<TailFileChange>,
     /// What the live alerts can't look at since this refresh, can look at again, or never looked at.
     pub not_judged: Vec<NotJudged>,
-    /// Instances that write again after an alert said that nothing came of them, or that they had crashed. That alert no longer holds.
-    pub writes_again: Vec<String>,
+    /// Instances that write again after an alert said that nothing came of them. That alert, and no other, no longer holds.
+    pub writes_again: Vec<WritesAgain>,
     /// Number of `debrief://live-alert` alerts in this report.
     pub alerts_raised: usize,
     /// The alerts of this refresh, emitted one by one as `debrief://live-alert`. They count as given.
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
     pub elapsed_ms: f64,
+}
+
+/// An instance that writes again after a possible crash was told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritesAgain {
+    /// The [`LiveAlert::id`] that no longer holds.
+    pub alert: String,
+    pub instance: String,
 }
 
 impl TailReport {

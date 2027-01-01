@@ -29,8 +29,8 @@ pub use tail::{
     duration_ms, family, group_of, identity_of, initial_mode, is_network_path, kind_name, mode_of, AlertMutes, AlertRule, AlertRuleCfg,
     AlertTarget, BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail,
     NotJudged, OpenOptions, RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus,
-    TailTotals, WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS,
-    MAX_MUTES, MAX_MUTE_MS, UNWATCHED,
+    TailTotals, WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, WritesAgain,
+    MAX_DETECT_EVERY_MS, MAX_MUTES, MAX_MUTE_MS, UNWATCHED,
 };
 
 use crate::chart::ChartDef;

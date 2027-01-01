@@ -579,6 +579,31 @@ impl Files {
             changing: Mutex::new(()),
         }
     }
+
+    /// Runs an operation that can change the files. What its reply says of them is known at once; only after a failed one `ask` asks.
+    fn change<T>(
+        &self,
+        operation: impl FnOnce() -> StoreResult<Changed<T>>,
+        ask: impl FnOnce() -> StoreResult<OpenedFiles>,
+    ) -> StoreResult<T> {
+        let _changing = lock(&self.changing);
+        match operation() {
+            Ok(done) => {
+                *lock(&self.known) = done.files;
+                Ok(done.reply)
+            }
+            Err(e) => {
+                // Part of it may have happened. A worker that broke off knows nothing any more: what it said before is still right.
+                if !matches!(&e, StoreError::Engine(m) if m.starts_with(CRASHED)) {
+                    match ask() {
+                        Ok(files) => *lock(&self.known) = files,
+                        Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
 }
 
 impl RemoteStore {
@@ -732,23 +757,8 @@ impl RemoteStore {
     /// An operation that can change which files are opened or removed. They come with its reply, and are remembered for reopening after a
     /// restart.
     fn changing_files<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
-        let _changing = lock(&self.files.changing);
-        match self.call::<Changed<T>>(op, body) {
-            Ok(done) => {
-                *lock(&self.files.known) = done.files;
-                Ok(done.reply)
-            }
-            Err(e) => {
-                // Part of it may have happened. A worker that broke off knows nothing any more: what it said before is still right.
-                if !matches!(&e, StoreError::Engine(m) if m.starts_with(CRASHED)) {
-                    match self.call(StoreOp::OpenedFiles, &()) {
-                        Ok(files) => *lock(&self.files.known) = files,
-                        Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
-                    }
-                }
-                Err(e)
-            }
-        }
+        self.files
+            .change(|| self.call::<Changed<T>>(op, body), || self.call(StoreOp::OpenedFiles, &()))
     }
 
     /// Remembers the profile for reopening after a restart (the worker's store has it already).
@@ -768,6 +778,31 @@ mod remote_ports;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
+        let of = |name: &str| OpenedFiles {
+            roots: vec![name.into()],
+            removed: vec![],
+        };
+        let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
+        let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {
+            let files = Files::new(of("before"));
+            let _ = files.change(|| operation, || asked);
+            let known = lock(&files.known).clone();
+            known.roots
+        };
+        // The worker breaks off right after its reply: whoever asks then gets no answer.
+        let done = Changed {
+            reply: (),
+            files: of("opened"),
+        };
+        assert_eq!(known_after(Ok(done), Err(broke_off())), of("opened").roots);
+        let refused = || Err(StoreError::Invalid("no such folder".into()));
+        assert_eq!(known_after(refused(), Ok(of("half"))), of("half").roots);
+        assert_eq!(known_after(refused(), Err(broke_off())), of("before").roots);
+        assert_eq!(known_after(Err(broke_off()), Ok(of("empty"))), of("before").roots);
+    }
 
     /// ADR 0071 row 2: the product keeps its connect window (an exit ends a wait at once; a worker that is alive and never
     /// connects must still end the launch, which holds the supervisor's lock), and the tests that start a freshly built worker

@@ -614,7 +614,7 @@ fn crashes_told(tag: &str, rounds: &[String]) -> Vec<Vec<String>> {
             append(&path, text);
             let report = refresh(&store, &mut session, &path);
             let alerts = report.alerts.into_iter().filter(|a| a.kind == "crash" || a.kind == "possibleCrash");
-            let again = report.writes_again.iter().map(|who| format!("{who} writes again"));
+            let again = report.writes_again.iter().map(|again| format!("{} writes again", again.instance));
             alerts.map(|a| a.message).chain(again).collect()
         })
         .collect()
@@ -697,7 +697,7 @@ fn each_named_end_of_a_program_is_told_and_no_pause_holds_it_back() {
 #[test]
 fn a_fatal_event_is_told_at_once_and_called_a_crash_only_when_the_log_says_so() {
     let fatal = line(20, "FTL", "WEB01", "No space left");
-    let rounds = [fatal.clone(), tick(21, "WEB01"), tick(40, "WEB01"), tick(41, "WEB01")];
+    let rounds = [fatal.clone(), tick(21, "WEB01"), tick(40, "WEB01"), tick(71, "WEB01")];
     let told = crashes_told("fatal-goes-on", &rounds);
     let first = "WEB01 logged a fatal event at 2026-10-14 10:00:20 (Fatal \"No space left\")";
     assert_eq!(told.concat(), [first, "WEB01 writes again"], "{told:?}");
@@ -727,7 +727,78 @@ fn a_new_start_under_the_same_key_shows_that_the_program_had_ended() {
     .concat();
     let told = crashes_told("same-key", &[error_of(20, "WEB01"), starts, tick(50, "WEB01"), tick(200, "WEB02")]);
     assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 0, 0], "{told:?}");
-    assert!(told[1][0].ends_with("restarted as WEB01 21 s later"), "{told:?}");
+    assert!(told[1][0].ends_with("restarted 21 s later"), "{told:?}");
+}
+
+#[test]
+fn a_program_that_is_started_again_at_once_has_crashed_whatever_it_writes_then() {
+    let start = line(22, "INF", "WEB01", "Application started");
+    for (tag, last) in [("at-once-busy", 40), ("at-once-quiet", 23)] {
+        let mut rounds = vec![error_of(20, "WEB01"), start.clone()];
+        rounds.extend((23..=60).map(|s| [tick(s, "WEB02"), if s <= last { tick(s, "WEB01") } else { String::new() }].concat()));
+        let told = crashes_told(tag, &rounds).concat();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with("WEB01 crashed at") && told[0].ends_with("restarted 2 s later"),
+            "{told:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_writes_before_it_says_that_it_started_has_crashed_too() {
+    let rounds = [
+        error_of(20, "WEB01"),
+        tick(30, "WEB01"),
+        line(33, "INF", "WEB01", "Application started"),
+        tick(90, "WEB01"),
+    ];
+    let told = crashes_told("starts-slowly", &rounds).concat();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].ends_with("restarted 13 s later"), "{told:?}");
+}
+
+#[test]
+fn a_new_process_number_shows_a_new_start_and_one_that_was_there_before_does_not() {
+    let of =
+        |second: u32, level: &str, number: u32| line(second, level, "WEB01", "tick").replace("}", &format!(", \"ProcessId\": {number}}}"));
+    let error = |number: u32| {
+        format!(
+            "{}System.InvalidOperationException: boom\n   at Shop.Pay()\n",
+            of(20, "ERR", number)
+        )
+    };
+    let ends = |tag: &str, before: String, next: &[(u32, u32)]| {
+        let mut rounds = vec![[before, error(10)].concat()];
+        rounds.extend(next.iter().map(|(second, number)| of(*second, "INF", *number)));
+        rounds.push(tick(90, "WEB02"));
+        let told = crashes_told(tag, &rounds).concat();
+        told.iter().filter(|t| t.contains(" crashed ")).count()
+    };
+    assert_eq!(ends("new-number", of(5, "INF", 10), &[(23, 11), (24, 11)]), 1);
+    assert_eq!(
+        ends("old-number", of(5, "INF", 11), &[(23, 11), (24, 11)]),
+        0,
+        "a service beside it"
+    );
+    assert_eq!(ends("same-number", of(5, "INF", 10), &[(23, 10), (24, 10)]), 0);
+}
+
+#[test]
+fn what_is_taken_back_is_the_alert_that_was_told() {
+    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\n";
+    let dir = Dir::new("taken-back");
+    let (store, path) = open_store(toml, &dir, &line(0, "INF", "WEB01", "x"));
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    append(&path, &line(20, "FTL", "WEB01", "No space left"));
+    let told = refresh(&store, &mut session, &path).alerts;
+    for second in [40, 71] {
+        append(&path, &tick(second, "WEB01"));
+    }
+    let back = refresh(&store, &mut session, &path).writes_again;
+    assert_eq!((told.len(), back.len()), (1, 1));
+    assert_eq!((&back[0].alert, back[0].instance.as_str()), (&told[0].id, "WEB01"));
 }
 
 #[test]

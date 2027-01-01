@@ -617,7 +617,7 @@ fn a_store_whose_worker_broke_off_still_knows_its_folder_and_what_was_removed_fr
 }
 
 #[test]
-fn a_folder_is_known_although_the_worker_breaks_off_right_after_it_was_opened() {
+fn a_folder_is_read_again_by_the_next_worker_when_the_first_one_broke_off() {
     let (dir, logs) = (TempDir::new("right-after"), TempDir::new("right-after-logs"));
     std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a.log\n").unwrap();
     let w = worker();

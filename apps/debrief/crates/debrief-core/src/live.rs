@@ -11,32 +11,31 @@
 //! - **detectors** (error spike, slow outlier, rate change, memory growth): the store's anomaly analysis
 //!   over the recent window, and over those since the last look, throttled to `detect_every_ms`;
 //! - **ends of programs**, as often as the detectors: an instance that logged a fatal event or an exception is followed. It has
-//!   crashed when its log names the end, or when the same program starts again soon after. When nothing came of it for longer
-//!   than it was ever silent before, that is told as a possible crash, and taken back when it writes again. What was there before
-//!   live tail began is not told. Not seen: an end and a new start under the same instance key within one refresh, when the log
-//!   doesn't name the end.
+//!   crashed when its own log names the end, or shows that it started again: by a new process number or a start line. When
+//!   nothing came of it for longer than it was ever silent before, that is told as a possible crash, and taken back when it
+//!   writes again. What was there before live tail began is not told. What can't be seen stands in [`endings`].
 //!
 //! What of it is new, what is told and what nobody could judge decides one function for all of them, [`watch::Watch::judge`]; here
 //! is only what asks the store. Nothing is told while its kind or rule is muted ([`AlertMutes`]). "Now" is the newest event's time,
 //! or the wall clock with `[live] clock = "wall"`.
 //! (The in-memory workspace has alerts of its own, from its records and without this function.)
 
-use crate::analysis::anomaly::says_started;
 use crate::analysis::util::{fmt_clock, fmt_duration};
 use crate::analysis::{Anomaly, AnomalyConfig, AnomalyKind, LastWords, LifeState};
 use crate::api::{QueryRequest, Severity, TimelineRequest, MAX_LANES};
 use crate::batch::SourceId;
 use crate::ports::{
-    Analysis, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead, MAX_PAGE_ROWS,
+    Analysis, EventView, Ingest, PageQuery, PageReply, Profiles, Query as QueryPort, StoreResult, Tail, TailAppend, TailFile, TailRead,
+    MAX_PAGE_ROWS,
 };
-use crate::query::{Query, Times};
+use crate::query::{FieldFilter, Query, Times};
 use crate::time_span::TimeSpan;
 use crate::workspace::{
     group_of, AlertMutes, AlertRule, AlertTarget, DeletedFiles, LiveAlert, LiveRules, TailFileChange, TailFileState, TailFileStatus,
-    TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
+    TailOptions, TailReport, TailStatus, TailTotals, WatchMode, WritesAgain, UNWATCHED,
 };
 use anyhow::Result;
-use endings::{Change, Endings, Later};
+use endings::{what_came, Change, Endings, Later};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -141,13 +140,16 @@ fn rule_name(rule: &AlertRule) -> String {
     format!("the rule \"{}\"", rule.name)
 }
 
+/// The ends of programs need no pause: each has an id of its own.
+const NO_PAUSE: i64 = 1;
+
 /// An alert's id: the same for everything that one alert and its pause stand for.
 fn alert_id(kind: &str, who: Option<&str>, span: TimeSpan, pause: i64) -> String {
     format!("{kind}:{}:{}", who.unwrap_or(""), span.from().div_euclid(pause.max(1)))
 }
 
-/// Events of an instance that are read to find out whether its program started again.
-const FIRST_EVENTS: usize = 20;
+/// Events of one instance that are read at most to find out whether its program started again.
+const FIRST_EVENTS: usize = 1_000;
 
 /// What ended or fell silent, and the state from which the next round goes on.
 struct EndingsLook {
@@ -197,6 +199,51 @@ fn last_words(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<Str
         },
     })?;
     Ok(found.result)
+}
+
+/// What came of the instances that had these last words.
+fn came_after(store: &(impl LivePorts + ?Sized), asked: Vec<LastWords>, answered: i64) -> StoreResult<Vec<(LastWords, Later)>> {
+    let Some(first) = asked.iter().map(|w| w.at).min() else {
+        return Ok(vec![]);
+    };
+    let of = |from: i64, groups: Vec<String>, limit: usize| first_events(store, TimeSpan::holding(from, answered), groups, limit);
+    let all = of(first, asked.iter().map(|w| w.instance.clone()).collect(), MAX_PAGE_ROWS)?;
+    let whole = all.total <= all.rows.len();
+    let judge = |w: LastWords| {
+        let own;
+        let page = if whole {
+            &all
+        } else {
+            // per-item: together they wrote too much for one page
+            own = of(w.at, vec![w.instance.clone()], FIRST_EVENTS)?;
+            &own
+        };
+        let rows: Vec<&EventView> = page.rows.iter().filter(|r| r.group == w.instance).collect();
+        let is_new = |field: &str, number: &str| -> StoreResult<bool> {
+            // per-item: only when the number of the process changed
+            let before = store.page(&PageQuery {
+                query: Query {
+                    time: Times::During(TimeSpan::up_to(w.at)),
+                    groups: vec![w.instance.clone()],
+                    filters: vec![FieldFilter {
+                        field: field.into(),
+                        op: "eq".into(),
+                        value: Some(number.into()),
+                    }],
+                    ..Query::default()
+                },
+                offset: 0,
+                limit: 1,
+                descending: false,
+                anchor: None,
+            })?;
+            Ok(before.total == 0)
+        };
+        let more = page.total > page.rows.len();
+        let came = what_came(&w, &rows, more, answered, is_new)?;
+        Ok((w, came))
+    };
+    asked.into_iter().map(judge).collect()
 }
 
 impl Default for LiveSession {
@@ -759,51 +806,40 @@ impl LiveSession {
         if !rules.kinds.contains(&AnomalyKind::Crash) && !rules.kinds.contains(&AnomalyKind::PossibleCrash) {
             return Ok(EndingsLook { next, changes: vec![] });
         }
-        let cfg = AnomalyConfig::default();
-        // So far back a new start can still belong to an end.
-        let reach = rules.window.max(cfg.restart_window + cfg.crash_window);
+        let reach = rules.window.saturating_add(AnomalyConfig::default().crash_window);
         let begun = self.baseline.unwrap_or(i64::MIN);
         let looked = next.looked().unwrap_or(begun).min(answered);
-        let mut by_event = BTreeMap::new();
-        for &window in older {
-            let ended = last_words(store, window, vec![])?
-                .into_iter()
-                .filter(|w| w.state(0) == LifeState::Ended);
-            by_event.extend(ended.map(|w| ((w.at, w.instance.clone()), w)));
-        }
         let recent = TimeSpan::holding(looked.saturating_sub(reach), answered);
-        by_event.extend(
-            last_words(store, recent, vec![])?
-                .into_iter()
-                .map(|w| ((w.at, w.instance.clone()), w)),
-        );
-        let mut found: Vec<LastWords> = by_event.into_values().filter(|w| w.at > begun).collect();
+        let mut by_event = BTreeMap::new();
+        for (window, is_recent) in older.iter().map(|w| (*w, false)).chain([(recent, true)]) {
+            let words = last_words(store, window, vec![])?.into_iter().filter(|w| w.at > begun);
+            by_event.extend(words.map(|w| ((w.at, w.instance.clone()), (w, is_recent))));
+        }
 
-        let open: Vec<&LastWords> = next.unanswered(&found).collect();
+        let open: Vec<LastWords> = next.unanswered(by_event.values().map(|(w, _)| w)).cloned().collect();
         let mut later: BTreeMap<String, Later> = open.iter().map(|w| (w.instance.clone(), Later::Nothing)).collect();
-        if let Some(first) = open.iter().map(|w| w.last).min() {
-            let after = |last: i64| TimeSpan::including(last.saturating_add(1), answered).ok();
-            let who = open.iter().map(|w| w.instance.clone()).collect();
-            let wrote = match after(first.max(looked.saturating_sub(reach))) {
-                Some(span) => events_in(store, span, who)? > 0,
-                None => false,
-            };
-            for w in open.iter().filter(|w| wrote || w.at >= recent.from()) {
-                // per-item: only when one of them wrote again, and each has a time of its own
-                let came = match after(w.last) {
-                    Some(span) => first_events(store, span, vec![w.instance.clone()], FIRST_EVENTS)?.rows,
-                    None => vec![],
-                };
-                let started = came.iter().find(|e| says_started(&e.message)).and_then(|e| e.ts);
-                let of = match (started, came.is_empty()) {
-                    (Some(at), _) if at - w.at <= cfg.restart_window => Later::Started(at),
-                    (_, false) => Later::Wrote,
-                    (_, true) if w.at >= recent.from() => Later::Gone,
-                    (_, true) => Later::Nothing,
-                };
-                later.insert(w.instance.clone(), of);
+        let first = open.iter().map(|w| w.last).min();
+        let since = first.and_then(|first| TimeSpan::including(first.max(recent.from()).saturating_add(1), answered).ok());
+        let wrote = match since {
+            Some(span) => events_in(store, span, open.iter().map(|w| w.instance.clone()).collect())? > 0,
+            None => false,
+        };
+        let asked = open.into_iter().filter(|w| wrote || w.at >= recent.from()).collect();
+        for (w, came) in came_after(store, asked, answered)? {
+            later.insert(w.instance, came);
+        }
+        let went_on = |w: &LastWords| w.last > w.at && !w.named && !next.has_judged(w);
+        let asked = by_event.values().map(|(w, _)| w).filter(|w| went_on(w)).cloned().collect();
+        for (w, came) in came_after(store, asked, answered)? {
+            if let (Later::Started(at), Some((found, _))) = (came, by_event.get_mut(&(w.at, w.instance))) {
+                found.restart = Some(at);
             }
         }
+        let mut found: Vec<LastWords> = by_event
+            .into_values()
+            .filter(|(w, is_recent)| *is_recent || w.state(0) == LifeState::Ended)
+            .map(|(w, _)| w)
+            .collect();
         for w in next.falling_silent(&found, answered) {
             if !matches!(later.get(&w.instance), None | Some(Later::Nothing)) {
                 continue;
@@ -811,8 +847,7 @@ impl LiveSession {
             // per-item: an instance falls silent once. How long it was ever silent before, only its whole log knows.
             let whole = last_words(store, TimeSpan::up_to(answered), vec![w.instance.clone()])?;
             match whole.into_iter().find(|n| n.at == w.at) {
-                Some(mut known) => {
-                    known.restart = known.restart.or(w.restart);
+                Some(known) => {
                     found.retain(|f| !(f.instance == known.instance && f.at == known.at));
                     later.remove(&known.instance);
                     found.push(known);
@@ -834,11 +869,19 @@ impl LiveSession {
             match change {
                 Change::Tell { words, silent, older } => {
                     let found = words.finding(silent, |ts| clock_of(ts, today));
-                    let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, 1));
+                    let told = found.filter(|a| rules.kinds.contains(&a.kind)).map(|a| self.finding(a, NO_PAUSE));
                     let tell = told.filter(|f| !f.muted).map(|f| (f.what, older)).into_iter().collect();
                     self.tell(Verdict { tell, not_judged: vec![] }, report);
                 }
-                Change::WritesAgain { instance } => report.writes_again.push(instance),
+                Change::WritesAgain { words } => report.writes_again.push(WritesAgain {
+                    alert: alert_id(
+                        crate::workspace::kind_name(AnomalyKind::PossibleCrash),
+                        Some(&words.instance),
+                        TimeSpan::holding(words.at, words.at),
+                        NO_PAUSE,
+                    ),
+                    instance: words.instance,
+                }),
             }
         }
     }

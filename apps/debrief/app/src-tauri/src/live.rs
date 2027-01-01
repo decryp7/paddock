@@ -230,11 +230,9 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         return;
     }
     emit_to_window(app, label, CHANGED_EVENT, report);
-    for instance in &report.writes_again {
-        log::info!("An instance writes again after an alert that it had ended");
-        for notice in writes_again_notices(instance) {
-            crate::notification_centre::update(app, label, notice);
-        }
+    for again in &report.writes_again {
+        log::info!("An instance writes again after an alert that it had perhaps ended");
+        crate::notification_centre::update(app, label, writes_again_notice(again));
     }
     if report.alerts.is_empty() {
         return;
@@ -254,23 +252,21 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
 }
 
-/// What stands instead of the messages that an instance had (perhaps) crashed, now that it writes again.
-fn writes_again_notices(instance: &str) -> [crate::notification_centre::centre::NewNotice; 2] {
+/// What stands instead of the message of a possible crash, now that the instance writes again.
+fn writes_again_notice(again: &debrief_core::workspace::WritesAgain) -> crate::notification_centre::centre::NewNotice {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
-    ["possibleCrash", "crash"].map(|kind| {
-        NewNotice::new(
-            format!("live:{kind}:{instance}"),
-            NoticeSource::LiveAlert,
-            NoticeSeverity::Info,
-            format!("{instance} writes again"),
-            NoticeScope::Project,
-        )
-        .quiet()
-    })
+    NewNotice::new(
+        format!("live:{}", again.alert),
+        NoticeSource::LiveAlert,
+        NoticeSeverity::Info,
+        format!("{} writes again", again.instance),
+        NoticeScope::Project,
+    )
+    .quiet()
 }
 
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
-/// merge into one with a count. (Muted alerts never get here; the OS notification is raised below.)
+/// merge into one with a count. A possible crash has a message of its own, because it can be taken back. (Muted alerts never get here; the OS notification is raised below.)
 pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate::notification_centre::centre::NewNotice {
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
     let what = match alert.kind.as_str() {
@@ -295,17 +291,15 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
         debrief_core::api::Severity::Warning => NoticeSeverity::Warning,
         debrief_core::api::Severity::Info => NoticeSeverity::Info,
     };
-    NewNotice::new(
-        format!("live:{}:{who}", alert.kind),
-        NoticeSource::LiveAlert,
-        severity,
-        title,
-        NoticeScope::Project,
-    )
-    .body(alert.message.clone())
-    .primary(NoticeAction::ShowAlert {
-        alert_id: alert.id.clone(),
-    })
+    let cause = match alert.kind.as_str() {
+        "possibleCrash" => format!("live:{}", alert.id),
+        kind => format!("live:{kind}:{who}"),
+    };
+    NewNotice::new(cause, NoticeSource::LiveAlert, severity, title, NoticeScope::Project)
+        .body(alert.message.clone())
+        .primary(NoticeAction::ShowAlert {
+            alert_id: alert.id.clone(),
+        })
 }
 
 /// Turns a window's live tail on (replacing a running session) or off;
@@ -1187,32 +1181,39 @@ mod tests {
     }
 
     #[test]
-    fn a_possible_crash_is_taken_back_when_the_instance_writes_again() {
+    fn only_the_message_of_the_possible_crash_that_no_longer_holds_is_taken_back() {
         let app = crate::test_support::test_app(None);
+        let alert = |kind: &str, at: i64| debrief_core::workspace::LiveAlert {
+            id: format!("{kind}:WEB02:{at}"),
+            kind: kind.into(),
+            rule: None,
+            instance: Some("WEB02".into()),
+            severity: debrief_core::api::Severity::Warning,
+            span: TimeSpan::holding(at, at),
+            message: "WEB02".into(),
+            evidence_query: Default::default(),
+        };
         let told = TailReport {
-            alerts: vec![debrief_core::workspace::LiveAlert {
-                id: "possibleCrash:WEB02:1".into(),
-                kind: "possibleCrash".into(),
-                rule: None,
-                instance: Some("WEB02".into()),
-                severity: debrief_core::api::Severity::Warning,
-                span: TimeSpan::holding(0, 1),
-                message: "WEB02: no line since an exception at 10:00:20".into(),
-                evidence_query: Default::default(),
-            }],
+            alerts: vec![alert("crash", 1), alert("possibleCrash", 1), alert("possibleCrash", 2)],
             ..TailReport::default()
         };
+        let again = |instance: &str| debrief_core::workspace::WritesAgain {
+            alert: format!("possibleCrash:{instance}:2"),
+            instance: instance.into(),
+        };
         let back = TailReport {
-            writes_again: vec!["WEB02".into(), "WEB03".into()],
+            writes_again: vec![again("WEB02"), again("WEB03")],
             ..TailReport::default()
         };
         let titles = || -> Vec<String> {
             let centre = app.state::<crate::notification_centre::NotificationCentre>();
-            centre.snapshot("main").notices.into_iter().map(|n| n.title).collect()
+            let mut titles: Vec<String> = centre.snapshot("main").notices.into_iter().map(|n| n.title).collect();
+            titles.sort();
+            titles
         };
         emit_report(app.handle(), "main", &told);
-        assert_eq!(titles(), ["Possible crash on WEB02"]);
+        assert_eq!(titles(), ["Crash on WEB02", "Possible crash on WEB02", "Possible crash on WEB02"]);
         emit_report(app.handle(), "main", &back);
-        assert_eq!(titles(), ["WEB02 writes again"]);
+        assert_eq!(titles(), ["Crash on WEB02", "Possible crash on WEB02", "WEB02 writes again"]);
     }
 }

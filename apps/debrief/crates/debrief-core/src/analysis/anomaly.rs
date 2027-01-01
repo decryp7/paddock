@@ -10,7 +10,6 @@ use super::trend::{judge_series, GrowthSeries, TrendConfig};
 use super::util::{fmt_clock, fmt_duration, fmt_num, mad, median, truncate};
 use crate::chart::nice_bucket;
 use crate::model::Level;
-use crate::query::GROUP_SEPARATOR;
 use crate::row::RowRef;
 use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
@@ -30,7 +29,7 @@ const MIN_LATENCY_VALUES: usize = 20;
 pub enum AnomalyKind {
     ErrorSpike,
     Silence,
-    /// The log says that the program ended after a fatal event or an exception.
+    /// After a fatal event or an exception the program's own log names its end, or shows that it started again.
     Crash,
     /// Nothing came after a fatal event or an exception. Whether the program still runs isn't known.
     PossibleCrash,
@@ -50,8 +49,6 @@ pub struct AnomalyConfig {
     pub min_gap: i64,
     /// An exception this close to an instance's last event counts as its crash (ms).
     pub crash_window: i64,
-    /// How soon after a crash a new instance on the same machine is a restart (ms).
-    pub restart_window: i64,
     /// Numeric fields examined for slow outliers.
     pub latency_fields: Vec<String>,
     /// Target number of time buckets over the whole range.
@@ -67,7 +64,6 @@ impl Default for AnomalyConfig {
             min_count: 5,
             min_gap: 30_000,
             crash_window: 5_000,
-            restart_window: 120_000,
             latency_fields: ["ElapsedMs", "Elapsed", "Duration", "DurationMs"].map(String::from).to_vec(),
             buckets: 200,
             growth: TrendConfig::default(),
@@ -100,21 +96,14 @@ pub struct LastWords {
     pub message: String,
     /// The time of the instance's last event.
     pub last: i64,
-    /// The log itself says that the process ended.
+    /// The program's own log says that it ended.
     pub named: bool,
-    /// The same program's next start, soon after.
-    pub restart: Option<Restart>,
+    /// When the same program started again. Only live tail looks for it: a log that is read as a whole is judged by each instance's
+    /// last events, so a new start there isn't seen, and the end is called possible.
+    pub restart: Option<i64>,
     /// The longest time between two events of the instance (ms). Not looked at when the end is known without it.
     pub longest_gap: i64,
     pub sample_ids: Vec<u32>,
-}
-
-/// A program's start after its end.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Restart {
-    pub instance: String,
-    pub at: i64,
 }
 
 /// What is known of an instance that logged a fatal event or an exception.
@@ -124,15 +113,25 @@ pub enum LifeState {
     Alive,
     /// Nothing came after it: for longer than this instance was ever silent before, or after a fatal event.
     Silent,
-    /// The log names the end, or the program started again.
+    /// Its own log names the end, or shows a new start. Nothing else is a proof, least of all a line of another instance.
     Ended,
 }
 
 /// The shortest silence after an exception that says something (ms).
 pub const MIN_SILENCE: i64 = 5_000;
 
+/// A message as [`LastWords::message`] has it.
+fn one_line(message: &str) -> String {
+    truncate(message, 80)
+}
+
 impl LastWords {
-    /// `silent` is how long the log goes on without a line of this instance. Another instance's line alone proves nothing.
+    /// Whether these are the words of this event.
+    pub fn are_of(&self, event: &crate::ports::EventView) -> bool {
+        event.ts == Some(self.at) && event.level == self.level && one_line(&event.message) == self.message
+    }
+
+    /// `silent` is how long the log goes on without a line of this instance.
     pub fn state(&self, silent: i64) -> LifeState {
         if self.named || self.restart.is_some() {
             LifeState::Ended
@@ -155,9 +154,8 @@ impl LastWords {
             LifeState::Alive => return None,
             LifeState::Ended => {
                 let mut message = format!("{who} crashed at {at} {cause}");
-                if let Some(next) = &self.restart {
-                    let later = fmt_duration(next.at - self.at);
-                    message.push_str(&format!("; restarted as {} {later} later", next.instance));
+                if let Some(next) = self.restart {
+                    message.push_str(&format!("; restarted {} later", fmt_duration(next - self.at)));
                 }
                 (AnomalyKind::Crash, message)
             }
@@ -173,7 +171,7 @@ impl LastWords {
         Some(Anomaly {
             kind,
             instance: Some(self.instance.clone()),
-            span: TimeSpan::holding(self.at, self.restart.as_ref().map_or(self.at, |r| r.at)),
+            span: TimeSpan::holding(self.at, self.restart.unwrap_or(self.at)),
             score: if self.level == Level::Fatal { 10.0 } else { 5.0 },
             message,
             sample_ids: self.sample_ids.clone(),
@@ -181,8 +179,9 @@ impl LastWords {
     }
 }
 
-/// Whether a message begins by saying that the program itself ended, as "Host terminated unexpectedly" and "Application is shutting
-/// down..." do. "Import job stopped" and "Process 12 exited" are about something else.
+/// Whether a message begins by saying that the program itself ended, in the words of the runtime's host: "Host terminated
+/// unexpectedly", "Application is shutting down...". "Import job stopped" is about something else, and "Process exited with code 1"
+/// may be about a tool that the program ran.
 pub fn says_ended(message: &str) -> bool {
     const ENDS: [&str; 10] = [
         "terminated",
@@ -217,7 +216,7 @@ pub fn says_started(message: &str) -> bool {
 
 /// The first words of a message, in lower case.
 fn first_words(message: &str) -> Vec<&'static str> {
-    const KNOWN: [&str; 29] = [
+    const KNOWN: [&str; 27] = [
         "the",
         "this",
         "web",
@@ -225,8 +224,6 @@ fn first_words(message: &str) -> Vec<&'static str> {
         "application",
         "app",
         "host",
-        "process",
-        "program",
         "is",
         "was",
         "has",
@@ -263,7 +260,7 @@ fn after_program<'a>(words: &'a [&'static str]) -> Option<&'a [&'static str]> {
         &words[n..]
     };
     match skip(words, &["the", "this", "web", "generic"]) {
-        ["application" | "app" | "host" | "process" | "program", rest @ ..] => Some(skip(rest, &["is", "was", "has", "have", "been"])),
+        ["application" | "app" | "host", rest @ ..] => Some(skip(rest, &["is", "was", "has", "have", "been"])),
         _ => None,
     }
 }
@@ -565,7 +562,7 @@ pub fn detect_with<I: AnomalyInputs + ?Sized>(inputs: &mut I, cfg: &AnomalyConfi
     let counts = inputs.bucket_counts(&layout)?;
     let mut out = error_spikes(inputs, &layout, &instances, &counts, cfg)?;
     let endings = inputs.endings(cfg.crash_window)?;
-    let crashes: Vec<Anomaly> = words_of(inputs, &instances, &endings, cfg)?
+    let crashes: Vec<Anomaly> = words_of(inputs, &instances, &endings)?
         .iter()
         .filter_map(|w| w.finding(layout.end - w.last, fmt_clock))
         .collect();
@@ -704,25 +701,14 @@ fn silences<I: AnomalyInputs + ?Sized>(
     Ok(out)
 }
 
-/// The key without its last component (usually the process id): what a
-/// restarted process has in common with the one it replaces.
-fn machine(key: &str) -> &str {
-    key.rsplit_once(GROUP_SEPARATOR).map_or(key, |(head, _)| head)
-}
-
 /// The instances whose last events hold a fatal event or an exception (see [`LastWords`]).
 pub fn last_words<I: AnomalyInputs + ?Sized>(inputs: &mut I, cfg: &AnomalyConfig) -> Result<Vec<LastWords>, I::Error> {
     let instances = inputs.instances()?;
     let endings = inputs.endings(cfg.crash_window)?;
-    words_of(inputs, &instances, &endings, cfg)
+    words_of(inputs, &instances, &endings)
 }
 
-fn words_of<I: AnomalyInputs + ?Sized>(
-    inputs: &mut I,
-    instances: &[Instance],
-    endings: &[Ending],
-    cfg: &AnomalyConfig,
-) -> Result<Vec<LastWords>, I::Error> {
+fn words_of<I: AnomalyInputs + ?Sized>(inputs: &mut I, instances: &[Instance], endings: &[Ending]) -> Result<Vec<LastWords>, I::Error> {
     let found: Vec<(usize, &Trigger, &Ending)> = endings
         .iter()
         .enumerate()
@@ -734,16 +720,6 @@ fn words_of<I: AnomalyInputs + ?Sized>(
     let mut out = Vec::new();
     for ((i, trigger, ending), errors) in found.into_iter().zip(latest.into_iter().chain(std::iter::repeat_with(Vec::new))) {
         let inst = &instances[i];
-        // Who logs on beside the new one goes on.
-        let restart = instances
-            .iter()
-            .filter(|k| k.key != inst.key && machine(&k.key) == machine(&inst.key))
-            .filter(|k| k.first >= inst.last && k.first - trigger.ts <= cfg.restart_window)
-            .min_by_key(|k| k.first)
-            .map(|k| Restart {
-                instance: k.key.clone(),
-                at: k.first,
-            });
         let mut ids: Vec<u32> = vec![trigger.id, ending.last_id];
         ids.extend(errors);
         let mut seen = Vec::new();
@@ -757,10 +733,10 @@ fn words_of<I: AnomalyInputs + ?Sized>(
             instance: inst.key.clone(),
             at: trigger.ts,
             level: trigger.level,
-            message: truncate(&trigger.message, 80),
+            message: one_line(&trigger.message),
             last: inst.last,
             named: ending.ended || (trigger.level == Level::Fatal && says_ended(&trigger.message)),
-            restart,
+            restart: None,
             longest_gap: 0,
             sample_ids: ids,
         });
@@ -920,8 +896,6 @@ mod tests {
             "Application is shutting down...",
             "The application has exited",
             "Web host shutdown",
-            "Process terminated. boom",
-            "The process was shut down",
         ] {
             assert!(says_ended(text), "{text}");
         }
@@ -929,6 +903,8 @@ mod tests {
             "Import job stopped",
             "Connection to host db terminated",
             "Process 12 exited with code 0",
+            "Process exited with code 1",
+            "The program stopped",
             "Application stopped responding",
             "Hosted service stopped",
             "Stopping the import failed",
@@ -940,7 +916,12 @@ mod tests {
         for text in ["Application started. Press Ctrl+C", "Starting web host", "Host is starting"] {
             assert!(says_started(text), "{text}");
         }
-        for text in ["Import started", "Starting import of the host list", "Application is shutting down"] {
+        for text in [
+            "Process started: git",
+            "Import started",
+            "Starting import of the host list",
+            "Application is shutting down",
+        ] {
             assert!(!says_started(text), "{text}");
         }
         assert!(says_stopped("Service STOPPED") && says_stopped("shutting down now") && !says_stopped("started"));
@@ -976,10 +957,7 @@ mod tests {
             message: "x".into(),
             last: 0,
             named,
-            restart: restarted.then(|| Restart {
-                instance: "B".into(),
-                at: 2_000,
-            }),
+            restart: restarted.then_some(2_000),
             longest_gap,
             sample_ids: vec![],
         };
@@ -1001,7 +979,7 @@ mod tests {
             (
                 error(false, true, 60_000),
                 0,
-                Some("A crashed at T (Error \"x\"); restarted as B 2 s later"),
+                Some("A crashed at T (Error \"x\"); restarted 2 s later"),
             ),
             (
                 words(Level::Fatal, false, false, 0),

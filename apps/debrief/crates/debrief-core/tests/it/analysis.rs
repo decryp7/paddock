@@ -84,7 +84,7 @@ fn incident() -> Log {
 }
 
 #[test]
-fn incident_scenario_finds_spike_and_crash_with_restart() {
+fn incident_scenario_finds_spike_and_crash() {
     let log = incident();
     let found = log.detect(&AnomalyConfig::default());
     let crash = of_kind(&found, AnomalyKind::Crash);
@@ -92,9 +92,8 @@ fn incident_scenario_finds_spike_and_crash_with_restart() {
     let c = crash[0];
     assert_eq!(c.instance.as_deref(), Some("WEB02 · 4120"));
     assert_eq!(c.span.from(), T0 + 101 * MIN + 24 * SEC);
-    assert_eq!(c.span.last(), c.span.from() + 46 * SEC);
+    assert_eq!(c.span.last(), c.span.from());
     assert!(c.message.starts_with("WEB02 · 4120 crashed at 10:41:24"), "{}", c.message);
-    assert!(c.message.contains("restarted as WEB02 · 5532 46 s later"), "{}", c.message);
     assert!(c.sample_ids.len() <= 5 && !c.sample_ids.is_empty());
     assert_eq!(c.score, 10.0);
 
@@ -241,7 +240,6 @@ fn crash_from_exception_without_restart() {
     assert!(!c.message.contains("restarted"));
     assert_eq!(c.span.last(), c.span.from());
     assert_eq!(c.sample_ids.len(), 2);
-    // A later start on another machine, or beyond the window, is not a restart.
     let mut log = Log::new();
     let mut fatal = rec(0, Some(T0 + 10 * MIN), Level::Fatal);
     fatal.message = "x\nsecond line".repeat(20);
@@ -254,13 +252,6 @@ fn crash_from_exception_without_restart() {
     assert_eq!(c.len(), 1);
     assert!(c[0].message.contains(": no line since a fatal event at "), "{}", c[0].message);
     assert!(!c[0].message.contains("second line"));
-    // The nearest of several restart candidates wins.
-    log.steady("A · 3", T0 + 10 * MIN + 30 * SEC, T0 + 20 * MIN, SEC);
-    log.steady("A · 4", T0 + 10 * MIN + 10 * SEC, T0 + 20 * MIN, SEC);
-    let found = log.detect(&AnomalyConfig::default());
-    assert!(of_kind(&found, AnomalyKind::Crash)[0]
-        .message
-        .contains("restarted as A · 4 10 s later"));
 }
 
 #[test]
@@ -786,11 +777,6 @@ fn detect_on_the_generated_samples() {
         .find(|a| a.kind == AnomalyKind::Crash && a.instance.as_deref().is_some_and(|i| i.contains("WEB02") && i.contains("4120")))
         .unwrap_or_else(|| panic!("no WEB02 crash in {found:#?}"));
     assert!(crash.message.contains("crashed at 10:41:24"), "{}", crash.message);
-    assert!(
-        crash.message.contains("restarted as OrderService · WEB02 · 5532 46 s later"),
-        "{}",
-        crash.message
-    );
     let spike = found
         .iter()
         .find(|a| a.kind == AnomalyKind::ErrorSpike && a.instance.as_deref() == crash.instance.as_deref())
@@ -802,15 +788,18 @@ fn detect_on_the_generated_samples() {
         crash.span.from()
     );
     assert!(spike.message.starts_with("Error rate on OrderService · WEB02 · 4120 rose to "));
-    // Besides WEB02, the billing log stopping after an error and the shop app crashing on the QA phone (logcat,
-    // pid 4211), only the diagnostics sample's child processes crash (a plugin crashing repeatedly, the AI runtime;
-    // one lane per process id, ADR 0020).
-    let crashes: Vec<&str> = found
-        .iter()
-        .filter(|a| a.kind == AnomalyKind::Crash)
-        .filter_map(|a| a.instance.as_deref())
-        .collect();
-    assert!(crashes.iter().any(|i| i.ends_with("logcat-20261014.txt · 4211")), "{crashes:#?}");
+    let of = |kind: AnomalyKind| -> Vec<&str> {
+        let found = found.iter().filter(|a| a.kind == kind);
+        found.filter_map(|a| a.instance.as_deref()).collect()
+    };
+    // Only WEB02's own log names its end. The shop app on the QA phone (logcat, pid 4211) was killed, and no line of it says so in
+    // the words of a host.
+    let (crashes, possible) = (of(AnomalyKind::Crash), of(AnomalyKind::PossibleCrash));
+    let phone = |i: &&str| i.ends_with("logcat-20261014.txt · 4211");
+    assert!(
+        possible.iter().any(phone) && !crashes.iter().any(phone),
+        "{crashes:#?} {possible:#?}"
+    );
     assert!(
         crashes.iter().filter(|i| !i.starts_with("debrief-diagnostics-sample.zip/")).count() <= 3,
         "{crashes:#?}"
@@ -837,19 +826,18 @@ fn ties_sort_by_name() {
     assert_eq!(c.numeric_changes.iter().map(|n| n.field.as_str()).collect::<Vec<_>>(), ["x", "y"]);
 }
 
+/// Two services on one machine: one logs an exception and is idle, the other one writes now and then (finding 2341).
 #[test]
-fn restart_must_share_the_machine_not_just_the_application() {
+fn a_line_of_another_instance_proves_no_crash() {
     let mut log = Log::new();
-    let mut fatal = rec(0, Some(T0 + 10 * MIN), Level::Fatal);
-    fatal.message = "dead".into();
-    log.steady("App · WEB02 · 1", T0, T0 + 10 * MIN, SEC);
-    log.add("App · WEB02 · 1", fatal);
-    log.steady("App · WEB01 · 7", T0, T0 + 20 * MIN, SEC);
-    log.steady("App · WEB01 · 8", T0 + 10 * MIN + 2 * SEC, T0 + 20 * MIN, SEC);
-    log.steady("App · WEB02 · 2", T0 + 10 * MIN + 40 * SEC, T0 + 20 * MIN, SEC);
+    log.steady("WEB01 · 10", T0, T0 + 10 * MIN, SEC);
+    let mut boom = rec(0, Some(T0 + 10 * MIN), Level::Error);
+    boom.exception = Some("boom".into());
+    log.add("WEB01 · 10", boom);
+    log.steady("WEB01 · 20", T0 + 10 * MIN + 30 * SEC, T0 + 30 * MIN, 10 * MIN);
     let found = log.detect(&AnomalyConfig::default());
-    let c = of_kind(&found, AnomalyKind::Crash);
-    assert!(c[0].message.contains("restarted as App · WEB02 · 2 40 s later"), "{}", c[0].message);
+    assert!(of_kind(&found, AnomalyKind::Crash).is_empty(), "{found:#?}");
+    assert_eq!(of_kind(&found, AnomalyKind::PossibleCrash).len(), 1);
 }
 
 #[test]
