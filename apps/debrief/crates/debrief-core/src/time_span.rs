@@ -1,7 +1,7 @@
 //! [`TimeSpan`], a range of time. Its end is the first time **after** it, so two ranges side by side share no event and lose none.
 //!
 //! Logs and stores say when the last event was; that event belongs to the range. Such a pair enters through
-//! [`TimeSpan::including`] and nowhere else, and only [`crate::query::Query::during`] turns a range back.
+//! [`TimeSpan::including`] or [`TimeSpan::holding`], and only [`crate::query::Query::during`] turns a range back.
 //!
 //! Older forms still have two numbers, `from` and `to`, with `to` included. They go with commit 6b (roadmap 2047).
 
@@ -53,6 +53,14 @@ impl TimeSpan {
             from: first,
             until: last.checked_add(1),
         })
+    }
+
+    /// The range in which both times lie, whichever comes first. Both belong to it.
+    pub fn holding(a: i64, b: i64) -> TimeSpan {
+        TimeSpan {
+            from: a.min(b),
+            until: a.max(b).checked_add(1),
+        }
     }
 
     /// The range of a log that knows its first and its last time, both or neither. `None`: no event has a time.
@@ -124,6 +132,7 @@ mod tests {
             assert_eq!(whole.contains(ts), inside, "{ts}");
         }
         assert_eq!(whole, TimeSpan::new(1_000, 4_001).unwrap());
+        assert_eq!((TimeSpan::holding(1_000, 4_000), TimeSpan::holding(4_000, 1_000)), (whole, whole));
         let one = TimeSpan::including(5, 5).unwrap();
         assert!(one.contains(5) && !one.contains(6));
     }
